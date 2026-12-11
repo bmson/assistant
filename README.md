@@ -1,215 +1,132 @@
 # Assistant
 
-A self-hostable personal assistant platform. The assistant has its own identity, can work across
-multiple channels and services, runs durable long-horizon tasks, and requires approval before an
-outward-facing action.
+A self-hostable personal AI assistant with a native iOS client, persistent memory, connected service modules, durable background workflows, and strict owner approval before any outward-facing action.
 
-The repository is a small pnpm monorepo with one typed configuration package and optional capability
-modules. A minimal installation needs PostgreSQL and one model gateway key; Google Workspace,
-Twilio, search, browser automation, code execution, and document processing can be enabled
-independently.
+## Highlights
 
-## Quick start
+- **Native iOS + Web Console**: SwiftUI iPhone app (`apps/ios`) with voice/Talk mode, Live Activities, and rich generative cards, paired with a Next.js owner console (`apps/web`) for pairing, passkey security, settings, and read-only audit.
+- **Approval-Gated Autonomy**: Autonomous execution is restricted to public reads and the assistant's own workspace. Sending email or SMS, inviting people, contacting non-owners, and submitting external forms require explicit owner approval enforced in code.
+- **Modular Capabilities**: Compose only the integrations you want (`google`, `reminders`, `search`, `sms`, `watches`, `browser`, `code`, `documents`) via `assistant.config.ts` or `ASSISTANT_MODULES`.
+- **Isolated Execution Workers**: Browser automation, sandboxed code execution, and document extraction run as separate, credential-minimized jobs without database or provider secrets.
+- **Serverless Cloud Run Architecture**: Production runs scale-to-zero on Google Cloud Run + Firestore + Cloud Tasks + Cloud Scheduler, deployed keylessly via GitHub OIDC Workload Identity Federation.
 
-Requirements: Docker Compose and, for model-backed chat, an
-[OpenRouter API key](https://openrouter.ai/settings/keys).
+## Architecture
+
+```text
+apps/ios ──▶ apps/web ──▶ packages/application ─┐
+                                                ├── packages/core ──▶ packages/persistence
+             apps/agent ──▶ packages/tools ─────┘                          │
+                 │                                                         ▼
+                 └──▶ workers/{browser-job,code-runner,document-processor} packages/firestore
+
+all processes ──▶ packages/config (.env / Google Secret Manager)
+```
+
+| Workspace              | Purpose                                                                                  |
+| :--------------------- | :--------------------------------------------------------------------------------------- |
+| `apps/ios`             | Native SwiftUI iOS client (`Assistant.xcodeproj`) and Live Activity extension            |
+| `apps/web`             | Next.js owner console, passkey/OAuth authentication, and `/api/mobile/v1` gateway        |
+| `apps/agent`           | HTTP ingress, durable task executor, proactive sweep, and module composition root        |
+| `packages/config`      | Single typed configuration schema shared across all runtimes                             |
+| `packages/core`        | Domain workflows, memory & knowledge graph, proactive briefings/pulse, and model routing |
+| `packages/application` | Presentation-agnostic use cases and serializable view models                             |
+| `packages/persistence` | Storage-agnostic repository ports, domain records, and contract suites                   |
+| `packages/firestore`   | Production Google Cloud Firestore persistence adapter                                    |
+| `packages/tools`       | Risk-classified tool registry and approval-enforcing dispatcher                          |
+| `packages/modules`     | Optional capability modules (`google`, `sms`, `watches`, `reminders`, `search`, etc.)    |
+| `packages/setup`       | Interactive setup, Cloud Run provisioning helpers, and consumer install tooling          |
+| `workers/*`            | Isolated `browser-job`, `code-runner`, and `document-processor` worker containers        |
+| `infra/*`              | Dockerfiles, Terraform consumer module, and Cloud Run release scripts                    |
+
+> **Persistence note**: Production runs exclusively on Firestore (`PERSISTENCE_DRIVER=firestore`). The legacy PostgreSQL adapter (`packages/db`) is frozen and being removed in stages—see [Retiring PostgreSQL](docs/postgres-retirement.md).
+
+## Quick Start
+
+### Local Development
+
+Prerequisites: Node.js 22+, `pnpm` 10+, Docker (for local test/dev services or the Firestore emulator), and an [OpenRouter](https://openrouter.ai/settings/keys) or Vertex AI model credential.
+
+```sh
+corepack enable
+pnpm install
+pnpm setup -- --owner-name="Your Name" --owner-email=you@example.com --assistant-email=assistant@example.com
+# Add OPENROUTER_API_KEY to .env
+pnpm config:check
+```
+
+To launch the local container stack:
 
 ```sh
 docker compose up --build
 ```
 
-Open `http://localhost:3000`. The migration job creates the schema and seed data before the web and
-agent start. Ports bind to loopback only, and the default Compose profile enables the auth bypass
-only inside this local stack.
+Open `http://localhost:3000`. Ports bind to loopback only, and the local Compose profile restricts development auth bypass strictly to loopback.
 
-For a personalized configuration, install Node.js 22+ and pnpm 10+, then:
+### Native iOS App
 
-```sh
-corepack enable
-pnpm install
-pnpm setup -- --owner-name="Your name" --owner-email=you@example.com --assistant-email=assistant@example.com
-# Add OPENROUTER_API_KEY to .env.
-pnpm config:check
-pnpm up
-```
+Open `apps/ios/Assistant.xcodeproj` in Xcode 26+ and run the `Assistant` scheme on an iPhone or Simulator:
 
-For source development rather than containers, run `docker compose up db`, then `pnpm db:migrate`,
-`pnpm seed`, and `pnpm dev`.
+- **Local server**: Point the app at `http://localhost:3000`.
+- **Deployed server**: Open **Settings → Mobile app** in the web console to generate a one-time device access key and store it in the iOS Keychain. See [`apps/ios/README.md`](apps/ios/README.md).
 
-## Native iOS app
+## Capabilities & Configuration
 
-The SwiftUI client lives in `apps/ios` and uses the same server-owned chat, task, goal, memory, and
-approval workflows through the versioned mobile API. The browser currently exposes owner pairing,
-security, and read-only audit; retained everyday browser product pages redirect to Settings.
-Open `apps/ios/Assistant.xcodeproj` in Xcode 26 or newer and run
-the `Assistant` scheme on an iPhone or Simulator.
-
-For local source development, connect the app to `http://localhost:3000`; the explicit development
-auth bypass is sufficient. For a deployed server, open **Settings → Mobile app** in the web UI:
-it shows the server URL and a masked access key, and can generate or rotate the key in one click.
-The key is revealed once at rotation — copy it into the app's Connection screen, where it is
-stored in the iOS Keychain. See [the iOS setup guide](apps/ios/README.md).
-
-## Choose capabilities
-
-The base platform always includes chat, memory, goals, missions, approvals, schedules, and the local
-workspace. Optional modules are composed in `assistant.config.ts`:
-
-```ts
-export default defineAssistant({
-  modules: [googleModule, remindersModule, searchModule],
-});
-```
-
-That one file decides what is installed, which worker images are built, and what is provisioned.
-`pnpm modules:plan --billing` prints what a given selection costs, separating services that bill
-directly from the Google Cloud resources each module adds.
-
-For a container that should start with less than it was built with, narrow it at runtime:
+The base platform includes chat, long-running memory, knowledge graph, goals, missions, approvals, and schedules. Optional modules are declared in [`assistant.config.ts`](assistant.config.ts) and can be narrowed at runtime:
 
 ```dotenv
 ASSISTANT_MODULES=google,reminders,search
 ```
 
-Use `all`, `minimal`, or a comma-separated subset of:
+Available modules: `browser`, `code`, `documents`, `google`, `reminders`, `search`, `sms`, `watches` (or `all` / `minimal`). Run `pnpm config:check` to verify module readiness without printing secret values, or `pnpm modules:plan --billing` to inspect Cloud Run resource impact. All environment variables are documented in [`.env.example`](.env.example).
 
-```text
-browser, code, documents, google, reminders, search, sms, watches
-```
+## Deploying on Google Cloud Run
 
-Disabled modules are not registered with the agent, and their webhooks/background sync paths stay
-inactive. `pnpm config:check` reports each selected module as ready or names its missing settings
-without printing secrets. See [module reference](docs/modules.md).
-
-## Architecture
-
-```text
-apps/web ─ packages/application ─┐
-                                ├── packages/core ── packages/db
-apps/agent ─── packages/tools ───┘
-     │
-     └── optional isolated workers
-
-all processes ── packages/config ── .env / Cloud Run environment
-```
-
-- `packages/config` — the only application/service configuration schema
-- `packages/application` — UI-facing use cases and persistence-independent view models
-- `packages/core` — business rules and durable workflows
-- `packages/db` — PostgreSQL adapter, schema, migrations, and seed data
-- `packages/tools` — risk-gated capability adapters and registry
-- `apps/agent` — HTTP ingress and module composition root
-- `apps/web` — Next.js dashboard and server-side presentation adapter
-- `workers/*` — credential-minimized browser, code, and document jobs
-- `infra/*` — container and Google Cloud Run deployment
-
-All web pages, actions, and API routes execute through application use-cases. Only
-`apps/web/lib/server.ts`, the server composition root, may construct database, model, or workspace
-adapters. CI enforces this with `pnpm check:boundaries`; see [architecture](docs/architecture.md).
-
-## Configuration
-
-All application settings, service credentials, identity values, feature selection, and driver
-choices are documented in [`.env.example`](.env.example) and validated by `@assistant/config`.
-Deployment stores secrets in Google Secret Manager but injects the same variable names, so local and
-hosted installations use one contract.
-
-Important identity settings are seeded on first boot:
-
-```dotenv
-ASSISTANT_NAME=Assistant
-ASSISTANT_EMAIL=assistant@example.com
-ASSISTANT_WORKSPACE_ID=assistant
-ASSISTANT_TIMEZONE=UTC
-OWNER_EMAIL=you@example.com
-OWNER_NAME=Your name
-```
-
-Keep `ASSISTANT_EMAIL` and `ASSISTANT_WORKSPACE_ID` stable after the first seed because they identify
-durable database and storage records.
-
-## Google Cloud Run
-
-The provisioner is idempotent and reads installation-specific values from `.env`; the project,
-region, repository, custom domain, identity, and modules are no longer hard-coded.
+Provisioning uses Terraform (`infra/gcp/consumer/terraform`) and guided setup commands, with keyless continuous delivery from GitHub Actions (`deploy.yml` → `infra/gcp/release.sh`):
 
 ```sh
 gcloud auth login
 gcloud config set project YOUR_PROJECT_ID
 
-# Guided setup: preflight checks, what it contains, what it costs, then deploy.
-pnpm setup:wizard --plan   # briefing only
-pnpm setup:wizard
-
-# In .env, set at least:
-# PROD_DATABASE_URL, OPENROUTER_API_KEY, GCP_PROJECT,
-# OWNER_EMAIL, ASSISTANT_EMAIL, and Google OAuth values for web login.
-
-bash infra/gcp/deploy.sh
+pnpm consumer:prepare
+pnpm consumer:install
 ```
 
-The script provisions Secret Manager, least-privilege service accounts, Cloud Run services/jobs,
-Cloud Tasks, Scheduler, Pub/Sub, and storage. Optional Gmail scheduling and Pub/Sub are skipped when
-the `google` module is disabled. Worker images and resources are also skipped when their modules are
-disabled. Normal releases use `bash infra/gcp/release.sh`, which backs up the database before
-migrating. Day-to-day iteration on a single service has a faster path that skips the backup,
-migration, and unrelated images:
+Subsequent production rollouts stage candidate Cloud Run revisions with zero traffic, verify health/readiness/index/backup gates, and promote atomically:
 
 ```sh
-bash infra/gcp/release-fast.sh web    # or: agent
+bash infra/gcp/release.sh          # Full paired agent + web + worker release
+bash infra/gcp/release-fast.sh web # Fast web-only iteration when contracts are unchanged
 ```
 
-Use it only when the change cannot have touched the schema, seed data, or environment —
-`release.sh` stays the source of truth for everything else. `SKIP_BACKUP=true bash infra/gcp/release.sh`
-skips just the pre-migration backup for a full release where only code changed.
+See [Keyless GitHub deployment setup](infra/gcp/github-actions.md) and [Self-hosting guide](docs/self-hosting.md).
 
-See [self-hosting on Cloud Run](docs/self-hosting.md) for the exact prerequisites and post-deploy
-OAuth steps.
-
-## Development
+## Development Commands
 
 ```sh
-pnpm test             # unit and integration tests (recreates an isolated *_test database)
-pnpm lint             # Biome plus architecture boundaries
-pnpm typecheck        # every workspace package
-pnpm build            # production builds
-pnpm format           # format the repository
-pnpm config:check     # safe configuration/module diagnostics
-pnpm audit:llm        # review captured model output for defects
-pnpm db:generate      # generate a migration from schema changes
-pnpm db:migrate
-pnpm seed
+pnpm lint             # Biome, package boundaries, frozen migrations, Firestore suite, and contracts
+pnpm typecheck        # Workspace packages and operational scripts
+pnpm test             # Unit and integration suites
+pnpm test:firestore   # Firestore emulator persistence and replay suite
+pnpm test:questions   # Audited-question regression suite
+pnpm build            # Production workspace builds
+pnpm format           # Format repository with Biome
+pnpm config:check     # Validate configuration and module readiness
 ```
 
-## Security model
+## Security
 
-Autonomous work is limited to the assistant's own accounts and public reads. Sending email, inviting
-people, messaging non-owners, browser form entry, uploads, and submission require owner approval.
-The policy is enforced in code and every tool call records its risk and approval provenance.
+See [`SECURITY.md`](SECURITY.md) for the trust boundary architecture and private vulnerability reporting instructions.
 
-Isolated browser, code, and document workers receive purpose-limited job input and storage access,
-not the main database or provider credentials. Production internal callbacks use route-scoped Google
-OIDC; the shared-secret mode exists only for local development.
+## Documentation
 
-## Further documentation
+Browse the full [Documentation Index](docs/README.md), including:
 
-- [Complete documentation index](docs/README.md)
-- [App intent and every page](docs/product-guide.md)
-- [Architecture and implementation review](docs/architecture-review-2026-10-02.md)
-- [Design system and guidelines](docs/design-system.md)
-- [Model evaluation and current OpenRouter costs](docs/model-evaluation.md)
-- [System architecture, technologies, and decisions](docs/system-reference.md)
-- [Capabilities, integrations, and complete tool catalog](docs/capability-reference.md)
-- [Product gaps and completion criteria](docs/product-gaps.md)
-- [Architecture and package boundaries](docs/architecture.md)
-- [Optional modules and settings](docs/modules.md)
-- [Self-hosting on Google Cloud Run](docs/self-hosting.md)
-- [Operations and supply-chain verification](docs/operations.md)
-- [Backup, restore, and migration safety](docs/recovery.md)
-- [Google OAuth setup](infra/gcp/oauth-setup.md)
-- [Complex workflow test matrix](docs/complex-workflow-test-matrix.md)
-- [Reviewing what the models said](docs/llm-output-review.md)
-- [Anticipation layer](docs/anticipation-layer.md)
-- [Long-running chat memory](docs/long-running-chat-memory.md)
-- [Memory supersession](docs/memory-supersession.md)
-- [Temporal validity](docs/temporal-validity.md)
+- [Product Guide](docs/product-guide.md) & [Design System](docs/design-system.md)
+- [Platform Architecture](docs/architecture.md) & [System Reference](docs/system-reference.md)
+- [Capabilities & Tool Catalog](docs/capability-reference.md) & [Optional Modules](docs/modules.md)
+- [Proactive Assistant Program](docs/proactive/README.md)
+- [Operations & Supply-Chain Verification](docs/operations.md) & [Recovery](docs/recovery.md)
+
+## License
+
+Released under the [MIT License](LICENSE).

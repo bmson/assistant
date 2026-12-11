@@ -50,6 +50,7 @@ Locally, `docker compose up db` provides PostgreSQL. CI runs lint, typecheck, `p
 - **Never touch the production installation.** Tests refuse `NODE_ENV=production`; use the emulator, the disposable database and scripted models. Don't send chat turns, approvals or edits to a live installation to test a change.
 - **This repository is public.** No personal data in code, fixtures, docs, screenshots or commit messages: no real names, schedules, health, school, contact or financial details. Use the synthetic household in `docs/proactive/golden-signals.md`.
 - **Secrets** never enter the repository; configuration names come from `packages/config`.
+- **Commit authorship & trailers.** Always commit using the repository owner's git identity (`Baldvin Mar Smarason <bmson@bmson.com>`). Never use bot author emails (`noreply@anthropic.com`, `codex@openai.com`, `noreply@openai.com`, `*@users.noreply.github.com`) and never add `Co-authored-by:` trailers for AI models or bots—CI rejects them to keep the GitHub Contributors list clean.
 
 ## Pull requests
 

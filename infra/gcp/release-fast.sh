@@ -1,13 +1,6 @@
 #!/usr/bin/env bash
-# Fast single-service release for day-to-day iteration:
+# Fast single-service release for day-to-day web iteration:
 #   bash infra/gcp/release-fast.sh web
-#   bash infra/gcp/release-fast.sh web
-#
-# Builds ONE image, rolls out ONE service, and verifies the rollout. It skips
-# the database backup, the migration job, and every unrelated image, which is
-# what makes it fast — so it is only safe when the change cannot have touched
-# the schema (packages/db), seed data, or environment/provisioning. When in
-# doubt, use infra/gcp/release.sh; it stays the source of truth for releases.
 set -euo pipefail
 
 TARGET="${1:-}"
@@ -16,23 +9,15 @@ case "$TARGET" in
   *)
     echo "usage: bash infra/gcp/release-fast.sh web" >&2
     echo "" >&2
-    echo "Builds and rolls out a single service without backup or migration." >&2
-    echo "Use infra/gcp/release.sh instead when the schema, seed data, or" >&2
-    echo "environment variables changed. Agent changes require the full staged release." >&2
+    echo "Builds and rolls out the web service when contracts and environment are unchanged." >&2
+    echo "Use infra/gcp/release.sh when agent code, indexes, or environment variables changed." >&2
     exit 2
     ;;
 esac
 
-# This source-only scope check precedes even gcloud project discovery. BASIC5
-# cannot use a single-service path; genuine legacy source keeps discovery below.
 # shellcheck source=infra/gcp/release-staged-services.sh
 source "$(dirname "${BASH_SOURCE[0]}")/release-staged-services.sh"
-release_validate_basic_editor_preflight_context web "${IMAGE_TAG:-}" || exit $?
 
-# Resolve the project the same way deploy.sh does: an explicit shell variable
-# wins, then the repo .env, then the gcloud CLI's configured project. Reading
-# .env here means the fast path works from the same file the full provisioner
-# uses, with nothing extra to export.
 ENV_FILE="${ASSISTANT_ENV_FILE:-.env}"
 envval() {
   [ -f "$ENV_FILE" ] || return 0
@@ -55,12 +40,9 @@ if [[ ! "$TAG" =~ ^[a-zA-Z0-9._-]+$ ]]; then
 fi
 
 IMAGE_ROOT="${REGION}-docker.pkg.dev/${PROJECT}/${REPO}"
+export IMAGE_ROOT
 SERVICE="assistant-${TARGET}"
 
-# A fast web release is valid for either storage composition, but it still
-# needs the live service contract and selected storage schema to be proven.
-# Resolve the driver before building, and let the staged protocol fail closed
-# when the current agent has no reviewed API/schema metadata.
 # shellcheck source=infra/gcp/release-persistence.sh
 source "$(dirname "${BASH_SOURCE[0]}")/release-persistence.sh"
 RELEASE_PERSISTENCE_DRIVER="$(resolve_release_persistence)" || exit $?

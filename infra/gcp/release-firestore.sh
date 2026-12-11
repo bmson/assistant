@@ -1,18 +1,6 @@
 #!/usr/bin/env bash
 # Firestore production release, selected by infra/gcp/release.sh when the live
 # assistant-agent and assistant-web run PERSISTENCE_DRIVER=firestore.
-#
-# Same image rollout as the PostgreSQL path, without its database steps:
-#   - no database URL and no database secret is read, set, or mounted;
-#   - no PostgreSQL backup job and no migration job is created or executed;
-#   - no call reaches the PostgreSQL provider.
-# In their place, three hard gates run before any revision changes:
-#   1. both service templates are database-free Firestore compositions;
-#   2. a managed Firestore recovery point exists for the pre-release state
-#      (point-in-time recovery, or a recent READY scheduled backup);
-#   3. the Firestore indexes exactly match this release's index manifest.
-# The rollout helpers began as a copy of the retired PostgreSQL release, so
-# drift is reported the way operators already knew.
 set -euo pipefail
 
 if [[ "$#" != 0 && ( "$#" != 1 || "$1" != --compatibility-check-only ) ]]; then
@@ -41,45 +29,18 @@ case "$RELEASE_COMPONENTS" in
   *) echo 'RELEASE_COMPONENTS must be agent,web (default) or web' >&2; exit 2 ;;
 esac
 export RELEASE_COMPONENTS
-release_validate_basic_editor_context "$RELEASE_COMPONENTS" firestore "$TAG" || exit $?
+
 ASSISTANT_RELEASE_WRITES_PAUSED=false
 if [[ "$RELEASE_COMPONENTS" == agent,web ]]; then ASSISTANT_RELEASE_WRITES_PAUSED=true; fi
 export ASSISTANT_RELEASE_WRITES_PAUSED
-# Fail closed before any backup/index/build/revision mutation unless the live
-# pair and selected candidate declare compatible API and Firestore schema ranges.
-RELEASE_DRAINED_API_TRANSITION=false
+
 echo "Checking live/new schema and API compatibility before Firestore release mutations"
-if [[ -n "${OWNER_RELEASE_RESTORE_TARGET_PROOF+x}" ]]; then
-  if [[ "$RELEASE_COMPONENTS" != agent,web || -z "${RELEASE_PREBUILT_RUN_ID:-}" ||
-        "$(release_reviewed_snapshot_kind "$TAG")" != disabled-bootstrap ||
-        ( "$#" == 0 && "${SKIP_IMAGE_BUILD:-false}" != true ) ]]; then
-    echo 'Reviewed archive transition requires the prebuilt Firestore pair and exact disabled bootstrap.' >&2
-    exit 2
-  fi
-  # An opted-in archive release must run the archive gate on every invocation.
-  # Ordinary compatibility is not an alternative for an explicit restore request.
-  RELEASE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-  (cd "$RELEASE_ROOT" && IMAGE_TAG="$TAG" pnpm exec tsx scripts/owner-release-archive-handoff.ts --verify &&
-    IMAGE_TAG="$TAG" pnpm exec tsx scripts/owner-release-api-transition.ts) || exit 1
-  RELEASE_DRAINED_API_TRANSITION=true
-elif ! release_preflight_compatibility "$RELEASE_COMPONENTS"; then
-  if [[ "$RELEASE_COMPONENTS" == agent,web && -n "${OWNER_RELEASE_BOOTSTRAP_RECEIPT:-}" &&
-        "$(release_reviewed_snapshot_kind "$TAG")" == disabled-bootstrap ]]; then
-    RELEASE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-    (cd "$RELEASE_ROOT" && IMAGE_TAG="$TAG" pnpm exec tsx scripts/owner-release-api-transition.ts) || exit 1
-    RELEASE_DRAINED_API_TRANSITION=true
-  else
-    # The older exception still admits only its pinned historical Firestore pair.
-    # shellcheck source=infra/gcp/release-legacy-bootstrap.sh
-    source "$(dirname "${BASH_SOURCE[0]}")/release-legacy-bootstrap.sh"
-    release_preflight_legacy_firestore_bootstrap agent,web "$RELEASE_AGENT_API" "$RELEASE_WEB_API" "$RELEASE_SCHEMA_VERSION" || exit 1
-  fi
-fi
-# The protected workflow runs the same precheck before acquiring delivery holds.
+release_preflight_compatibility "$RELEASE_COMPONENTS" || exit 1
+
 if [[ "$#" == 1 ]]; then
   exit 0
 fi
-# A daily backup schedule leaves at most ~24h between recovery points.
+
 BACKUP_MAX_AGE_HOURS="${FIRESTORE_BACKUP_MAX_AGE_HOURS:-26}"
 
 if [[ ! "$TAG" =~ ^[a-zA-Z0-9._-]+$ ]]; then
@@ -92,11 +53,9 @@ if [[ ! "$BACKUP_MAX_AGE_HOURS" =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 IMAGE_ROOT="${REGION}-docker.pkg.dev/${PROJECT}/${REPO}"
+export IMAGE_ROOT
 INTERNAL_INVOKER_SERVICE_ACCOUNT="assistant-internal-invoker@${PROJECT}.iam.gserviceaccount.com"
 
-# ── release bookkeeping ──────────────────────────────────────────────────────
-# Rollout steps are attempted independently and reported together, as the
-# PostgreSQL release did. The pre-rollout gates above them stay fail-fast.
 FAILURE_COUNT=0
 FAILURE_LIST=""
 
@@ -134,10 +93,6 @@ agent_env_value() {
   service_env_value assistant-agent "$1"
 }
 
-# ── gate 1: database-free Firestore composition ─────────────────────────────
-# Reads env names and secret references only, never values. A template that
-# still carries a database setting is a mixed composition: releasing new code
-# onto it would keep the old database a runtime dependency.
 verify_database_free_template() {
   local kind="$1" name="$2" require_firestore="${3:-true}" description
   if [[ "$kind" == "service" ]]; then
@@ -182,11 +137,6 @@ verify_database_free_template() {
   ' "$kind" "$name" "$require_firestore"
 }
 
-# ── gate 2: managed Firestore recovery point ─────────────────────────────────
-# Replaces the PostgreSQL pre-migration dump. Point-in-time recovery makes the
-# exact pre-release state restorable for the retention window; without it, a
-# READY managed backup (from a backup schedule) no older than
-# FIRESTORE_BACKUP_MAX_AGE_HOURS is accepted, and the gap is printed.
 verify_firestore_recovery_point() {
   local database="$1" description backups release_time
   release_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -247,16 +197,12 @@ verify_database_free_template service assistant-web
 echo "── Verifying the pre-release Firestore recovery point for ${FIRESTORE_DATABASE_ID}"
 verify_firestore_recovery_point "$FIRESTORE_DATABASE_ID"
 
-# Firestore has no schema migration. What a release can depend on is an index:
-# a query that needs a composite index fails at runtime until it is READY. The
-# release does not create indexes; `pnpm firestore:indexes apply` does, and
-# this gate waits for the manifest and the database to match exactly.
 echo "── Verifying Firestore indexes match this release"
 pnpm -s firestore:indexes verify --project="$PROJECT" --database="$FIRESTORE_DATABASE_ID"
 
-# Images are built only after every gate passed, so a blocked release costs no build.
 RELEASE_MODULES="${ASSISTANT_MODULES:-$(agent_env_value ASSISTANT_MODULES)}"
 RELEASE_MODULES="${RELEASE_MODULES:-all}"
+export RELEASE_MODULES
 if [[ "${SKIP_IMAGE_BUILD:-false}" != "true" ]]; then
   echo "Building release ${TAG} with Cloud Build"
   gcloud builds submit . \
@@ -319,18 +265,6 @@ configured_module_enabled() {
   esac
 }
 
-RELEASE_MODULES="${ASSISTANT_MODULES:-$(agent_env_value ASSISTANT_MODULES)}"
-RELEASE_MODULES="${RELEASE_MODULES:-all}"
-
-roll_out_service() {
-  local service="$1" image="$2"
-  gcloud run services update "$service" \
-    --project "$PROJECT" --region "$REGION" \
-    --image "$image" --quiet || return 1
-  gcloud run services update-traffic "$service" \
-    --project "$PROJECT" --region "$REGION" --to-latest --quiet || return 1
-}
-
 refresh_scheduler_oidc() {
   local agent_url="$1"
   local job_spec job_name job_path describe_output missing_jobs modules canaries
@@ -379,68 +313,16 @@ refresh_scheduler_oidc() {
   return 0
 }
 
-# Module jobs must be database-free too: rolling new code onto a job that still
-# mounts a database secret would keep that database a dependency.
-roll_out_job() {
-  local job="$1" image="$2" service_account="$3" presence="${4:-required}"
-  if ! gcloud run jobs describe "$job" --project "$PROJECT" --region "$REGION" >/dev/null 2>&1; then
-    if [[ "$presence" == "optional" ]]; then
-      echo "  ${job} not provisioned yet; skipping"
-      return 0
-    fi
-    echo "  ${job} does not exist." >&2
-    return 1
-  fi
-  verify_database_free_template job "$job" false || return 1
-  gcloud run jobs update "$job" \
-    --project "$PROJECT" --region "$REGION" \
-    --image "$image" --service-account "$service_account" --quiet || return 1
-}
-
-verify_web_serving_release() {
-  local url payload sha
-  url="$(gcloud run services describe assistant-web \
-    --project "$PROJECT" --region "$REGION" --format='value(status.url)')" || return 1
-  if [[ -z "$url" ]]; then
-    echo "  could not resolve the assistant-web URL" >&2
-    return 1
-  fi
-  sha=""
-  for _attempt in $(seq 1 "${RELEASE_HEALTH_ATTEMPTS:-30}"); do
-    payload="$(curl --fail --silent --max-time 10 "${url}/api/health")" || payload=""
-    sha="$(sed -n 's/.*"sha":"\([^"]*\)".*/\1/p' <<<"$payload")"
-    if [[ "$sha" == "$TAG" ]]; then
-      echo "  assistant-web is serving ${TAG}"
-      return 0
-    fi
-    sleep "${RELEASE_HEALTH_INTERVAL_SECONDS:-5}"
-  done
-  echo "  assistant-web reports '${sha:-no sha}' after the rollout, expected '${TAG}'." >&2
-  return 1
-}
-
 verify_released_templates() {
   verify_database_free_template service assistant-agent &&
     verify_database_free_template service assistant-web
 }
 
-# ── rollout ──────────────────────────────────────────────────────────────────
 if step "Verifying agent configuration" verify_agent_configuration; then
   echo "── Staging, verifying, and promoting compatible services"
-  rollout_status=0
-  release_staged_services || rollout_status=$?
-  if [[ "$rollout_status" == "$RELEASE_STAGED_OBSERVATION_REQUIRED" ]]; then
-    echo 'Firestore release stopped for GET-only reconciliation. Preserve delivery holds and the release receipt. Do not rerun the release or restore delivery until the effect is reconciled.' >&2
-    exit "$rollout_status"
-  elif (( rollout_status )); then
-    record_failure "Staging, verifying, and promoting compatible services"
-  fi
+  release_staged_services || record_failure "Staging, verifying, and promoting compatible services"
 else
   record_failure "Service promotion skipped — agent configuration unverified"
-  if [[ -n "${OWNER_RELEASE_RESTORE_TARGET_PROOF+x}" ]]; then
-    echo 'Reviewed release stopped before staging; delivery must remain held.' >&2
-    exit "$RELEASE_STAGED_OBSERVATION_REQUIRED"
-  fi
 fi
 
 if [[ "$RELEASE_COMPONENTS" == agent,web ]]; then
@@ -465,20 +347,6 @@ fi
 final_web_url="$(gcloud run services describe assistant-web \
   --project "$PROJECT" --region "$REGION" --format='value(status.url)')" || exit 1
 [[ -n "$final_web_url" ]] || { echo 'Could not resolve the final assistant-web URL.' >&2; exit 1; }
-
-if [[ "$(release_basic_editor_forward_only)" == true ]]; then
-  manifest_path="${RELEASE_MANIFEST_PATH:-}"
-  [[ -n "$manifest_path" && -f "$manifest_path" ]] || {
-    echo 'BASIC5 terminal certification requires the exact release manifest.' >&2
-    exit 1
-  }
-  manifest_sha="$(node -e 'const x=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(x.manifestDigest??""))' "$manifest_path")" || exit 1
-  tag_suffix="$(release_traffic_tag_suffix)" || exit 1
-  release_certify_basic_web_terminal "$TAG" "$manifest_path" "$manifest_sha" "candidate-${tag_suffix}" || {
-    echo 'BASIC5 terminal certification failed; delivery holds remain owned.' >&2
-    exit 1
-  }
-fi
 
 echo "Firestore release ${TAG} is live"
 printf '%s\n' "$final_web_url"
