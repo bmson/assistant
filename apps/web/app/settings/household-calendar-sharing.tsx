@@ -34,6 +34,7 @@ export async function HouseholdCalendarSharing() {
           [
             ['Agenda', settings.agenda],
             ['Scheduled briefing', settings.briefing],
+            ['Caregiver coverage', settings.coverage],
           ] as const
         ).map(([label, grant]) => (
           <li key={label}>
@@ -43,6 +44,28 @@ export async function HouseholdCalendarSharing() {
               : 'Off'}
           </li>
         ))}
+        <li>
+          Confirmed care times ·{' '}
+          {settings.confirmedCare
+            ? settings.confirmedCare.active
+              ? settings.confirmedCare.intervals.length
+                ? 'Shared for school and care planning'
+                : 'No confirmed care in the shared window'
+              : 'Expired'
+            : 'Off'}
+          {settings.confirmedCare && (
+            <div>
+              Window (UTC){' '}
+              <time dateTime={settings.confirmedCare.window.timeMin}>
+                {settings.confirmedCare.window.timeMin}
+              </time>
+              {' to '}
+              <time dateTime={settings.confirmedCare.window.timeMax}>
+                {settings.confirmedCare.window.timeMax}
+              </time>
+            </div>
+          )}
+        </li>
       </ul>
       <form action={createInvitation} className="flex flex-wrap items-end gap-2">
         <label className="grid gap-1">
