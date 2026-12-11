@@ -6,6 +6,7 @@ import type {
 } from '@assistant/persistence';
 import {
   calendarEventMatchEvidence,
+  parseCalendarSubjectAttribution,
   probablePhoneCalendarDuplicate,
   sameCalendarOccurrence,
 } from '@assistant/persistence';
@@ -586,4 +587,72 @@ export function calendarRelationshipNote(
   return attendance === 'confirmed'
     ? 'Both entries have verified evidence as busy personal commitments; occurrence identity has not been equated.'
     : 'The event times overlap; personal attendance and matching occurrence identity are not established for both records.';
+}
+
+/** A shared appointment subject affects consequence only when two independently identified,
+ * accepted, timed commitments overlap. A calendar title or copied occurrence is insufficient.
+ * Attribution never grants access to a calendar or proves another adult's availability.
+ */
+export function corroboratedSubjectOverlaps(events: readonly BriefingCalendarEvent[]) {
+  const groups = canonicalOccurrenceGroups(
+    events.filter(
+      (event) =>
+        event.status === 'confirmed' &&
+        !event.allDay &&
+        !!event.calendarId &&
+        !!event.eventId &&
+        !['private', 'confidential'].includes(event.visibility ?? '') &&
+        verifiedPersonalCommitment({ ...event }) &&
+        /(?:Z|[+-]\d{2}:\d{2})$/.test(event.start) &&
+        /(?:Z|[+-]\d{2}:\d{2})$/.test(event.end) &&
+        Date.parse(event.end) > Date.parse(event.start),
+    ),
+  );
+  const byPerson = new Map<
+    string,
+    Array<{ start: number; end: number; group: BriefingCalendarEvent[] }>
+  >();
+  for (const group of groups) {
+    const first = group[0];
+    if (!first) continue;
+    const attributes = group.map((event) =>
+      parseCalendarSubjectAttribution(event.subjectAttribution),
+    );
+    const subjects = attributes[0];
+    if (
+      subjects?.state !== 'attributed' ||
+      !subjects.basis.some((basis) => basis !== 'title_prefix')
+    )
+      continue;
+    const start = Date.parse(first.start),
+      end = Date.parse(first.end);
+    if (!group.every((event) => Date.parse(event.start) === start && Date.parse(event.end) === end))
+      continue;
+    for (const person of subjects.people) {
+      if (
+        !attributes.every(
+          (value) =>
+            value?.state === 'attributed' &&
+            value.basis.some((basis) => basis !== 'title_prefix') &&
+            value.people.some((p) => p.id === person.id),
+        )
+      )
+        continue;
+      const known = byPerson.get(person.id) ?? [];
+      known.push({ start, end, group });
+      byPerson.set(person.id, known);
+    }
+  }
+  const result = new Set<BriefingCalendarEvent>();
+  for (const intervals of byPerson.values()) {
+    intervals.sort((a, b) => a.start - b.start);
+    let previous: (typeof intervals)[number] | undefined;
+    for (const interval of intervals) {
+      if (previous && previous.end > interval.start) {
+        for (const event of [...previous.group, ...interval.group]) result.add(event);
+      }
+      if (!previous || interval.end > previous.end) previous = interval;
+    }
+  }
+  return result;
 }

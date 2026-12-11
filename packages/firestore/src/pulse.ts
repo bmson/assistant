@@ -1,12 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
+  awarenessTaskSchedule,
   billDueMomentKey,
   type CalendarRecoveryObservation,
   calendarRecoveryCursor,
   commitmentDueMomentKey,
   commitmentInterruptIsCurrent,
   commitmentIsActive,
+  currentAwarenessSchedule,
   emailBookingOccurrenceId,
   emailIngestReadable,
   isLeaveTripOccurrence,
@@ -161,6 +163,22 @@ export class FirestorePulseRepository implements PulseRepository {
       .count()
       .get();
     return result.data().count;
+  }
+
+  async rankingState(agentId: string, keys: string[]) {
+    const settings = new FirestoreSettingsRepository(this.store, agentId);
+    const disabledKinds = await settings.getDisabledPulseKinds(agentId);
+    const saidKeys: string[] = [];
+    for (let i = 0; i < keys.length; i += 30) {
+      const existing = await this.store
+        .collection('proactiveMoments')
+        .where('agentId', '==', agentId)
+        .where('momentKey', 'in', keys.slice(i, i + 30))
+        .select('momentKey')
+        .get();
+      for (const row of existing.docs) saidKeys.push(row.get('momentKey'));
+    }
+    return { disabledKinds, saidKeys };
   }
 
   async eventLeadDisabled(agentId: string): Promise<boolean> {
@@ -577,6 +595,24 @@ export class FirestorePulseRepository implements PulseRepository {
         input.taskId,
         input.moment.kind === 'renewal' ? 'notifications' : 'default',
       );
+      if (input.awarenessScheduleId && input.taskId) {
+        const [task, schedule] = await Promise.all([
+          tx.get(this.store.doc('tasks', input.taskId)),
+          tx.get(this.store.doc('schedules', input.awarenessScheduleId)),
+        ]);
+        if (
+          !task.exists ||
+          !schedule.exists ||
+          awarenessTaskSchedule(decodeRecord<Records['tasks']>(task.data())) !==
+            input.awarenessScheduleId ||
+          !currentAwarenessSchedule(
+            decodeRecord<Records['schedules']>(schedule.data()),
+            input.agentId,
+            input.awarenessScheduleId,
+          )
+        )
+          return { status: 'permission-revoked' };
+      }
       const [byId, byKey] = await Promise.all([tx.get(ref), tx.get(imported)]);
       for (const existing of [byId, ...byKey.docs]) {
         if (!existing.exists) continue;

@@ -1,5 +1,6 @@
 import { collapseWhitespace, ownerEventWhen } from '../owner-text.js';
 import type { BriefingCalendarEvent } from '../workflow/briefing.js';
+import { corroboratedSubjectOverlaps } from '../workflow/calendar-relationship.js';
 
 /**
  * Which calendar events actually matter — deterministically.
@@ -61,6 +62,7 @@ export interface SalienceContext {
   selfEmails: readonly string[];
   /** Opt in only with pulse ranking/dedupe v2; other consumers retain their wording. */
   explicitHourReasons?: boolean;
+  verifiedSubjectConflicts?: boolean;
 }
 
 export interface EventSalience {
@@ -257,8 +259,23 @@ export function salientEvents(
   events: ReadonlyArray<BriefingCalendarEvent>,
   ctx: SalienceContext,
 ): EventSalience[] {
+  const overlaps = ctx.verifiedSubjectConflicts
+    ? corroboratedSubjectOverlaps(events)
+    : new Set<BriefingCalendarEvent>();
   return events
-    .map((event) => scoreCalendarEvent(event, ctx))
+    .map((event) => {
+      const score = scoreCalendarEvent(event, ctx);
+      return overlaps.has(event)
+        ? {
+            ...score,
+            score: Math.max(score.score, SALIENCE_THRESHOLD),
+            reasons: [
+              ...score.reasons,
+              'two confirmed commitments overlap for the same household member',
+            ],
+          }
+        : score;
+    })
     .filter((scored) => scored.score >= SALIENCE_THRESHOLD)
     .sort((a, b) => b.score - a.score || Date.parse(a.event.start) - Date.parse(b.event.start));
 }
