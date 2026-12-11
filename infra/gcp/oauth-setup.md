@@ -74,6 +74,29 @@ Changing scopes, revoking app access, or some account security changes can inval
 Rerun `pnpm auth:bot` whenever the Google module reports an authorization or insufficient-scope
 error after one of those changes.
 
+## Optional owner Gmail
+
+The assistant can read your own Gmail directly instead of relying on forwarding. New Inbox mail then arrives on the same Gmail push as the assistant's mailbox, usually within seconds. It is scored and stored, and important mail is announced on your phone. The grant is `gmail.modify`: read, label and draft in your mailbox, and send from it. Sending still waits for your approval. The grant does not allow permanent deletion. For now only mailbox sync uses it; the assistant's Gmail tools keep acting as `ASSISTANT_EMAIL`.
+
+1. Enable the Gmail API in the OAuth client's project, and keep `http://localhost:8123/callback` as an authorized redirect URI.
+2. Set `OWNER_EMAIL` in `.env` to the Gmail address you are granting, then run `pnpm auth:owner-gmail` and sign in as that account. The script refuses any other account and writes `OWNER_GMAIL_REFRESH_TOKEN` to `.env`.
+3. Store the token as a secret and attach it to the agent service:
+
+   ```sh
+   grep '^OWNER_GMAIL_REFRESH_TOKEN=' .env | cut -d= -f2- | tr -d '\n' | \
+     gcloud secrets create owner-gmail-refresh-token --data-file=- --project "$GCP_PROJECT"
+   gcloud secrets add-iam-policy-binding owner-gmail-refresh-token --project "$GCP_PROJECT" \
+     --member "serviceAccount:assistant-agent@${GCP_PROJECT}.iam.gserviceaccount.com" \
+     --role roles/secretmanager.secretAccessor
+   gcloud run services update assistant-agent --region "$GCP_REGION" --project "$GCP_PROJECT" \
+     --update-secrets OWNER_GMAIL_REFRESH_TOKEN=owner-gmail-refresh-token:latest
+   ```
+
+4. Turn off any Gmail rule that forwards your mail to the assistant, and set `EMAIL_INGEST_MODE=direct` so the assistant's own mailbox only handles mail sent to it. Otherwise each message is processed twice.
+5. The daily watch renewal registers push for your mailbox. Until then the every-minute sync job keeps it current.
+
+To disconnect, remove the secret from the agent service and revoke the app at [myaccount.google.com/permissions](https://myaccount.google.com/permissions). If the token stops working, rerun `pnpm auth:owner-gmail`. A failure on your mailbox never blocks the assistant's own mail.
+
 ## Optional personal Google Calendar connection
 
 The iPhone app can separately connect one personal Google account for calendar reads. This does
