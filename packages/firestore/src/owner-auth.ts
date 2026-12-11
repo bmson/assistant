@@ -183,8 +183,9 @@ export class FirestoreOwnerAuthRepository {
     };
   }
 
-  async state(): Promise<OwnerAuthState> {
-    const snapshot = await this.stateRef().get();
+  async state(tx?: Transaction): Promise<OwnerAuthState> {
+    const ref = this.stateRef();
+    const snapshot = await (tx ? tx.get(ref) : ref.get());
     return FirestoreOwnerAuthRepository.publicState(
       FirestoreOwnerAuthRepository.decodeState(snapshot.data()),
     );
@@ -508,9 +509,10 @@ export class FirestoreOwnerAuthRepository {
     });
   }
 
-  async getDevice(id: string): Promise<OwnerDevice | null> {
+  async getDevice(id: string, transaction?: Transaction): Promise<OwnerDevice | null> {
     if (!DEVICE_ID.test(id)) return null;
-    const snapshot = await this.deviceRef(id).get();
+    const ref = this.deviceRef(id);
+    const snapshot = transaction ? await transaction.get(ref) : await ref.get();
     if (!snapshot.exists) return null;
     const device = decodeRecord<OwnerDevice>(snapshot.data());
     return device.id === id ? device : null;

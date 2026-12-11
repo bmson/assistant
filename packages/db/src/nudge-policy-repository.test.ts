@@ -33,6 +33,9 @@ nudgePolicyContract('PostgreSQL nudge policy contract', async () => {
           agentId,
           quietStartMin: prefs.quietStartMin ?? null,
           quietEndMin: prefs.quietEndMin ?? null,
+          sleepStartMin: prefs.sleepStartMin ?? null,
+          sleepEndMin: prefs.sleepEndMin ?? null,
+          windDownEnabled: prefs.windDownEnabled ?? false,
           ambientDailyCap: prefs.ambientDailyCap ?? null,
         });
     },

@@ -1,6 +1,21 @@
 import { Buffer } from 'node:buffer';
+import type { C2MailAdmission } from './c2-mail-notice.js';
 import type { AppendMessageInput } from './contracts.js';
+import type {
+  EmailReplyScanPage,
+  EmailReplyScanScope,
+  SentReplySettlement,
+} from './email-reply-commitment.js';
+import type { InvitationAdmission } from './invitation-email.js';
+import type { InvitationEmailReplyAnchor } from './invitation-reminder.js';
+import type { InvitationRsvpScope } from './invitation-rsvp.js';
+import type { InvitationResponseCheckpoint, InvitationSignal } from './invitation-signal.js';
+import type {
+  PulseMailResolutionReceipt,
+  PulseMailResolutionTarget,
+} from './pulse-mail-resolution.js';
 import type { Records } from './records.js';
+import type { SchoolDeadlineAdmission } from './school-form-deadline.js';
 import type {
   SecurityIncidentAttentionCandidate,
   SecurityIncidentObservation,
@@ -291,6 +306,53 @@ export interface EmailObserverClaim extends EmailObserverWorkRecord {
   leaseExpiresAt: Date;
 }
 
+export interface CommittedEmailImportance {
+  receivedAt: Date;
+  score: number;
+  actionable: boolean;
+}
+
+/** Only expose a usable classification for the same authenticated, admitted inbox source. */
+export function committedEmailImportance(
+  ingest: Pick<
+    Records['emailIngest'],
+    | 'createdAt'
+    | 'providerReceivedAt'
+    | 'authenticated'
+    | 'ingestMode'
+    | 'messagePersisted'
+    | 'admittedSourceKind'
+    | 'admittedSourceId'
+    | 'scoreStatus'
+    | 'scoreOutcome'
+    | 'importance'
+    | 'actionable'
+  >,
+): CommittedEmailImportance | undefined {
+  const admitted =
+    Boolean(ingest.admittedSourceId) &&
+    ((ingest.admittedSourceKind === 'message' && ingest.messagePersisted === true) ||
+      (ingest.admittedSourceKind === 'automated_source' && ingest.messagePersisted === false));
+  const receivedAt = ingest.providerReceivedAt ?? ingest.createdAt;
+  if (
+    !admitted ||
+    !(receivedAt instanceof Date) ||
+    !Number.isFinite(receivedAt.getTime()) ||
+    ingest.authenticated !== true ||
+    ingest.ingestMode !== 'direct' ||
+    ingest.scoreStatus !== 'prepared' ||
+    (ingest.scoreOutcome !== 'model_prepared' &&
+      ingest.scoreOutcome !== 'deterministic_no_model') ||
+    typeof ingest.importance !== 'number' ||
+    !Number.isInteger(ingest.importance) ||
+    ingest.importance < 1 ||
+    ingest.importance > 5 ||
+    typeof ingest.actionable !== 'boolean'
+  )
+    return;
+  return { receivedAt, score: ingest.importance, actionable: ingest.actionable };
+}
+
 export interface EmailObserverSource {
   agentId: string;
   messageId: string | null;
@@ -305,6 +367,7 @@ export interface EmailObserverSource {
   emailContentProvenance?: EmailContentProvenanceSnapshot | null;
   ingestMode: 'direct' | 'forwarded';
   sourceVerification: 'authenticated' | 'forwarded_unverified';
+  committedImportance?: CommittedEmailImportance;
   hasExternalOrUnknown: boolean;
 }
 
@@ -400,6 +463,12 @@ export interface EmailAdmissionCommitInput {
   scoreClaimToken: string;
   source: EmailAdmissionSource;
   finalizedIngest: NewEmailIngest;
+  schoolDeadline?: SchoolDeadlineAdmission;
+  extendedMailSignals?: { notice?: C2MailAdmission };
+  giftArrivalOwnerEmail?: string;
+  invitation?: InvitationAdmission;
+  recordVehicleService?: boolean;
+  trackReplyRequest?: true;
   observers: readonly EmailObserverIdentity[];
   expectedPrivacyGeneration: string | null;
   lease?: EmailSyncLease;
@@ -450,8 +519,39 @@ export interface EmailSyncLease {
  */
 export interface EmailSyncRepository {
   readonly kind: 'email-sync-repository';
+  listLinkedEmailReplies?(scope: EmailReplyScanScope, limit: number): Promise<EmailReplyScanPage>;
+  saveLinkedEmailReplyScan?(
+    scope: EmailReplyScanScope,
+    after: string | null,
+    lease: EmailSyncLease,
+  ): Promise<void>;
+  settleSentReply?(input: SentReplySettlement): Promise<boolean>;
+
   /** Privacy-erasure generation captured before provider-backed source reads. */
   privacyObservationFence?(agentId: string): Promise<string | null>;
+  /** Confirm the owner-scoped receipt for a reminder on the exact saved message. */
+  readInvitationRsvpDelivery?(
+    agentId: string,
+    scope: InvitationRsvpScope,
+  ): Promise<
+    | (InvitationEmailReplyAnchor & { channel: 'email' | 'provider'; providerRsvpURL?: string })
+    | null
+  >;
+  /** Find a unique current admitted invitation for the exact owner thread. */
+  currentInvitation?(
+    agentId: string,
+    threadId: string,
+  ): Promise<{
+    invitation: InvitationSignal;
+    providerMessageId: string;
+    emailReplySubject?: string;
+    providerRsvpURL?: string;
+    privacyGeneration: string | null;
+  } | null>;
+  /** Recheck owner, revision and consent under the same fence as ordinary admission. */
+  checkpointInvitationResponse?(
+    input: InvitationResponseCheckpoint,
+  ): Promise<InvitationSignal | null>;
   /** The owner agent, its name for the From header, and the mailbox it syncs. */
   mailbox(): Promise<{ agentId: string; name: string; email: string }>;
   /** Addresses of owner and known contacts, lowercased. */
@@ -662,14 +762,23 @@ export interface EmailSyncRepository {
   }): Promise<boolean>;
   /** Current thread obligations only; legacy classifier-only rows stay unknown. */
   listEmailObligations(now: Date): Promise<EmailObligationRecord[]>;
+  getEmailObligation(
+    agentId: string,
+    channelMessageId: string,
+  ): Promise<EmailObligationRecord | null>;
   /** Owner decision CAS. Rejects stale source IDs and revisions. */
   decideEmailObligation(input: {
+    agentId?: string;
     channelMessageId: string;
     expectedVersion: number;
     decision: EmailObligationDecision;
     now: Date;
     snoozedUntil?: Date;
   }): Promise<boolean>;
+  resolvePulseMailObligation(
+    input: PulseMailResolutionTarget,
+    now: Date,
+  ): Promise<PulseMailResolutionReceipt | null>;
   /** Current occurrence token used to fence accepted mail-derived calendar tasks. */
   isBookingOccurrenceCurrent(input: {
     agentId: string;

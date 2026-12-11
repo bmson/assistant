@@ -10,8 +10,15 @@ import {
   resolveApproval,
 } from '@assistant/core/workflow/approvals';
 import { createPostgresApprovalRepository, type Db } from '@assistant/db';
+import {
+  hasEmailBodyBinding,
+  isEmailApprovalTool,
+  parseEmailBodyChoice,
+  projectEmailApproval,
+} from '@assistant/persistence';
 
 export { approvalRule } from '@assistant/core/approval-rule';
+export type { EmailApprovalReview } from '@assistant/persistence';
 
 export type ApprovalDecision = 'approved' | 'denied';
 
@@ -72,7 +79,16 @@ export async function listApprovalInbox(
     ...inbox,
     pending: inbox.pending.map((item) => ({
       ...item,
-      rememberLabel: approvalRule(item.toolName, item.approval.payload)?.label ?? null,
+      ...(isEmailApprovalTool(item.toolName)
+        ? {
+            approval: { ...item.approval, payload: {}, resolutionPayload: null },
+            emailReview: projectEmailApproval(item.approval.id, item.approval.payload),
+          }
+        : {}),
+      rememberLabel:
+        isEmailApprovalTool(item.toolName) && hasEmailBodyBinding(item.approval.payload)
+          ? null
+          : (approvalRule(item.toolName, item.approval.payload)?.label ?? null),
       ownerNumberGrantAvailable:
         loadConfig().PHONE_CALL_TO_OWNER_GRANT_ENABLED &&
         item.taskTrust === 'owner' &&
@@ -100,6 +116,24 @@ export function decideApproval(
     via: 'web',
     ...(portableStore ? { expectedAgentId: portableStore.agentId } : {}),
     ...(editedPayload ? { editedPayload } : {}),
+  });
+}
+
+export async function approveReviewedEmail(
+  store: Db | ApprovalRememberStore,
+  approvalId: string,
+  rawChoice: unknown,
+): Promise<ResolveApprovalResult> {
+  const emailBodyChoice = parseEmailBodyChoice(rawChoice);
+  if (!emailBodyChoice) return { ok: false, reason: 'Choose the email wording to send.' };
+  const portable = 'approvals' in store;
+  const expectedAgentId = portable ? store.agentId : (await getAgent(store)).id;
+  return resolveApproval(portable ? store.approvals : store, {
+    approvalId,
+    expectedAgentId,
+    decision: 'approved',
+    via: 'web',
+    emailBodyChoice,
   });
 }
 

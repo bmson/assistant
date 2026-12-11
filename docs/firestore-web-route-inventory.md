@@ -2,17 +2,63 @@
 
 > Historical source inventory, last updated 2026-09-26. Route totals and classifications below are retained as a dated snapshot, not a current route-drift check or production receipt. Reconcile against `apps/web/app` and the proxy before relying on an individual row. See the [runtime support matrix](runtime-support-matrix.md) and [cutover checklist](firestore-cutover-checklist.md).
 
-## November 18 mobile additions
+## Scheduled personal news
+
+`POST /api/internal/briefing-news` serves the daily briefing worker on both stores. Owner web requires a dedicated service credential, the current installation and owner, a live scheduled briefing lease, an exact saved profile revision, and the installed feeds module. The request accepts no source URL. The route is inert without the service credential and does not use an owner browser session.
+
+## G4 local Calendar consent
+
+`GET` and `POST /api/household-calendar-sharing` use the household consent repository in either local store. The Settings preview, agenda, and briefing links all require the owner session. An agenda or briefing link is scoped to the current grant and becomes inert on withdrawal. The independent adult uses an invitation, verified Google sign-in, and a separate browser session. The authenticated B2 mobile Settings response can include the sharing status. Its sharing-only read (`GET ?sharing=1`) checks stored per-use consent without loading the owner’s roster. The existing Google Calendar callback handles the distinct `g4.` flow. This capability is off by default and unavailable in production.
+
+## G4 local Mail consent
+
+`GET` and `POST /api/household-mail-sharing` handle a separate invitation, mail-specific sign-in, participant approval and withdrawal, and the owner’s live Settings count. Only the selected user-created Gmail label’s unread count reaches the authenticated owner. Permission checks use the consent record without calling Gmail. This optional Settings feature requires an authenticated owner login and is off by default.
+
+## D4 local leave times
+
+The existing `GET` and `POST /settings` route serves the owner-only Leave times preview in Firestore. The Settings actions save and reopen the selected occurrence, confirmed saved places, and per-trip route permission. The owner can withdraw permission from the same panel.
+
+## E4 saved Pulse mail actions
+
+`GET` and `POST /api/mobile/v1/chats/[id]/messages/[messageId]/mail-obligation` read and update the authenticated owner's saved mail card. Both stores verify the conversation, delivery and source message before accepting an obligation decision or private feedback.
+
+## Household driving
+
+The authenticated Settings panel saves occurrence assignments and the owner's
+chosen availability source. The existing Google Calendar callback handles a
+separate, scoped adult confirmation and revocation flow. Its public POST
+requires the installation's own origin and a signed invitation. Sharing changes
+require a matching verified Google account, a one-time browser challenge, and
+a current plan revision. Suggestion and approval decisions use their existing
+mobile routes.
+
+## Later mobile additions
+
+`GET` and `PUT /api/mobile/v1/connections/google-calendar/household` use the authenticated owner's personal Google connection repository in either store. Setup exposes roster metadata and saved choices. A dated preview uses those choices to request household event details and work free/busy. An unavailable roster cannot establish completeness or accept edits. The opt-in rota capability confirms or clears one dedicated source and checks bounded, title-free duty metadata. Clearing requires no provider request.
 
 | Route                                                                                                                                    | Firestore behavior                                                                                                                                                                  |
 | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/mobile/v1/proactive-health`                                                                                                    | The authenticated owner sees mail processing, briefing and pulse runs, calendar and weather freshness, budget holds and urgent text usage. An unavailable storage read returns 503. |
+| `GET`, `POST /api/mobile/v1/chat/delivery-notice`                                                                                        | Reads or decides one owner-owned Morning Briefing shipment notice. Both stores verify the saved card, delivery record, and current admitted mail source.                            |
+| `GET, POST /api/mobile/v1/payroll`                                                                                                       | Owner-authenticated signing grant, signed import, opt-out and same-record notice readback.                                                                                          |
+| `GET, POST, PUT /api/mobile/v1/derived-health`                                                                                           | Emulator-only G2 path. Authenticated consent, controls-only readback, and explicit private summary read.                                                                            |
+| `GET /api/mobile/v1/proactive-health`                                                                                                    | Owner-scoped source, producer and mail health, budget and phone-alert holds by reason, and urgent text usage. An unavailable read returns 503.                                      |
+| `GET`, `PATCH /api/mobile/v1/settings/quiet-hours`                                                                                       | The authenticated owner reads or changes their quiet window, with the saved timezone and canonical saved times.                                                                     |
+| `GET`, `PATCH /api/mobile/v1/settings/daily-alert-limit`                                                                                 | Reads the saved owner-local limit or updates only its value, returning the stored value and timezone.                                                                               |
+| `GET`, `PATCH /api/mobile/v1/settings/pulse-kinds`                                                                                       | Reads registered routine Pulse kinds and applies only the submitted owner choices.                                                                                                  |
 | `GET`, `PATCH /api/mobile/v1/recall/sources/[sourceKey]`                                                                                 | Reads or updates a versioned recall preference through the existing repository. The mobile route validates the 64-character source key and checks the expected revision on updates. |
 | `GET /api/mobile/v1/memory/[id]/snapshot`                                                                                                | Reads one saved note through the owner-scoped snapshot handler.                                                                                                                     |
 | `POST /api/mobile/v1/memory/[id]/correction/authorize`, `POST …/correction/[operationId]/apply`, `GET …/correction/[operationId]/status` | Uses the existing mobile owner authorization, signed correction and operation status handlers.                                                                                      |
 | `GET /api/mobile/v1/workspace` and `GET /api/mobile/v1/workspace/sections/[section]`                                                     | The phone reads Costs in the workspace response and Memory through memory routes. Section pagination covers chats, skills, anomalies, improvements and import history.              |
 
 The [mobile route test](../apps/web/proxy.ios-routes.test.ts) resolves the URLs in the native client against the route handlers and exercises the Firestore proxy. Handler tests cover authentication, ownership and data access separately.
+
+iOS Today uses `GET /api/mobile/v1/today` for the signed-in owner's civil day.
+It reads selected Google Calendar coverage and explicitly shared iPhone snapshots,
+confirmed occasions, and dated open commitments. Each source reports its coverage.
+On iOS, People → Open items uses `GET /api/mobile/v1/memory/commitments?personId=<UUID>`.
+The owner links or unlinks saved commitments through the existing POST handler.
+The read uses the selected People ID and the existing owner-visible commitment rules.
+It also reads the current opt-in weekly reconnect suggestion through the existing People repository.
 
 ## September 26 snapshot
 
@@ -37,16 +83,26 @@ Classification:
 
 | Surface                                            | Total | Ready | Degraded | Gated | SQL |
 | -------------------------------------------------- | ----: | ----: | -------: | ----: | --: |
-| Mobile API handlers (`/api/mobile/v1`, per method) |    82 |    82 |        0 |     0 |   0 |
-| Web API handlers (`/api`, per method)              |    26 |    26 |        0 |     0 |   0 |
+| Mobile API handlers (`/api/mobile/v1`, per method) |    88 |    88 |        0 |     0 |   0 |
+| Web API handlers (`/api`, per method)              |    27 |    27 |        0 |     0 |   0 |
 | Pages (30 `page.tsx`)                              |    30 |    30 |        0 |     0 |   0 |
 | Server Action modules (17)                         |    17 |    17 |        0 |     0 |   0 |
 
 Nothing is Degraded, Gated, or SQL. No web route reaches SQL in Firestore mode.
 
+## Saved commitment card
+
+`GET` and `POST /api/mobile/v1/chat/commitment-card` check the owner, saved message and due occurrence. Done uses the existing commitment resolution receipt.
+
+## Saved invitation RSVP
+
+`GET` and `POST /api/mobile/v1/chats/[id]/messages/[messageId]/invitation-rsvp` reopen or review an eligible owner invitation. The saved source and mailbox are checked before any one-time approval. Sending still requires approval.
+
 ## Mobile API (`/api/mobile/v1`)
 
-Ready (82 handlers): `activity` GET/POST, `activity/[id]` POST, `activity/foreground` POST, `anomalies/[id]` POST, `approvals/[id]` POST, `bootstrap` GET, `cards` GET, `cards/[id]` POST, `chat` POST, `chat/status` GET, `chats` POST, `chats/[id]` GET/POST, `chats/[id]/messages/[messageId]` POST, `costs` PATCH, `devices` POST, `documents` GET/POST, `documents/[id]` GET/DELETE, `goals` GET/POST, `goals/[id]` GET/PATCH/POST, `imports` POST, `improvements/[id]` POST, `knowledge` GET/POST, `knowledge/[id]` GET/PATCH, `knowledge/cleanup` GET/POST, `knowledge/graph` GET, `knowledge/relations/[id]` GET/POST/DELETE, `knowledge/sources/[id]` GET/PATCH/DELETE, `knowledge/workspace` GET, `live/scoreboard` GET, `location` POST, `mcp` GET/POST, `mcp/[id]` POST/DELETE, `memory` POST, `memory/[id]` PATCH/POST, `memory/commitments` GET/POST, `memory/export` GET, `memory/library` GET, `memory/occasions/[id]` POST/PATCH/DELETE, `memory/people` POST, `memory/people/[id]` GET/PATCH/POST/DELETE, `memory/people/[id]/occasions` POST, `memory/profile` GET/POST, `overview` GET, `packs` GET/POST, `people` GET, `people/[id]` GET, `settings` PATCH, `settings/policies/[id]` POST/DELETE, `settings/reminders/[id]` DELETE, `settings/schedules/[id]` POST, `skills` POST, `skills/[id]` PATCH/POST/DELETE, `suggestions/[id]` POST, `workspace` GET.
+Calendar background refresh uses `calendars` GET with `verifySnapshot=1` to confirm snapshot availability from the same consent and cache read. The response contains sharing metadata and an availability flag. Event data stays on the server.
+
+Ready (91 handlers): `activity` GET/POST, `activity/[id]` POST, `activity/foreground` POST, `anomalies/[id]` POST, `approvals/[id]` POST, `bootstrap` GET, `cards` GET, `cards/[id]` POST, `chat` POST, `chat/status` GET, `chats` POST, `chats/[id]` GET/POST, `chats/[id]/messages/[messageId]` POST, `costs` PATCH, `devices` POST, `documents` GET/POST, `documents/[id]` GET/DELETE, `goals` GET/POST, `goals/[id]` GET/PATCH/POST, `imports` POST, `improvements/[id]` POST, `knowledge` GET/POST, `knowledge/[id]` GET/PATCH, `knowledge/cleanup` GET/POST, `knowledge/graph` GET, `knowledge/relations/[id]` GET/POST/DELETE, `knowledge/sources/[id]` GET/PATCH/DELETE, `knowledge/workspace` GET, `live/scoreboard` GET, `location` POST, `mcp` GET/POST, `mcp/[id]` POST/DELETE, `memory` POST, `memory/[id]` PATCH/POST, `memory/commitments` GET/POST, `memory/export` GET, `memory/library` GET, `memory/occasions/[id]` POST/PATCH/DELETE, `memory/people` POST, `memory/people/[id]` GET/PATCH/POST/DELETE, `memory/people/[id]/contact-anniversary` GET/POST, `memory/people/[id]/contact-birthday` GET/POST, `memory/people/[id]/contact-email` GET/POST, `memory/people/[id]/contact-phone` GET/POST, `memory/people/[id]/contact-relationship` POST, `memory/people/[id]/occasions` POST, `memory/profile` GET/POST, `overview` GET, `packs` GET/POST, `people` GET, `people/[id]` GET, `settings` PATCH, `settings/policies/[id]` POST/DELETE, `settings/reminders/[id]` DELETE, `settings/schedules/[id]` POST, `skills` POST, `skills/[id]` PATCH/POST/DELETE, `suggestions/[id]` POST, `workspace` GET.
 
 Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what serves them now:
 
@@ -56,10 +112,12 @@ Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what 
 | `location` POST                           | `recordOwnerLocation` → `recordOwnerLocationPingWithRepository` (ping plus arrival hook on `persistence.tasks`)                                                      |
 | `memory` POST, `memory/[id]` PATCH/POST   | `getOwnerMemoryCommands()`: create, correct, confirm, approve, reject, forget, prominence                                                                            |
 | `memory/people/[id]` POST, DELETE         | `mergeFirestorePeople`, `deleteFirestorePerson` (`lib/firestore-profile-commands.ts`)                                                                                |
+| `people/[id]` GET with `view=agenda`      | Resolves the bearer owner and saved person ID. Uses the scoped People occasion reader and existing C6 personal Calendar consent and attribution.                     |
 | `memory/profile` POST                     | Every action, including `purge-voice` through `FirestoreVoiceSamplePurgeRepository`                                                                                  |
 | `improvements/[id]` POST                  | `FirestoreWorkspaceImprovementRepository.applyAction`; applying a `model_role` proposal swaps the role to enabled models in the same transaction, as PostgreSQL does |
 | `documents` POST, `documents/[id]` DELETE | `FirestoreDocumentCatalogRepository` and `FirestoreDocumentDeletionRepository`                                                                                       |
 | `live/scoreboard` GET                     | Now admitted by the proxy; reads only the agent timezone                                                                                                             |
+| `memory/people/[id]` GET (occasions)      | `view=occasions` returns confirmed saved dates for the selected person to the signed-in owner.                                                                       |
 
 `activity` POST and `activity/[id]` POST return 503 in Firestore mode only for an action name outside the supported set; PostgreSQL rejects the same input with 400.
 
@@ -74,6 +132,11 @@ Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what 
 | `health` GET                                                                                                                                                                                          | Ready |                                                                                                                           |
 | `ready` GET                                                                                                                                                                                           | Ready | `checkWebReadiness()` probes for exactly one configured owner; no SQL connection.                                         |
 | `files` GET                                                                                                                                                                                           | Ready | `downloadOwnerArtifact()` gates on `FirestoreWorkspaceFileLookup`.                                                        |
+| `people/family-occasions` POST                                                                                                                                                                        | Ready | Owner preview, date confirmation and optional birthday shipping lead through the portable occasion repositories.          |
+| `people/reconnect-cadence` POST                                                                                                                                                                       | Ready | Same-origin owner opt-in or removal of contact cadence preferences.                                                       |
+| `people/reconnect-encounter` POST                                                                                                                                                                     | Ready | Same-origin owner review, confirmation and withdrawal of an exact past encounter.                                         |
+| `people/reconnect-text-receipt` POST                                                                                                                                                                  | Ready | Same-origin owner decisions for the opted-in loopback synthetic receipt fixture.                                          |
+| `people/weekly-reconnect` POST                                                                                                                                                                        | Ready | Same-origin signed-in owner consent and reconnect decisions with persisted readback.                                      |
 | `profile-export` GET                                                                                                                                                                                  | Ready | `FirestorePrivacyExportRepository`                                                                                        |
 | `shell/status` GET                                                                                                                                                                                    | Ready |                                                                                                                           |
 | `live/scoreboard` GET                                                                                                                                                                                 | Ready | Same as the mobile route.                                                                                                 |
@@ -96,8 +159,8 @@ Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what 
 | `/goals`                         | Ready |                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `/packs`                         | Ready |                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `/skills`                        | Ready |                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `/tasks`                         | Ready | Archive, restore, and both old-activity cleanup scopes are portable.                                                                                                                                                                                                                                                                                                                                                               |
-| `/tasks/[id]`                    | Ready | `getTaskActivityDetail`; retry, revoke autonomy, raise budget and cancel run through `FirestoreTaskActivityCommandRepository` (`lib/task-activity.ts`).                                                                                                                                                                                                                                                                            |
+| `/tasks`                         | Ready | Owner-authenticated Activity history and filters. Use the iPhone app to archive or restore tasks.                                                                                                                                                                                                                                                                                                                                  |
+| `/tasks/[id]`                    | Ready | Owner-authenticated Activity run detail and diagnostics. Use the iPhone app for task lifecycle actions.                                                                                                                                                                                                                                                                                                                            |
 | `/settings`                      | Ready | Pairing and token rotation (no SQL), the Noticing panel (`FirestoreProactiveHealthRepository` counts) and the Spending link render in Firestore mode. MCP connections are editable, inspectable and executable.                                                                                                                                                                                                                    |
 | `/import`                        | Ready | Upload, start, purge, delete and review run through `getImportCommands()`.                                                                                                                                                                                                                                                                                                                                                         |
 | `/documents`                     | Ready | `getFirestoreDocumentsOverview()`; delete through `FirestoreDocumentDeletionRepository`.                                                                                                                                                                                                                                                                                                                                           |

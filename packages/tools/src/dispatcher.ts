@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { configuredOwnerPhoneRecipientFingerprint, outboundEmailAllowed } from '@assistant/config';
 import {
   activeAutonomyGrant,
@@ -45,14 +46,19 @@ import type {
 } from '@assistant/persistence';
 import {
   approvalPolicyFingerprint,
+  birthdayGiftPlanTitle,
   budgetRetry,
+  EMAIL_BODY_BINDING,
+  emailBodyFromChat,
   hasAmbiguousOrWithdrawnPhoneCallOwnerAction,
+  hasEmailBodyBinding,
   ownerPhoneProposalNeedsApproval,
   PROACTIVE_AWARENESS_SCHEDULE,
   parsePhoneCallOwnerActionGrantMatch,
   parsePhoneCallOwnerActionIntent,
   parsePhoneCallToOwnerNumberGrantMatch,
   phoneCallOwnerNumberReviewSourceFingerprint,
+  savedNewsSearchOccurrence,
 } from '@assistant/persistence';
 import { approvalFallbackSummary } from './approval-summaries.js';
 import { isAmbiguousGoogleMutationError } from './google/client.js';
@@ -367,7 +373,11 @@ function requiredOwnerIntentScopes(
   if (flags.writesWorkspace === true) required.add('workspace_write');
   if (flags.writesMemory === true) required.add('memory_write');
   if (flags.privateWrite === true) {
-    if (toolName === 'watch.create' || toolName === 'watch.web') {
+    if (toolName === 'digest.schedule') {
+      required.add('digest_schedule');
+    } else if (toolName === 'digest.manage') {
+      required.add('digest_manage');
+    } else if (toolName === 'watch.create' || toolName === 'watch.web') {
       required.add('watch_create');
     } else if (
       /^(?:calendar|reminder|reminders|watches|goals|tasks)\./.test(toolName) ||
@@ -455,6 +465,52 @@ function isMissionSession(
 
 function missionRootToolRejection(toolName: string): string {
   return `tool ${toolName} cannot create separate work from inside an existing mission session`;
+}
+
+async function savedNewsSearchIsCurrent(input: DispatchInput): Promise<boolean> {
+  const saved = input.ctx.savedNewsSearchRead;
+  const occurrence = savedNewsSearchOccurrence(input.task.trigger);
+  if (
+    !saved ||
+    !occurrence ||
+    input.task.type !== 'scheduled' ||
+    input.task.trust !== 'assistant' ||
+    input.ctx.trust !== 'assistant' ||
+    input.task.parentTaskId ||
+    saved.taskId !== input.task.id ||
+    input.ctx.taskId !== input.task.id ||
+    input.ctx.agentId !== input.task.agentId ||
+    !input.task.leaseToken ||
+    input.ctx.taskLeaseToken !== input.task.leaseToken ||
+    occurrence.occurrenceId !== input.task.externalEventId ||
+    occurrence.newsSearchRevision !== saved.revision ||
+    saved.tool !== input.toolName ||
+    input.ctx.signal.aborted
+  )
+    return false;
+  return saved.isCurrent().catch(() => false);
+}
+
+async function authorizedSavedNewsSearch(
+  repository: ToolExecutionRepository,
+  input: DispatchInput,
+): Promise<boolean> {
+  const saved = input.ctx.savedNewsSearchRead;
+  if (!saved || !(await savedNewsSearchIsCurrent(input))) return false;
+  if (saved.tool === 'web.search')
+    return isDeepStrictEqual(input.args, { query: saved.query, count: saved.count });
+  if (!isDeepStrictEqual(input.args, { url: saved.url })) return false;
+  const loaded = await repository.load(input.task.agentId, input.task.id, saved.searchCallId);
+  const call = loaded?.toolCall;
+  const result = call?.result as { query?: unknown; results?: Array<{ url?: unknown }> } | null;
+  return (
+    call?.toolName === 'web.search' &&
+    call.status === 'succeeded' &&
+    isDeepStrictEqual(call.args, { query: saved.query, count: saved.count }) &&
+    result?.query === saved.query &&
+    Array.isArray(result.results) &&
+    result.results[0]?.url === saved.url
+  );
 }
 
 /** The read may only reuse an exact URL already disclosed by a search the owner requested. */
@@ -885,7 +941,10 @@ export class ToolDispatcher {
     }
     if (isJobPending(call.result)) return { kind: 'executed', result: call.result };
     if (call.status === 'succeeded') return { kind: 'executed', result: call.result };
-    if (call.status !== 'approved') {
+    const transactionallyResuming =
+      call.status === 'executing' &&
+      this.registry.get(call.toolName)?.tool.transactionalOutcome === true;
+    if (call.status !== 'approved' && !transactionallyResuming) {
       return { kind: 'failed', error: `tool call is ${call.status}, not approved` };
     }
 
@@ -913,6 +972,11 @@ export class ToolDispatcher {
       return failApproved(`tool ${call.toolName} no longer registered; approval cannot execute`);
     }
 
+    if (
+      registered.tool.transactionalOutcome &&
+      (loaded.approval?.resolvedVia !== 'web' || loaded.approval.resolutionPayload != null)
+    )
+      return failApproved('Use signed-in confirmation for the original action');
     let args = (call.args ?? {}) as Record<string, unknown>;
     if (call.approvalId) {
       if (loaded.approval?.resolutionPayload) {
@@ -1069,20 +1133,22 @@ export class ToolDispatcher {
 
     let claimed: Awaited<ReturnType<ToolExecutionRepository['claim']>>;
     try {
-      claimed = await this.executionRepository.claim({
-        agentId: ctx.agentId,
-        taskId: ctx.taskId,
-        toolCallId,
-        args: approvedArgs,
-        decision,
-        expectedApprovalId: call.approvalId,
-        expectedResolutionPayload: loaded.approval?.resolutionPayload ?? null,
-        expectedPolicyFingerprint,
-        ...(expectedPhoneCallOwnerNumberGrant ? { expectedPhoneCallOwnerNumberGrant } : {}),
-        expectedTaskTrust: taskTrust,
-        ...(expectedMcpBinding ? { expectedMcpBinding } : {}),
-        expectedTaskStatus: 'running',
-      });
+      claimed = transactionallyResuming
+        ? loaded
+        : await this.executionRepository.claim({
+            agentId: ctx.agentId,
+            taskId: ctx.taskId,
+            toolCallId,
+            args: approvedArgs,
+            decision,
+            expectedApprovalId: call.approvalId,
+            expectedResolutionPayload: loaded.approval?.resolutionPayload ?? null,
+            expectedPolicyFingerprint,
+            ...(expectedPhoneCallOwnerNumberGrant ? { expectedPhoneCallOwnerNumberGrant } : {}),
+            expectedTaskTrust: taskTrust,
+            ...(expectedMcpBinding ? { expectedMcpBinding } : {}),
+            expectedTaskStatus: 'running',
+          });
     } catch {
       // A thrown claim may be a pre-commit failure or a lost commit response.
       // The provider is never entered on this path. Release this invocation's
@@ -1153,6 +1219,16 @@ export class ToolDispatcher {
             ),
           ),
       );
+      if (registered.tool.transactionalOutcome) {
+        const receipt = await this.executionRepository.load(ctx.agentId, ctx.taskId, toolCallId);
+        if (
+          receipt?.toolCall.status !== 'succeeded' ||
+          !isDeepStrictEqual(receipt.toolCall.args, approvedArgs) ||
+          !isDeepStrictEqual(receipt.toolCall.result, result)
+        )
+          throw new Error('Approved transactional call did not return its committed receipt');
+        return { kind: 'executed', result: receipt.toolCall.result };
+      }
       completedResult = result;
       providerCompleted = true;
       if (reserved?.ok && !isJobPending(result)) {
@@ -1174,6 +1250,7 @@ export class ToolDispatcher {
         return { kind: 'failed', error: 'tool success could not be persisted; retry suppressed' };
       return { kind: 'executed', result };
     } catch (err) {
+      if (registered.tool.transactionalOutcome) throw err;
       if (providerCompleted) {
         if (reserved?.ok)
           await this.costRepository
@@ -1290,6 +1367,10 @@ export class ToolDispatcher {
   }
 
   async dispatch(input: DispatchInput): Promise<DispatchOutcome> {
+    const savedNewsRead = !!input.ctx.savedNewsSearchRead;
+    if (savedNewsRead && !(await authorizedSavedNewsSearch(this.executionRepository, input))) {
+      return { kind: 'rejected', reason: 'Saved news source authorization is no longer current' };
+    }
     const registered = this.registry.get(input.toolName);
     const allowedForTrust = this.registry
       .toolsForTask(input.ctx.trust)
@@ -1349,8 +1430,10 @@ export class ToolDispatcher {
           ))
       )
         return { kind: 'rejected', reason: readProhibitionReason(input.toolName) };
+      if (compactReceipt && registered.tool.transactionalOutcome)
+        return { kind: 'rejected', reason: 'transactional call arguments cannot be verified' };
       if (compactReceipt) return compactRecordedOutcome(compactReceipt);
-      if (prior?.toolCall.status === 'executing') {
+      if (prior?.toolCall.status === 'executing' && !registered.tool.transactionalOutcome) {
         const error = 'the provider outcome is unknown; the call was not retried automatically';
         const recorded = await this.executionRepository.outcome({
           agentId: input.task.agentId,
@@ -1409,8 +1492,38 @@ export class ToolDispatcher {
         }
         return { kind: 'rejected', reason: error };
       }
-      const outcome = recoveredOutcome(prior);
-      if (outcome) return outcome;
+      if (
+        prior &&
+        registered.tool.transactionalOutcome &&
+        registered.tool.approvalBindingArgument
+      ) {
+        const original = registered.tool.inputSchema.safeParse(prior.toolCall.args);
+        const requested = registered.tool.inputSchema.safeParse(input.args);
+        if (
+          !original.success ||
+          !requested.success ||
+          !isDeepStrictEqual(original.data, requested.data)
+        )
+          return {
+            kind: 'rejected',
+            reason: 'the requested action differs from the recorded operation',
+          };
+        if (prior.toolCall.status === 'executing' && prior.approval?.status === 'approved')
+          return {
+            kind: 'awaiting_approval',
+            toolCallId: prior.toolCall.id,
+            approvalId: prior.approval.id,
+            shortCode: prior.approval.shortCode,
+            summary: prior.approval.summary,
+          };
+        const recovered = recoveredOutcome(prior);
+        if (recovered) return recovered;
+      }
+      // Transactional calls reconcile after schema, trust, policy and argument checks.
+      if (!registered.tool.transactionalOutcome) {
+        const outcome = recoveredOutcome(prior);
+        if (outcome) return outcome;
+      }
     }
     if (registered.flags.internalEventKind) {
       const trigger = input.task.trigger as
@@ -1618,6 +1731,19 @@ export class ToolDispatcher {
           ? requiredScopes.filter((scope) => scope !== 'private_read' && scope !== 'external_read')
           : requiredScopes;
       const authorizedScopes = new Set(input.ctx.ownerIntent?.authorizedScopes ?? []);
+      if (savedNewsRead) authorizedScopes.add('external_read');
+      if (
+        input.ctx.trust === 'owner' &&
+        input.toolName === 'situations.change' &&
+        args.action === 'create' &&
+        args.title === birthdayGiftPlanTitle &&
+        typeof input.ctx.acceptedBirthdayGiftPlan === 'string' &&
+        args.creationKey === input.ctx.acceptedBirthdayGiftPlan &&
+        (!Array.isArray(args.initialNotes) || args.initialNotes.length === 0)
+      ) {
+        authorizedScopes.add('memory_write');
+        authorizedScopes.add('private_write');
+      }
       const missing = guardedScopes.filter((scope) => !authorizedScopes.has(scope));
       if (
         missing.length > 0 &&
@@ -1634,6 +1760,29 @@ export class ToolDispatcher {
       }
     }
 
+    const trigger = input.task.trigger as { source?: string; payload?: { text?: unknown } } | null;
+    const emailRequest =
+      input.task.type === 'chat_turn' &&
+      input.task.trust === 'owner' &&
+      input.ctx.trust === 'owner' &&
+      trigger?.source === 'chat' &&
+      typeof trigger.payload?.text === 'string'
+        ? emailBodyFromChat(trigger.payload.text, trigger)
+        : null;
+    if (emailRequest && (emailRequest === 'ambiguous' || emailRequest.tool !== input.toolName)) {
+      return {
+        kind: 'rejected',
+        reason: 'Use the explicitly requested email action with a complete, confirmed body.',
+      };
+    }
+    if (emailRequest) {
+      // Only the persisted owner turn may supply literal wording and the rewrite opt-in.
+      args.body = emailRequest.body;
+      if (emailRequest.address) args.to = [emailRequest.address];
+      args[EMAIL_BODY_BINDING] = { version: 1, proposed: null };
+      delete args.voiceFlag;
+    }
+
     // Prepare hook (e.g. voice rewrite) — runs BEFORE the approval card is
     // built so what the owner approves is exactly what executes. It is
     // best-effort: today's only hook is the voice rewrite, which is explicitly
@@ -1642,7 +1791,12 @@ export class ToolDispatcher {
     // or dead-letter the owner's outbound message itself instead of sending it.
     if (tool.prepare) {
       try {
-        args = (await tool.prepare(args, input.ctx)) as Record<string, unknown>;
+        args = (await tool.prepare(
+          args,
+          emailRequest
+            ? { ...input.ctx, emailBodyRewriteRequested: emailRequest.rewrite }
+            : input.ctx,
+        )) as Record<string, unknown>;
       } catch (err) {
         console.error(
           `tool ${input.toolName} prepare hook failed; dispatching with un-prepared args`,
@@ -1891,7 +2045,9 @@ export class ToolDispatcher {
     // a private-data lookup, or an outward mutation. URL/redirect SSRF checks
     // and explicit policy denies still apply in their existing layers.
     const sourceRead =
-      privilegedTaint && (await authorizedPublicSourceRead(this.executionRepository, input, args));
+      savedNewsRead ||
+      (privilegedTaint &&
+        (await authorizedPublicSourceRead(this.executionRepository, input, args)));
     // A tool flagged blanketAllowIneligible may never be downgraded to
     // autonomous by a standing "always allow" policy, except for explicitly
     // registered bounded templates. Otherwise its risk must always be
@@ -1900,7 +2056,13 @@ export class ToolDispatcher {
     // fails closed. The taint gate below still overrides ordinary policy allow.
     const personalCalendarCreation =
       input.toolName === 'calendar.create_event' && args.account === 'personal';
+    const invitationRsvp = input.toolName === 'gmail.send' && !!input.ctx.invitationRsvp;
+    const householdHandoff = input.toolName === 'sms.send' && !!input.ctx.householdHandoff;
+    const emailNeedsReview = input.toolName === 'gmail.send' && hasEmailBodyBinding(args);
     const policyAllows =
+      !invitationRsvp &&
+      !householdHandoff &&
+      !emailNeedsReview &&
       !personalCalendarCreation &&
       policyMatch?.effect === 'allow' &&
       (registered.flags.blanketAllowIneligible !== true ||
@@ -1937,7 +2099,11 @@ export class ToolDispatcher {
         : [];
     const recipientUnverified = unverifiedRecipients.length > 0;
     const computedTier: RiskTier =
-      (reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) || taintNeedsApproval
+      emailNeedsReview ||
+      householdHandoff ||
+      (reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) ||
+      invitationRsvp ||
+      taintNeedsApproval
         ? 'approval'
         : policyAllows
           ? 'autonomous'
@@ -1952,6 +2118,9 @@ export class ToolDispatcher {
     // is still reserved on the autonomous path — both stay enforced.
     const grant = computedTier === 'approval' ? activeAutonomyGrant(input.task, Date.now()) : null;
     const grantApplied =
+      !householdHandoff &&
+      !emailNeedsReview &&
+      !invitationRsvp &&
       !personalCalendarCreation &&
       !(reviewOnlyPhoneProposal && !expectedPhoneCallOwnerActionGrant) &&
       grant !== null &&
@@ -1977,7 +2146,9 @@ export class ToolDispatcher {
             : recipientUnverified
               ? `owner approval required: unverified recipient (${unverifiedRecipients.join(', ')}) — not in this conversation or your contacts`
               : sourceRead
-                ? 'read of an unchanged URL returned by this owner-requested public search'
+                ? savedNewsRead
+                  ? 'exact owner-approved saved news source'
+                  : 'read of an unchanged URL returned by this owner-requested public search'
                 : `tool default (${baseTier})`,
       policyId: policyMatch?.policy.id,
       policyVersion: policyMatch?.policy.version,
@@ -1994,6 +2165,7 @@ export class ToolDispatcher {
     };
 
     if (tier === 'approval') {
+      if (savedNewsRead) return { kind: 'rejected', reason: 'Saved news tool requires approval' };
       return this.parkForApproval({ input, args, decision, registered });
     }
 
@@ -2006,7 +2178,7 @@ export class ToolDispatcher {
 
     // Cache
     const key = cacheKey(input.task.agentId, input.toolName, args);
-    if (tool.cacheTtlSeconds) {
+    if (tool.cacheTtlSeconds && !savedNewsRead) {
       const hit = await this.executionRepository.cacheGet(key);
       if (hit) {
         const row = await this.executionRepository.cached({
@@ -2117,6 +2289,7 @@ export class ToolDispatcher {
       operationId: input.modelToolCallId,
     });
 
+    let resumableCall: { id: string } | undefined;
     // Crash-retry protection: if this exact side effect already succeeded,
     // return the recorded result instead of executing again.
     if (idempotencyKey) {
@@ -2176,14 +2349,22 @@ export class ToolDispatcher {
           ))
       )
         return { kind: 'rejected', reason: readProhibitionReason(input.toolName) };
+      if (
+        registered.tool.transactionalOutcome &&
+        (compactReceipt || (prior && !isDeepStrictEqual(prior.args, args)))
+      )
+        return { kind: 'rejected', reason: 'transactional call arguments cannot be verified' };
       if (compactReceipt) return compactRecordedOutcome(compactReceipt);
       if (prior?.status === 'succeeded') {
         return { kind: 'executed', toolCallId: prior.id, result: prior.result, cached: false };
       }
-      if (prior && prior.status === 'executing') {
+      if (prior?.status === 'executing' && registered.tool.transactionalOutcome) {
+        // The adapter rechecks this row and the current task lease inside the
+        // domain transaction. An executing row has no committed domain mutation.
+        resumableCall = prior;
+      } else if (prior?.status === 'executing') {
         return { kind: 'rejected', reason: 'identical call already executing' };
-      }
-      if (prior) {
+      } else if (prior) {
         return {
           kind: 'rejected',
           reason: `identical call is already recorded as ${prior.status}; refusing an ambiguous side-effect retry`,
@@ -2204,19 +2385,21 @@ export class ToolDispatcher {
     }
     if (reserved?.ok) decision.reservationId = reserved.reservationId;
 
-    const row = await this.executionRepository.start({
-      agentId: input.task.agentId,
-      taskId: input.task.id,
-      step: input.step,
-      toolName: input.toolName,
-      args,
-      idempotencyKey: idempotencyKey ?? null,
-      decision,
-      expectedPolicyFingerprint,
-      ...(expectedPhoneCallOwnerNumberGrant ? { expectedPhoneCallOwnerNumberGrant } : {}),
-      ...(expectedPhoneCallOwnerActionGrant ? { expectedPhoneCallOwnerActionGrant } : {}),
-      ...(expectedOwnerAutonomyGrant ? { expectedOwnerAutonomyGrant } : {}),
-    });
+    const row =
+      resumableCall ??
+      (await this.executionRepository.start({
+        agentId: input.task.agentId,
+        taskId: input.task.id,
+        step: input.step,
+        toolName: input.toolName,
+        args,
+        idempotencyKey: idempotencyKey ?? null,
+        decision,
+        expectedPolicyFingerprint,
+        ...(expectedPhoneCallOwnerNumberGrant ? { expectedPhoneCallOwnerNumberGrant } : {}),
+        ...(expectedPhoneCallOwnerActionGrant ? { expectedPhoneCallOwnerActionGrant } : {}),
+        ...(expectedOwnerAutonomyGrant ? { expectedOwnerAutonomyGrant } : {}),
+      }));
     if (!row) {
       // lost an idempotency race to a concurrent executor
       if (reserved?.ok) await this.costRepository.release(reserved.reservationId).catch(() => {});
@@ -2253,6 +2436,7 @@ export class ToolDispatcher {
       const error = input.ctx.signal.aborted
         ? 'task was cancelled before tool execution'
         : 'task was cancelled or its lease changed before tool execution';
+      if (registered.tool.transactionalOutcome) return { kind: 'rejected', reason: error };
       const persisted = await this.executionRepository.outcome({
         agentId: input.task.agentId,
         taskId: input.task.id,
@@ -2271,6 +2455,11 @@ export class ToolDispatcher {
     let providerCompleted = false;
     let completedResult: unknown;
     try {
+      const assertSavedNewsCurrent = async () => {
+        if (input.ctx.savedNewsSearchRead && !(await savedNewsSearchIsCurrent(input)))
+          throw new Error('Saved news source authorization is no longer current');
+      };
+      if (input.ctx.savedNewsSearchRead) await assertSavedNewsCurrent();
       // The span brackets only the provider call itself — risk gating, budget
       // reservation, and ledger writes are the dispatcher's own fast work.
       const result = await withSpan(
@@ -2301,6 +2490,37 @@ export class ToolDispatcher {
             ),
           ),
       );
+      if (input.ctx.savedNewsSearchRead) await assertSavedNewsCurrent();
+      if (registered.tool.transactionalOutcome) {
+        const persisted = await this.executionRepository.load(
+          input.task.agentId,
+          input.task.id,
+          row.id,
+        );
+        if (!persisted) throw new Error('Transactional call receipt lookup failed');
+        if (persisted.toolCall.status === 'succeeded') {
+          if (
+            persisted.toolCall.toolName !== input.toolName ||
+            !isDeepStrictEqual(persisted.toolCall.args, args) ||
+            !isDeepStrictEqual(persisted.toolCall.result, result)
+          )
+            throw new Error('Transactional call receipt does not match the admitted operation');
+          return {
+            kind: 'executed',
+            toolCallId: row.id,
+            result: persisted.toolCall.result,
+            cached: false,
+          };
+        }
+        if (
+          persisted.toolCall.status !== 'executing' ||
+          result === null ||
+          typeof result !== 'object' ||
+          !('ok' in result) ||
+          result.ok !== false
+        )
+          throw new Error('Transactional call did not commit its receipt');
+      }
       completedResult = result;
       providerCompleted = true;
       if (reserved?.ok && !isJobPending(result)) {
@@ -2325,7 +2545,7 @@ export class ToolDispatcher {
           reason: 'tool success could not be persisted; retry suppressed',
         };
 
-      if (registered.tool.cacheTtlSeconds) {
+      if (registered.tool.cacheTtlSeconds && !input.ctx.savedNewsSearchRead) {
         await this.executionRepository.cachePut({
           cacheKey: cacheKey(input.task.agentId, input.toolName, args),
           toolName: input.toolName,
@@ -2336,6 +2556,10 @@ export class ToolDispatcher {
 
       return { kind: 'executed', toolCallId: row.id, result, cached: false };
     } catch (err) {
+      // Keep the checkpointed call pending for the executor's bounded retry.
+      // The transactional adapter either committed its receipt with the write or
+      // rolled back both. The same pending call can safely reconcile or resume.
+      if (registered.tool.transactionalOutcome) throw err;
       if (providerCompleted) {
         if (reserved?.ok)
           await this.costRepository

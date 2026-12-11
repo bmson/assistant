@@ -132,6 +132,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore maintenance swe
     expect(result).toEqual({
       ready: true,
       report: {
+        expiredWeeklySignalEvidence: 0,
         expiredApprovalsWoke: 0,
         expiredSuggestions: 0,
         resumedApprovalTasks: 0,

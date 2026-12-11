@@ -141,6 +141,7 @@ describe.skipIf(!emulator)('Firestore document extraction worker composition', (
       config: {
         PERSISTENCE_DRIVER: 'firestore',
         FIRESTORE_AGENT_ID: agentId,
+        NEWS_BRIEFING_SERVICE_SECRET: '',
       },
       db: unavailable as Db,
       router,

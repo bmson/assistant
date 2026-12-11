@@ -6,8 +6,12 @@ import {
   checksumForMigrationVersion,
   checksumV3,
   compositeMigrationId,
+  type DeliverySignal,
+  deliveryDayKey,
+  deliverySignalId,
   deterministicMigrationCompare,
   embeddingSpaceIdentityKey,
+  INSTALLATION_RUNTIME_EXCLUSIONS_V4,
   idempotencyIdentityDigest,
   MIGRATION_TABLES,
   type MigrationBundle,
@@ -22,6 +26,7 @@ import {
   serializeMigrationValue,
   serializeMigrationVector,
   toolCallReceiptKeyId,
+  validateMigrationReferences,
 } from '@assistant/persistence';
 import { FieldValue, Timestamp } from '@google-cloud/firestore';
 import { describe, expect, it, vi } from 'vitest';
@@ -39,6 +44,7 @@ import {
 } from './owner-editor-repository.js';
 import { FirestoreProfileMemoryMaintenance } from './profile-memory-maintenance.js';
 import { FirestoreScheduleRepository } from './schedules.js';
+import { createFirestoreSignalRepository } from './signals.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 import { FirestoreTaskLeaseRepository } from './tasks.js';
 import { disposeStore, emulatorStore } from './test-store.js';
@@ -1588,6 +1594,7 @@ describe.skipIf(!enabled)('Firestore workspace migration import', () => {
     };
     try {
       const source = completeV3Bundle(target);
+      source.manifest.coverage.runtimeExclusions = INSTALLATION_RUNTIME_EXCLUSIONS_V4;
       const portableCursor: MigrationRecord = {
         table: 'maintenance_cursors',
         collection: 'maintenanceCursors',
@@ -1613,7 +1620,7 @@ describe.skipIf(!enabled)('Firestore workspace migration import', () => {
       source.manifest.bundleChecksum = migrationBundleChecksum(
         source.records,
         3,
-        OWNER_EDITOR_RUNTIME_EXCLUSIONS_V1,
+        INSTALLATION_RUNTIME_EXCLUSIONS_V4,
       );
       const sourceAgentId = source.manifest.source.agentId;
       const bytes = Buffer.from(JSON.stringify(source));
@@ -1642,6 +1649,7 @@ describe.skipIf(!enabled)('Firestore workspace migration import', () => {
         bundleChecksum: source.manifest.bundleChecksum,
       });
       expect((await store.doc('coordination', 'migration').get()).get('status')).toBe('active');
+      expect((await store.collection('leaveTrips').limit(1).get()).empty).toBe(true);
       const epochName = `owner-editor-epoch:${sourceAgentId}`;
       const epochDocument = await store.doc('maintenanceCursors', epochName).get();
       const activatedEpoch = JSON.parse(epochDocument.get('cursor')) as Record<string, unknown>;
@@ -3105,7 +3113,7 @@ describe('Firestore card-form migration preview', () => {
 });
 
 it.skipIf(!enabled)(
-  'imports readable owner-bound Calendar consent while invalidating callback and refresh execution state',
+  'imports owner-bound household Calendar choices while invalidating OAuth execution state',
   async () => {
     const store = emulatorStore();
     const target = {
@@ -3155,17 +3163,141 @@ it.skipIf(!enabled)(
         }) as Record<string, SerializedValue>,
         checksum: '',
       });
+      const household = {
+        revision: randomUUID(),
+        choices: [
+          { id: 'family@example.test', purpose: 'household' },
+          { id: 'school@example.test', purpose: 'school' },
+          { id: 'activity@example.test', purpose: 'activity' },
+          { id: 'holidays@example.test', purpose: 'holidays' },
+        ],
+      };
+      addRecord(source, {
+        table: 'google_household_calendar_choices',
+        collection: 'googleHouseholdCalendarChoices',
+        id: ownerId,
+        data: serializeMigrationValue({
+          agentId: ownerId,
+          settings: { ...household, connectionId },
+        }) as Record<string, SerializedValue>,
+        checksum: '',
+      });
+      const attribution = {
+        version: 1,
+        ownerId,
+        connectionId,
+        selectionRevision: household.revision,
+        revision: randomUUID(),
+        state: 'active',
+        roles: [{ contactId: randomUUID(), role: 'caregiver' }],
+        rules: [],
+      };
+      addRecord(source, {
+        table: 'google_household_attribution',
+        collection: 'googleHouseholdAttribution',
+        id: ownerId,
+        data: { agentId: ownerId, settings: attribution },
+        checksum: '',
+      });
+      const billAt = '2026-11-19T12:00:00.000Z';
+      const paymentAt = '2026-11-20T12:00:00.000Z';
+      const root: DeliverySignal = {
+        version: 1,
+        id: '',
+        agentId: ownerId,
+        subjectPersonIds: [ownerId],
+        sourceRefs: [{ kind: 'email', id: randomUUID() }],
+        kind: 'delivery',
+        shipmentIdentity: '2'.repeat(64),
+        previousDeliveryDate: null,
+        deliveryDate: '2026-11-22',
+        carrier: null,
+        signatureRequired: null,
+        at: deliveryDayKey('2026-11-22'),
+        validFrom: billAt,
+        validTo: paymentAt,
+        supersededBy: null,
+        replaces: null,
+      };
+      root.id = deliverySignalId(root);
+      const moved: DeliverySignal = {
+        ...root,
+        id: '',
+        replaces: root.id,
+        previousDeliveryDate: root.deliveryDate,
+        sourceRefs: [{ kind: 'email', id: randomUUID() }],
+        deliveryDate: '2026-11-23',
+        at: deliveryDayKey('2026-11-23'),
+        validFrom: paymentAt,
+        validTo: null,
+        signatureRequired: false,
+      };
+      moved.id = deliverySignalId(moved);
+      root.supersededBy = moved.id;
+      for (const record of [root, moved]) {
+        const { id, agentId, kind, at, subjectPersonIds } = record;
+        addRecord(source, {
+          table: 'signals',
+          collection: 'signals',
+          id,
+          data: serializeMigrationValue({
+            id,
+            agentId,
+            kind,
+            at,
+            subjectPersonIds,
+            record,
+          }) as Record<string, SerializedValue>,
+          checksum: '',
+        });
+      }
+      const wrongOwner = source.records.map((record) =>
+        record.table === 'google_household_calendar_choices'
+          ? { ...record, data: { ...record.data, agentId: randomUUID() } }
+          : record,
+      );
+      expect(() => validateMigrationReferences(wrongOwner, ownerId)).toThrow(
+        'Invalid household Calendar migration owner',
+      );
+      for (const broken of [
+        source.records.filter(({ id }) => id !== root.id),
+        source.records.map((row) =>
+          row.id === root.id
+            ? { ...row, data: { ...row.data, record: { ...root, supersededBy: '3'.repeat(64) } } }
+            : row,
+        ),
+        source.records.map((row) =>
+          row.id === moved.id
+            ? {
+                ...row,
+                data: { ...row.data, record: { ...moved, previousDeliveryDate: '2026-11-25' } },
+              }
+            : row,
+        ),
+      ]) {
+        expect(() => validateMigrationReferences(broken, ownerId)).toThrow(/Invalid .*migration/);
+      }
       const result = await importWorkspaceBundle(store, source, {
         sourceAgentId: ownerId,
         target,
         mode: 'write',
       });
       expect(result.verified).toBe(true);
+      const signals = createFirestoreSignalRepository(store);
+      expect(await signals.get(ownerId, root.id)).toEqual(root);
+      expect(
+        await signals.list({ agentId: ownerId, kind: 'delivery', asOf: new Date(billAt) }),
+      ).toEqual([root]);
+      expect(
+        await signals.list({ agentId: ownerId, kind: 'delivery', asOf: new Date(paymentAt) }),
+      ).toEqual([moved]);
+
       const repo = createFirestoreGoogleCalendarConnectionRepository(store);
       const restored = await repo.get(ownerId);
       expect(restored).toMatchObject({
         adopted: true,
         revision: 4,
+        household,
         connection: {
           id: connectionId,
           credentialVersion: 3,
@@ -3175,6 +3307,13 @@ it.skipIf(!enabled)(
           refreshLease: null,
         },
         flow: { outcome: 'superseded', verifierEncrypted: null },
+      });
+      expect((await repo.getHousehold?.(ownerId))?.household).toEqual(household);
+      expect(
+        (await store.doc('googleHouseholdAttribution', ownerId).get()).get('settings'),
+      ).toEqual({
+        ...attribution,
+        state: 'review_required',
       });
       expect(await repo.get(randomUUID())).toBeNull();
       expect(

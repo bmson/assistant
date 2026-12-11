@@ -16,6 +16,7 @@ export interface ApprovalField {
 }
 
 export interface PendingApprovalView {
+  emailReview?: import('@assistant/application/approvals').EmailApprovalReview;
   id: string;
   shortCode: string;
   summary: string;
@@ -282,20 +283,34 @@ export function toPendingApprovalView(
   ownerNumberGrantEnabled = false,
   ownerCallSourceFingerprint: string | null = null,
   ownerCallAdmissionAvailable = false,
+  emailReview?: import('@assistant/application/approvals').EmailApprovalReview,
+  emailRememberLabel?: string | null,
 ): PendingApprovalView {
   return {
     id: approval.id,
     shortCode: approval.shortCode,
     summary: approval.summary,
-    fields: approvalFields(toolCall.toolName, approval.payload),
-    payloadJson: prettyJson(approval.payload),
+    ...(emailReview ? { emailReview } : {}),
+    fields: emailReview
+      ? [
+          { label: 'To', value: emailReview.to.join(', ') },
+          { label: 'Subject', value: emailReview.subject },
+          ...(emailReview.attachmentNames.length
+            ? [{ label: 'Attachments', value: emailReview.attachmentNames.join(', ') }]
+            : []),
+          { label: 'Message', value: emailReview.body, block: true },
+        ]
+      : approvalFields(toolCall.toolName, approval.payload),
+    payloadJson: emailReview ? '' : prettyJson(approval.payload),
     requestedLabel: `requested ${relativeTime(approval.requestedAt, now)}`,
     requestedExact: formatFriendlyDateTime(approval.requestedAt, timeZone, now),
     expiresLabel: `expires ${relativeTime(approval.expiresAt, now)}`,
     expiresExact: formatFriendlyDateTime(approval.expiresAt, timeZone, now),
     provenance: `${taskTypeLabel(task.type)} · requested by ${trustLabel(task.trust)}`,
     reason: approvalReason(toolCall.decision),
-    rememberLabel: approvalRule(toolCall.toolName, approval.payload)?.label ?? null,
+    rememberLabel: emailReview
+      ? (emailRememberLabel ?? null)
+      : (approvalRule(toolCall.toolName, approval.payload)?.label ?? null),
     taskId: approval.taskId,
     voiceFlag: extractVoiceFlag(approval.payload),
     actionKind: approvalActionKind(toolCall.toolName),

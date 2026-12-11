@@ -11,6 +11,8 @@ vi.mock('@/app/suggestions/actions', () => ({
 }));
 vi.mock('@/app/approvals/actions', () => ({ resolveApprovalInline: vi.fn() }));
 vi.mock('../actions', () => ({ recordRecallFeedbackAction: vi.fn() }));
+vi.mock('../pulse-rating-actions', () => ({ pulseCardRatingAction: vi.fn() }));
+vi.mock('../news-feedback-actions', () => ({ newsStoryFeedbackAction: vi.fn() }));
 
 import { ChatLog } from './chat-log';
 

@@ -1,0 +1,91 @@
+import {
+  type PulseDeliveryClaim,
+  pulseDeliveryReadLimit,
+  type ReadSavedPulseDeliveryClaims,
+} from '@assistant/persistence';
+
+const labels = {
+  'morning-briefing': 'Morning Briefing',
+  'evening-look-ahead': 'Evening look-ahead',
+  'morning-calendar': 'Morning calendar cards',
+  'evening-calendar': 'Evening calendar changes',
+  'evening-calendar-conflict': 'Evening calendar conflicts',
+  'evening-care': 'Evening care reminders',
+  'evening-commitment': 'Evening commitments',
+  'evening-delivery': 'Evening delivery changes',
+  'evening-school-closure': 'School closures',
+  'school-form-deadline': 'School form deadlines',
+  'weather-impact': 'Weather impact',
+  'event-lead': 'Upcoming events',
+  'mail-action': 'Mail actions',
+  'practice-change': 'Practice changes',
+  'bill-due': 'Bills due',
+  'commitment-due': 'Commitments due',
+  'situation-change': 'Plan needs review',
+  'thanksgiving-pack': 'Thanksgiving plans',
+  'trip-pack': 'Trip plans',
+  'calendar-unverified': 'Unverified calendar changes',
+  'calendar-cancelled': 'Calendar cancellations',
+  'calendar-moved': 'Calendar moves',
+  'calendar-declined': 'Declined calendar events',
+  'delivery-today': 'Delivery expected today',
+  'sweep-recovery': 'Scheduled checks resumed',
+  'watchdog-outage': 'Watchdog outage',
+  renewal: 'Monthly renewals',
+  other: 'Other proactive kinds',
+} as const;
+
+export function proactiveKindLabel(kind: string): string {
+  return Object.hasOwn(labels, kind) ? labels[kind as keyof typeof labels] : labels.other;
+}
+
+export function verifiedProactiveCohort(rows: readonly PulseDeliveryClaim[]) {
+  if (rows.length > pulseDeliveryReadLimit)
+    throw new Error('Pulse delivery read exceeded its bound');
+
+  const occurrences = new Map<string, PulseDeliveryClaim>();
+  for (const row of rows) {
+    if (
+      typeof row.momentKey !== 'string' ||
+      !row.momentKey.trim() ||
+      typeof row.kind !== 'string' ||
+      !row.kind.trim() ||
+      typeof row.hasSavedNotice !== 'boolean'
+    ) {
+      throw new Error('Invalid Pulse delivery record');
+    }
+    const previous = occurrences.get(row.momentKey);
+    if (previous && previous.kind !== row.kind)
+      throw new Error('Conflicting Pulse kinds for one occurrence');
+    if (!previous || row.hasSavedNotice) occurrences.set(row.momentKey, row);
+  }
+
+  return occurrences;
+}
+
+export async function savedPulseDeliveriesView(
+  read: ReadSavedPulseDeliveryClaims,
+  agentId: string,
+  asOf: Date,
+) {
+  const occurrences = verifiedProactiveCohort(await read(agentId, asOf));
+  const counts = new Map<string, { delivered: number; recordOnly: number }>();
+  let delivered = 0;
+  for (const row of occurrences.values()) {
+    const key = Object.hasOwn(labels, row.kind) ? row.kind : 'other';
+    const count = counts.get(key) ?? { delivered: 0, recordOnly: 0 };
+    if (row.hasSavedNotice) {
+      delivered++;
+      count.delivered++;
+    } else count.recordOnly++;
+    counts.set(key, count);
+  }
+  return {
+    delivered,
+    recordOnly: occurrences.size - delivered,
+    byKind: Object.entries(labels).flatMap(([kind, label]) => {
+      const count = counts.get(kind);
+      return count ? [{ label, ...count }] : [];
+    }),
+  };
+}

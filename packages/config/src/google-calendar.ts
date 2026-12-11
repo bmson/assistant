@@ -5,6 +5,71 @@ export type GoogleCalendarOAuthConfig = {
   clientSecret: string;
   callbackUrl: string;
 };
+export function googleOnCallRotaReady(
+  config: Pick<
+    Config,
+    | 'GOOGLE_ON_CALL_ROTA_PREVIEW_ENABLED'
+    | 'GOOGLE_ON_CALL_ROTA_COMPATIBILITY_CONFIRMED'
+    | 'GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED'
+    | 'RESTORE_REHEARSAL'
+    | 'ASSISTANT_RELEASE_WRITES_PAUSED'
+  >,
+  mode = process.env.NODE_ENV,
+): boolean {
+  return (
+    config.GOOGLE_ON_CALL_ROTA_PREVIEW_ENABLED &&
+    config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED &&
+    !config.RESTORE_REHEARSAL &&
+    !config.ASSISTANT_RELEASE_WRITES_PAUSED &&
+    (mode === 'development' ||
+      mode === 'test' ||
+      (mode === 'production' && config.GOOGLE_ON_CALL_ROTA_COMPATIBILITY_CONFIRMED))
+  );
+}
+export function googleHouseholdExtendedPurposesReady(
+  config: Pick<
+    Config,
+    | 'GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_ENABLED'
+    | 'GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_COMPATIBILITY_CONFIRMED'
+  >,
+  mode = process.env.NODE_ENV,
+): boolean {
+  return (
+    config.GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_ENABLED &&
+    (mode === 'development' ||
+      mode === 'test' ||
+      (mode === 'production' && config.GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_COMPATIBILITY_CONFIRMED))
+  );
+}
+
+/** The local preview and its legacy read exclusions must move together. */
+export function householdCalendarProtectionEnabled(
+  config: Pick<Config, 'GOOGLE_HOUSEHOLD_CONSENT_PREVIEW_ENABLED'>,
+  mode = process.env.NODE_ENV,
+) {
+  return mode !== 'production' && config.GOOGLE_HOUSEHOLD_CONSENT_PREVIEW_ENABLED;
+}
+
+export function householdCalendarAuthority(
+  config: Pick<
+    Config,
+    | 'PERSISTENCE_DRIVER'
+    | 'ASSISTANT_WORKSPACE_ID'
+    | 'GCP_PROJECT'
+    | 'FIRESTORE_DATABASE_ID'
+    | 'GOOGLE_HOUSEHOLD_CONSENT_EPOCH'
+  >,
+) {
+  return JSON.stringify([
+    config.ASSISTANT_WORKSPACE_ID,
+    config.PERSISTENCE_DRIVER,
+    config.GOOGLE_HOUSEHOLD_CONSENT_EPOCH,
+    ...(config.PERSISTENCE_DRIVER === 'firestore'
+      ? [config.GCP_PROJECT, config.FIRESTORE_DATABASE_ID]
+      : []),
+  ]);
+}
+
 export function googleCalendarOAuthConfig(
   config: Pick<
     Config,
@@ -47,4 +112,20 @@ export function googleCalendarOAuthConfig(
   } catch {
     return null;
   }
+}
+
+/** Operators opt in independently of the runtime build mode. */
+export function calendarChangeDigestEnabled(
+  config: Pick<
+    Config,
+    | 'CALENDAR_CHANGE_DIGEST_PREVIEW_ENABLED'
+    | 'RESTORE_REHEARSAL'
+    | 'ASSISTANT_RELEASE_WRITES_PAUSED'
+  >,
+) {
+  return (
+    config.CALENDAR_CHANGE_DIGEST_PREVIEW_ENABLED &&
+    !config.RESTORE_REHEARSAL &&
+    !config.ASSISTANT_RELEASE_WRITES_PAUSED
+  );
 }

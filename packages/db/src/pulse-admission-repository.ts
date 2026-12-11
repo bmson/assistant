@@ -1,29 +1,56 @@
 import { randomUUID } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
+  commitmentDueMomentKey,
+  commitmentInterruptIsCurrent,
   emailIngestReadable,
+  isLeaveTripOccurrence,
+  isPulseKindDisabled,
+  isPulseRatingCard,
+  isTextOnlyProactiveNotice,
+  leaveTripAdmissionCurrent,
+  leaveTripMomentPrefix,
+  leaveTripSupersedesFixedLead,
+  PULSE_TRIP_PROPOSAL_HISTORY_LIMIT,
+  type PulseRenewalRecheck,
   type PulseRepository,
   practiceChangeFromMail,
+  prepareRenewalDigestNotice,
+  publishedLeaveTrip,
   pulseBillDueThrough,
   pulseDailyCap,
+  pulseMailResolutionPart,
+  pulseNoticeMessageId,
+  RENEWAL_LEDGER_LIMIT,
+  type ReadPulseDeliveryClaims,
+  tripPackMayPublish,
+  tripPackMomentKey,
   validatePulseNotice,
 } from '@assistant/persistence';
-import { and, count, eq, gte, isNull, sql } from 'drizzle-orm';
+import { and, count, eq, gte, isNull, like, lt, sql } from 'drizzle-orm';
 import { readPostgresEmailBillStatus } from './bill-email-evidence.js';
 import type { Db } from './client.js';
+import { postgresLeaveTripAuthority, readPostgresLeaveTrip } from './leave-trips.js';
 import { postgresPrivacyObservationFence } from './privacy-erasure-repository.js';
 import {
   agents,
+  commitments,
   conversations,
+  emailBookingOccurrences,
   emailIngest,
+  leaveTrips,
   messages,
   notificationPrefs,
   proactiveMoments,
+  pulseCardRatings,
   securityIncidentAttention,
   securityIncidents,
+  situationPacks,
   suggestions,
   tasks,
 } from './schema.js';
+
+type Transaction = Parameters<Parameters<Db['transaction']>[0]>[0];
 
 /**
  * Admission is its own transaction boundary: no durable claim may exist
@@ -32,6 +59,7 @@ import {
  */
 export function createPostgresPulseAdmissionRepository(
   db: Db,
+  recheckRenewal?: PulseRenewalRecheck<Transaction>,
 ): Pick<PulseRepository, 'observationFence' | 'admitNotice'> {
   return {
     observationFence: (agentId) => postgresPrivacyObservationFence(db, agentId),
@@ -67,7 +95,167 @@ export function createPostgresPulseAdmissionRepository(
               eq(proactiveMoments.momentKey, input.moment.key),
             ),
           );
+        if (input.commitmentDeadline) {
+          const expected = input.commitmentDeadline;
+          const [current] = await tx
+            .select()
+            .from(commitments)
+            .where(and(eq(commitments.agentId, input.agentId), eq(commitments.id, expected.id)))
+            .for('share');
+          if (
+            input.moment.kind !== 'commitment-due' ||
+            input.moment.key !== commitmentDueMomentKey(expected.id, expected.dueAt) ||
+            !commitmentInterruptIsCurrent(current, input.agentId, expected, input.now)
+          )
+            return { status: 'stale-source' as const };
+        }
         if (previous) return { status: 'already-said' as const };
+        const leaveTrip =
+          input.leaveTripSource || input.fixedLeaveLead
+            ? await readPostgresLeaveTrip(tx, input.agentId)
+            : null;
+        if (input.fixedLeaveLead) {
+          if (
+            leaveTrip &&
+            !input.fixedLeaveLead.allowWhileTripPending &&
+            leaveTripSupersedesFixedLead(leaveTrip) &&
+            isLeaveTripOccurrence(leaveTrip.plan, input.fixedLeaveLead)
+          )
+            return { status: 'already-said' as const };
+          const prefix = leaveTripMomentPrefix(input.agentId, input.fixedLeaveLead);
+          if (prefix) {
+            const [covered] = await tx
+              .select({ id: proactiveMoments.id })
+              .from(proactiveMoments)
+              .where(
+                and(
+                  eq(proactiveMoments.agentId, input.agentId),
+                  like(proactiveMoments.momentKey, `${prefix}%`),
+                ),
+              )
+              .limit(1);
+            if (covered) return { status: 'already-said' as const };
+          }
+        }
+        let publishedTrip: ReturnType<typeof publishedLeaveTrip> | undefined;
+        if (input.leaveTripSource) {
+          if (
+            !leaveTripAdmissionCurrent(
+              leaveTrip,
+              input.leaveTripSource,
+              input.moment.key,
+              input.now,
+            ) ||
+            !(await postgresLeaveTripAuthority(tx as unknown as Db, input.agentId, leaveTrip.plan))
+          )
+            return { status: 'stale-source' as const };
+          const fixedKeys = input.leaveTripSource.fixedLeadKeys;
+          for (const fixedKey of fixedKeys) {
+            const [fixed] = await tx
+              .select({ id: proactiveMoments.id })
+              .from(proactiveMoments)
+              .where(
+                and(
+                  eq(proactiveMoments.agentId, input.agentId),
+                  eq(proactiveMoments.momentKey, fixedKey),
+                ),
+              );
+            if (fixed) return { status: 'already-said' as const };
+          }
+          publishedTrip = publishedLeaveTrip(leaveTrip, input.leaveTripSource, randomUUID());
+        }
+        let resolutionPart: ReturnType<typeof pulseMailResolutionPart> = null;
+        let notice = input.notice;
+        let summary = input.moment.summary;
+        if (input.renewalDigest) {
+          if (!recheckRenewal) return { status: 'stale-source' as const };
+          const history = await tx
+            .select({ momentKey: proactiveMoments.momentKey, summary: proactiveMoments.summary })
+            .from(proactiveMoments)
+            .where(
+              and(
+                eq(proactiveMoments.agentId, input.agentId),
+                eq(proactiveMoments.kind, 'renewal'),
+              ),
+            )
+            .limit(RENEWAL_LEDGER_LIMIT + 1);
+          if (history.length > RENEWAL_LEDGER_LIMIT)
+            throw new Error('Renewal ledger exceeded bound');
+          const batch = await prepareRenewalDigestNotice(
+            { ...input, renewalDigest: input.renewalDigest },
+            owner.timeZone,
+            history,
+            (fences) =>
+              recheckRenewal(
+                tx,
+                { agentId: owner.id, timeZone: owner.timeZone },
+                fences,
+                input.now,
+              ),
+          );
+          if (batch.status !== 'ready') return batch;
+          notice = batch.notice;
+          summary = batch.summary;
+        }
+        if (input.bookingSource) {
+          const source = input.bookingSource;
+          const [current] = await tx
+            .select()
+            .from(emailBookingOccurrences)
+            .where(
+              and(
+                eq(emailBookingOccurrences.agentId, input.agentId),
+                eq(emailBookingOccurrences.bookingKey, source.bookingKey),
+              ),
+            )
+            .for('update');
+          if (
+            !current ||
+            current.sourceAuthenticated !== true ||
+            current.version !== source.version ||
+            !['confirmed', 'rescheduled'].includes(current.lifecycle)
+          )
+            return { status: 'stale-source' as const };
+          const proposal = input.suggestion;
+          if (!proposal) throw new Error('Missing trip proposal');
+          const [saved] = await tx
+            .select({ id: situationPacks.id })
+            .from(situationPacks)
+            .where(
+              and(
+                eq(situationPacks.agentId, input.agentId),
+                eq(situationPacks.creationKey, tripPackMomentKey(source.bookingKey)),
+              ),
+            )
+            .limit(1);
+          const history = await tx
+            .select({
+              status: suggestions.status,
+              bookingVersion: suggestions.bookingVersion,
+              expiresAt: suggestions.expiresAt,
+            })
+            .from(suggestions)
+            .where(
+              and(
+                eq(suggestions.agentId, input.agentId),
+                eq(suggestions.bookingKey, source.bookingKey),
+                eq(suggestions.origin, 'trip-pack'),
+              ),
+            )
+            .limit(PULSE_TRIP_PROPOSAL_HISTORY_LIMIT + 1);
+          if (
+            saved ||
+            !tripPackMayPublish(
+              {
+                lifecycle: current.lifecycle,
+                version: source.version,
+                departure: proposal.expiresAt,
+              },
+              history,
+            )
+          )
+            return { status: 'already-said' as const };
+        }
         if (input.emailSource) {
           const source = input.emailSource;
           const [current] = await tx
@@ -125,6 +313,7 @@ export function createPostgresPulseAdmissionRepository(
             .limit(1);
           if (latest?.channelMessageId !== source.channelMessageId)
             return { status: 'stale-source' as const };
+          resolutionPart = pulseMailResolutionPart(input.moment, source, current);
         }
         if (input.securityIncident) {
           const [incident] = await tx
@@ -158,9 +347,20 @@ export function createPostgresPulseAdmissionRepository(
         }
         if (input.moment.kind !== 'sweep-recovery' && input.moment.kind !== 'watchdog-outage') {
           const [prefs] = await tx
-            .select({ cap: notificationPrefs.ambientDailyCap })
+            .select({
+              cap: notificationPrefs.ambientDailyCap,
+              disabled: notificationPrefs.disabledPulseKinds,
+            })
             .from(notificationPrefs)
             .where(eq(notificationPrefs.agentId, input.agentId));
+          if (
+            isPulseKindDisabled(
+              input.leaveTripSource ? 'event-lead' : input.moment.kind,
+              Boolean(input.securityIncident),
+              prefs?.disabled,
+            )
+          )
+            return { status: 'kind-disabled' as const };
           const cap = pulseDailyCap(input.pacing.dailyCap, prefs?.cap ?? null);
           const [delivered] = await tx
             .select({ value: count() })
@@ -199,18 +399,21 @@ export function createPostgresPulseAdmissionRepository(
           });
         }
 
-        const [primary] = await tx
-          .select()
-          .from(conversations)
-          .where(
-            and(
-              eq(conversations.agentId, input.agentId),
-              eq(conversations.isPrimary, true),
-              eq(conversations.channel, 'chat'),
-              isNull(conversations.archivedAt),
-            ),
-          )
-          .for('update');
+        const [primary] =
+          input.moment.kind === 'renewal'
+            ? []
+            : await tx
+                .select()
+                .from(conversations)
+                .where(
+                  and(
+                    eq(conversations.agentId, input.agentId),
+                    eq(conversations.isPrimary, true),
+                    eq(conversations.channel, 'chat'),
+                    isNull(conversations.archivedAt),
+                  ),
+                )
+                .for('update');
         let destination = primary;
         if (!destination) {
           // This is the shared lock used by every Notifications creator.
@@ -247,8 +450,9 @@ export function createPostgresPulseAdmissionRepository(
         }
         if (!destination) throw new Error('Failed to create pulse destination');
         const parts: unknown[] = [
-          { type: 'text', text: input.notice.text },
-          ...input.notice.extraParts,
+          { type: 'text', text: notice.text },
+          ...notice.extraParts,
+          ...(resolutionPart ? [resolutionPart] : []),
         ];
         let suggestionCreated = false;
         if (input.suggestion) {
@@ -256,6 +460,12 @@ export function createPostgresPulseAdmissionRepository(
             .insert(suggestions)
             .values({
               ...input.suggestion,
+              ...(input.bookingSource
+                ? {
+                    bookingKey: input.bookingSource.bookingKey,
+                    bookingVersion: input.bookingSource.version,
+                  }
+                : {}),
               agentId: input.agentId,
               conversationId: destination.id,
               createdAt: input.now,
@@ -273,7 +483,9 @@ export function createPostgresPulseAdmissionRepository(
             suggestionCreated = true;
           }
         }
-        const messageId = randomUUID();
+        const messageId = isTextOnlyProactiveNotice(input.moment.kind)
+          ? pulseNoticeMessageId(input.agentId, input.moment.key)
+          : randomUUID();
         const momentId = randomUUID();
         await tx.insert(messages).values({
           id: messageId,
@@ -281,7 +493,7 @@ export function createPostgresPulseAdmissionRepository(
           taskId: input.taskId,
           role: 'assistant',
           origin: 'assistant',
-          text: input.notice.text,
+          text: notice.text,
           parts,
           createdAt: input.now,
         });
@@ -296,17 +508,46 @@ export function createPostgresPulseAdmissionRepository(
           agentId: input.agentId,
           kind: input.moment.kind,
           momentKey: input.moment.key,
-          summary: input.moment.summary,
+          summary,
           deliveredAt: input.now,
         });
+        if (isPulseRatingCard(parts, input.moment.key, input.moment.kind))
+          await tx.insert(pulseCardRatings).values({
+            agentId: input.agentId,
+            momentId,
+            messageId,
+            cardId: input.moment.key,
+            deliveredAt: input.now,
+          });
+        if (publishedTrip)
+          await tx
+            .update(leaveTrips)
+            .set({ revision: publishedTrip.revision, record: publishedTrip })
+            .where(eq(leaveTrips.agentId, input.agentId));
         return {
           status: 'persisted' as const,
           momentId,
           messageId,
           conversationId: destination.id,
           suggestionCreated,
+          ...(resolutionPart ? { mailResolutionVersion: resolutionPart.data.expectedVersion } : {}),
         };
       });
     },
   };
+}
+
+export function postgresPulseDeliveryClaims(db: Db): ReadPulseDeliveryClaims {
+  return ({ agentId, since, until, limit }) =>
+    db
+      .select({ momentKey: proactiveMoments.momentKey, kind: proactiveMoments.kind })
+      .from(proactiveMoments)
+      .where(
+        and(
+          eq(proactiveMoments.agentId, agentId),
+          gte(proactiveMoments.deliveredAt, since),
+          lt(proactiveMoments.deliveredAt, until),
+        ),
+      )
+      .limit(limit);
 }

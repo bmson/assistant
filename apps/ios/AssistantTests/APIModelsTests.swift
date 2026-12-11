@@ -4,6 +4,64 @@ import CoreLocation
 @testable import Assistant
 
 extension APIModelsTests {
+    func testTodayFormatsWholeSecondCalendarTimestampsInOwnerZone() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let wholeSeconds = TodayView.timeLabel("2026-03-08T11:00:00Z", zone: zone)
+        XCTAssertTrue(wholeSeconds.hasSuffix(" PDT"))
+        XCTAssertEqual(wholeSeconds, TodayView.timeLabel("2026-03-08T11:00:00.000Z", zone: zone))
+        XCTAssertEqual(wholeSeconds, TodayView.timeLabel("2026-03-08T04:00:00-07:00", zone: zone))
+        XCTAssertTrue(TodayView.timeLabel("2026-03-08T08:00:00.000Z", zone: zone).hasSuffix(" PST"))
+        for invalid in ["invalid", "2026-03-08", "2026-03-08T11:00:00"] {
+            XCTAssertEqual(TodayView.timeLabel(invalid, zone: zone), "Time unavailable")
+        }
+    }
+
+    func testRouteClocksUseOwnerDateAcrossMidnight() throws {
+        let route = try timedRoute(depart: "2026-11-26T07:45:00.000Z", arrive: "2026-11-26T08:15:00.000Z")
+        let locale = Locale(identifier: "en_US")
+        XCTAssertEqual(route.timeLabel(ownerTimeZoneID: "America/Los_Angeles", locale: locale)?.replacingOccurrences(of: "\u{202F}", with: " "),
+                       "leave Wed, Nov 25, 2026 at 11:45 PM, arrive Thu, Nov 26, 2026 at 12:15 AM")
+        XCTAssertEqual(route.timeLabel(ownerTimeZoneID: "Asia/Tokyo", locale: locale)?.replacingOccurrences(of: "\u{202F}", with: " "),
+                       "leave 4:45 PM, arrive 5:15 PM")
+        XCTAssertEqual(route.durationSeconds, 1800)
+        XCTAssertEqual(try XCTUnwrap(route.arriveAt).timeIntervalSince(XCTUnwrap(route.departAt)), 1800)
+    }
+
+    func testRouteClocksDisambiguateFallBack() throws {
+        let route = try timedRoute(depart: "2026-11-01T01:45:00-07:00", arrive: "2026-11-01T01:15:00-08:00")
+        XCTAssertEqual(route.timeLabel(ownerTimeZoneID: "America/Los_Angeles", locale: Locale(identifier: "en_US"))?
+            .replacingOccurrences(of: "\u{202F}", with: " "),
+                       "leave 1:45 AM PDT, arrive 1:15 AM PST")
+        XCTAssertEqual(try XCTUnwrap(route.arriveAt).timeIntervalSince(XCTUnwrap(route.departAt)), 1800)
+    }
+
+    func testRouteClocksAvoidGuessingMissingOrInvalidAuthority() throws {
+        let depart = "2026-11-26T07:45:00Z", arrive = "2026-11-26T08:15:00Z"
+        let route = try timedRoute(depart: depart, arrive: arrive)
+        for zone in [nil, "", "invalid/zone"] {
+            XCTAssertEqual(route.timeLabel(ownerTimeZoneID: zone), "Time unavailable")
+        }
+        for invalid in ["", "invalid", "2026-11-26", "2026-11-26T07:45:00"] {
+            XCTAssertEqual(try timedRoute(depart: invalid, arrive: arrive)
+                .timeLabel(ownerTimeZoneID: "America/Los_Angeles"), "Time unavailable")
+        }
+        XCTAssertNil(try timedRoute(depart: "", arrive: "").timeLabel(ownerTimeZoneID: "America/Los_Angeles"))
+    }
+
+    private func timedRoute(depart: String, arrive: String) throws -> RouteInfo {
+        try XCTUnwrap(RouteInfo(data: [
+            "id": .string("route-fixture"),
+            "origin": .object(["label": .string("Origin"), "lat": .number(10), "lng": .number(10)]),
+            "destination": .object(["label": .string("Destination"), "lat": .number(10.1), "lng": .number(10.1)]),
+            "durationSeconds": .number(1800),
+            "distanceMeters": .number(10000),
+            "departAt": .string(depart),
+            "arriveAt": .string(arrive)
+        ]))
+    }
+}
+
+extension APIModelsTests {
     func testEstimatedCostOverviewPreservesUnavailableInventoryAndAmounts() throws {
         let data = Data(#"{"ok":true,"requests":null,"tracking":{"observedAt":"2029-01-01T00:00:00Z","complete":false,"recordedDailyMicros":null,"recordedMonthlyMicros":200000,"totalHeldMicros":300000,"historicalUnknownMicros":null,"pendingApprovalMicros":null,"dailyPlannedExposureMicros":null,"monthlyPlannedExposureMicros":null}}"#.utf8)
         let decoded = try JSONDecoder().decode(EstimatedCostOverviewResponse.self, from: data)
@@ -2312,6 +2370,32 @@ final class APIModelsTests: XCTestCase {
         XCTAssertEqual(items.first?.title, "Design review")
     }
 
+    func testWeeklyReviewUsesBriefingPresentation() throws {
+        let data: [String: JSONValue] = [
+            "kind": .string("briefing"),
+            "id": .string("weekly-demo"),
+            "review": .string("weekly"),
+            "date": .string("2026-03-30 to 2026-04-05"),
+            "lead": .string("Some care coverage could not be verified."),
+            "sections": .array([.object([
+                "type": .string("attention"),
+                "title": .string("Week-ahead logistics"),
+                "items": .array([.object([
+                    "title": .string("Child A · Early pickup"),
+                    "detail": .string("Tue, Mar 31, 12:30 PM."),
+                ])]),
+            ])]),
+        ]
+        let part = MessagePart(type: "data-card", data: .object(data))
+        guard case let .briefing(card)? = MessageResponseCard(part: part) else {
+            return XCTFail("Expected a weekly briefing card")
+        }
+        XCTAssertTrue(card.isWeeklyReview)
+        XCTAssertEqual(card.date, "2026-03-30 to 2026-04-05")
+        XCTAssertEqual(card.sections.count, 1)
+        XCTAssertTrue(MessageResponseCard.replacesProse([.briefing(card)]))
+    }
+
     func testExactServerCalendarAgendaFixtureAndLegacyBriefingContract() throws {
         let fixture = #"""
         [{"kind":"briefing","id":"calendar-agenda-0d260f9f2b24cdc75ebdcdd3","presentation":"calendar-agenda","title":"Agenda","date":"Friday, Oct 23, 2026 · PDT","timeZone":"America/Los_Angeles","lead":"13 events from Work.","sections":[{"type":"agenda","title":"Friday, Oct 23, 2026 · PDT","complete":true,"items":[{"id":"calendar-work:event-0","day":"All day","time":"All day · through Saturday, Oct 24, 2026","title":"Project review 1","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-0"}]},{"id":"calendar-work:event-1","day":"Timed","time":"8:25 AM – 9:25 AM","title":"A long project planning title with details that must wrap cleanly on narrow screens","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-1"}]},{"id":"calendar-work:event-2","day":"Timed","time":"8:50 AM – 9:50 AM","title":"Project review 3","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-2"}]},{"id":"calendar-work:event-3","day":"Timed","time":"9:15 AM – 10:15 AM","title":"Project review 4","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-3"}]},{"id":"calendar-work:event-4","day":"Timed","time":"9:40 AM – 10:40 AM","title":"Project review 5","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-4"}]},{"id":"calendar-work:event-5","day":"Timed","time":"10:05 AM – 11:05 AM","title":"Project review 6","note":"Needs response","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-5"}]},{"id":"calendar-work:event-6","day":"Timed","time":"10:30 AM – 11:30 AM","title":"Project review 7","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-6"}]},{"id":"calendar-work:event-7","day":"Timed","time":"10:55 AM – 11:55 AM","title":"Project review 8","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-7"}]},{"id":"calendar-work:event-8","day":"Timed","time":"11:20 AM – 12:20 PM","title":"Project review 9","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-8"}]},{"id":"calendar-work:event-9","day":"Timed","time":"11:45 AM – 12:45 PM","title":"Project review 10","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-9"}]},{"id":"calendar-work:event-10","day":"Timed","time":"12:10 PM – 1:10 PM","title":"Project review 11","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-10"}]},{"id":"calendar-work:event-11","day":"Timed","time":"12:35 PM – 1:35 PM","title":"Project review 12","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-11"}]},{"id":"calendar-work:event-12","day":"Timed","time":"1:00 PM – 2:00 PM","title":"Project review 13","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-12"}]}]},{"type":"attention","title":"21 possible overlaps","items":[{"title":"21 possible overlaps","detail":"Calendar overlap does not confirm attendance."}],"overlaps":[{"title":"Possible overlap: 8:50 AM – 9:25 AM","detail":"A long project planning title with details that must wrap cleanly on narrow screens · Project review 3. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 9:15 AM – 9:25 AM","detail":"A long project planning title with details that must wrap cleanly on narrow screens · Project review 4. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 9:15 AM – 9:50 AM","detail":"Project review 3 · Project review 4. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 9:40 AM – 9:50 AM","detail":"Project review 3 · Project review 5. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 9:40 AM – 10:15 AM","detail":"Project review 4 · Project review 5. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 10:05 AM – 10:15 AM","detail":"Project review 4 · Project review 6. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 10:05 AM – 10:40 AM","detail":"Project review 5 · Project review 6. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 10:30 AM – 10:40 AM","detail":"Project review 5 · Project review 7. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 10:30 AM – 11:05 AM","detail":"Project review 6 · Project review 7. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 10:55 AM – 11:05 AM","detail":"Project review 6 · Project review 8. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 10:55 AM – 11:30 AM","detail":"Project review 7 · Project review 8. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 11:20 AM – 11:30 AM","detail":"Project review 7 · Project review 9. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 11:20 AM – 11:55 AM","detail":"Project review 8 · Project review 9. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 11:45 AM – 11:55 AM","detail":"Project review 8 · Project review 10. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 11:45 AM – 12:20 PM","detail":"Project review 9 · Project review 10. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 12:10 PM – 12:20 PM","detail":"Project review 9 · Project review 11. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 12:10 PM – 12:45 PM","detail":"Project review 10 · Project review 11. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 12:35 PM – 12:45 PM","detail":"Project review 10 · Project review 12. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 12:35 PM – 1:10 PM","detail":"Project review 11 · Project review 12. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 1:00 PM – 1:10 PM","detail":"Project review 11 · Project review 13. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 1:00 PM – 1:35 PM","detail":"Project review 12 · Project review 13. Calendar overlap does not confirm attendance."}]}],"complete":true,"accompaniesProse":false}]
@@ -2422,6 +2506,39 @@ final class APIModelsTests: XCTestCase {
         XCTAssertEqual(items[0].meetingLink?.url, "http://meet.example/meeting")
     }
 
+    func testAgendaDecodesPhoneSyncAndScopedHouseholdSharingIndependently() throws {
+        func decode(link: String, action: String = "phone-calendar-sync") throws -> MessageResponseCard.BriefingCard {
+            try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
+                "id": .string("synthetic-agenda"),
+                "presentation": .string("calendar-agenda"),
+                "lead": .string("Calendar coverage is incomplete."),
+                "compactCoverageAction": .string(action),
+                "householdCalendarLink": .string(link),
+            ]))
+        }
+
+        let endpoint = "https://assistant.example.test/api/household-calendar-sharing"
+        let agendaLink = endpoint + "?view=agenda&ref=fixture-reference"
+        let combined = try decode(link: agendaLink)
+        XCTAssertTrue(combined.offersPhoneCalendarSync)
+        XCTAssertEqual(combined.householdCalendarLink?.absoluteString, agendaLink)
+
+        for invalid in [
+            endpoint + "?view=briefing&ref=fixture-reference",
+            endpoint + "?view=agenda&ref=",
+            "http://assistant.example.test/api/household-calendar-sharing?view=agenda&ref=fixture-reference",
+            "https://assistant.example.test/settings?view=agenda&ref=fixture-reference",
+        ] {
+            let card = try decode(link: invalid)
+            XCTAssertTrue(card.offersPhoneCalendarSync, invalid)
+            XCTAssertNil(card.householdCalendarLink, invalid)
+        }
+
+        let householdOnly = try decode(link: agendaLink, action: "unrecognized")
+        XCTAssertFalse(householdOnly.offersPhoneCalendarSync)
+        XCTAssertEqual(householdOnly.householdCalendarLink?.absoluteString, agendaLink)
+    }
+
     func testBriefingAgendaFormatsInstantsInCardTimeZoneAndPreservesLegacyLabels() throws {
         let json = #"""
         {
@@ -2450,6 +2567,64 @@ final class APIModelsTests: XCTestCase {
         XCTAssertEqual(labels, ["10:30 AM – 11:45 AM", "11:30 AM", "9:00 AM", "All day · through November 19"])
         XCTAssertEqual(items.map(\.timeCategory), [.timed, .timed, .timed, .allDay])
         XCTAssertEqual(items[0].localTimeLabel(timeZone: nil), "18:30–19:45 UTC")
+    }
+
+    func testBriefingAgendaUsesTrustedOwnerZoneWhenSavedCardZoneIsMissing() throws {
+        let json = #"""
+        {
+          "id":"boundary-agenda","sections":[{"type":"agenda","title":"Agenda","items":[
+            {"day":"Timed","title":"Overnight fixture","time":"07:45–08:15 UTC",
+             "start":"2026-11-19T07:45:00Z","end":"2026-11-19T08:15:00Z"},
+            {"day":"Timed","title":"Fall-back fixture","time":"07:45–09:15 UTC",
+             "start":"2026-11-01T07:45:00Z","end":"2026-11-01T09:15:00Z"},
+            {"day":"Timed","title":"Spring-forward fixture","time":"09:45–10:15 UTC",
+             "start":"2026-03-08T09:45:00Z","end":"2026-03-08T10:15:00Z"},
+            {"day":"All day","title":"All-day fixture","time":"All day · through November 19",
+             "start":"2026-11-19T07:45:00Z"},
+            {"day":"Timed","title":"Label-only fixture","time":"9:00 AM"}
+          ]}]
+        }
+        """#
+        let locale = Locale(identifier: "en_US_POSIX")
+        let data = try JSONDecoder().decode([String: JSONValue].self, from: Data(json.utf8))
+        let ownerZone = "America/Los_Angeles"
+        let ownerLabels = [
+            "Nov 18, 2026 at 11:45 PM – Nov 19, 2026 at 12:15 AM",
+            "12:45 AM – 1:15 AM",
+            "1:45 AM – 3:15 AM",
+            "All day · through November 19",
+            "9:00 AM",
+        ]
+        let storedLabels = ["07:45–08:15 UTC", "07:45–09:15 UTC", "09:45–10:15 UTC",
+                            "All day · through November 19", "9:00 AM"]
+
+        for presentation in [nil, MessageResponseCard.BriefingCard.Presentation.calendarAgenda] {
+            var payload = data
+            payload["presentation"] = presentation.map { .string($0.rawValue) }
+            func labels(cardZone: String?, ownerZone: String?) throws -> [String] {
+                var fixture = payload
+                fixture["timeZone"] = cardZone.map { .string($0) }
+                let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: fixture))
+                XCTAssertEqual(card.presentation, presentation)
+                guard case let .agenda(_, _, _, items)? = card.sections.first else {
+                    XCTFail("Expected briefing agenda items")
+                    return []
+                }
+                return items.map {
+                    card.agendaTimeLabel(for: $0, ownerTimeZoneID: ownerZone, locale: locale)
+                        .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+                }
+            }
+
+            XCTAssertEqual(try labels(cardZone: nil, ownerZone: ownerZone), ownerLabels)
+            XCTAssertEqual(try labels(cardZone: "Not/AZone", ownerZone: ownerZone), ownerLabels)
+            XCTAssertEqual(try labels(cardZone: ownerZone, ownerZone: nil), ownerLabels)
+            XCTAssertEqual(try labels(cardZone: "Asia/Tokyo", ownerZone: ownerZone),
+                           ["4:45 PM – 5:15 PM", "4:45 PM – 6:15 PM", "6:45 PM – 7:15 PM",
+                            "All day · through November 19", "9:00 AM"])
+            XCTAssertEqual(try labels(cardZone: nil, ownerZone: nil), storedLabels)
+            XCTAssertEqual(try labels(cardZone: nil, ownerZone: "Not/AZone"), storedLabels)
+        }
     }
 
     func testCalendarAgendaUnknownDayMarkerNeverMasqueradesAsTimed() throws {
@@ -2683,6 +2858,38 @@ final class APIModelsTests: XCTestCase {
         ]
         spec.merge(extraSpec) { _, new in new }
         return NativeGeneratedCardCatalog.supportsComplete(spec: spec)
+    }
+
+    func testSavedGeneratedCardClocksUseOwnerDateAndRepeatedHourOffset() throws {
+        let zone = "America/Los_Angeles"
+        let locale = Locale(identifier: "en_US")
+        let before = "2026-11-26T07:45:00Z"
+        let after = "2026-11-26T08:15:00Z"
+        let first = "2026-11-01T08:30:00Z"
+        let second = "2026-11-01T01:30-0800"
+        let beforeClock = try XCTUnwrap(GeneratedCardValue.clockAndDay(before, ownerTimeZoneID: zone, locale: locale))
+        let afterClock = try XCTUnwrap(GeneratedCardValue.clockAndDay(after, ownerTimeZoneID: zone, locale: locale))
+        XCTAssertTrue(beforeClock.day.contains("Nov 25"))
+        XCTAssertTrue(beforeClock.time.hasPrefix("11:45"))
+        XCTAssertTrue(afterClock.day.contains("Nov 26"))
+        XCTAssertTrue(afterClock.time.hasPrefix("12:15"))
+        let firstClock = try XCTUnwrap(GeneratedCardValue.displayInstant(first, ownerTimeZoneID: zone, locale: locale))
+        let secondClock = try XCTUnwrap(GeneratedCardValue.displayInstant(second, ownerTimeZoneID: zone, locale: locale))
+        XCTAssertTrue(firstClock.contains("1:30"))
+        XCTAssertTrue(secondClock.contains("1:30"))
+        XCTAssertTrue(firstClock.hasSuffix("GMT-7"))
+        XCTAssertTrue(secondClock.hasSuffix("GMT-8"))
+        XCTAssertEqual(GeneratedCardValue.instant(second)?.date,
+                       GeneratedCardValue.instant("2026-11-01T09:30:00Z")?.date)
+        XCTAssertNil(GeneratedCardValue.displayInstant(first, ownerTimeZoneID: nil))
+        XCTAssertNil(GeneratedCardValue.displayInstant(first, ownerTimeZoneID: "Not/A_TimeZone"))
+        let sourceClock = try XCTUnwrap(GeneratedCardValue.clockAndDay(before, ownerTimeZoneID: nil, locale: locale))
+        XCTAssertTrue(sourceClock.day.contains("Nov 26"))
+        XCTAssertTrue(sourceClock.time.hasPrefix("7:45"))
+        XCTAssertTrue(sourceClock.time.hasSuffix("GMT") || sourceClock.time.hasSuffix("GMT+0"))
+        for invalid in ["2026-11-26", "2026-11-26T07:45:00", "2026-11-26T07:45:00+25:00", "2026-02-30T00:00Z"] {
+            XCTAssertNil(GeneratedCardValue.instant(invalid))
+        }
     }
 
     func testGeneratedCardValuesReadOnlyWhatTheServerAdmits() {
@@ -2980,6 +3187,85 @@ final class APIModelsTests: XCTestCase {
                 from: "Try these: 1) Bring water. 2) Leave a little early."
             ).isEmpty
         )
+    }
+
+    func testDriveModificationTimeUsesOwnerZoneAndKeepsUnresolvedFiles() throws {
+        let raw = "2026-11-26T07:45:00.000Z"
+        let part = MessagePart(type: "data-card", data: .object([
+            "kind": .string("drive-results"), "id": .string("drive-fixture"),
+            "files": .array([
+                .object(["id": .string("valid"), "name": .string("Fictional file"), "modifiedTime": .string(raw)]),
+                .object(["id": .string("invalid"), "name": .string("File with unknown time"),
+                         "mimeType": .string("application/pdf"), "size": .string("123"),
+                         "url": .string("https://drive.google.com/open?id=fictional-file"),
+                         "modifiedTime": .string("2026-11-26T07:45:00+25:00")]),
+            ]),
+        ]))
+        guard case let .drive(_, _, _, files)? = MessageResponseCard(part: part) else {
+            return XCTFail("Expected a Drive results card")
+        }
+        func label(_ value: String, zone: String? = "America/Los_Angeles") -> String? {
+            CardText.driveModifiedTimeLabel(value, ownerTimeZoneID: zone, locale: Locale(identifier: "en_US_POSIX"))?
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        XCTAssertEqual(files.map(\.id), ["valid", "invalid"])
+        XCTAssertEqual(files[0].modifiedTime, raw)
+        XCTAssertEqual(files[1].name, "File with unknown time")
+        XCTAssertEqual(files[1].size, "123")
+        XCTAssertEqual(files[1].url, "https://drive.google.com/open?id=fictional-file")
+        XCTAssertEqual(label(raw), "Nov 25, 2026 at 11:45 PM GMT-8")
+        XCTAssertEqual(label("2026-11-26T08:15:00Z"), "Nov 26, 2026 at 12:15 AM GMT-8")
+        XCTAssertEqual(label("2026-11-01T01:30:00-07:00"), "Nov 1, 2026 at 1:30 AM GMT-7")
+        XCTAssertEqual(label("2026-11-01T01:30:00-08:00"), "Nov 1, 2026 at 1:30 AM GMT-8")
+        XCTAssertEqual(label(raw, zone: "Asia/Tokyo"), "Nov 26, 2026 at 4:45 PM GMT+9")
+        XCTAssertNil(label(files[1].modifiedTime))
+        XCTAssertNil(label(raw, zone: nil))
+        XCTAssertNil(label(raw, zone: "Not/AZone"))
+        for value in ["", "2026-11-26", "2026-11-26T07:45:00", "2026-02-30T07:45:00Z"] {
+            XCTAssertNil(label(value))
+        }
+    }
+
+    func testReminderNextRunUsesConfirmedOwnerZoneWithoutChangingSavedCard() throws {
+        let part = MessagePart(
+            type: "data-card",
+            data: .object([
+                "kind": .string("reminder"), "id": .string("reminder-overnight"),
+                "title": .string("Check the oven timer"), "schedule": .string("45 23 * * *"),
+                "nextFires": .string("2026-11-26T07:45:00Z"), "enabled": .bool(true),
+            ])
+        )
+        let card = try XCTUnwrap(MessageResponseCard(part: part))
+        guard case let .reminder(id, title, schedule, instant, enabled) = card else {
+            return XCTFail("Expected a reminder card")
+        }
+        let original = try JSONEncoder().encode(part.data)
+        let locale = Locale(identifier: "en_US_POSIX")
+
+        func label(_ value: String, zone: String?) -> String? {
+            CardText.reminderNextRunLabel(value, ownerTimeZoneID: zone, locale: locale)?
+                .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        }
+
+        XCTAssertEqual(label(instant, zone: "America/Los_Angeles"), "Nov 25, 2026 at 11:45 PM GMT-8")
+        XCTAssertEqual(label(instant, zone: "America/New_York"), "Nov 26, 2026 at 2:45 AM GMT-5")
+        XCTAssertEqual(label("2026-11-01T01:30:00-07:00", zone: "America/Los_Angeles"), "Nov 1, 2026 at 1:30 AM GMT-7")
+        XCTAssertEqual(label("2026-11-01T01:30:00-08:00", zone: "America/Los_Angeles"), "Nov 1, 2026 at 1:30 AM GMT-8")
+        XCTAssertEqual(label(instant, zone: nil), "Next run time unavailable")
+        XCTAssertEqual(label(instant, zone: "Not/AZone"), "Next run time unavailable")
+        XCTAssertEqual(label("2026-11-26T07:45:00", zone: "America/Los_Angeles"), "Next run time unavailable")
+        XCTAssertEqual(label("2026-11-26T08:15:00Z", zone: "America/Los_Angeles"), "Nov 26, 2026 at 12:15 AM GMT-8")
+        for invalid in ["2026-11-26", "2026-02-30T07:45:00Z", "2026-11-26T07:45:00+25:00"] {
+            XCTAssertEqual(label(invalid, zone: "America/Los_Angeles"), "Next run time unavailable")
+        }
+        XCTAssertNil(label("", zone: "America/Los_Angeles"))
+
+        XCTAssertEqual(id, "reminder-overnight")
+        XCTAssertEqual(title, "Check the oven timer")
+        XCTAssertEqual(schedule, "45 23 * * *")
+        XCTAssertEqual(instant, "2026-11-26T07:45:00Z")
+        XCTAssertTrue(enabled)
+        XCTAssertEqual(try JSONDecoder().decode(JSONValue.self, from: original), part.data)
     }
 
     func testOtherStructuredCardsDecodeCompleteToolBackedData() {
@@ -4249,6 +4535,7 @@ final class APIModelsTests: XCTestCase {
             Set([
                 .chat,
                 .chats,
+                .today,
                 .activity,
                 .goals,
                 .approvals,
@@ -4451,25 +4738,15 @@ final class CardTextTests: XCTestCase {
 
     // MARK: Date labels
 
-    private var fixedCalendar: Calendar = {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles") ?? .gmt
-        return calendar
-    }()
-
-    private func label(_ value: String, now: Date) -> String? {
-        return CardText.compactDateLabel(
-            value,
-            now: now,
-            calendar: fixedCalendar,
-            locale: Locale(identifier: "en_US")
-        )
-        // `Date.FormatStyle` separates the time from AM/PM with U+202F, a
-        // narrow no-break space. That is correct output and the card wants it;
-        // it just cannot be typed into an expectation below, so both sides of
-        // the comparison get ordinary spaces.
-        .map { $0.replacingOccurrences(of: "\u{202F}", with: " ")
-                 .replacingOccurrences(of: "\u{00A0}", with: " ") }
+    private func label(
+        _ value: String,
+        now: Date,
+        ownerTimeZoneID: String? = "America/Los_Angeles",
+        locale: String = "en_US"
+    ) -> String? {
+        CardText.mailDateLabel(value, ownerTimeZoneID: ownerTimeZoneID, now: now, locale: Locale(identifier: locale))
+            .map { $0.replacingOccurrences(of: "\u{202F}", with: " ")
+                     .replacingOccurrences(of: "\u{00A0}", with: " ") }
     }
 
     func testTodayIsATimeThisYearIsADayOlderEarnsItsYear() {
@@ -4492,10 +4769,54 @@ final class CardTextTests: XCTestCase {
         XCTAssertFalse(stamp?.contains("-0700") ?? true)
     }
 
-    func testShortUnparseableValuesPassThroughAndLongOnesAreDropped() {
-        XCTAssertEqual(label("today", now: reference), "today")
-        XCTAssertNil(label("", now: reference))
-        XCTAssertNil(label("an unparseable forty character date value", now: reference))
+    func testMailRowsUseOwnerMidnightAndKeepTheReadersLocale() {
+        let before = "Thu, 26 Nov 2026 23:45:00 -0800"
+        let after = "Fri, 27 Nov 2026 00:15:00 -0800"
+        let now = ISO8601DateFormatter().date(from: "2026-11-27T13:20:00Z")!
+
+        XCTAssertEqual(label(before, now: now), "Nov 26")
+        XCTAssertEqual(label(after, now: now), "12:15 AM")
+        XCTAssertEqual(label(before, now: now, ownerTimeZoneID: "Asia/Tokyo"), "4:45 PM")
+        XCTAssertEqual(label(before, now: now, locale: "fr_FR"), "26 nov.")
+        XCTAssertEqual(label(after, now: now, locale: "fr_FR"), "0:15")
+
+        let nextOwnerDay = ISO8601DateFormatter().date(from: "2026-11-28T08:05:00Z")!
+        XCTAssertEqual(label(after, now: nextOwnerDay), "Nov 27")
+    }
+
+    func testDateOnlyMailValuesKeepTheirNamedDayWithoutAZone() {
+        for zone in ["America/Los_Angeles", "Asia/Tokyo", "Not/AZone", nil] {
+            XCTAssertEqual(label("2026-11-27", now: reference, ownerTimeZoneID: zone), "Nov 27, 2026")
+        }
+        XCTAssertEqual(label("2026-11-27", now: reference, locale: "fr_FR"), "27 nov. 2026")
+        XCTAssertNil(label("2026-02-30", now: reference))
+    }
+
+    func testMailRowsHaveNoStampWithoutClockAuthority() {
+        let header = "Fri, 27 Nov 2026 00:15:00 -0800"
+        for zone in [nil, "", "Not/AZone"] {
+            XCTAssertNil(label(header, now: reference, ownerTimeZoneID: zone))
+        }
+        for value in [
+            "today", "", "Fri, 27 Nov 2026 00:15:00", "Fri, 27 Nov 2026 00:15:00 +0060",
+            "Fri, 27 Nov 2026 00:15:00 -080000", "Fri, 27 Nov 2026 00:15:00 XYZ",
+            "2026-11-27T00:15:00", "2026-11-27T00:15:00+24:00", "2026-11-27T00:15:00+00:60",
+            "2026-11-27T00:15:00Zgarbage", "2026-11-27T00:15:00+00:60 GMT",
+            "an unparseable forty character date value"
+        ] {
+            XCTAssertNil(label(value, now: reference), value)
+        }
+    }
+
+    func testMailRowsKeepSupportedExplicitSourceOffsets() {
+        let now = ISO8601DateFormatter().date(from: "2026-11-27T13:20:00Z")!
+        for value in [
+            "Fri, 27 Nov 2026 00:15:00 -0800 (PST)", "Fri, 27 Nov 2026 00:15:00 PST",
+            "Fri, 27 Nov 2026 08:15:00 -0000", "2026-11-27T08:15:00.000Z",
+            "2026-11-27T00:15:00-08:00", "2026-11-27T00:15:00-08"
+        ] {
+            XCTAssertEqual(label(value, now: now), "12:15 AM", value)
+        }
     }
 
     // MARK: Sender names

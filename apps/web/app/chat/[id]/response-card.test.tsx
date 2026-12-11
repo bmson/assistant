@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   cardsReplaceProse,
@@ -10,6 +10,100 @@ import {
   responseCardPayloads,
   visibleCalendarAgendaItems,
 } from './response-card.js';
+
+// These server actions are exercised with signed-in stores in the integration suite.
+vi.mock('../pulse-rating-actions', () => ({ pulseCardRatingAction: vi.fn() }));
+vi.mock('../news-feedback-actions', () => ({ newsStoryFeedbackAction: vi.fn() }));
+
+describe('saved Drive modification time', () => {
+  function render(modifiedTime: string | undefined, timeZone = 'America/Los_Angeles') {
+    const card = {
+      kind: 'drive-results',
+      id: 'drive-synthetic',
+      files: [
+        {
+          id: 'file-synthetic',
+          name: 'Fictional file',
+          url: 'https://drive.google.com/open?id=fictional-file',
+          modifiedTime,
+        },
+      ],
+    };
+    expect(rendersAllCards([card])).toBe(true);
+    return renderToStaticMarkup(<ResponseCards cards={[card]} timeZone={timeZone} />);
+  }
+
+  it.each([
+    ['2026-11-26T07:45:00.000Z', 'Nov 25, 11:45 PM GMT-8'],
+    ['2026-11-26T08:15:00Z', 'Nov 26, 12:15 AM GMT-8'],
+    ['2026-11-01T01:30:00-07:00', 'Nov 1, 1:30 AM GMT-7'],
+    ['2026-11-01T01:30:00-08:00', 'Nov 1, 1:30 AM GMT-8'],
+  ])('renders %s in the named owner zone', (value, expected) => {
+    expect(render(value)).toContain(expected);
+  });
+
+  it.each([
+    [undefined, 'America/Los_Angeles'],
+    ['2026-11-26', 'America/Los_Angeles'],
+    ['2026-11-26T07:45:00', 'America/Los_Angeles'],
+    ['2026-11-26T07:45:00+25:00', 'America/Los_Angeles'],
+    ['2026-02-30T07:45:00Z', 'America/Los_Angeles'],
+    ['2026-11-26T07:45:00Z', ''],
+    ['2026-11-26T07:45:00Z', 'Not/AZone'],
+  ])('keeps the file and link when %s in %s supplies no trustworthy clock', (value, zone) => {
+    const html = render(value, zone);
+    expect(html).toContain('Fictional file');
+    expect(html).toContain('href="https://drive.google.com/open?id=fictional-file"');
+    expect(html).not.toContain('class="shrink-0 text-xs text-muted"');
+    if (value) expect(html).not.toContain(value);
+  });
+});
+
+describe('reminder next-run time', () => {
+  function render(nextFires: string, timeZone: string) {
+    return renderToStaticMarkup(
+      <ResponseCards
+        timeZone={timeZone}
+        cards={[
+          {
+            kind: 'reminder',
+            id: 'reminder-synthetic',
+            title: 'Check the oven timer',
+            timezone: 'Asia/Tokyo',
+            schedule: '45 16 * * * (Asia/Tokyo)',
+            nextFires,
+          },
+        ]}
+      />,
+    );
+  }
+
+  it.each([
+    ['2026-11-26T07:45:00.000Z', 'America/Los_Angeles', 'Nov 25, 11:45 PM GMT-8'],
+    ['2026-11-26T16:45:00+09:00', 'America/Los_Angeles', 'Nov 25, 11:45 PM GMT-8'],
+    ['2026-11-26T07:45:00Z', 'Asia/Tokyo', 'Nov 26, 4:45 PM GMT+9'],
+    ['2026-11-01T01:30:00-07:00', 'America/Los_Angeles', 'Nov 1, 1:30 AM GMT-7'],
+    ['2026-11-01T01:30:00-08:00', 'America/Los_Angeles', 'Nov 1, 1:30 AM GMT-8'],
+    ['2026-11-26T07:45:00Z', '', 'Time unavailable'],
+    ['2026-11-26T07:45:00Z', 'Not/AZone', 'Time unavailable'],
+    ['2026-11-26T07:45:00', 'America/Los_Angeles', 'Time unavailable'],
+    ['2026-11-26T08:15:00Z', 'America/Los_Angeles', 'Nov 26, 12:15 AM GMT-8'],
+    ['2026-11-26T07:45:00+25:00', 'America/Los_Angeles', 'Time unavailable'],
+    ['2026-11-26', 'America/Los_Angeles', 'Time unavailable'],
+    ['2026-02-30T07:45:00Z', 'America/Los_Angeles', 'Time unavailable'],
+  ])('formats %s in the saved owner zone %s', (instant, ownerTimeZone, expected) => {
+    const html = render(instant, ownerTimeZone);
+    expect(html.match(/>Next<\/dt><dd[^>]*>([^<]+)<\/dd>/)?.[1]).toBe(expected);
+    expect(html).not.toContain(instant);
+    expect(html).toContain('45 16 * * * (Asia/Tokyo)');
+  });
+
+  it('omits Next when a saved reminder has no next run', () => {
+    const html = render('', 'America/Los_Angeles');
+    expect(html).not.toContain('>Next</dt>');
+    expect(html).toContain('45 16 * * * (Asia/Tokyo)');
+  });
+});
 
 describe('generated card icon fallback', () => {
   it.each(['future-icon', '__proto__', 'constructor', 'toString'])(
@@ -1329,6 +1423,29 @@ describe('ResponseCards', () => {
     expect(html).toContain('2 additional events are not shown.');
   });
 
+  it('renders the weekly review range and care limitation', () => {
+    const card = {
+      kind: 'briefing',
+      id: 'weekly-demo',
+      review: 'weekly',
+      date: '2026-03-30 to 2026-04-05',
+      timeZone: 'America/Los_Angeles',
+      lead: 'Some care coverage could not be verified.',
+      sections: [
+        {
+          type: 'attention',
+          title: 'Week-ahead logistics',
+          items: [{ title: 'Child A · Early pickup', detail: 'Tue, Mar 31, 12:30 PM.' }],
+        },
+      ],
+    };
+    expect(rendersAllCards([card])).toBe(true);
+    const html = render(card);
+    expect(html).toContain('Weekly review · 2026-03-30 to 2026-04-05');
+    expect(html).toContain(card.lead);
+    expect(html).toContain('Child A · Early pickup');
+  });
+
   it('shows only valid positive agenda omission counts', () => {
     const renderOmitted = (omittedCount: unknown) =>
       render({
@@ -1714,6 +1831,72 @@ describe('a card read out of the reply', () => {
   });
 });
 
+describe('saved Gmail dates', () => {
+  const cases = [
+    ['Literal day', '2026-11-27', 'Nov 27, 2026'],
+    ['Previous owner day', '2026-11-27T07:45:00.000Z', 'Nov 26, 11:45 PM GMT-8'],
+    ['Next owner day', 'Fri, 27 Nov 2026 00:15:00 -0800', 'Nov 27, 12:15 AM GMT-8'],
+    ['First repeated hour', 'Sun, 1 Nov 2026 01:30:00 -0700 (PDT)', 'Nov 1, 1:30 AM GMT-7'],
+    ['Second repeated hour', 'Sun, 1 Nov 2026 01:30 -0800', 'Nov 1, 1:30 AM GMT-8'],
+    ['Legacy zone', '27 Nov 26 00:15 PST', 'Nov 27, 12:15 AM GMT-8'],
+    ['Missing RFC offset', 'Fri, 27 Nov 2026 00:15:00', undefined],
+    ['Missing ISO offset', '2026-11-27T00:15:00', undefined],
+    ['Bad RFC offset', 'Fri, 27 Nov 2026 00:15:00 +0060', undefined],
+    ['Bad ISO offset', '2026-11-27T00:15:00+24:00', undefined],
+    ['Impossible date', '2026-02-30', undefined],
+    ['Relative date', 'today', undefined],
+    ['Absent date', undefined, undefined],
+  ] as const;
+
+  it.each(['email-results', 'email-thread'])(
+    'preserves each %s row and its date precision',
+    (kind) => {
+      const card = {
+        kind,
+        subject: 'Fixture thread',
+        messages: cases.map(([sender, date]) => ({ sender, date })),
+      };
+      expect(rendersAllCards([card])).toBe(true);
+      const html = renderToStaticMarkup(
+        <ResponseCards cards={[card]} timeZone="America/Los_Angeles" />,
+      );
+      const rows = [...html.matchAll(/<li\b[^>]*>[\s\S]*?<\/li>/g)].map(([row]) => row);
+      expect(rows).toHaveLength(cases.length);
+      for (const [index, [sender, date, label]] of cases.entries()) {
+        const row = rows[index];
+        expect(row).toContain(sender);
+        if (label) expect(row).toContain(label);
+        else {
+          if (date) expect(row).not.toContain(date);
+          expect(row).not.toMatch(/(?:AM|PM|GMT[-+])/);
+        }
+      }
+    },
+  );
+
+  it('leaves literal dates readable when the owner zone is unavailable', () => {
+    for (const timeZone of ['', 'Invalid/Owner']) {
+      const html = renderToStaticMarkup(
+        <ResponseCards
+          timeZone={timeZone}
+          cards={[
+            {
+              kind: 'email-results',
+              messages: [
+                { sender: 'Calendar date', date: '2026-11-27' },
+                { sender: 'Timed message', date: '2026-11-27T08:15:00Z' },
+              ],
+            },
+          ]}
+        />,
+      );
+      expect(html).toContain('Nov 27, 2026');
+      expect(html).toContain('Timed message');
+      expect(html).not.toMatch(/(?:AM|PM|GMT[-+])/);
+    }
+  });
+});
+
 describe('rich result previews', () => {
   const render = (card: Record<string, unknown>) =>
     renderToStaticMarkup(<ResponseCards cards={[card]} timeZone="UTC" />);
@@ -2007,5 +2190,69 @@ describe('WEB14 generated card compatibility and privacy', () => {
         },
       ]),
     ).toBe(false);
+  });
+});
+
+describe('saved generated card clocks', () => {
+  function render(timeZone: string) {
+    const facts = [
+      { id: 'from', label: 'From', value: 'Starting station' },
+      { id: 'to', label: 'To', value: 'Ending station' },
+      { id: 'before', label: 'Before midnight', value: '2026-11-26T07:45:00Z' },
+      { id: 'after', label: 'After midnight', value: '2026-11-26T08:15:00Z' },
+      { id: 'first', label: 'First 1:30', value: '2026-11-01T08:30:00Z' },
+      { id: 'second', label: 'Second 1:30', value: '2026-11-01T01:30-0800' },
+      { id: 'date', label: 'Literal date', value: '2026-11-26' },
+      { id: 'local', label: 'Unknown clock', value: '2026-11-26T07:45:00' },
+      { id: 'invalid', label: 'Invalid offset', value: '2026-11-26T07:45:00+25:00' },
+      { id: 'private', label: 'Private time', value: '2026-11-27T07:45:00Z', sensitive: true },
+    ];
+    const card = {
+      kind: 'generated-card',
+      id: 'saved-generated-clocks',
+      updatedAt: '2026-11-26T07:45:00Z',
+      spec: {
+        version: 1,
+        title: 'Fictional timetable',
+        facts,
+        blocks: [
+          {
+            type: 'journey',
+            mode: 'train',
+            fromFact: 'from',
+            toFact: 'to',
+            departFact: 'before',
+            arriveFact: 'after',
+          },
+          { type: 'countdown', dateFact: 'second' },
+          { type: 'timeline', factIds: ['first', 'second', 'date', 'local', 'invalid', 'private'] },
+        ],
+      },
+    };
+    expect(rendersAllCards([card])).toBe(true);
+    return renderToStaticMarkup(<ResponseCards cards={[card]} timeZone={timeZone} />);
+  }
+
+  it('uses the owner date and repeated-hour offset and preserves the exact stored instant', () => {
+    const html = render('America/Los_Angeles');
+    expect(html).toContain('Nov 25, 2026, 11:45 PM GMT-8');
+    expect(html).toContain('Updated Nov 25, 2026, 11:45 PM GMT-8');
+    expect(html).toContain('Nov 26, 2026, 12:15 AM GMT-8');
+    expect(html).toContain('Nov 1, 2026, 1:30 AM GMT-7');
+    expect(html.match(/Nov 1, 2026, 1:30 AM GMT-8/g)).toHaveLength(2);
+    expect(html).toContain('dateTime="2026-11-01T01:30-0800"');
+    expect(html).toContain('>2026-11-26<');
+    expect(html).toContain('>2026-11-26T07:45:00<');
+    expect(html).toContain('>2026-11-26T07:45:00+25:00<');
+    expect(html).not.toContain('2026-11-27T07:45:00Z');
+  });
+
+  it.each(['', 'Not/A_TimeZone'])('preserves source text when the owner zone is %s', (zone) => {
+    const html = render(zone);
+    expect(html).toContain('>2026-11-26T07:45:00Z<');
+    expect(html).toContain('>2026-11-01T01:30-0800<');
+    expect(html).not.toContain('<time');
+    expect(html).not.toContain('Updated');
+    expect(html).not.toContain('2026-11-27T07:45:00Z');
   });
 });

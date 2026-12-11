@@ -51,6 +51,18 @@ const bounded = (value: string | undefined) =>
   typeof value === 'string' ? value.trim().slice(0, 120) : '';
 type LibraryInput = Parameters<typeof listMemoryLibrary>[1];
 type MapInput = Parameters<typeof getKnowledgeMapSnapshot>[1] & object;
+
+function permissionReviewHref(state: MemoryState, page?: number) {
+  return href({ view: 'library', permissions: 'review', state, page });
+}
+
+// Wording hints are local to the review page. Every note in the selected list remains visible.
+function hasPermissionWording(content: string) {
+  const wording = content.replace(/\s+/g, ' ');
+  return /\b(?:without (?:asking|review|approval|confirmation|checking with me)|no need to (?:ask|check with me|wait for approval)|(?:you have my|i give you|i grant you) permission)\b/i.test(
+    wording,
+  );
+}
 function href(params: Record<string, string | number | undefined>) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params))
@@ -143,7 +155,11 @@ export default async function KnowledgePage({
   searchParams: Promise<Record<string, string | undefined>>;
 }) {
   const owner = await requireOwner();
-  const raw = await searchParams;
+  const requested = await searchParams;
+  const permissionReview = requested.view === 'library' && requested.permissions === 'review';
+  const raw: Record<string, string | undefined> = permissionReview
+    ? { view: 'library', state: requested.state, page: requested.page }
+    : requested;
   const view: 'library' | 'map' | 'connections' =
     raw.view === 'library' || raw.view === 'map' || raw.view === 'connections'
       ? raw.view
@@ -181,6 +197,7 @@ export default async function KnowledgePage({
     Number(age !== undefined) +
     Number(connectivity !== 'all');
   const retained = {
+    permissions: permissionReview ? 'review' : undefined,
     q: query,
     state,
     filter,
@@ -216,6 +233,16 @@ export default async function KnowledgePage({
       ? PREDICATE_VOCABULARY.filter((entry) => entry.group === family).map((entry) => entry.id)
       : [],
   };
+  const title = permissionReview
+    ? 'Review permissions in saved notes'
+    : view === 'library'
+      ? 'Saved notes'
+      : view === 'connections'
+        ? 'Connections'
+        : 'Map';
+  const retryHref = permissionReview
+    ? permissionReviewHref(state, page)
+    : href({ ...retained, view, page });
   let data: Awaited<ReturnType<typeof loadWorkspace>>;
   try {
     data = diagnostics
@@ -226,12 +253,7 @@ export default async function KnowledgePage({
   } catch {
     return (
       <PageShell size="reading">
-        <PageHeader
-          back={{ href: '/profile', label: 'Memory' }}
-          title={
-            view === 'library' ? 'Saved notes' : view === 'connections' ? 'Connections' : 'Map'
-          }
-        />
+        <PageHeader back={{ href: '/profile', label: 'Memory' }} title={title} />
         <MemoryNavigation
           current={view === 'library' ? 'notes' : view === 'connections' ? 'connections' : 'map'}
           notesHref={href({ ...retained, view: 'library' })}
@@ -241,7 +263,7 @@ export default async function KnowledgePage({
         <p role="alert" className="mt-4 text-muted">
           Could not load this view. Your filters are preserved.
         </p>
-        <Link href={href({ ...retained, view, page })} className={btn.outline}>
+        <Link href={retryHref} className={btn.outline}>
           Try again
         </Link>
       </PageShell>
@@ -249,6 +271,78 @@ export default async function KnowledgePage({
   }
   const { library, filters, map, missingEntity } = data;
   const now = new Date();
+  if (permissionReview && library) {
+    return (
+      <PageShell size="wide">
+        <PageHeader
+          back={{ href: href({ view: 'library' }), label: 'Saved notes' }}
+          title={title}
+          intro="Review notes that read like permission to act without asking. Wording hints can miss notes, so check both lists."
+        />
+        <nav aria-label="Permission review links" className="mt-4 flex flex-wrap gap-3">
+          <Link href="/settings#standing-approvals" className={btn.outline}>
+            Standing approvals
+          </Link>
+          <Link href="/approvals#waiting-for-you" className={btn.outline}>
+            Review pending actions
+          </Link>
+        </nav>
+        <p className="mt-3 max-w-[66ch] text-sm text-muted">
+          Open a note to review its source and available actions. For a supported pending action,
+          Approve and save approves that action and saves the scope shown in its review.
+        </p>
+        <section className="mt-6" aria-label="Saved notes to review">
+          <nav aria-label="Saved note status" className="flex flex-wrap gap-2">
+            <Link
+              href={permissionReviewHref('in-use')}
+              aria-current={state === 'in-use' ? 'page' : undefined}
+              className={state === 'in-use' ? btn.primary : btn.outline}
+            >
+              In use
+            </Link>
+            <Link
+              href={permissionReviewHref('review')}
+              aria-current={state === 'review' ? 'page' : undefined}
+              className={state === 'review' ? btn.primary : btn.outline}
+            >
+              Held for review
+            </Link>
+          </nav>
+          <p className="mt-3 text-sm text-muted">
+            {library.rows.length} notes shown · {library.total} in this list
+          </p>
+          <div className="mt-3 grid gap-3 lg:grid-cols-2">
+            {library.rows.map(({ memory: note, subjectLabel }) => (
+              <BrowseFact
+                key={note.id}
+                fact={fact(note, subjectLabel, now, { permissions: 'review', state }, library.page)}
+                possiblePermission={hasPermissionWording(note.content)}
+              />
+            ))}
+          </div>
+          {!library.rows.length ? <EmptyState>No saved notes on this page.</EmptyState> : null}
+          <nav
+            aria-label="Permission review pages"
+            className="mt-5 flex flex-wrap items-center gap-4"
+          >
+            {library.page > 1 ? (
+              <Link className={btn.outline} href={permissionReviewHref(state, library.page - 1)}>
+                Previous
+              </Link>
+            ) : null}
+            <span className="text-sm text-muted">
+              Page {library.page} of {Math.max(1, library.totalPages)}
+            </span>
+            {library.page < library.totalPages ? (
+              <Link className={btn.outline} href={permissionReviewHref(state, library.page + 1)}>
+                Next
+              </Link>
+            ) : null}
+          </nav>
+        </section>
+      </PageShell>
+    );
+  }
   const addPersonNoteReturnTo = memoryNoteReturnTo(href({ ...retained, view: 'library', page }));
   const addPersonNoteHref = addPersonNoteReturnTo
     ? `/people?addNote=1&returnTo=${encodeURIComponent(addPersonNoteReturnTo)}`
@@ -257,7 +351,7 @@ export default async function KnowledgePage({
     <PageShell size="wide">
       <PageHeader
         back={{ href: '/profile', label: 'Memory' }}
-        title={view === 'library' ? 'Saved notes' : view === 'connections' ? 'Connections' : 'Map'}
+        title={title}
         intro="Browse saved notes and their connections."
       />
       <MemoryNavigation
@@ -277,6 +371,9 @@ export default async function KnowledgePage({
           <p className="min-w-0 flex-1 text-sm text-muted">
             You can add a plain-text note about an existing person.
           </p>
+          <Link href={permissionReviewHref('in-use')} className={btn.outline}>
+            Review permissions
+          </Link>
           <Link href={addPersonNoteHref} className={btn.outline}>
             Add a note about someone
           </Link>

@@ -50,7 +50,7 @@ struct CostPermissionDisplay: Equatable {
     var canApprove: Bool { state == .pending && quoteComplete && serverAllowsApproval && trackingMatchesQuote }
 
     init(quote: EstimatedCostQuote, state: CostPermissionDisplayState,
-         tracking: EstimatedCostBudgetTracking? = nil, now: Date = Date()) {
+         tracking: EstimatedCostBudgetTracking? = nil, ownerTimeZoneID: String? = nil, now: Date = Date()) {
         func usd(_ micros: Int64) -> String {
             guard quote.complete && quote.isValid else { return "Unavailable" }
             return (Decimal(micros) / Decimal(1_000_000)).formatted(.currency(code: "USD").precision(.fractionLength(2...6)))
@@ -70,8 +70,13 @@ struct CostPermissionDisplay: Equatable {
         pendingApprovalEstimate = currentUSD(current?.pendingApprovalMicros)
         dailyLimit = usd(quote.dailyCeilingMicros); monthlyLimit = usd(quote.monthlyCeilingMicros)
         dailyProjectedGross = currentUSD(current?.dailyPlannedExposureMicros); monthlyProjectedGross = currentUSD(current?.monthlyPlannedExposureMicros)
-        trackingDescription = current.map { "Budget tracking observed \($0.observedAt)" + ($0.complete ? "." : "; some amounts are unavailable.") } ?? "Budget tracking is unavailable."
-        expiryDescription = quote.expiry.map { "Quote expires \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "Quote expiry unavailable"
+        trackingDescription = current.map {
+            let observed = GeneratedCardValue.displayInstant($0.observedAt, ownerTimeZoneID: ownerTimeZoneID)
+            let clock = observed.map { "Budget tracking observed \($0)" } ?? "Budget check time unavailable"
+            return clock + ($0.complete ? "." : " · some amounts are unavailable.")
+        } ?? "Budget tracking is unavailable."
+        let expiry = GeneratedCardValue.displayInstant(quote.expiresAt, ownerTimeZoneID: ownerTimeZoneID)
+        expiryDescription = expiry.map { "Quote expires \($0)" } ?? "Quote expiry unavailable"
         quoteComplete = quote.complete && quote.isValid
         trackingMatchesQuote = current?.matches(quote) == true
         unavailableReason = quote.unavailableReason
@@ -216,6 +221,7 @@ struct CostPermissionReviewCard: View {
     var canonicalStatus: String? = nil
     var canonicalGrantExpiry: String? = nil
     var receipt: EstimatedCostDecisionReceipt? = nil
+    var ownerTimeZoneID: String? = nil
     let approve: () async -> Void
     let decline: () async -> Void
     let check: () async -> Void
@@ -280,14 +286,18 @@ struct CostPermissionReviewCard: View {
                     Text("Your decision for quote \(receipt.quoteId): \(receipt.status == "stale" ? "not applied because the quote changed" : "confirmed \(receipt.status)").")
                         .font(.subheadline).fixedSize(horizontal: false, vertical: true)
                     if let expiry = receipt.expiresAt {
-                        Text("Your confirmed allowance expires: \(expiry)").font(.subheadline)
+                        let label = GeneratedCardValue.displayInstant(expiry, ownerTimeZoneID: ownerTimeZoneID)
+                        Text(label.map { "Your confirmed allowance expires \($0)" } ?? "Confirmed allowance expiry unavailable")
+                            .font(.subheadline)
                     }
                 }
                 if let canonicalStatus {
                     Text("Last checked request status: \(canonicalStatus.replacingOccurrences(of: "_", with: " ")).")
                         .font(.subheadline).fixedSize(horizontal: false, vertical: true)
                     if canonicalStatus == "approved", let canonicalGrantExpiry {
-                        Text("Request allowance expires: \(canonicalGrantExpiry)").font(.subheadline)
+                        let label = GeneratedCardValue.displayInstant(canonicalGrantExpiry, ownerTimeZoneID: ownerTimeZoneID)
+                        Text(label.map { "Request allowance expires \($0)" } ?? "Request allowance expiry unavailable")
+                            .font(.subheadline)
                     }
                 }
                 if let canonicalNotice, !canonicalNotice.isEmpty {
@@ -565,11 +575,13 @@ struct EstimatedCostReviewScreen: View {
             VStack(alignment: .leading, spacing: 16) {
                 if let controller, displayedConnectionVersion == model.activityConnectionVersion {
                     TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                        let display = CostPermissionDisplay(quote: controller.quote, state: controller.state, tracking: controller.tracking, now: timeline.date)
+                        let ownerZone = model.bootstrap?.conversation.agentTimezone
+                        let display = CostPermissionDisplay(quote: controller.quote, state: controller.state,
+                            tracking: controller.tracking, ownerTimeZoneID: ownerZone, now: timeline.date)
                         VStack(spacing: 16) {
                             CostPermissionReviewCard(display: display, canonicalNotice: controller.canonicalNotice,
                                 canonicalStatus: controller.canonicalStatus, canonicalGrantExpiry: controller.canonicalGrantExpiry,
-                                receipt: controller.receipt,
+                                receipt: controller.receipt, ownerTimeZoneID: ownerZone,
                                 approve: { await controller.decide("approve") },
                                 decline: { await controller.decide("decline") },
                                 check: { await controller.checkDecision() })
@@ -1829,6 +1841,20 @@ struct ActivityView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(usesAccessibilityLayout ? nil : 3)
+            }
+
+            if let diagnostics = item.diagnostics, !diagnostics.isEmpty {
+                DisclosureGroup("Diagnostics") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(diagnostics) { diagnostic in
+                            Text(diagnostic.text)
+                                .font(.subheadline)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .accessibilityIdentifier("activity-diagnostics-\(item.id)")
             }
 
             checklistCorrectionEntry(item)

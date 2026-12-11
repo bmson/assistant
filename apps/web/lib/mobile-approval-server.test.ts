@@ -54,6 +54,8 @@ describe.skipIf(!localEmulator)(
       await store.doc('tasks', taskId).set({
         id: taskId,
         agentId: taskAgentId,
+        type: 'chat_turn',
+        trust: 'owner',
         status: 'waiting_approval',
         conversationId: randomUUID(),
         state: {},
@@ -81,6 +83,50 @@ describe.skipIf(!localEmulator)(
         { params: Promise.resolve({ id }) },
       );
     }
+
+    it('rejects stale and older email decisions and records only the exact reviewed wording', async () => {
+      const original = 'This is a test.\n\nKeep **these words**.';
+      const proposed = 'This is a test.\n\nPlease keep these words.';
+      const { approvalId } = await createApproval('gmail.send', {
+        to: ['recipient@example.com'],
+        subject: 'Synthetic F4',
+        body: original,
+        register: 'email_casual',
+        _emailBodyReview: { version: 1, proposed },
+      });
+      const { listApprovalInbox } = await import('@assistant/application/approvals');
+      const { pending } = await listApprovalInbox({ approvals, agentId });
+      const item = pending.find(({ approval }) => approval.id === approvalId);
+      expect(item?.approval.payload).toEqual({});
+      const revision = item?.emailReview?.revision;
+      if (!revision) throw new Error('Missing reviewed revision');
+
+      expect((await decide(approvalId, { decision: 'approved' })).status).toBe(409);
+      expect(
+        (await decide(approvalId, { action: 'edit', payload: { body: 'unreviewed' } })).status,
+      ).toBe(409);
+      expect(
+        (
+          await decide(approvalId, {
+            action: 'approve_email_body',
+            payload: { revision: '0'.repeat(64), choice: 'rewrite' },
+          })
+        ).status,
+      ).toBe(409);
+      const row = store.doc('approvals', approvalId);
+      expect((await row.get()).get('status')).toBe('pending');
+      expect(
+        (
+          await decide(approvalId, {
+            action: 'approve_email_body',
+            payload: { revision, choice: 'rewrite' },
+          })
+        ).status,
+      ).toBe(200);
+      const settled = await row.get();
+      expect(settled.get('payload.body')).toBe(original);
+      expect(settled.get('resolutionPayload.body')).toBe(proposed);
+    });
 
     it('approves, denies, and edits Firestore approvals while the PostgreSQL accessor is fenced', async () => {
       const { NextRequest } = await import('next/server');

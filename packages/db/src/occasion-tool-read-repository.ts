@@ -25,9 +25,11 @@ export function createPostgresOccasionToolReadRepository(
           year: occasions.year,
           recurrence: occasions.recurrence,
           leadDays: occasions.leadDays,
+          shippingLeadDays: occasions.shippingLeadDays,
           originTrust: occasions.originTrust,
           quarantined: occasions.quarantined,
           ownerConfirmed: occasions.ownerConfirmed,
+          deceased: occasions.deceased,
         })
         .from(occasions)
         .innerJoin(contacts, eq(contacts.id, occasions.contactId))
@@ -38,7 +40,12 @@ export function createPostgresOccasionToolReadRepository(
           asc(occasions.day),
           asc(occasions.id),
         );
-      return rows.map((row) => ({ ...row, notes: '' }));
+      return rows.map(({ deceased, shippingLeadDays, ...row }) => ({
+        ...row,
+        ...(shippingLeadDays == null ? {} : { shippingLeadDays }),
+        notes: '',
+        ...(deceased ? { deceased } : {}),
+      }));
     },
     async listBirthdays({ agentId, contactIds, limit }) {
       if (contactIds.length === 0) return { rows: [], overflow: false };
@@ -65,6 +72,7 @@ export function createPostgresOccasionToolReadRepository(
           originTrust: occasions.originTrust,
           quarantined: occasions.quarantined,
           ownerConfirmed: occasions.ownerConfirmed,
+          deceased: occasions.deceased,
         })
         .from(occasions)
         .innerJoin(contacts, eq(contacts.id, occasions.contactId))
@@ -86,7 +94,11 @@ export function createPostgresOccasionToolReadRepository(
         )
         .limit(limit + 1);
       return {
-        rows: rows.slice(0, limit).map((row) => ({ ...row, notes: '' })),
+        rows: rows.slice(0, limit).map(({ deceased, ...row }) => ({
+          ...row,
+          notes: '',
+          ...(deceased ? { deceased } : {}),
+        })),
         overflow: rows.length > limit,
       };
     },

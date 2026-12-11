@@ -126,6 +126,7 @@ struct PhoneCalendarSharingRead: Codable, Sendable {
     let ownerEmail: String
     let timeZone: String
     var state: PhoneCalendarSharingState?
+    var snapshotAvailable: Bool? = nil
 }
 
 struct PhoneCalendarSharingMutationResult: Decodable, Sendable {

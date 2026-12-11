@@ -2,7 +2,7 @@ import { normalizeReminderText, reminderTextMatchesQuery } from '@assistant/pers
 import { extractOwnerIntent, ownerIntentPlannerSegments } from './owner-intent.js';
 import type { ActionEvidence } from './response-contract.js';
 
-type Operation = 'remove' | 'forget' | 'edit';
+type Operation = 'remove' | 'purge' | 'forget' | 'edit';
 type Target =
   | 'reminder'
   | 'calendar'
@@ -33,10 +33,10 @@ type Receipt = {
   replaceFrom?: string;
 };
 
-const COMMAND =
-  'cancel|delete|remove|forget|erase|edit|update|rename|change|replace|reschedule|move';
-const COMPLETED =
-  'cancelled|canceled|deleted|removed|forgot|forgotten|erased|edited|updated|renamed|changed|replaced|rescheduled|moved';
+const COMMAND = String.raw`cancel|(?:permanently\s+)?(?:delete|remove)|forget|erase|edit|update|rename|change|replace|reschedule|move`;
+const COMPLETED = String.raw`cancelled|canceled|(?:permanently\s+)?(?:deleted|removed)|forgot|forgotten|erased|edited|updated|renamed|changed|replaced|rescheduled|moved`;
+const PERMANENCE_SUFFIX = /\s+(?:permanently|for good)[.!?]*$/i;
+const DELETION = /^(?:delete|deleted|remove|removed)$/i;
 const DIRECT = new RegExp(
   String.raw`^(?:please\s+|(?:can|could|would|will) you(?: please)?\s+|i (?:want|need) you to\s+)?(${COMMAND})\s+(.+)`,
   'i',
@@ -47,7 +47,7 @@ const ASSERTION = new RegExp(
 );
 const TERSE = /^(?:done|all set|handled|taken care of|successfully completed)[.! ]*$/i;
 const PASSIVE = new RegExp(
-  `^(.{1,220}?)\\s+(?:was|is|has (?:now )?been|have (?:now )?been|got)\\s+(?:successfully\\s+)?(${COMPLETED})[.! ]*$`,
+  `^(.{1,220}?)\\s+(?:was|is|has (?:now )?been|have (?:now )?been|got)\\s+(?:successfully\\s+)?(${COMPLETED})(\\s+(?:permanently|for good))?[.! ]*$`,
   'i',
 );
 
@@ -62,6 +62,7 @@ function string(value: unknown): string {
 }
 
 function operation(verb: string): Operation {
+  if (/^permanently\s/i.test(verb)) return 'purge';
   if (/^(?:forget|forgot|erase)/i.test(verb)) return 'forget';
   if (/^(?:cancel|delete|remove)/i.test(verb)) return 'remove';
   return 'edit';
@@ -124,13 +125,16 @@ function targetTerms(text: string, kind: Target): string {
 }
 
 function describe(verb: string, object: string, fallback: Target = 'unknown'): Mutation {
-  const effect = operation(verb);
+  // A cancellation can leave the record available for readback. Treat an
+  // explicit permanent deletion claim as a distinct outcome.
+  const permanent = DELETION.test(verb) && PERMANENCE_SUFFIX.test(object);
+  const effect = permanent ? 'purge' : operation(verb);
   const kind = target(object);
   const resolved = kind === 'unknown' ? fallback : kind;
   // Require a concrete edit value. A tool that touched the same object is
   // insufficient evidence that it made the requested edit.
   const edit = effect === 'edit' ? /^(.+?)(?:\s+from\s+(.+?))?\s+to\s+(.+)$/i.exec(object) : null;
-  const name = edit?.[1] ?? object;
+  const name = edit?.[1] ?? (permanent ? object.replace(PERMANENCE_SUFFIX, '') : object);
   const literal = (value: string | undefined) =>
     value
       ?.trim()
@@ -348,6 +352,7 @@ function matches(mutation: Mutation, receipt: Receipt): boolean {
 }
 
 function label(mutation: Mutation): string {
+  if (mutation.operation === 'purge') return 'permanent deletion';
   return mutation.operation === 'forget'
     ? 'the requested removal from memory'
     : mutation.target === 'unknown'
@@ -448,7 +453,7 @@ export function guardMutationReply(
       return [{ future: true }];
     const passive = PASSIVE.exec(compact);
     if (intended.length && passive?.[1] && passive[2])
-      return [{ future: false, mutation: describe(passive[2], passive[1]) }];
+      return [{ future: false, mutation: describe(passive[2], passive[1] + (passive[3] ?? '')) }];
     const match = ASSERTION.exec(compact);
     const verb = match?.[3] ?? match?.[4];
     if (!match || !verb) return [];
@@ -544,14 +549,21 @@ export function guardMutationReply(
   }
   const confirmed = intended.filter((item) => !unverified.includes(item));
   const unresolved = unverified;
+  const claimsPermanentDeletion = claims.some(({ mutation }) => mutation?.operation === 'purge');
   return {
     text: [
-      ...confirmed.map((item) => `I confirmed ${label(item)}.`),
+      ...confirmed.map((item) =>
+        claimsPermanentDeletion && item.operation === 'remove' && item.target === 'reminder'
+          ? 'I confirmed the requested reminder cancellation.'
+          : `I confirmed ${label(item)}.`,
+      ),
       ...unresolved.map(
         (item) => `I couldn’t confirm ${label(item)}. Check Activity for the outcome.`,
       ),
       ...(unresolved.length === 0
-        ? ['I couldn’t confirm the change described. Check Activity for the outcome.']
+        ? [
+            `I couldn’t confirm ${claimsPermanentDeletion ? 'permanent deletion' : 'the change described'}. Check Activity for the outcome.`,
+          ]
         : []),
     ].join(' '),
     blocked: true,

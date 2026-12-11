@@ -59,6 +59,7 @@ enum APIError: LocalizedError {
     case invalidServerURL
     case invalidResponse
     case chatTurnCancelledBeforeAdmission(conversationId: String, clientOperationId: String)
+    case emailRecipientNeedsConfirmation
     case unauthorized
     case server(status: Int, message: String)
     case decoding(model: String, detail: String)
@@ -71,6 +72,7 @@ enum APIError: LocalizedError {
         case .invalidServerURL: "Enter a valid Assistant server URL."
         case .invalidResponse: "The server returned an unreadable response."
         case .chatTurnCancelledBeforeAdmission: "This turn was cancelled before it was admitted."
+        case .emailRecipientNeedsConfirmation: "Enter the email address for this recipient."
         case .unauthorized: "The access key was not accepted by this Assistant server."
         case let .server(status, message) where status == 428 && message == "review_required":
             "Open this person again to review their current details before saving."
@@ -188,8 +190,10 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await get("api/mobile/v1/bootstrap")
     }
 
-    func phoneCalendarSharing() async throws -> PhoneCalendarSharingRead {
-        try await get("api/mobile/v1/calendars")
+    func phoneCalendarSharing(verifySnapshot: Bool = false) async throws -> PhoneCalendarSharingRead {
+        let url = configuration.baseURL.appending(path: "api/mobile/v1/calendars")
+        let readURL = verifySnapshot ? url.appending(queryItems: [.init(name: "verifySnapshot", value: "1")]) : url
+        return try await perform(makeRequest(url: readURL), as: PhoneCalendarSharingRead.self)
     }
 
     func configurePhoneCalendarSharing(_ body: PhoneCalendarSharingCommandBody) async throws -> PhoneCalendarSharingMutationResult {
@@ -199,6 +203,32 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         request.httpBody = try JSONEncoder().encode(body)
         return try await phoneCalendarSharingMutation(request)
     }
+
+#if DEBUG
+    func readDerivedHealth() async throws -> DerivedHealthRead {
+        try await perform(derivedHealthRequest(), as: DerivedHealthRead.self)
+    }
+
+    func changeDerivedHealth(_ command: DerivedHealthConsent) async throws -> DerivedHealthConsentReceipt {
+        try await perform(derivedHealthRequest(method: "POST", body: JSONEncoder().encode(command)),
+                          as: DerivedHealthConsentReceipt.self)
+    }
+
+    func uploadDerivedHealth(_ command: DerivedHealthUpload) async throws {
+        let receipt = try await perform(derivedHealthRequest(method: "PUT", body: JSONEncoder().encode(command)),
+                                        as: DerivedHealthUploadReceipt.self)
+        guard receipt.saved else { throw APIError.invalidResponse }
+    }
+
+    private func derivedHealthRequest(method: String = "GET", body: Data? = nil) -> URLRequest {
+        var request = makeRequest(url: configuration.baseURL.appending(path: "api/mobile/v1/derived-health"))
+        request.httpMethod = method
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.httpBody = body
+        if body != nil { request.setValue("application/json", forHTTPHeaderField: "content-type") }
+        return request
+    }
+#endif
 
     func publishPhoneCalendarSnapshot(
         ownerId: String,
@@ -235,8 +265,49 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         catch { throw APIError.decodeFailure(error, as: PhoneCalendarSharingMutationResult.self) }
     }
 
+    func quietHoursSettings() async throws -> QuietHoursSettings {
+        try await get("api/mobile/v1/settings/quiet-hours")
+    }
+
+    func updateQuietHours(_ window: QuietHoursWindow) async throws -> QuietHoursSettings {
+        var request = makeRequest(url: configuration.baseURL.appending(path: "api/mobile/v1/settings/quiet-hours"))
+        request.httpMethod = "PATCH"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(window)
+        return try await perform(request, as: QuietHoursSettings.self)
+    }
+
+    func dailyAlertLimit() async throws -> DailyAlertLimitSettings {
+        try await get("api/mobile/v1/settings/daily-alert-limit")
+    }
+
+    func updateDailyAlertLimit(_ cap: Int?) async throws -> DailyAlertLimitSettings {
+        var request = makeRequest(url: configuration.baseURL.appending(path: "api/mobile/v1/settings/daily-alert-limit"))
+        request.httpMethod = "PATCH"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // A nil value is an explicit JSON null and removes the saved limit.
+        request.httpBody = try JSONEncoder().encode(["ambientDailyCap": cap])
+        return try await perform(request, as: DailyAlertLimitSettings.self)
+    }
+
+    func pulseKindSettings() async throws -> PulseKindSettings {
+        try await get("api/mobile/v1/settings/pulse-kinds")
+    }
+
+    func updatePulseKindSettings(_ changes: [String: Bool]) async throws -> PulseKindSettings {
+        var request = makeRequest(url: configuration.baseURL.appending(path: "api/mobile/v1/settings/pulse-kinds"))
+        request.httpMethod = "PATCH"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["changes": changes])
+        return try await perform(request, as: PulseKindSettings.self)
+    }
+
     func proactiveHealth() async throws -> NoticingHealth {
         try await get("api/mobile/v1/proactive-health")
+    }
+
+    func today() async throws -> TodayResponse {
+        try await get("api/mobile/v1/today")
     }
 
     func overview() async throws -> OverviewResponse {
@@ -889,8 +960,95 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await postCollectionAction(path: "chats", action: "archive-inactive")
     }
 
-    func conversation(id: String) async throws -> ConversationView {
-        try await get("api/mobile/v1/chats/\(id)")
+    func conversation(
+        id: String,
+        notificationMessageID: String? = nil,
+        notificationMessageKind: SavedNotificationMessageKind? = nil,
+        notificationOwnerID: String? = nil,
+        commitmentOccurrence: CommitmentNotificationOccurrence? = nil,
+        shipmentCardID: String? = nil
+    ) async throws -> ConversationView {
+        let path = "api/mobile/v1/chats/\(id)"
+        guard let notificationMessageID else { return try await get(path) }
+        var query = [URLQueryItem(name: "messageId", value: notificationMessageID)]
+        if let notificationMessageKind {
+            query.append(URLQueryItem(name: "messageKind", value: notificationMessageKind.rawValue))
+            query.append(URLQueryItem(name: "agentId", value: notificationOwnerID))
+        } else if let commitmentOccurrence {
+            query.append(URLQueryItem(name: "commitmentId", value: commitmentOccurrence.id))
+            query.append(URLQueryItem(name: "commitmentDueAt", value: commitmentOccurrence.dueAt))
+        } else if let shipmentCardID {
+            query.append(URLQueryItem(name: "shipmentCardId", value: shipmentCardID))
+        }
+        let url = configuration.baseURL.appending(path: path).appending(queryItems: query)
+        return try await perform(makeRequest(url: url), as: ConversationView.self)
+    }
+
+    func resolvePulseMailObligation(agentID: String, conversationID: String, messageID: String, expectedVersion: Int) async throws {
+        struct ResolutionBody: Encodable {
+            let decision = "resolve-notification"
+            let agentId: String
+            let conversationId: String
+            let messageId: String
+            let expectedVersion: Int
+        }
+        struct ResolutionReceipt: Decodable {
+            let status: String
+            let version: Int
+        }
+        var request = makeRequest(url: configuration.baseURL.appending(path: "api/mobile/v1/email-obligations"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONEncoder().encode(ResolutionBody(
+            agentId: agentID, conversationId: conversationID, messageId: messageID, expectedVersion: expectedVersion
+        ))
+        let receipt = try await perform(request, as: ResolutionReceipt.self)
+        guard receipt.status == "resolved", receipt.version == expectedVersion + 1 else {
+            throw APIError.invalidResponse
+        }
+    }
+
+    func savedCommitmentCard(conversationId: String, messageId: String, cardId: String,
+                             action: CommitmentReminderDecision.Action?) async throws -> SavedCommitmentCardState? {
+        let endpoint = configuration.baseURL.appending(path: "api/mobile/v1/chat/commitment-card")
+            .appending(queryItems: [
+                URLQueryItem(name: "conversationId", value: conversationId),
+                URLQueryItem(name: "messageId", value: messageId),
+                URLQueryItem(name: "cardId", value: cardId)
+            ])
+        var request = makeRequest(url: endpoint)
+        if let action {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            let body: [String: String] = action == .snooze ? ["action": "snooze"] : [:]
+            request.httpBody = try JSONEncoder().encode(body)
+        }
+        do {
+            return try await perform(request, as: SavedCommitmentCardState.self)
+        } catch APIError.server(status: 404, message: _) {
+            return nil
+        }
+    }
+
+    func deliveryNotice(conversationId: String, messageId: String, cardId: String,
+                        choice: DeliveryNoticeChoice?) async throws -> DeliveryNoticeState? {
+        let endpoint = configuration.baseURL.appending(path: "api/mobile/v1/chat/delivery-notice")
+            .appending(queryItems: [
+                URLQueryItem(name: "conversationId", value: conversationId),
+                URLQueryItem(name: "messageId", value: messageId),
+                URLQueryItem(name: "cardId", value: cardId)
+            ])
+        var request = makeRequest(url: endpoint)
+        if let choice {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = try JSONEncoder().encode(choice)
+        }
+        do {
+            return try await perform(request, as: DeliveryNoticeState.self)
+        } catch APIError.server(status: 404, message: _) {
+            return nil
+        }
     }
 
     func updateChat(id: String, action: String, modelId: String? = nil) async throws {
@@ -1454,9 +1612,128 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         return try await perform(makeRequest(url: url), as: GoogleCalendarStatus.self)
     }
 
+    private var googleHouseholdCalendarURL: URL {
+        configuration.baseURL.appending(path: "api/mobile/v1/connections/google-calendar/household")
+    }
+
+    var householdCalendarSharingSettingsURL: URL? {
+        var url = URLComponents(url: configuration.baseURL.appending(path: "settings"), resolvingAgainstBaseURL: false)
+        url?.fragment = "household-calendar-sharing"
+        return url?.url
+    }
+
+    private func googleHouseholdCalendarRequest(url: URL) -> URLRequest {
+        var request = makeRequest(url: url)
+        request.setValue("4", forHTTPHeaderField: "X-Assistant-Household-Calendar-Version")
+        request.setValue("1", forHTTPHeaderField: "X-Assistant-On-Call-Rota-Version")
+        return request
+    }
+
+    func googleHouseholdRoles() async throws -> GoogleHouseholdRolesSetup {
+        let url = googleHouseholdCalendarURL.appending(queryItems: [URLQueryItem(name: "householdRoles", value: "1")])
+        return try await perform(googleHouseholdCalendarRequest(url: url), as: GoogleHouseholdRolesSetup.self)
+    }
+
+    func saveGoogleHouseholdRole(_ input: GoogleHouseholdRoleSave) async throws -> GoogleHouseholdRolesSetup {
+        var request = googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(input)
+        return try await perform(request, as: GoogleHouseholdRolesSetup.self)
+    }
+
+    func schoolRhythm(childId: String) async throws -> SchoolRhythmSetup {
+        let url = googleHouseholdCalendarURL.appending(queryItems: [.init(name: "schoolChildId", value: childId)])
+        return try await perform(googleHouseholdCalendarRequest(url: url), as: SchoolRhythmSetup.self)
+    }
+
+    func saveSchoolRhythm(_ input: SchoolRhythmSave) async throws -> SchoolRhythmSetup {
+        var request = googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(input)
+        return try await perform(request, as: SchoolRhythmSetup.self)
+    }
+
+    func weeklyCare(childId: String, week: String) async throws -> WeeklyCareSetup {
+        let url = googleHouseholdCalendarURL.appending(queryItems: [
+            .init(name: "schoolChildId", value: childId), .init(name: "careWeek", value: week)
+        ])
+        return try await perform(googleHouseholdCalendarRequest(url: url), as: WeeklyCareSetup.self)
+    }
+
+    func saveWeeklyCare(_ input: WeeklyCareSave) async throws -> WeeklyCareSetup {
+        var request = googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(input)
+        return try await perform(request, as: WeeklyCareSetup.self)
+    }
+
+    func googleHouseholdCalendar() async throws -> GoogleHouseholdCalendarSetup {
+        try await perform(googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL), as: GoogleHouseholdCalendarSetup.self)
+    }
+
+    func saveGoogleOnCallCalendar(_ input: GoogleOnCallCalendarSave) async throws -> String {
+        struct Receipt: Decodable { let revision: String }
+        var request = googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(input)
+        return try await perform(request, as: Receipt.self).revision
+    }
+
+    func googleOnCallCalendar(week: DateInterval) async throws -> GoogleOnCallReadback {
+        let url = googleHouseholdCalendarURL.appending(queryItems: [
+            .init(name: "onCall", value: "1"),
+            .init(name: "timeMin", value: week.start.ISO8601Format()),
+            .init(name: "timeMax", value: week.end.ISO8601Format())
+        ])
+        return try await perform(googleHouseholdCalendarRequest(url: url), as: GoogleOnCallReadback.self)
+    }
+
+    func googleHouseholdCalendarSharing() async throws -> GoogleHouseholdCalendarSetup.ParticipantSharing? {
+        struct SharingResponse: Decodable {
+            let participantSharing: GoogleHouseholdCalendarSetup.ParticipantSharing?
+        }
+        let url = googleHouseholdCalendarURL.appending(queryItems: [.init(name: "sharing", value: "1")])
+        return try await perform(googleHouseholdCalendarRequest(url: url), as: SharingResponse.self).participantSharing
+    }
+
+    func saveGoogleHouseholdCalendar(_ input: GoogleHouseholdCalendarSave) async throws -> GoogleHouseholdCalendarSetup {
+        var request = googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(input)
+        return try await perform(request, as: GoogleHouseholdCalendarSetup.self)
+    }
+
+    func clearGoogleHouseholdCalendarBindings(_ input: GoogleHouseholdCalendarClearBindings) async throws -> GoogleHouseholdCalendarSetup {
+        var request = googleHouseholdCalendarRequest(url: googleHouseholdCalendarURL)
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(input)
+        return try await perform(request, as: GoogleHouseholdCalendarSetup.self)
+    }
+
+    func googleHouseholdCalendarPreview(setup: GoogleHouseholdCalendarSetup, day: DateInterval) async throws -> GoogleHouseholdCalendarPreview {
+        var query = [
+            URLQueryItem(name: "connectionId", value: setup.connectionId),
+            URLQueryItem(name: "timeMin", value: day.start.ISO8601Format()),
+            URLQueryItem(name: "timeMax", value: day.end.ISO8601Format())
+        ]
+        if let revision = setup.revision {
+            query.append(URLQueryItem(name: "revision", value: revision))
+        }
+        let url = googleHouseholdCalendarURL.appending(queryItems: query)
+        return try await perform(googleHouseholdCalendarRequest(url: url), as: GoogleHouseholdCalendarPreview.self)
+    }
+
     func connectGoogleCalendar() async throws -> GoogleCalendarConnectResponse {
         var request = makeRequest(url: configuration.baseURL.appending(path: "api/mobile/v1/connections/google-calendar/connect"))
         request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("{}".utf8)
         return try await perform(request, as: GoogleCalendarConnectResponse.self)
     }
 
@@ -1657,6 +1934,42 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await get("api/mobile/v1/memory/commitments")
     }
 
+    func commitmentReminderDecision(
+        _ decision: CommitmentReminderDecision, apply: Bool
+    ) async throws -> CommitmentReminderReceipt? {
+        let endpoint = configuration.baseURL.appending(path: "api/mobile/v1/memory/commitments")
+        let fields = decision.action == .snooze
+            ? decision.fields.merging(["action": decision.action.rawValue]) { _, new in new } : decision.fields
+        let url = apply ? endpoint : endpoint.appending(queryItems: fields.map {
+            URLQueryItem(name: $0.key, value: $0.value)
+        })
+        var request = makeRequest(url: url)
+        if apply {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = try JSONEncoder().encode(decision.fields.merging(["action": decision.action.rawValue]) { _, new in new })
+        }
+        do {
+            let receipt = try await perform(request, as: CommitmentReminderReceipt.self)
+            guard receipt.matches(decision) else { throw APIError.invalidResponse }
+            return receipt
+        } catch APIError.server(let status, _) where status == (apply ? 409 : 404) {
+            return nil
+        }
+    }
+
+    func personOpenItems(id: String) async throws -> PersonOpenItems {
+        var components = URLComponents(
+            url: configuration.baseURL.appending(path: "api/mobile/v1/memory/commitments"),
+            resolvingAgainstBaseURL: false
+        )
+        components?.queryItems = [URLQueryItem(name: "personId", value: id)]
+        guard let url = components?.url else { throw APIError.invalidResponse }
+        let result = try await perform(makeRequest(url: url), as: PersonOpenItems.self)
+        guard result.personId == id else { throw APIError.invalidResponse }
+        return result
+    }
+
     func updateCommitment(_ mutation: CommitmentMutation) async throws {
         var request = makeRequest(
             url: configuration.baseURL.appending(path: "api/mobile/v1/memory/commitments")
@@ -1746,6 +2059,18 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         try await get("api/mobile/v1/memory/people/\(id)")
     }
 
+    func confirmedPersonOccasions(id: String) async throws -> ConfirmedPersonOccasions {
+        var components = URLComponents(
+            url: configuration.baseURL.appending(path: "api/mobile/v1/memory/people/\(id)"),
+            resolvingAgainstBaseURL: false
+        )
+        components?.queryItems = [URLQueryItem(name: "view", value: "occasions")]
+        guard let url = components?.url else { throw APIError.invalidResponse }
+        let result = try await perform(makeRequest(url: url), as: ConfirmedPersonOccasions.self)
+        guard result.personId == id else { throw APIError.invalidResponse }
+        return result
+    }
+
     /// The People directory. Separate from `memory/people`, which is the
     /// editing contract — this is the read the People screens render from.
     func people() async throws -> PersonDirectoryResponse {
@@ -1768,6 +2093,81 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
 
     func personCard(id: String) async throws -> PersonCard {
         try await get("api/mobile/v1/people/\(id)")
+    }
+
+    func importContactField(submission: ContactFieldSubmission, checking: Bool) async throws -> ContactFieldImportResult {
+        let url = configuration.baseURL.appending(path: "api/mobile/v1/memory/people/\(submission.destinationId)/contact-\(submission.kind.rawValue)")
+        if checking {
+            let statusURL = url.appending(queryItems: [URLQueryItem(name: "operationId", value: submission.operationId)])
+            return try await perform(makeRequest(url: statusURL), as: ContactFieldImportResult.self)
+        }
+        var request = makeRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONEncoder().encode(submission)
+        return try await perform(request, as: ContactFieldImportResult.self)
+    }
+
+
+    func importContactAnniversary(
+        _ submission: ContactAnniversarySubmission, checking: Bool
+    ) async throws -> ContactPeopleImportResult {
+        if checking {
+            let url = configuration.baseURL
+                .appending(path: "api/mobile/v1/memory/people/\(submission.destinationId)/contact-anniversary")
+                .appending(queryItems: [URLQueryItem(name: "operationId", value: submission.operationId)])
+            return try await perform(makeRequest(url: url), as: ContactPeopleImportResult.self)
+        }
+        return try await submitContactPeopleImport(submission, personId: submission.destinationId, kind: .anniversary)
+    }
+
+    func importContactRelationship(_ submission: ContactRelationshipSubmission) async throws -> ContactPeopleImportResult {
+        try await submitContactPeopleImport(submission, personId: submission.destinationId, kind: .relationship)
+    }
+
+    private func submitContactPeopleImport(
+        _ submission: some Encodable, personId: String, kind: ContactPeopleImportKind
+    ) async throws -> ContactPeopleImportResult {
+        let url = configuration.baseURL.appending(path: "api/mobile/v1/memory/people/\(personId)/contact-\(kind.rawValue)")
+        var request = makeRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONEncoder().encode(submission)
+        return try await perform(request, as: ContactPeopleImportResult.self)
+    }
+
+    func importContactBirthday(
+        personId: String, submission: ContactBirthdaySubmission, checking: Bool
+    ) async throws -> ContactBirthdayImportResult {
+        let url = configuration.baseURL.appending(path: "api/mobile/v1/memory/people/\(personId)/contact-birthday")
+        if checking {
+            let statusURL = url.appending(queryItems: [URLQueryItem(name: "operationId", value: submission.operationId)])
+            let response = try await perform(makeRequest(url: statusURL), as: ContactBirthdayImportResult.self)
+            guard response.outcome != .alreadySaved else { throw APIError.invalidResponse }
+            return response
+        }
+        var request = makeRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONEncoder().encode(submission)
+        return try await perform(request, as: ContactBirthdayImportResult.self)
+    }
+
+    func personAgenda(id: String, anchor: Date, timeZone: String?) async throws -> PersonAgenda {
+        var components = URLComponents(
+            url: configuration.baseURL.appending(path: "api/mobile/v1/people/\(id)"),
+            resolvingAgainstBaseURL: false
+        )
+        var items = [
+            URLQueryItem(name: "view", value: "agenda"),
+            URLQueryItem(name: "anchor", value: ISO8601DateFormatter().string(from: anchor)),
+        ]
+        if let timeZone { items.append(URLQueryItem(name: "timeZone", value: timeZone)) }
+        components?.queryItems = items
+        guard let url = components?.url else { throw APIError.invalidResponse }
+        let response = try await perform(makeRequest(url: url), as: PersonAgenda.self)
+        guard response.personId == id else { throw APIError.invalidResponse }
+        return response
     }
 
     func addOccasion(personId: String, occasion: OccasionMutation) async throws {
@@ -1869,6 +2269,20 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         return try await perform(request, as: ApprovalResult.self)
     }
 
+    func pulseMailCard(conversationId: String, messageId: String, choice: PulseMailCardChoice? = nil, feedback: PulseMailFeedbackChoice? = nil) async throws -> PulseMailCardReadback {
+        let path = "api/mobile/v1/chats/\(conversationId)/messages/\(messageId)/mail-obligation"
+        guard choice != nil || feedback != nil else { return try await get(path) }
+        var request = makeRequest(url: configuration.baseURL.appending(path: path))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        if let feedback {
+            request.httpBody = try JSONEncoder().encode(feedback)
+        } else if let choice {
+            request.httpBody = try JSONEncoder().encode(choice)
+        }
+        return try await perform(request, as: PulseMailCardReadback.self)
+    }
+
     /// Answer a proactive suggestion. A 400 or 409 comes back with the
     /// server's own words, which the card shows where the owner tapped.
     func decideSuggestion(id: String, decision: SuggestionDecision) async throws -> SuggestionResult {
@@ -1917,6 +2331,16 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
 
     func approveAndRemember(id: String) async throws -> ApprovalResult {
         try await approvalAction(id: id, body: ApprovalActionBody(action: "remember", payload: nil))
+    }
+
+    func approveReviewedEmail(id: String, revision: String, choice: String) async throws -> ApprovalResult {
+        try await approvalAction(
+            id: id,
+            body: ApprovalActionBody(action: "approve_email_body", payload: .object([
+                "revision": .string(revision),
+                "choice": .string(choice)
+            ]))
+        )
     }
 
     func editAndApprove(id: String, payload: JSONValue) async throws -> ApprovalResult {
@@ -2037,7 +2461,8 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         autonomous: Bool,
         force: Bool,
         spoken: Bool,
-        clientMessageId: String
+        clientMessageId: String,
+        confirmedEmail: ConfirmedEmailBody? = nil
     ) throws -> Data {
         let body = ChatRequest(
             conversationId: conversationId,
@@ -2046,6 +2471,7 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
             autonomous: autonomous,
             force: force,
             spoken: spoken,
+            confirmedEmail: confirmedEmail,
             messages: [.init(
                 id: clientMessageId,
                 role: "user",
@@ -2104,6 +2530,11 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
                 throw APIError.chatTurnCancelledBeforeAdmission(
                     conversationId: conversationId, clientOperationId: clientOperationId
                 )
+            }
+            if http.statusCode == 422,
+               let envelope = try? JSONDecoder().decode(ChatErrorCode.self, from: errorData),
+               envelope.code == "email_recipient_needs_confirmation" {
+                throw APIError.emailRecipientNeedsConfirmation
             }
             try await validate(http, data: errorData)
         }
@@ -2179,6 +2610,19 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
             }
         }
         return receipt
+    }
+
+    func invitationRsvp(conversationId: String, messageId: String, signalId: String, choice: String?) async throws -> InvitationRsvpReadback {
+        let url = configuration.baseURL
+            .appending(path: "api/mobile/v1/chats/\(conversationId)/messages/\(messageId)/invitation-rsvp")
+            .appending(queryItems: [URLQueryItem(name: "signalId", value: signalId)])
+        var request = makeRequest(url: url)
+        if let choice {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = try JSONEncoder().encode(["choice": choice])
+        }
+        return try await perform(request, as: InvitationRsvpReadback.self)
     }
 
     func acknowledgeMessageDelivery(conversationId: String, messageId: String) async throws {
@@ -2513,6 +2957,8 @@ struct ChatCreateReceipt: Decodable, Sendable {
     let conversationId: String
 }
 
+private struct ChatErrorCode: Decodable { let code: String }
+
 private struct ChatRequest: Encodable {
     let conversationId: String
     let clientOperationId: String
@@ -2524,6 +2970,7 @@ private struct ChatRequest: Encodable {
     /// This turn will be heard rather than read. The server answers it in a
     /// register that survives being spoken: short, no tables, no Markdown.
     let spoken: Bool
+    let confirmedEmail: ConfirmedEmailBody?
     let messages: [RequestMessage]
 }
 

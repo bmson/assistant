@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { notificationDeliveryKey } from './notification-delivery.js';
+import { isWatchdogOutageDeliveryKey, notificationDeliveryKey } from './notification-delivery.js';
+import type { SleepDeliveryOptions, SleepWindow } from './settings.js';
 
 /**
  * The nudge policy's storage-free half: the decision types and the owner-local
@@ -16,17 +17,40 @@ export function stableNudgePingId(agentId: string, channel: string): string {
 }
 
 export type PingUrgency = 'ambient' | 'interrupt';
-export type PingSuppression = 'quiet-hours' | 'daily-cap';
+export type PingSuppression = 'quiet-hours' | 'sleep-window' | 'daily-cap';
 
 export interface PingDecision {
   deliver: boolean;
   reason?: PingSuppression;
 }
 
+export interface PulsePingOrigin {
+  momentId: string;
+  deliveryKey: string;
+}
+
+export function matchesPulsePingOrigin(
+  origin: PulsePingOrigin,
+  moment: { id: string; agentId: string; momentKey: string },
+  agentId: string,
+): boolean {
+  return (
+    moment.agentId === agentId &&
+    moment.id === origin.momentId &&
+    typeof moment.momentKey === 'string' &&
+    Boolean(moment.momentKey.trim()) &&
+    origin.deliveryKey === notificationDeliveryKey('pulse-notice', moment.momentKey)
+  );
+}
+
 export interface OutOfBandPingInput {
   urgency: PingUrgency;
   channel?: string;
+  pulseOrigin?: PulsePingOrigin;
+  watchdogDeliveryKey?: string;
   now?: Date;
+  /** A send-time recheck on an already-admitted ambient outbox entry. */
+  sleepWindowOnly?: boolean;
 }
 
 /**
@@ -111,6 +135,34 @@ export function watchdogOutageNudgeChannel(
   );
 }
 
+/** The push outbox retains only the opaque delivery key. */
+export function watchdogHoldOutboxKey(
+  input: OutOfBandPingInput,
+  timeZone: string,
+  now: Date,
+): string | null {
+  const key = input.watchdogDeliveryKey;
+  return key &&
+    /^outbox:[a-f0-9]{64}$/.test(key) &&
+    input.channel === watchdogOutageNudgeChannel(key, timeZone, now)
+    ? key
+    : null;
+}
+
+export function matchesWatchdogHold(
+  moment: { kind: string; momentKey: string },
+  agentId: string,
+  outboxKey: string,
+): boolean {
+  return (
+    moment.kind === 'watchdog-outage' &&
+    isWatchdogOutageDeliveryKey(moment.momentKey) &&
+    notificationDeliveryKey('outbox', agentId, moment.momentKey) === outboxKey
+  );
+}
+
+export const watchdogHoldMomentReadLimit = 100;
+
 export function insideQuietHours(
   prefs: { quietStartMin: number | null; quietEndMin: number | null },
   minutes: number,
@@ -120,4 +172,23 @@ export function insideQuietHours(
   if (start == null || end == null || start === end) return false;
   // A start after the end is an overnight window (22:00 → 07:00).
   return start < end ? minutes >= start && minutes < end : minutes >= start || minutes < end;
+}
+
+export const WIND_DOWN_MINUTES = 30;
+
+/** An owner-confirmed overnight window in the owner's configured timezone. */
+export function insideSleepWindow(
+  prefs: (Partial<SleepWindow> & SleepDeliveryOptions) | null,
+  minutes: number,
+): boolean {
+  const start = prefs?.sleepStartMin;
+  const end = prefs?.sleepEndMin;
+  if (start == null || end == null || start <= end) return false;
+  if (minutes >= start || minutes < end) return true;
+  const minutesUntilStart = (start - minutes + 1440) % 1440;
+  return prefs?.windDownEnabled === true && minutesUntilStart <= WIND_DOWN_MINUTES;
+}
+
+export function isPingSuppression(value: unknown): value is PingSuppression {
+  return value === 'quiet-hours' || value === 'sleep-window' || value === 'daily-cap';
 }
