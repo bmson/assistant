@@ -83,17 +83,41 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       await disposeStore(store);
     });
 
-    function gmail(): GoogleClient {
+    interface FakeMailbox {
+      address?: string;
+      historyId: () => number;
+      history: string[];
+      messages: Map<string, FakeMessage>;
+    }
+
+    function gmail(
+      mailbox: FakeMailbox = {
+        historyId: () => historyId,
+        get history() {
+          return history;
+        },
+        get messages() {
+          return messages;
+        },
+      },
+    ): GoogleClient {
       const api = vi.fn(async (url: string) => {
-        if (url.endsWith('/profile')) return { historyId: String(historyId) };
+        if (url.endsWith('/profile'))
+          return {
+            historyId: String(mailbox.historyId()),
+            ...(mailbox.address ? { emailAddress: mailbox.address } : {}),
+          };
         if (url.endsWith('/watch'))
-          return { historyId: String(historyId), expiration: String(Date.now() + 86_400_000) };
+          return {
+            historyId: String(mailbox.historyId()),
+            expiration: String(Date.now() + 86_400_000),
+          };
         if (url.includes('/history?')) {
-          const ids = history.splice(0);
+          const ids = mailbox.history.splice(0);
           return { history: ids.map((id) => ({ messagesAdded: [{ message: { id } }] })) };
         }
         const id = url.match(/\/messages\/([^/?]+)/)?.[1] ?? '';
-        const message = messages.get(id);
+        const message = mailbox.messages.get(id);
         if (!message) throw Object.assign(new Error('not found'), { status: 404 });
         const domain = message.from.split('@')[1];
         return {
@@ -372,6 +396,75 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       const [triage] = (await store.collection('tasks').where('type', '==', 'email_triage').get())
         .docs;
       expect(triage?.get('trust')).toBe('owner');
+    });
+
+    it('syncs the owner mailbox beside the assistant mailbox without queuing triage', async () => {
+      let ownerHistoryId = 500;
+      const owner: FakeMailbox = {
+        address: 'Ada@Owner.test',
+        historyId: () => ownerHistoryId,
+        history: [],
+        messages: new Map(),
+      };
+      const ownerArrive = (message: Omit<FakeMessage, 'threadId'>) => {
+        owner.messages.set(message.id, { threadId: `owner-thread-${message.id}`, ...message });
+        owner.history.push(message.id);
+        ownerHistoryId += 1;
+      };
+      const assistantDeps = deps();
+      const notifyOwner = vi.fn(async () => {});
+      const base = deps({ EMAIL_INGEST_MODE: 'forwarded', EMAIL_INGEST_NOTIFY_THRESHOLD: 4 });
+      const ownerClient = gmail(owner);
+      const ownerDeps: EmailSyncDeps = {
+        ...base,
+        googleClient: ownerClient,
+        notifyOwner,
+        ownerMailbox: OWNER,
+        durableEmailObservers: googleDurableEmailObservers(ownerClient).filter(
+          (observer) => observer.identity.key !== 'google.email-attachments',
+        ),
+      };
+
+      await syncMailboxWithDistributedLock(assistantDeps, ownerDeps);
+      expect((await persistence.emailSync?.syncState(BOT))?.lastHistoryId).toBe(100n);
+      expect((await persistence.emailSync?.syncState(OWNER))?.lastHistoryId).toBe(500n);
+
+      ownerArrive({
+        id: 'o1',
+        from: FRIEND,
+        subject: 'Pickup moved',
+        body: 'Practice pickup moves to 5:30 on Thursday.',
+      });
+      ownerArrive({
+        id: 'o-archived',
+        from: FRIEND,
+        subject: 'Filtered newsletter',
+        body: 'This skipped the Inbox.',
+        labelIds: [],
+      });
+      ownerArrive({
+        id: 'o-sent',
+        from: OWNER,
+        subject: 'My own reply',
+        body: 'Sent from the owner mailbox.',
+        labelIds: ['SENT'],
+      });
+      await syncMailboxWithDistributedLock(assistantDeps, ownerDeps);
+
+      const rows = (await store.collection('emailIngest').get()).docs;
+      expect(
+        rows.map((row) => [row.get('channelMessageId'), row.get('mailbox'), row.get('triaged')]),
+      ).toEqual([['gmail:o1', OWNER, false]]);
+      expect((await store.collection('tasks').where('type', '==', 'email_triage').get()).size).toBe(
+        0,
+      );
+      expect(notifyOwner).toHaveBeenCalledTimes(1);
+      expect((await persistence.emailSync?.syncState(OWNER))?.lastHistoryId).toBe(503n);
+      expect((await persistence.emailSync?.syncState(BOT))?.lastHistoryId).toBe(100n);
+      const historyCall = vi
+        .mocked(ownerClient.api)
+        .mock.calls.find(([url]) => String(url).includes('/history?'));
+      expect(new URL(String(historyCall?.[0])).searchParams.get('labelId')).toBe('INBOX');
     });
 
     it('forwarded mode records every verdict and marks what it triaged', async () => {
