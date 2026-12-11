@@ -107,6 +107,8 @@ export function visibleOutdoorForecastEvents<T extends BriefingCalendarEvent>(
 export interface OutdoorVenueDependencies {
   places?: Pick<SavedPlacesRepository, 'list'>;
   credentials?: MapKitCredentials;
+  /** Wall-clock budget for one pass of provider and permission reads; 12 seconds by default. */
+  readBudgetMs?: number;
 }
 
 const normalized = (value: string) =>
@@ -124,7 +126,7 @@ export async function outdoorForecastNotes(
   deps?: OutdoorVenueDependencies,
   rainPhase?: { eligible(event: OutdoorCalendarEvent): boolean; only?: boolean },
 ) {
-  const signal = AbortSignal.timeout(WEATHER_READ_BUDGET_MS);
+  const signal = AbortSignal.timeout(deps?.readBudgetMs ?? WEATHER_READ_BUDGET_MS);
   let pendingPlaces: Promise<Awaited<ReturnType<SavedPlacesRepository['list']>> | null> | undefined;
   const sourceChecks = new Map<OutdoorCalendarEvent['isAuthorized'], Promise<boolean>>();
   function readPlaces() {

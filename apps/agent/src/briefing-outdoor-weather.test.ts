@@ -58,6 +58,7 @@ import { runBriefing } from '../../../packages/core/src/workflow/briefing.js';
 import type { BriefingCard } from '../../../packages/core/src/workflow/briefing-card.js';
 import { stageFinalResponse } from '../../../packages/core/src/workflow/executor/finalize.js';
 import { taskState } from '../../../packages/core/src/workflow/machine.js';
+import type { OutdoorVenueDependencies } from '../../../packages/core/src/workflow/outdoor-event-weather.js';
 import { detectPersonalReadRequest } from '../../../packages/core/src/workflow/read-intent.js';
 import { responseCardsForFinal } from '../../../packages/core/src/workflow/response-cards.js';
 import { createSuggestion } from '../../../packages/core/src/workflow/suggestions.js';
@@ -84,6 +85,13 @@ vi.mock('../../../packages/core/src/chat.js', async (original) => {
     postOwnerNoticeWithDecisionFence: vi.fn(chat.postOwnerNoticeWithDecisionFence),
   };
 });
+
+// These cases check venue selection and permissions, not timing. Emulator reads under CI
+// load can exceed the production 12-second read budget and turn forecasts into omissions.
+function unhurried<T extends { outdoorVenue?: OutdoorVenueDependencies }>(deps: T): T {
+  if (!deps.outdoorVenue) return deps;
+  return { ...deps, outdoorVenue: { ...deps.outdoorVenue, readBudgetMs: 120_000 } };
+}
 
 const NOW = new Date('2026-11-19T15:00:00Z');
 const HOUR = 3_600_000;
@@ -989,7 +997,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           },
           dispatcher: { toolDefs: () => [] },
         } as unknown as AgentDeps);
-        const syntheticDeps = { ...deps, notifyOwner: undefined };
+        const syntheticDeps = unhurried({ ...deps, notifyOwner: undefined });
         const { task: ambient } = await state.persistence.tasks.createTask({
           agentId,
           type: 'scheduled',
@@ -1677,7 +1685,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           },
           dispatcher: { toolDefs: () => [] },
         } as unknown as AgentDeps);
-        const synthetic = {
+        const synthetic = unhurried({
           ...deps,
           builtInEveningLookAhead: replacement,
           eveningCalendarReader: {
@@ -1686,7 +1694,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           },
           calendarReader: async () => ({ complete: true, events: [] }),
           notifyOwner: undefined,
-        };
+        });
 
         const repo = state.store
           ? new FirestoreScheduleRepository(state.store)
