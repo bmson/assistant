@@ -4535,6 +4535,7 @@ final class APIModelsTests: XCTestCase {
             Set([
                 .chat,
                 .chats,
+                .today,
                 .activity,
                 .goals,
                 .approvals,

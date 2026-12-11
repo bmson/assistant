@@ -29,6 +29,7 @@ import {
   RENEWAL_DIGEST_MESSAGE_PART,
   RENEWAL_DIGEST_SCHEDULE,
   WEATHER_IMPACT_EVENING_SCHEDULE,
+  WEEKLY_RECONNECT_SCHEDULE,
 } from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { eq } from 'drizzle-orm';
@@ -243,12 +244,11 @@ describe('monthly renewal digest through the scheduler', () => {
           expect(weather).toMatchObject(WEATHER_IMPACT_EVENING_SCHEDULE);
           if (!weather) throw new Error('Evening weather schedule missing');
           expect(await scheduleRepo.setOwnerEnabled(agentId, weather.id, false)).toBe(true);
-          const awareness = await scheduleRepo.getByName(
-            agentId,
-            PROACTIVE_AWARENESS_SCHEDULE.name,
-          );
-          if (awareness)
-            expect(await scheduleRepo.setOwnerEnabled(agentId, awareness.id, false)).toBe(true);
+          for (const name of [PROACTIVE_AWARENESS_SCHEDULE.name, WEEKLY_RECONNECT_SCHEDULE.name]) {
+            const unrelated = await scheduleRepo.getByName(agentId, name);
+            if (unrelated)
+              expect(await scheduleRepo.setOwnerEnabled(agentId, unrelated.id, false)).toBe(true);
+          }
           const optIn = await scheduleRepo.getByName(agentId, RENEWAL_DIGEST_SCHEDULE.name);
           expect(optIn).toMatchObject({ enabled: false, nextRunAt: null });
           if (!optIn) throw new Error('Renewal opt-in missing');
