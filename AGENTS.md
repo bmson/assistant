@@ -19,7 +19,7 @@ A self-hostable personal assistant: a continuing conversation backed by memory, 
 | `packages/core`        | Workflows, executor, schedules, proactive producers (`src/proactive`), memory, costs, model routing                                                                   |
 | `packages/application` | UI-facing use cases and view models                                                                                                                                   |
 | `packages/persistence` | Storage-free ports, record types and shared contract suites                                                                                                           |
-| `packages/db`          | PostgreSQL adapter: Drizzle schema, migrations, seed (`src/seed.ts` holds the default schedules)                                                                      |
+| `packages/db`          | PostgreSQL adapter, being retired: frozen Drizzle schema and migrations, seed (`src/seed.ts` holds the default schedules)                                             |
 | `packages/firestore`   | Firestore adapter                                                                                                                                                     |
 | `packages/tools`       | Tool registry, risk dispatcher, provider tools, question-regression harness                                                                                           |
 | `packages/modules`     | Optional modules (google, sms, watches, …) and their hooks                                                                                                            |
@@ -42,7 +42,7 @@ Locally, `docker compose up db` provides PostgreSQL. CI runs lint, typecheck, `p
 
 ## Rules
 
-- **Two persistence drivers.** Production runs `PERSISTENCE_DRIVER=firestore`; PostgreSQL is still supported. Persisted behavior goes through a port in `packages/persistence`, with an adapter in both `packages/db` (plus a Drizzle migration) and `packages/firestore`, and the shared contract suite when one exists.
+- **Firestore only; PostgreSQL is being retired.** Production runs `PERSISTENCE_DRIVER=firestore`. New persisted behavior goes through a port in `packages/persistence` with an adapter in `packages/firestore` and the shared contract suite when one exists. Don't add PostgreSQL adapters or Drizzle migrations: the schema is frozen and `pnpm check:migrations` fails on a new one. [docs/postgres-retirement.md](docs/postgres-retirement.md) lists the removal stages.
 - **Firestore writes drop undefined fields** (`encodeRecord`). Write explicit `null` for any field you will query with `== null`.
 - **Firestore-mode routes.** A web or mobile route the phone needs must be admitted in `apps/web/proxy.ts`, listed in `docs/firestore-web-route-inventory.md`, and reflected in the support matrix (`pnpm support:matrix:write`).
 - **Boundaries.** Core never imports tools or apps; modules never import sibling modules. `pnpm check:boundaries` fails otherwise.

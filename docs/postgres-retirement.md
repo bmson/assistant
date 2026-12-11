@@ -1,0 +1,44 @@
+# Retiring PostgreSQL
+
+**Decision, 11 December 2026:** the owner retired PostgreSQL. Production has run on Firestore since the September cutover ([status](firestore-implementation-status.md)). Firestore becomes the only persistence driver. PostgreSQL code is removed in the stages below.
+
+Until the last stage lands, `pnpm test` still needs PostgreSQL for the tests that have not moved yet. The pre-cutover archive of the old production database stays in the installation's own storage; nothing in this plan deletes it.
+
+## Rules while the retirement is in progress
+
+- New persisted behavior goes to `packages/firestore` only, behind a port in `packages/persistence`. Don't add a PostgreSQL adapter for it.
+- The PostgreSQL schema is frozen at `0177_e7_commitment_person`. `pnpm check:migrations` fails on any later migration.
+- A change to an existing PostgreSQL path is allowed only to keep it compiling or its tests passing until the stage that removes it.
+
+## Inventory at the decision
+
+Counted on main at `027d3032d`:
+
+| What                                                | Size                                                                                                       |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `packages/db`                                       | about 86,000 lines of TypeScript and 178 migrations (`0000`–`0177`)                                        |
+| Non-test files outside `packages/db` that import it | 187 (core 65, application 31, agent 30, tools 11, modules 6, web 1, scripts 43); 164 import runtime values |
+| Test files that import it                           | 310                                                                                                        |
+| `PERSISTENCE_DRIVER` branches outside tests         | about 336; `apps/web/lib/server.ts` alone has 63                                                           |
+| CI                                                  | the verify shards, the Firestore job and the build smoke each start PostgreSQL 17                          |
+| Deploy                                              | `deploy.yml` and `infra/gcp/release.sh` still accept `postgres` and `auto`                                 |
+| Local                                               | the Compose `db` service and `DATABASE_URL` in `.env.example`                                              |
+
+The most-used runtime imports are Drizzle tables (`tasks`, `conversations`, `messages`, `memories`, `agents`), `createDb`, and the `createPostgres*` repositories. Every code job already runs on Firestore: `firestoreCodeJobUnavailable` excludes none.
+
+## Stages
+
+Each stage is one PR or a short series. CI stays green after every PR.
+
+0. **Freeze.** Freeze the migration journal and update the agent guide and architecture notes. _This PR._
+1. **Deploy path.** `deploy.yml` and `release.sh` accept only `firestore`; drop the PostgreSQL backup and migration images. Deploys are disabled and the owner runs releases, so this has no production effect until the next release.
+2. **Web.** Remove the PostgreSQL branches in `apps/web` (`lib/server.ts`, server actions, mobile routes). Delete pages and routes that have no Firestore implementation; `proxy.ts` already blocks them in production. The allowlist then describes the whole app.
+3. **Agent and config.** Remove the PostgreSQL composition from `deps.ts`, `executor-deps.ts`, the poller, the task runner, and the internal and webhook routes. `PERSISTENCE_DRIVER` accepts only `firestore`, then goes away.
+4. **Tests.** Move the tests that use the disposable PostgreSQL database to the Firestore emulator or in-memory ports, one package at a time. The persistence contract suites drop their PostgreSQL leg.
+5. **Core, application, tools and modules.** Remove direct Drizzle table use and the PostgreSQL repositories and fences (`createPostgres*`, `assertPostgresInstallationOwner`, `lockPostgresPrivacyObservationFence`). Firestore seeding takes over the default schedules from `packages/db/src/seed.ts`.
+6. **Scripts.** Delete the PostgreSQL-only operational scripts (cutover, recovery, visual QA seeds) and port any that are still used.
+7. **Removal.** Delete `packages/db`, its Drizzle configuration, the Compose `db` service, the CI PostgreSQL steps and install scripts, and the `DATABASE_URL` settings. Update the README, the architecture and system references, and the commands in `AGENTS.md`.
+
+## After the retirement
+
+Local development and self-hosting need a Google Cloud project with Firestore, or the Firestore emulator for development and tests. The README's minimal-installation section changes in stage 7.

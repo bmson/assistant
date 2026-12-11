@@ -1,6 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
+/**
+ * PostgreSQL is being retired (docs/postgres-retirement.md). Its schema is
+ * frozen at this migration: new persisted behavior goes to Firestore only.
+ */
+export const FINAL_POSTGRES_MIGRATION = '0177_e7_commitment_person';
+
 export function validateMigrationJournal(
   entries: Array<{ idx: number; when: number; tag: string }>,
 ): void {
@@ -27,6 +33,16 @@ export function validateMigrationJournal(
   }
   if (!entries.some((entry) => entry.tag === '0084_approval_identity_reconciliation'))
     throw new Error('Historical approval identity correction is required');
+  const final = entries.findIndex((entry) => entry.tag === FINAL_POSTGRES_MIGRATION);
+  if (final === -1)
+    throw new Error(`Final PostgreSQL migration ${FINAL_POSTGRES_MIGRATION} is missing`);
+  const added = entries.slice(final + 1);
+  if (added.length > 0)
+    throw new Error(
+      `PostgreSQL is retired; its schema is frozen at ${FINAL_POSTGRES_MIGRATION}. ` +
+        `Remove ${added.map((entry) => entry.tag).join(', ')} and add the behavior to packages/firestore ` +
+        '(see docs/postgres-retirement.md).',
+    );
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -35,6 +51,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   ) as { entries: Array<{ idx: number; when: number; tag: string }> };
   validateMigrationJournal(journal.entries);
   console.log(
-    'Migration journal validated; historical inversion requires forward correction 0084.',
+    `Migration journal validated; historical inversion requires forward correction 0084; frozen at ${FINAL_POSTGRES_MIGRATION}.`,
   );
 }
