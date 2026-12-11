@@ -3032,6 +3032,11 @@ struct CommitmentReminderDecision: Equatable, Sendable {
     }
 }
 
+struct SavedSecurityCardState: Decodable, Sendable {
+    enum Status: String, Decodable, Sendable { case available, expected, reviewed }
+    let status: Status
+}
+
 struct SavedCommitmentCardState: Decodable, Sendable {
     enum Status: String, Decodable, Sendable { case active, done, snoozed }
     let status: Status

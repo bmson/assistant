@@ -245,7 +245,9 @@ export class FirestoreGraphCuriosityRepository implements GraphCuriosityReposito
           data: {
             route: 'chat',
             agentId: input.agentId,
-            ...(UUID.test(destination.row.id) ? { conversationId: destination.row.id } : {}),
+            ...(UUID.test(destination.row.id)
+              ? { conversationId: destination.row.id, messageId, messageKind: 'graph-curiosity' }
+              : {}),
             ...(input.taskId && UUID.test(input.taskId) ? { taskId: input.taskId } : {}),
           },
         };
@@ -341,7 +343,7 @@ export class FirestoreGraphCuriosityRepository implements GraphCuriosityReposito
         id: messageId,
         text: input.question,
         taskId: input.taskId,
-        extraParts: [],
+        extraParts: [{ type: 'data-curiosity-notice', data: { id: messageId } }],
         now: input.now,
       });
       return {

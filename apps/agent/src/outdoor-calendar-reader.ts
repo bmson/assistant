@@ -14,7 +14,6 @@ import {
 } from '@assistant/tools/modules/google';
 import type { AgentDeps } from './deps.js';
 
-const MAX_PAGES_PER_SOURCE = 20;
 const CALENDAR_BUDGET_MS = 20_000;
 const SOURCE_CHECK_MS = 4_000;
 
@@ -32,10 +31,12 @@ export function outdoorCalendarReader(deps: AgentDeps) {
     agentId,
     timeMin,
     timeMax,
+    calendarIds,
   }: {
     agentId: string;
     timeMin: Date;
     timeMax: Date;
+    calendarIds?: ReadonlySet<string>;
   }) => {
     async function assertOwner() {
       if (deps.config.PERSISTENCE_DRIVER === 'firestore') {
@@ -63,7 +64,8 @@ export function outdoorCalendarReader(deps: AgentDeps) {
       for (const purpose of ['school', 'activity', 'holidays']) allowed.add(purpose);
     }
     const choices = selection.choices.filter(
-      ({ id, purpose }) => !id.startsWith('iphone:') && allowed.has(purpose),
+      ({ id, purpose }) =>
+        (!calendarIds || calendarIds.has(id)) && !id.startsWith('iphone:') && allowed.has(purpose),
     );
     if (!choices.length) return null;
     const connectionId = connection.id;
@@ -146,7 +148,7 @@ export function outdoorCalendarReader(deps: AgentDeps) {
       }
       const isAuthorized = () =>
         source(AbortSignal.timeout(SOURCE_CHECK_MS)).then(Boolean, () => false);
-      const sourceEvents: Event[] = [];
+      const sourceEvents = new Map<string, Event>();
       try {
         const calendar = await source(signal);
         if (!calendar) continue;
@@ -154,9 +156,9 @@ export function outdoorCalendarReader(deps: AgentDeps) {
           if (!(await source(signal)))
             throw new Error('Outdoor Calendar source permission changed');
         });
-        const seen = new Set<string>();
+        const requestedTokens = new Set<string>();
         let pageToken: string | undefined;
-        for (let pageIndex = 0; pageIndex < MAX_PAGES_PER_SOURCE; pageIndex++) {
+        do {
           const page = await fetchOutdoorCalendarPage(details, calendar, {
             timeMin,
             timeMax,
@@ -167,23 +169,23 @@ export function outdoorCalendarReader(deps: AgentDeps) {
             throw new Error('Outdoor Calendar source permission changed');
           for (const event of page.events) {
             const key = JSON.stringify([event.eventId, event.start]);
-            if (!seen.has(key)) {
-              sourceEvents.push({ ...event, isAuthorized });
-              seen.add(key);
+            if (!sourceEvents.has(key) || event.visibility) {
+              sourceEvents.set(key, { ...event, isAuthorized });
             }
           }
           pageToken = page.nextPageToken;
           if (!pageToken) break;
-          if (seen.has(pageToken)) break;
-          seen.add(pageToken);
-        }
+          if (requestedTokens.has(pageToken)) break;
+          requestedTokens.add(pageToken);
+        } while (!signal.aborted);
         if (pageToken) complete = false;
       } catch {
         complete = false;
       }
       // A failed later page keeps earlier pages only while the source is still authorized.
-      if (sourceEvents.length && (await isAuthorized())) events.push(...sourceEvents);
-      else if (sourceEvents.length) complete = false;
+      if (sourceEvents.size && (await isAuthorized())) {
+        for (const event of sourceEvents.values()) events.push(event);
+      } else if (sourceEvents.size) complete = false;
     }
     return { events, complete };
   };

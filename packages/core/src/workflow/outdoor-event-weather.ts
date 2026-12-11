@@ -1,7 +1,16 @@
-import type { ActiveSavedPlace, SavedPlacesRepository } from '@assistant/persistence';
+import type {
+  ActiveSavedPlace,
+  BriefingInputs,
+  SavedPlacesRepository,
+} from '@assistant/persistence';
 import { appleGeocodeVenue, type MapKitCredentials, type Point } from '../maps/apple.js';
 import { fetchVenueHours } from '../memory/ambient.js';
 import { collapseWhitespace } from '../owner-text.js';
+import {
+  bookingMailTitle,
+  bookingReference,
+  calendarTextHasBookingIdentity,
+} from './booking-disclosure.js';
 import type { BriefingCalendarEvent } from './briefing.js';
 import { zonedParts } from './schedule-time.js';
 import { fetchVenueRain, type VenueRainEstimate, venueRainAt } from './venue-rain.js';
@@ -19,7 +28,7 @@ export const OUTDOOR_FORECAST_HOURS = 72;
 // statement or marker because they can also mention directions or equipment.
 const OUTDOOR_MARKER = /\[outdoor\]/i;
 const OUTDOOR_TITLE =
-  /\boutdoors\b|\boutdoor (?:event|market|concert|festival|class|practice|game|rehearsal|exhibition|cleanup|walk|meeting|ceremony|picnic|workshop|training)\b/i;
+  /\boutdoors\b|\boutdoor (?:(?:morning|afternoon|evening|night|sunrise|sunset|riverside|seaside|woodland) )?(?:event|market|concert|festival|class|practice|game|rehearsal|exhibition|cleanup|walk|meeting|ceremony|picnic|workshop|training)\b/i;
 const INDOOR_EVIDENCE =
   /\[indoor\]|\bindoors\b|\b(?:not|never) (?:(?:be|held) )?outdoor(?:s)?\b|\bindoor (?:event|venue|location)\b/i;
 const OPEN_AIR_VENUE =
@@ -53,6 +62,8 @@ export type OutdoorCalendarReader = (window: {
   timeMin: Date;
   timeMax: Date;
   agentId: string;
+  /** Limit an owner-requested agenda to the source calendars present in its checked rows. */
+  calendarIds?: ReadonlySet<string>;
 }) => Promise<{ events: OutdoorCalendarEvent[]; complete: boolean } | null>;
 
 export function outdoorForecastEvents<T extends BriefingCalendarEvent>(
@@ -68,6 +79,29 @@ export function outdoorForecastEvents<T extends BriefingCalendarEvent>(
     // cannot prove an hour. Timed events have an exclusive upper boundary.
     return !hasVerifiedEventStart(event) || (begins >= start && begins < end);
   });
+}
+
+/** Mail-derived booking references and private copies never authorize a venue lookup. */
+export function visibleOutdoorForecastEvents<T extends BriefingCalendarEvent>(
+  events: T[],
+  now: Date,
+  isPrivate: (event: T) => boolean,
+  bookings: BriefingInputs['bookings'],
+): T[] {
+  const protectedIds = bookings.flatMap(({ dates }) =>
+    (Array.isArray(dates) ? dates : []).flatMap((date) => {
+      const id = typeof date?.bookingIdentity === 'string' ? date.bookingIdentity.trim() : '';
+      return id && bookingReference(id) ? [id.toLowerCase()] : [];
+    }),
+  );
+  return outdoorForecastEvents(events, now).filter(
+    (event) =>
+      !isPrivate(event) &&
+      !bookingMailTitle(event.summary) &&
+      !protectedIds.some((id) =>
+        calendarTextHasBookingIdentity(`${event.summary}\n${event.description ?? ''}`, id),
+      ),
+  );
 }
 
 export interface OutdoorVenueDependencies {
@@ -149,13 +183,16 @@ export async function outdoorForecastNotes(
     if (!timed) return 'Event time unconfirmed';
     if (!saved || !deps?.credentials) return 'Event location unconfirmed';
     if (signal.aborted) return 'Hourly forecast unavailable';
+    // A check cut short by the read budget says nothing about the venue.
+    const unconfirmed = () =>
+      signal.aborted ? 'Hourly forecast unavailable' : 'Event location unconfirmed';
     const authorize = async () =>
       !signal.aborted &&
       matchesCurrent(await readPlaces(), event) &&
       (await checkAuthority(event.isAuthorized)) &&
       matchesCurrent(await readPlaces(), event) &&
       !signal.aborted;
-    if (!(await authorize())) return 'Event location unconfirmed';
+    if (!(await authorize())) return unconfirmed();
     const address = saved.details.address;
     const key = normalized(address);
     let lookup = places.get(key);
@@ -176,8 +213,8 @@ export async function outdoorForecastNotes(
       Math.abs(place.lat) > 90 ||
       Math.abs(place.lng) > 180
     )
-      return 'Event location unconfirmed';
-    if (!(await authorize())) return 'Event location unconfirmed';
+      return unconfirmed();
+    if (!(await authorize())) return unconfirmed();
 
     const point = `${place.lat},${place.lng}`;
     let request = forecasts.get(point);
@@ -205,7 +242,7 @@ export async function outdoorForecastNotes(
       if (!request) return 'Hourly forecast unavailable';
       const forecast = await request;
       if (signal.aborted) return 'Hourly forecast unavailable';
-      if (!(await authorize())) return 'Event location unconfirmed';
+      if (!(await authorize())) return unconfirmed();
       const eventStart = Date.parse(event.start);
       const rows = forecast?.hourly.filter((row) => {
         // Use the provider's absolute interval, including venues whose local

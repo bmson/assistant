@@ -188,6 +188,7 @@ export async function applyPreparedEmailCard(
       text: `Saved “${saved.spec.title}” from your email to your Cards page.`,
       urgency: 'ambient',
       deliveryKey,
+      savedCardTarget: { agentId: source.agentId, cardId: saved.id },
       emailObserverEffectFence: effectFence,
     });
     if (!delivery) return 'unknown';
@@ -239,6 +240,7 @@ export async function cardFromEmail(
     await deps.notifyOwner({
       text: `Saved “${saved.spec.title}” from your email to your Cards page.`,
       urgency: 'ambient',
+      savedCardTarget: { agentId: event.agentId, cardId: saved.id },
     });
   return saved;
 }
