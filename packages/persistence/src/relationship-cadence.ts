@@ -56,6 +56,13 @@ export const cadenceMailFields = [
 ] as const;
 export type CadenceMail = Pick<Records['emailIngest'], (typeof cadenceMailFields)[number]>;
 
+export interface LastContactObservation {
+  sourceKind: 'email' | 'calendar' | 'message';
+  sourceRef: string;
+  occurredAt: string;
+  ownerReported?: true;
+}
+
 export interface CadenceRead {
   asOf: string;
   timeZone: string;
@@ -64,17 +71,15 @@ export interface CadenceRead {
     calendar: 'outside_permission' | 'unavailable' | 'observed_only';
     message: 'outside_permission' | 'unavailable' | 'observed_only';
   };
+  /** Explicitly admitted observations, including people without weekly cadence. */
+  lastContacts?: ReadonlyMap<string, LastContactObservation>;
   people: {
     personId: string;
     name: string;
     closenessTier: RelationshipCadencePreference['closenessTier'];
     reconnectEveryDays: number;
     evidence: 'outside_permission' | 'unavailable' | 'unknown' | 'observed';
-    lastObservedContact: {
-      sourceKind: 'email' | 'calendar' | 'message';
-      sourceRef: string;
-      occurredAt: string;
-    } | null;
+    lastObservedContact: LastContactObservation | null;
   }[];
 }
 
@@ -201,6 +206,7 @@ export function readRelationshipCadence(input: {
         sourceKind: 'message';
         sourceRef: string;
         occurredAt: string;
+        ownerReported?: true;
       }
     >;
   };
@@ -251,7 +257,23 @@ export function readRelationshipCadence(input: {
     : mail === null
       ? 'unavailable'
       : 'observed_only';
+  const lastContacts = new Map<string, LastContactObservation>();
+  for (const [personId, observation] of latest) lastContacts.set(personId, observation);
+  for (const [personId, observation] of input.encounters?.observations ?? []) {
+    const current = lastContacts.get(personId);
+    if (!current || observation.occurredAt > current.occurredAt)
+      lastContacts.set(personId, observation);
+  }
+  for (const [personId, observation] of input.texts?.observations ?? []) {
+    const current = lastContacts.get(personId);
+    if (
+      (observation.ownerReported || input.texts?.coverage === 'observed_only') &&
+      (!current || observation.occurredAt > current.occurredAt)
+    )
+      lastContacts.set(personId, observation);
+  }
   return {
+    lastContacts,
     asOf: asOf.toISOString(),
     timeZone,
     coverage: {
@@ -260,21 +282,7 @@ export function readRelationshipCadence(input: {
       message: input.texts?.coverage ?? 'outside_permission',
     },
     people: preferences.map(({ person, preference }) => {
-      const emailObservation = latest.get(person.id);
-      const encounter = input.encounters?.observations.get(person.id);
-      const emailOrCalendar =
-        encounter && (!emailObservation || encounter.occurredAt > emailObservation.occurredAt)
-          ? encounter
-          : (emailObservation ?? null);
-      const text =
-        input.texts?.coverage === 'observed_only'
-          ? input.texts.observations.get(person.id)
-          : undefined;
-      // Existing mail/calendar precedence is preserved for equal timestamps.
-      const lastObservedContact =
-        text && (!emailOrCalendar || text.occurredAt > emailOrCalendar.occurredAt)
-          ? text
-          : emailOrCalendar;
+      const lastObservedContact = lastContacts.get(person.id) ?? null;
       return {
         personId: person.id,
         name: person.name,

@@ -93,6 +93,7 @@ import { NewsStoryFeedback } from './news-story-feedback';
 import { PulseCardRating } from './pulse-card-rating';
 import { PulseMailActions } from './pulse-mail-actions';
 import { RouteCard } from './route-card';
+import { ownerCardTimeLabel, savedCardInstant } from './saved-card-time';
 import { savedMailDateLabel } from './saved-mail-date';
 import { ScoreboardCard } from './scoreboard-card';
 import { SensitiveValue } from './sensitive-value';
@@ -2266,6 +2267,7 @@ function GeneratedCard({
   const version = num(spec?.version);
   const facts = new Map(recs(spec?.facts).map((item) => [str(item.id), item]));
   const revision = str(data.revisionId) || str(data.updatedAt);
+  const updatedAtLabel = ownerCardTimeLabel(str(data.updatedAt), timeZone);
   const sensitiveFact = (item: Raw | undefined) =>
     !!item &&
     isSensitiveCardFact({
@@ -2404,29 +2406,11 @@ function GeneratedCard({
     );
   };
 
-  const shownDateValue = (id: unknown): ReactNode => {
+  const shownDateValue = (id: unknown, className?: string): ReactNode => {
     const item = fact(id);
     const raw = value(id);
-    if (
-      sensitiveFact(item) ||
-      !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(raw) ||
-      !Number.isFinite(Date.parse(raw))
-    )
-      return shownValue(id);
-    let display: string;
-    try {
-      display = new Intl.DateTimeFormat('en-US', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-        timeZoneName: 'short',
-        timeZone,
-      }).format(new Date(raw));
-    } catch {
-      return shownValue(id);
-    }
+    const display = !sensitiveFact(item) && ownerCardTimeLabel(raw, timeZone);
+    if (!display) return shownValue(id, className);
     return (
       <time dateTime={raw} title={raw}>
         {publicText(display)}
@@ -2586,7 +2570,7 @@ function GeneratedCard({
                 </span>
                 <p className="text-xs font-medium text-muted">{publicText(item.label) || 'Step'}</p>
                 <p className="mt-0.5 break-words text-sm font-medium text-strong [overflow-wrap:anywhere]">
-                  {shownValue(item.id, 'text-sm font-medium')}
+                  {shownDateValue(item.id, 'text-sm font-medium')}
                 </p>
               </li>
             );
@@ -2803,13 +2787,7 @@ function GeneratedCard({
     if (type === 'countdown') {
       const privateDate =
         sensitiveFact(fact(block.dateFact)) && !revealed.has(revealKey(block.dateFact));
-      const dateText = value(block.dateFact);
-      // Keep the actual date visible; avoid hydration drift from Date.now() or
-      // inventing a timezone for a date-only/ambiguous source value.
-      const known =
-        !privateDate &&
-        /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(dateText) &&
-        Number.isFinite(Date.parse(dateText));
+      const instant = privateDate ? undefined : savedCardInstant(value(block.dateFact));
       return (
         <div key={blockKey} className="grid gap-1 border-l-2 border-accent/50 pl-3">
           {block.labelFact ? (
@@ -2817,11 +2795,11 @@ function GeneratedCard({
           ) : null}
           <p className="text-sm font-semibold text-strong">{shownDateValue(block.dateFact)}</p>
           <p className="text-xs text-muted">
-            {known && now !== null
-              ? `${Date.parse(dateText) >= now ? 'In ' : ''}${Math.ceil(Math.abs(Date.parse(dateText) - now) / 60_000).toLocaleString()} minutes${Date.parse(dateText) < now ? ' ago' : ''}`
-              : known
-                ? `Scheduled ${shortDate(dateText, timeZone)}`
-                : 'Countdown unknown'}
+            {instant === undefined
+              ? 'Countdown unknown'
+              : now === null
+                ? 'Scheduled'
+                : `${instant >= now ? 'In ' : ''}${Math.ceil(Math.abs(instant - now) / 60_000).toLocaleString()} minutes${instant < now ? ' ago' : ''}`}
           </p>
         </div>
       );
@@ -3056,7 +3034,7 @@ function GeneratedCard({
           </div>
         </header>
 
-        {str(data.updatedAt) ||
+        {updatedAtLabel ||
         data.stale === true ||
         (!onRefresh && refreshing) ||
         (!refreshing && data.refreshState === 'failed') ? (
@@ -3065,9 +3043,7 @@ function GeneratedCard({
             role="status"
             aria-live="polite"
           >
-            {str(data.updatedAt) ? (
-              <span>Updated {shortDate(str(data.updatedAt), timeZone)}</span>
-            ) : null}
+            {updatedAtLabel ? <span>Updated {updatedAtLabel}</span> : null}
             {refreshing && !onRefresh ? (
               <span className="inline-flex items-center gap-1 text-accent">
                 <RotateCw className="size-3 motion-safe:animate-spin" aria-hidden="true" />

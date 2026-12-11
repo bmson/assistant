@@ -9,16 +9,16 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from '@assistant/config';
 import { runBriefing } from '@assistant/core';
-import { getAgent } from '@assistant/core/chat';
+import { getAgent, postOwnerNoticeWithDecisionFence } from '@assistant/core/chat';
 import {
   agents,
   commitments,
   conversations,
-  createDb,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
   createPostgresNotificationOutboxRepository,
   createPostgresPulseAdmissionRepository,
+  createPostgresPulseCardRatingRepository,
   emailIngest,
   messages,
   notificationPrefs,
@@ -26,6 +26,7 @@ import {
   postgresPrivacyObservationFence,
   postgresSavedPulseDeliveryClaims,
   proactiveMoments,
+  schedules,
   suggestions,
   tasks,
 } from '@assistant/db';
@@ -34,15 +35,19 @@ import {
   createFirestoreExecutionPersistence,
   createInstallationStore,
   FirestoreNotificationOutboxRepository,
+  FirestorePulseCardRatingRepository,
   FirestorePulseRepository,
   FirestoreSuggestionDecisionRepository,
   firestorePlanReviewDismissals,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
+  nextCivilDay,
+  ownerLocalDay,
   ownerLocalMinutes,
   pulseNoticeMessageId,
   shipmentNoticeKeys,
+  TOMORROW_CHECK_SCHEDULE,
   WATCHDOG_OUTAGE_TEXT,
   watchdogOutageNudgeChannel,
 } from '@assistant/persistence';
@@ -61,13 +66,15 @@ import {
 } from '../apps/agent/src/watchdog-episode.js';
 import { decideSuggestion } from '../packages/application/src/suggestions.js';
 import { savedPulseDeliveriesView } from '../packages/application/src/tasks/pulse-deliveries.js';
+import { runEveningLookAhead } from '../packages/core/src/proactive/evening-look-ahead.js';
 import {
   commitmentMoment,
+  eventLeadMoments,
   type PulseMoment,
   persistNextPulseMoment,
   situationChangeMoment,
 } from '../packages/core/src/proactive/pulse.js';
-import { decodeRecord } from '../packages/firestore/src/store.js';
+import { decodeRecord, encodeRecord } from '../packages/firestore/src/store.js';
 import { type EmailSyncDeps, processMessage } from '../packages/modules/src/google/email-sync.js';
 import { notifyOwnerByPush } from '../packages/modules/src/push/channel.js';
 import {
@@ -75,11 +82,15 @@ import {
   createBasic5AuthCookie,
 } from './basic5-browser-acceptance-support.js';
 
+import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+
 const ownerEmail = 'h3-fixture@example.test';
 const hour = 3_600_000;
-const retainedMeeting = 'Synthetic consultation';
+const activityOnly = process.env.H3_ACTIVITY_READBACK_ONLY === '1';
+const savedDeliveryCount = activityOnly ? 13 : 12;
+const retainedMeeting = 'Synthetic planning meeting';
 const withdrawnBirthday = 'Fixture Cousin’s birthday';
-const withdrawnMeetings = ['Synthetic intake', 'Synthetic workshop'];
+const withdrawnMeetings = ['Synthetic kickoff', 'Synthetic workshop'];
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const emulator = process.env.FIRESTORE_EMULATOR_HOST ?? '';
 const safeEmulator = /^(127\.0\.0\.1|localhost):\d+$/.test(emulator);
@@ -96,10 +107,14 @@ async function dismissInChat(input: {
   momentId: string;
   messageId: string;
   storeId: string | undefined;
+  databaseUrl?: string;
+  targetToken?: string;
   readStatus: () => Promise<unknown>;
+  saveDismissal: () => Promise<unknown>;
   settleBriefingCost: () => Promise<void>;
   commitment: { momentId: string; messageId: string; cardId: string };
   extraDeliveries: {
+    evening: { messageId: string; conversationId: string; publicationKey: string };
     shipment: { messageId: string; conversationId: string; keys: string[]; savedAt: Date };
     briefing: { taskId: string; messageId: string; lateReservationId: string };
     recovery: { messageId: string; momentId: string; key: string };
@@ -138,8 +153,8 @@ async function dismissInChat(input: {
       env: {
         ...basic5IsolatedWebEnvironment({
           source: process.env,
-          databaseUrl: process.env.DATABASE_URL ?? '',
-          targetToken: process.env.ASSISTANT_TEST_TARGET_TOKEN ?? '',
+          databaseUrl: input.databaseUrl ?? process.env.DATABASE_URL ?? '',
+          targetToken: input.targetToken ?? process.env.ASSISTANT_TEST_TARGET_TOKEN ?? '',
           ownerEmail,
           ownerName: 'Synthetic owner',
           authSecret: secret,
@@ -216,11 +231,18 @@ async function dismissInChat(input: {
     await page.goto(`${origin}/tasks`, { timeout: 120_000 });
     await activity.getByText(/0 of 2 dismissed/).waitFor();
     const deliveries = page.getByRole('region', { name: 'Proactive in-app deliveries' });
-    await deliveries.getByText(/8 cards with a saved Chat notice/).waitFor();
+    expect(await deliveries.textContent()).toContain(`${savedDeliveryCount} saved Chat deliveries`);
     await deliveries.getByText(/Commitments due · 1 delivered/).waitFor();
     await deliveries.getByText(/Plan needs review · 3 delivered/).waitFor();
     await deliveries.getByText(/Other proactive kinds · 0 delivered · 1 record-only/).waitFor();
     await deliveries.getByText('Delivery expected today · 2 delivered').waitFor();
+    await deliveries.getByText('Morning Briefing · 1 delivered').waitFor();
+    await deliveries.getByText('Morning calendar cards · 1 delivered').waitFor();
+    await deliveries.getByText('School closures · 1 delivered').waitFor();
+    await deliveries.getByText('Evening look-ahead · 1 delivered').waitFor();
+    const holds = page.getByRole('region', { name: 'Phone alerts held' });
+    await holds.getByRole('heading', { name: 'Watchdog outage' }).waitFor();
+    await holds.getByText('Sleep window', { exact: true }).waitFor();
     const usefulness = page.getByRole('region', { name: 'Pulse card usefulness' });
     // A saved ranked Calendar card has no Pulse rating of its own.
     await expect
@@ -230,13 +252,25 @@ async function dismissInChat(input: {
           .getByRole('cell')
           .allTextContents(),
       )
-      .toEqual(['0', '0', '0', '—']);
+      .toEqual(activityOnly ? ['1', '1', '1', '100%'] : ['0', '0', '0', '—']);
+    await expect
+      .poll(() =>
+        usefulness
+          .getByRole('row', { name: /Commitments due/ })
+          .getByRole('cell')
+          .allTextContents(),
+      )
+      .toEqual(activityOnly ? ['1', '1', '1', '100%'] : ['1', '0', '0', '0%']);
     await deliveries.getByText('Scheduled checks resumed · 1 delivered · 1 record-only').waitFor();
     await deliveries.getByText('Watchdog outage · 1 delivered · 1 record-only').waitFor();
     const priorDeliveries = await deliveries.textContent();
     const cost = page.getByRole('region', { name: 'Proactive publishing model cost' });
     const briefingCost = cost.getByRole('row', { name: /Morning Briefing/ });
     const shipmentCost = cost.getByRole('row', { name: /Delivery expected today/ });
+    const eveningCost = cost.getByRole('row', { name: /Evening look-ahead/ });
+    await expect
+      .poll(() => eveningCost.getByRole('cell').allTextContents())
+      .toEqual(['1', '0', '0', '1', '—']);
     await expect
       .poll(() => briefingCost.getByRole('cell').allTextContents())
       .toEqual(['1', '0', '0', '1', '—']);
@@ -251,81 +285,103 @@ async function dismissInChat(input: {
       .poll(() => briefingCost.getByRole('cell').allTextContents())
       .toEqual(['1', '1', '0', '0', '$0.017000']);
 
-    const chatUrl = `${origin}/chat/${input.conversationId}`;
-    // Chat starts polling after the interactive client has hydrated.
-    const clientStarted = page.waitForRequest(
-      (request) => {
-        const url = new URL(request.url());
-        return (
-          url.pathname === '/api/chat/status' &&
-          url.searchParams.get('conversationId') === input.conversationId
-        );
-      },
-      { timeout: 120_000 },
-    );
-    await page.goto(chatUrl, { timeout: 120_000, waitUntil: 'domcontentloaded' });
-    await clientStarted;
-    await page.getByText('Synthetic due commitment', { exact: true }).first().waitFor();
-    const savedBriefing = page.locator(
-      `[id="message-${input.extraDeliveries.briefing.messageId}"]`,
-    );
-    await savedBriefing.getByText(/^\d+ more results?$/).click();
-    for (const title of [
-      retainedMeeting,
-      'Delivery SYN-DELIVERY-01 expected today',
-      'Delivery SYN-DELIVERY-02 expected today',
-    ]) {
-      await savedBriefing.getByText(title, { exact: true }).first().waitFor();
-    }
-    for (const title of [...withdrawnMeetings, withdrawnBirthday]) {
-      expect(await savedBriefing.getByText(title, { exact: true }).count()).toBe(0);
-    }
-    await page
-      .getByText(/Scheduled checks resumed after a gap/)
-      .first()
-      .waitFor();
-    await page.getByText(WATCHDOG_OUTAGE_TEXT.sweep, { exact: true }).first().waitFor();
+    let saved: unknown;
+    let postStatus: number | null = null;
+    let replayStatus: number | null = null;
+    if (activityOnly) {
+      expect(await input.saveDismissal()).toMatchObject({ ok: true });
+      saved = await input.readStatus();
+      expect(saved).toMatchObject({ status: 'dismissed' });
+      expect(await input.saveDismissal()).toMatchObject({ ok: true });
+      expect(await input.readStatus()).toEqual(saved);
+    } else {
+      const chatUrl = `${origin}/chat/${input.conversationId}`;
+      // Chat starts polling after the interactive client has hydrated.
+      const clientStarted = page.waitForRequest(
+        (request) => {
+          const url = new URL(request.url());
+          return (
+            url.pathname === '/api/chat/status' &&
+            url.searchParams.get('conversationId') === input.conversationId
+          );
+        },
+        { timeout: 120_000 },
+      );
+      await page.goto(chatUrl, { timeout: 120_000, waitUntil: 'domcontentloaded' });
+      await clientStarted;
+      await page.getByText('Synthetic due commitment', { exact: true }).first().waitFor();
+      const savedBriefing = page.locator(
+        `[id="message-${input.extraDeliveries.briefing.messageId}"]`,
+      );
+      await savedBriefing.getByText(/^\d+ more results?$/).click();
+      for (const title of [
+        retainedMeeting,
+        'Delivery SYN-DELIVERY-01 expected today',
+        'Delivery SYN-DELIVERY-02 expected today',
+      ]) {
+        await savedBriefing.getByText(title, { exact: true }).first().waitFor();
+      }
+      for (const title of [...withdrawnMeetings, withdrawnBirthday]) {
+        expect(await savedBriefing.getByText(title, { exact: true }).count()).toBe(0);
+      }
+      await page
+        .getByText(/Scheduled checks resumed after a gap/)
+        .first()
+        .waitFor();
+      await page.getByText(WATCHDOG_OUTAGE_TEXT.sweep, { exact: true }).first().waitFor();
 
-    const dismiss = page
-      .getByRole('listitem')
-      .filter({ hasText: 'Synthetic travel plan' })
-      .getByRole('button', { name: 'No thanks', exact: true });
-    const [response] = await Promise.all([
-      page.waitForResponse((response) => {
-        const request = response.request();
-        return (
-          request.method() === 'POST' &&
-          Boolean(request.headers()['next-action']) &&
-          Boolean(request.postData()?.includes(input.suggestionId)) &&
-          Boolean(request.postData()?.includes('"dismissed"'))
-        );
-      }),
-      dismiss.click(),
-    ]);
-    expect(response.ok()).toBe(true);
-    expect(await response.text()).toContain('"ok":true');
-    const saved = await input.readStatus();
-    expect(saved).toMatchObject({ status: 'dismissed' });
-    const request = response.request();
-    const retry = await context.request.post(chatUrl, {
-      headers: {
-        origin,
-        'next-action': required(request.headers()['next-action']),
-        'content-type': request.headers()['content-type'] ?? 'text/plain',
-      },
-      data: required(request.postData()),
-    });
-    expect(retry.ok()).toBe(true);
-    expect(await retry.text()).toContain('"ok":true');
-    expect(await input.readStatus()).toEqual(saved);
-    await page.goto(chatUrl, { waitUntil: 'domcontentloaded' });
-    await page
-      .locator('summary[aria-label*="Synthetic travel plan"][aria-label$=" — Dismissed"]')
-      .waitFor();
+      const dismiss = page
+        .getByRole('listitem')
+        .filter({ hasText: 'Synthetic travel plan' })
+        .getByRole('button', { name: 'No thanks', exact: true });
+      const [response] = await Promise.all([
+        page.waitForResponse((response) => {
+          const request = response.request();
+          return (
+            request.method() === 'POST' &&
+            Boolean(request.headers()['next-action']) &&
+            Boolean(request.postData()?.includes(input.suggestionId)) &&
+            Boolean(request.postData()?.includes('"dismissed"'))
+          );
+        }),
+        dismiss.click(),
+      ]);
+      expect(response.ok()).toBe(true);
+      expect(await response.text()).toContain('"ok":true');
+      saved = await input.readStatus();
+      expect(saved).toMatchObject({ status: 'dismissed' });
+      const request = response.request();
+      const retry = await context.request.post(chatUrl, {
+        headers: {
+          origin,
+          'next-action': required(request.headers()['next-action']),
+          'content-type': request.headers()['content-type'] ?? 'text/plain',
+        },
+        data: required(request.postData()),
+      });
+      expect(retry.ok()).toBe(true);
+      expect(await retry.text()).toContain('"ok":true');
+      expect(await input.readStatus()).toEqual(saved);
+      await page.goto(chatUrl, { waitUntil: 'domcontentloaded' });
+      await page
+        .locator('summary[aria-label*="Synthetic travel plan"][aria-label$=" — Dismissed"]')
+        .waitFor();
+      postStatus = response.status();
+      replayStatus = retry.status();
+    }
     await page.goto(`${origin}/tasks`, { waitUntil: 'domcontentloaded' });
     await activity.getByText(/1 of 2 dismissed/).waitFor();
-    await deliveries.getByText(/8 cards with a saved Chat notice/).waitFor();
+    await deliveries.getByText(`${savedDeliveryCount} saved Chat deliveries`).waitFor();
     expect(await deliveries.textContent()).toBe(priorDeliveries);
+
+    if (!activityOnly) {
+      await page.goto(`${origin}/chat/${input.extraDeliveries.evening.conversationId}`, {
+        waitUntil: 'domcontentloaded',
+      });
+      await page.getByText('School closure on a selected calendar', { exact: true }).waitFor();
+      await page.goto(`${origin}/tasks`, { waitUntil: 'domcontentloaded' });
+      await deliveries.getByText('Evening look-ahead · 1 delivered').waitFor();
+    }
 
     const evidence = process.env.H3_PLAN_REVIEW_EVIDENCE;
     if (evidence) {
@@ -342,8 +398,9 @@ async function dismissInChat(input: {
             suggestionId: input.suggestionId,
             momentId: input.momentId,
             messageId: input.messageId,
-            postStatus: response.status(),
-            replayStatus: retry.status(),
+            mode: activityOnly ? 'signed-in-activity-readback' : 'signed-in-chat-and-activity',
+            postStatus,
+            replayStatus,
             saved,
             activity: await activity.textContent(),
             deliveries: priorDeliveries,
@@ -382,7 +439,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         testDatabaseUrl: process.env.TEST_DATABASE_URL,
         token: process.env.ASSISTANT_TEST_TARGET_TOKEN,
       });
-    const db = isFirestore ? undefined : createDb(required(process.env.DATABASE_URL));
+    const isolated = isFirestore ? undefined : await createIsolatedTestDatabase();
+    const db = isolated?.db;
     const store = storeId
       ? createInstallationStore({ projectId: 'demo-assistant-test', installationId: storeId })
       : undefined;
@@ -491,6 +549,145 @@ for (const driver of ['postgres', 'firestore'] as const) {
             ...createPostgresExecutionPersistence(required(db)),
             emailSync: createPostgresEmailSyncRepository(required(db), owner),
           };
+      const now = new Date();
+      const scheduleName = TOMORROW_CHECK_SCHEDULE.name;
+      const schedule = {
+        id: randomUUID(),
+        agentId: owner,
+        name: scheduleName,
+        cron: TOMORROW_CHECK_SCHEDULE.cron,
+        taskTemplate: TOMORROW_CHECK_SCHEDULE.taskTemplate,
+        enabled: true,
+        nextRunAt: now,
+        lastRunAt: null,
+        seedTemplateKey: null,
+        seedTemplateRevision: null,
+        seedDefinition: null,
+        seedReviewRequired: false,
+        updatedAt: now,
+        createdAt: now,
+      };
+      let savedSchedule: import('@assistant/persistence').Records['schedules'] = schedule;
+      if (store) await store.doc('schedules', schedule.id).set(encodeRecord(schedule));
+      else {
+        const [row] = await required(db)
+          .insert(schedules)
+          .values(schedule)
+          .onConflictDoUpdate({
+            target: [schedules.agentId, schedules.name],
+            set: { cron: schedule.cron, taskTemplate: schedule.taskTemplate, enabled: true },
+          })
+          .returning();
+        savedSchedule = required(row);
+      }
+      const eveningOccurrenceId = `schedule:${savedSchedule.id}:${now.toISOString()}`;
+      const { task: eveningTask } = await persistence.tasks.createTask({
+        agentId: owner,
+        type: 'scheduled',
+        trust: 'assistant',
+        title: 'Synthetic evening look-ahead',
+        externalEventId: eveningOccurrenceId,
+        trigger: {
+          source: 'schedule',
+          externalEventId: eveningOccurrenceId,
+          payload: {
+            schedule: scheduleName,
+            scheduleId: savedSchedule.id,
+            occurrenceId: eveningOccurrenceId,
+            eveningCron: schedule.cron,
+            eveningCommitmentCheck: true,
+          },
+        },
+      });
+      const tomorrow = nextCivilDay(ownerLocalDay('UTC', now));
+      let verifiedSchoolWeek = false;
+      const school = async () => ({
+        complete: true,
+        events: [
+          {
+            calendarId: 'synthetic-school-calendar',
+            eventId: 'synthetic-school-closure',
+            summary: 'School closed',
+            calendar: 'Synthetic selected school calendar',
+            start: tomorrow,
+            end: nextCivilDay(tomorrow),
+            status: 'confirmed',
+            allDay: true,
+          },
+        ],
+      });
+      const notices = persistence.ownerNotices;
+      const eveningLease = required(await persistence.tasks.claim(eveningTask.id));
+      const evening = () =>
+        runEveningLookAhead(
+          {
+            executionContext: persistence.executionContext,
+            ownerContext: persistence.ownerContext,
+            schoolCalendarReader: school,
+            schoolWeekReader: async ({ now }) =>
+              verifiedSchoolWeek
+                ? {
+                    plan: {
+                      revision: 'synthetic-school-week',
+                      expiresAt: new Date(+now + hour),
+                      children: [
+                        {
+                          id: 'synthetic-child',
+                          school: 'google:synthetic-school-calendar',
+                          schoolRevision: 'synthetic-school-rhythm',
+                          days: {
+                            [tomorrow]: {
+                              start: `${tomorrow}T08:00:00Z`,
+                              end: `${tomorrow}T15:00:00Z`,
+                            },
+                          },
+                        },
+                      ],
+                    },
+                    grants: {
+                      revision: 'synthetic-school-grants',
+                      sources: { 'google:synthetic-school-calendar': 'school' },
+                    },
+                  }
+                : { plan: null, grants: null },
+            composed: {
+              readSchedule: async () => savedSchedule,
+              prepareWeather: async () => null,
+            },
+            observationFence: (agentId) =>
+              store
+                ? required(required(notices).observationFence)(agentId)
+                : postgresPrivacyObservationFence(required(db), agentId),
+            publish: (input) =>
+              postOwnerNoticeWithDecisionFence(store ? required(notices) : required(db), input),
+          },
+          eveningTask,
+        );
+      expect(await evening()).toBe('evening: no verified findings');
+      verifiedSchoolWeek = true;
+      expect(await evening()).toBe('evening: saved');
+      expect(await evening()).toBe('evening: already saved');
+      expect(await persistence.tasks.completeTask(eveningLease, { status: 'done' })).toBe(true);
+      const publicationKey = `evening-look-ahead:combined:${owner}:${tomorrow}`;
+      const savedEvening = store
+        ? decodeRecord<typeof messages.$inferSelect>(
+            (await store.doc('messages', publicationKey).get()).data(),
+          )
+        : required(
+            (
+              await required(db)
+                .select()
+                .from(messages)
+                .where(eq(messages.channelMessageId, publicationKey))
+            )[0],
+          );
+      expect(savedEvening).toMatchObject({ taskId: eveningTask.id });
+      issued.messages.push(savedEvening.id);
+      const eveningReceipt = {
+        messageId: savedEvening.id,
+        conversationId: savedEvening.conversationId,
+        publicationKey,
+      };
       const morning = new Date();
       morning.setUTCHours(8, 5, 0, 0);
       if (morning.getTime() >= Date.now()) morning.setUTCDate(morning.getUTCDate() - 1);
@@ -607,8 +804,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         end: new Date(morning.getTime() + (index + 1.5) * hour).toISOString(),
         calendar: 'Fixture calendar',
         allDay: false,
-        location: 'Synthetic clinic',
-        organizer: 'clinic@example.test',
+        location: 'Synthetic conference room',
+        organizer: 'conference@example.test',
         attendees: [`${ownerEmail} (needsAction)`],
       }));
       const birthday = {
@@ -815,6 +1012,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 {
                   urgency: 'ambient',
                   channel: watchdogOutageNudgeChannel(deliveryKey, 'UTC', now),
+                  watchdogDeliveryKey: deliveryKey,
                   now,
                 },
               ),
@@ -822,8 +1020,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
           input,
         ),
       );
-      const setQuietHours = async (quietStartMin: number | null, quietEndMin: number | null) => {
-        const prefs = { quietStartMin, quietEndMin, ambientDailyCap: null };
+      const setSleepWindow = async (sleepStartMin: number | null, sleepEndMin: number | null) => {
+        const prefs = {
+          quietStartMin: null,
+          quietEndMin: null,
+          sleepStartMin,
+          sleepEndMin,
+          ambientDailyCap: null,
+        };
         if (store) await store.doc('notificationPrefs', owner).set({ agentId: owner, ...prefs });
         else
           await required(db)
@@ -832,16 +1036,16 @@ for (const driver of ['postgres', 'firestore'] as const) {
             .onConflictDoUpdate({ target: notificationPrefs.agentId, set: prefs });
       };
       const minute = ownerLocalMinutes('UTC', new Date());
-      await setQuietHours((minute + 1435) % 1440, (minute + 5) % 1440);
+      await setSleepWindow(minute >= 720 ? minute - 5 : 1435, minute >= 720 ? 5 : minute + 5);
       const outage = () => publishSweepOutage(pulse, owner, episode, send, noticeAt);
       expect(await outage()).toBe('persisted');
       expect(await outage()).toBe('already-said');
       expect(send).toHaveBeenCalledTimes(2);
       const held = (await send.mock.results[0]?.value)?.legs;
-      expect(held).toEqual([{ channel: 'push', status: 'skipped', reason: 'quiet-hours' }]);
+      expect(held).toEqual([{ channel: 'push', status: 'skipped', reason: 'sleep-window' }]);
       expect(providerAck).not.toHaveBeenCalled();
 
-      await setQuietHours(null, null);
+      await setSleepWindow(null, null);
       const ackKey = `watchdog-outage:${base - 5 * hour}`;
       expect(
         await publishSweepOutage(pulse, owner, { key: ackKey, reason: 'sweep' }, send, noticeAt),
@@ -941,6 +1145,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       expect(await read(owner, asOfAfter)).toEqual({ dismissed: 0, eligible: 2 });
       return {
         settleBriefingCost,
+        evening: eveningReceipt,
         briefing: {
           taskId: briefingTask.id,
           messageId: shipmentMessage.id,
@@ -961,7 +1166,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           momentId: recovered.momentId,
           key: recoveryKey,
         },
-        outage: { messageId: outageId, key: episode.key, held: 'quiet-hours' },
+        outage: { messageId: outageId, key: episode.key, held: 'sleep-window' },
         removedOutage: {
           messageId: ackId,
           key: ackKey,
@@ -1071,7 +1276,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       };
       const commitment = commitmentMoment(source, 'UTC', secondAt);
       expect((await publish(commitment, secondAt)).notice).toBeNull();
-      if (store) await store.doc('commitments', commitmentId).set(source);
+      if (store) await store.doc('commitments', commitmentId).set(encodeRecord(source));
       else await required(db).insert(commitments).values(source);
       const published = required((await publish(commitment, secondAt)).notice);
       const replay = await publish(commitment, secondAt);
@@ -1103,14 +1308,106 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const { settleBriefingCost, ...extraDeliveries } = await extendedPublishers();
       trace('saved shipment, recovery, outage and transport controls verified');
       if (process.env.H3_PLAN_REVIEW_BROWSER === '1') {
+        if (activityOnly) {
+          const now = new Date();
+          const candidate = required(
+            eventLeadMoments(
+              [
+                {
+                  event: {
+                    eventId: 'activity-rated-fixture',
+                    summary: 'Synthetic rated event',
+                    start: new Date(+now + 5 * 60_000).toISOString(),
+                    end: new Date(+now + hour).toISOString(),
+                    calendar: 'Synthetic calendar',
+                    allDay: false,
+                  },
+                  score: 3,
+                  reasons: ['you have not replied'],
+                },
+              ],
+              now,
+            )[0],
+          );
+          const ratingNotice = await pulse.admitNotice({
+            agentId: owner,
+            observationFence: await pulse.observationFence(owner),
+            moment: { key: candidate.key, kind: candidate.kind, summary: candidate.text },
+            now,
+            pacing: { gapSince: now, windowSince: now, dailyCap: 6 },
+            notice: {
+              text: candidate.text,
+              extraParts: [{ type: 'data-card', data: candidate.card }],
+            },
+          });
+          if (ratingNotice.status !== 'persisted') throw new Error('Missing published rating card');
+          issued.messages.push(ratingNotice.messageId);
+          issued.moments.push(ratingNotice.momentId);
+          const ratings = store
+            ? new FirestorePulseCardRatingRepository(store)
+            : createPostgresPulseCardRatingRepository(required(db));
+          const target = {
+            agentId: owner,
+            conversationId: published.conversationId,
+            messageId: published.messageId,
+            cardId: commitment.key,
+          };
+          const first = {
+            verdict: 'not_useful' as const,
+            expectedRevision: 0,
+            operationId: randomUUID(),
+          };
+          const change = {
+            verdict: 'useful' as const,
+            expectedRevision: 1,
+            operationId: randomUUID(),
+          };
+          expect(await ratings.rating(target, first)).toEqual({
+            conflict: false,
+            receipt: { revision: 1, verdict: 'not_useful' },
+          });
+          expect(await ratings.rating(target, change)).toEqual({
+            conflict: false,
+            receipt: { revision: 2, verdict: 'useful' },
+          });
+          expect(await ratings.rating(target, first)).toEqual({
+            conflict: true,
+            receipt: { revision: 2, verdict: 'useful' },
+          });
+          expect(await ratings.rating({ ...target, agentId: foreign })).toBeNull();
+
+          expect(
+            await ratings.rating(
+              {
+                agentId: owner,
+                conversationId: ratingNotice.conversationId,
+                messageId: ratingNotice.messageId,
+                cardId: candidate.key,
+              },
+              { verdict: 'useful', expectedRevision: 0, operationId: randomUUID() },
+            ),
+          ).toEqual({
+            conflict: false,
+            receipt: { verdict: 'useful', revision: 1 },
+          });
+        }
         await dismissInChat({
           owner,
           storeId,
+          databaseUrl: isolated?.databaseUrl,
+          targetToken: isolated?.token,
           conversationId: notice.conversationId,
           suggestionId: selected,
           momentId: notice.momentId,
           messageId: notice.messageId,
           readStatus: () => savedRow(selected),
+          saveDismissal: () =>
+            store
+              ? new FirestoreSuggestionDecisionRepository(store, owner).decide(
+                  selected,
+                  'dismissed',
+                )
+              : decideSuggestion(required(db), selected, 'dismissed'),
           extraDeliveries,
           settleBriefingCost,
           commitment: {
@@ -1152,7 +1449,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         if (sqlOwner)
           await db.update(agents).set({ timezone: sqlOwner.timezone }).where(eq(agents.id, owner));
         await db.delete(agents).where(eq(agents.id, foreign));
-        await db.$client.end();
+        await isolated?.close();
       }
     }
   }, 240_000);

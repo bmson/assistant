@@ -509,9 +509,10 @@ export class FirestoreOwnerAuthRepository {
     });
   }
 
-  async getDevice(id: string): Promise<OwnerDevice | null> {
+  async getDevice(id: string, transaction?: Transaction): Promise<OwnerDevice | null> {
     if (!DEVICE_ID.test(id)) return null;
-    const snapshot = await this.deviceRef(id).get();
+    const ref = this.deviceRef(id);
+    const snapshot = transaction ? await transaction.get(ref) : await ref.get();
     if (!snapshot.exists) return null;
     const device = decodeRecord<OwnerDevice>(snapshot.data());
     return device.id === id ? device : null;

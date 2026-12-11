@@ -10,6 +10,7 @@ import {
   messages,
   modelCallAudit,
   modelCalls,
+  postgresDerivedHealth,
   pruneExpiredPostgresOwnerEditorReceipts,
   tasks,
   toolCache,
@@ -27,6 +28,7 @@ import {
   compactToolCallReceipt,
   embeddingSpaceIdentityKey,
   PAYROLL_NOTICE_PART,
+  pruneDerivedHealth,
   RENEWAL_DIGEST_MESSAGE_PART,
   toolCallReceiptKeysForReceipt,
 } from '@assistant/persistence';
@@ -174,11 +176,13 @@ export async function purgeExpired(
   const db = store as Db;
   // One bounded page per existing sweep. Replay expiry never means a write
   // failed; old signed scopes retire independently of receipt presence.
-  await pruneExpiredPostgresOwnerEditorReceipts(
-    db,
-    await assertPostgresInstallationOwner(db),
-    new Date(),
-  );
+  const ownerId = await assertPostgresInstallationOwner(db);
+  const now = new Date();
+  await pruneExpiredPostgresOwnerEditorReceipts(db, ownerId, now);
+  await postgresDerivedHealth(db).transact(ownerId, (state) => ({
+    result: null,
+    next: pruneDerivedHealth(state, now),
+  }));
   const expiredCache = db
     .select({ id: toolCache.cacheKey })
     .from(toolCache)

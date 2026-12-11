@@ -204,6 +204,101 @@ for (const driver of ['postgres', 'firestore'] as const) {
         if (!withdrawn) throw new Error('Missing withdrawn receipt');
         expect(withdrawn.excluded).toBe('withdrawn');
         expect((await post(receiptCommand('confirm', withdrawn))).status).toBe(409);
+
+        // The ordinary source works with the rehearsal switched off.
+        vi.stubEnv('WEB_APP_PREVIEW_ENABLED', 'false');
+        resetConfigForTest();
+        await fixture.renamePerson(shared.id, person.name);
+        const other = await fixture.contact(shared.id);
+        if (!other) throw new Error('Missing namesake');
+        const otherNumber = '+12025550111';
+        expect(
+          await fixture.importField({
+            kind: 'phone',
+            contactId: shared.id,
+            operationId: randomUUID(),
+            selection: { value: otherNumber, expectedContactRevision: other.identityRevision },
+          }),
+        ).toMatchObject({ outcome: 'saved' });
+        expect(await detail()).toContain('Record a direct text exchange');
+        expect(await detail()).toContain(sender);
+        expect(await detail()).not.toContain(otherNumber);
+        expect(await detail(shared.id)).toContain(otherNumber);
+        expect(await detail(unknown.id)).not.toContain('Record a direct text exchange');
+        const ready = await setting();
+        const number = ready?.report?.numbers[0];
+        if (!number) throw new Error('Confirmed number is missing');
+        const report = {
+          action: 'report',
+          revision: ready.revision,
+          binding: number.binding,
+          timeZone: 'UTC',
+          localTime: '2026-10-10T11:30',
+        };
+        expect((await post({ ...report, personId: shared.id })).status).toBe(409);
+        expect((await post({ ...report, timeZone: 'America/Los_Angeles' })).status).toBe(409);
+        expect((await post({ ...report, localTime: '2026-12-07T12:00' })).status).toBe(409);
+        await fixture.setPhones(shared.id, [otherNumber, '0012025550110']);
+        expect((await post(report)).status).toBe(409);
+        await fixture.setPhones(shared.id, [otherNumber]);
+
+        const result = await post(report);
+        expect(result.status).toBe(200);
+        const body = await result.json();
+        const occurredAt = '2026-10-10T11:30:00.000Z';
+        expect(body).toMatchObject({
+          saved: true,
+          view: { confirmed: { occurredAt, ownerReported: true, active: true } },
+        });
+        expect((await post(report)).status).toBe(409);
+        expect(await detail()).toContain('Text exchange you reported');
+        expect(await detail()).toContain('Personal text history is unavailable');
+        expect(await detail(shared.id)).not.toContain('Text exchange you reported');
+
+        const recorded = await (await getRelationshipCadence()).read(new Date());
+        expect(recorded.coverage.message).toBe('outside_permission');
+        expect(
+          recorded.people.find(({ personId }) => personId === person.id)?.lastObservedContact,
+        ).toMatchObject({ occurredAt, ownerReported: true, sourceKind: 'message' });
+        expect(
+          recorded.people.find(({ personId }) => personId === shared.id)?.lastObservedContact
+            ?.sourceKind,
+        ).toBe('email');
+        const ownerBatch = buildReconnectBatch(state, recorded, 'owner-reported-text-occurrence');
+        expect(ownerBatch.suggestions).toHaveLength(3);
+        expect(ownerBatch.suggestions[0]).toMatchObject({
+          personId: person.id,
+          ownerReported: true,
+          occurredAt,
+        });
+        await fixture.write({ weeklyReconnect: { ...state, batch: ownerBatch } });
+        expect(
+          (await fixture.reopen((repository) => repository.readWeekly(new Date()))).suggestions[0],
+        ).toMatchObject({ personId: person.id, ownerReported: true });
+        expect(await board()).toContain('You reported a direct text exchange 57 days ago');
+
+        await fixture.setPhones(shared.id, [otherNumber, sender]);
+        expect((await setting())?.confirmed?.active).toBe(false);
+        expect(await detail(shared.id)).not.toContain('Text exchange you reported');
+        await fixture.setPhones(shared.id, [otherNumber]);
+        expect((await setting())?.confirmed?.active).toBe(true);
+
+        await fixture.setPhones(person.id, ['+12025550113']);
+        expect((await setting())?.confirmed?.active).toBe(false);
+        expect(await board()).not.toContain('You reported a direct text exchange 57 days ago');
+
+        await fixture.setPhones(person.id, []);
+        expect((await setting())?.confirmed?.active).toBe(false);
+        expect(await board()).not.toContain('You reported a direct text exchange 57 days ago');
+        expect((await post({ action: 'withdraw', revision: body.view.revision })).status).toBe(200);
+        await fixture.setPhones(person.id, [sender]);
+        const after = await setting();
+        expect(after?.confirmed).toBeNull();
+        expect((await post({ ...report, revision: after?.revision })).status).toBe(409);
+        expect(
+          await fixture.importField({ kind: 'phone', contactId: person.id, operationId }),
+        ).toEqual(b4);
+        expect(await detail()).toContain('Observed email');
       } finally {
         vi.useRealTimers();
         vi.unstubAllEnvs();

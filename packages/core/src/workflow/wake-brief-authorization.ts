@@ -1,27 +1,43 @@
 import { z } from 'zod';
 
-/** A scoped, revocable authority. No production device adapter is wired. */
-export type WakeBriefAuthorization = (agentId: string, consentRevision: string) => Promise<boolean>;
+export type EarlyBriefingAuthority = { revision: string; scope: string };
+export type WakeBriefAuthorization = (
+  ownerId: string,
+  occurrenceId: string,
+) => Promise<EarlyBriefingAuthority | null>;
 
-export const deviceWakeRevision = z.string().uuid();
-
-const deviceWakeBrief = z.object({
-  consentRevision: deviceWakeRevision,
-  ordinaryDueAt: z.iso.datetime(),
+const earlyOccurrence = z.object({
+  source: z.literal('schedule'),
+  externalEventId: z.string(),
+  payload: z.object({
+    schedule: z.literal('daily-briefing'),
+    job: z.literal('briefing.compose'),
+    occurrenceId: z.string(),
+    ordinaryDueAt: z.iso.datetime().optional(),
+    foregroundRequested: z.literal(true).optional(),
+    deviceWakeBrief: z.object({ ordinaryDueAt: z.iso.datetime() }).optional(),
+  }),
 });
 
-/** Before the ordinary due time, a withdrawn or unreadable grant defers this same task. */
-export async function wakeBriefDeferral(
+export async function readEarlyBriefingAuthority(
   trigger: unknown,
-  agentId: string,
+  ownerId: string,
   now: Date,
   authorize?: WakeBriefAuthorization,
-): Promise<Date | undefined> {
-  const event = trigger as { source?: unknown; payload?: { deviceWakeBrief?: unknown } } | null;
-  if (event?.source !== 'schedule') return;
-  const wake = deviceWakeBrief.safeParse(event.payload?.deviceWakeBrief);
-  if (!wake.success) return;
-  const dueAt = new Date(wake.data.ordinaryDueAt);
+) {
+  const event = earlyOccurrence.safeParse(trigger);
+  if (!event.success) return;
+  const { payload, externalEventId } = event.data;
+  if (payload.foregroundRequested || payload.occurrenceId !== externalEventId) return;
+  const ordinaryDueAt = payload.ordinaryDueAt ?? payload.deviceWakeBrief?.ordinaryDueAt;
+  if (!ordinaryDueAt) return;
+  const dueAt = new Date(ordinaryDueAt);
   if (now >= dueAt) return;
-  if (!(await authorize?.(agentId, wake.data.consentRevision).catch(() => false))) return dueAt;
+
+  // Earlier synthetic drafts did not store a private claim. Let their ordinary
+  // occurrence run at its original time if any remains in a local workspace.
+  const authority = payload.deviceWakeBrief
+    ? null
+    : await authorize?.(ownerId, externalEventId).catch(() => null);
+  return { dueAt, occurrenceId: externalEventId, authority };
 }

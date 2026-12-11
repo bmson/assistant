@@ -149,6 +149,15 @@ struct MoreView: View {
                     .accessibilityIdentifier("phone-health.open")
                     .id("phone-health.open")
                 }
+#if DEBUG
+                if model.canPreviewDerivedHealth {
+                    NavigationLink {
+                        DerivedHealthView().id(model.activityConnectionVersion)
+                    } label: {
+                        Label("Health sharing preview", systemImage: "heart.text.clipboard")
+                    }
+                }
+#endif
                 NavigationLink {
                     PhoneCalendarsView(store: phoneCalendarStore)
                 } label: {
