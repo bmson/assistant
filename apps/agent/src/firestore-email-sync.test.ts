@@ -398,7 +398,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       expect(triage?.get('trust')).toBe('owner');
     });
 
-    it('syncs the owner mailbox beside the assistant mailbox without queuing triage', async () => {
+    it('syncs the owner mailbox beside the assistant mailbox and triages its mail', async () => {
       let ownerHistoryId = 500;
       const owner: FakeMailbox = {
         address: 'Ada@Owner.test',
@@ -420,9 +420,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         googleClient: ownerClient,
         notifyOwner,
         ownerMailbox: OWNER,
-        durableEmailObservers: googleDurableEmailObservers(ownerClient).filter(
-          (observer) => observer.identity.key !== 'google.email-attachments',
-        ),
+        durableEmailObservers: googleDurableEmailObservers(base.googleClient, {
+          client: ownerClient,
+          address: OWNER,
+        }),
       };
 
       await syncMailboxWithDistributedLock(assistantDeps, ownerDeps);
@@ -454,10 +455,17 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       const rows = (await store.collection('emailIngest').get()).docs;
       expect(
         rows.map((row) => [row.get('channelMessageId'), row.get('mailbox'), row.get('triaged')]),
-      ).toEqual([['gmail:o1', OWNER, false]]);
-      expect((await store.collection('tasks').where('type', '==', 'email_triage').get()).size).toBe(
-        0,
-      );
+      ).toEqual([['gmail:o1', OWNER, true]]);
+      const triage = (await store.collection('tasks').where('type', '==', 'email_triage').get())
+        .docs;
+      expect(triage).toHaveLength(1);
+      expect(triage[0]?.get('trust')).toBe('owner');
+      expect(triage[0]?.get('trigger.payload.threadId')).toBe('owner-thread-o1');
+      expect(triage[0]?.get('trigger.payload.ingest')).toMatchObject({
+        forwarded: true,
+        mailbox: 'owner',
+      });
+      expect((await persistence.emailSync?.ingestRecord('gmail:o1'))?.mailbox).toBe(OWNER);
       expect(notifyOwner).toHaveBeenCalledTimes(1);
       expect((await persistence.emailSync?.syncState(OWNER))?.lastHistoryId).toBe(503n);
       expect((await persistence.emailSync?.syncState(BOT))?.lastHistoryId).toBe(100n);

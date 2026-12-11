@@ -115,15 +115,6 @@ export const googleModule = defineModule<GoogleClient>({
         // forwarded-ingest trust policy, without forwarding.
         config: { ...base.config, EMAIL_INGEST_MODE: 'forwarded' },
         ownerMailbox: services.config.OWNER_EMAIL.trim().toLowerCase(),
-        // Attachment filing re-reads the message through the assistant's
-        // client, which cannot open the owner's mailbox.
-        ...(base.durableEmailObservers
-          ? {
-              durableEmailObservers: base.durableEmailObservers.filter(
-                (observer) => observer.identity.key !== 'google.email-attachments',
-              ),
-            }
-          : {}),
       };
     };
     const confirmDeps = (services: ModuleServices) => ({
@@ -154,7 +145,12 @@ export const googleModule = defineModule<GoogleClient>({
     const hooks: ModuleHooks = {
       // Bookings, tickets, deliveries and appointments in the owner's mail
       // become saved cards as they arrive (email-cards.ts).
-      durableEmailObservers: googleDurableEmailObservers(client),
+      durableEmailObservers: googleDurableEmailObservers(
+        client,
+        ownerClient
+          ? { client: ownerClient, address: config.OWNER_EMAIL.trim().toLowerCase() }
+          : undefined,
+      ),
       emailObservers: [
         async (services, event) => {
           if (!services.config.GENERATIVE_CARDS_ENABLED) return;
