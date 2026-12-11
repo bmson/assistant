@@ -18,6 +18,7 @@ const suggestion = z.object({
   sourceRef: z.string().min(1),
   sourceKind: z.enum(['email', 'calendar', 'message']).optional(),
   occurredAt: instant,
+  ownerReported: z.literal(true).optional(),
   status: z.enum(['pending', 'accepted', 'snoozed', 'never']),
   version: z.number().int().nonnegative(),
   snoozedUntil: instant.nullable(),
@@ -138,6 +139,7 @@ export function buildReconnectBatch(
               sourceRef: observed.sourceRef,
               ...(observed.sourceKind !== 'email' ? { sourceKind: observed.sourceKind } : {}),
               occurredAt: observed.occurredAt,
+              ...(observed.ownerReported ? { ownerReported: true as const } : {}),
               status: 'pending',
               version: 0,
               snoozedUntil: null,
@@ -206,6 +208,7 @@ function stillGrounded(
   return person?.evidence === 'observed' &&
     person.lastObservedContact?.sourceKind === (suggestion.sourceKind ?? 'email') &&
     person.lastObservedContact.sourceRef === suggestion.sourceRef &&
+    person.lastObservedContact.ownerReported === suggestion.ownerReported &&
     person.lastObservedContact.occurredAt === suggestion.occurredAt &&
     person.reconnectEveryDays === suggestion.reconnectEveryDays
     ? person

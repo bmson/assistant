@@ -70,9 +70,8 @@ export function createPostgresRelationshipCadenceRepository(
   TextReceiptRepository {
   const readFields = {
     ...contactFields,
-    ...(textSource
-      ? { phones: contacts.phones, phoneImportReceipts: contacts.phoneImportReceipts }
-      : {}),
+    phones: contacts.phones,
+    phoneImportReceipts: contacts.phoneImportReceipts,
   };
   async function loadOwner(tx: Pick<Db, 'select'>) {
     await assertPostgresInstallationOwner(tx, agentId);
@@ -143,10 +142,7 @@ export function createPostgresRelationshipCadenceRepository(
       texts: cadenceTextReceipts(people, agentId, textSource, asOf),
       encounters: cadenceEncounters(
         people,
-        people.some(
-          (person) =>
-            person.relationshipCadence && person.relationshipEncounter?.withdrawnAt === null,
-        )
+        people.some((person) => person.relationshipEncounter?.withdrawnAt === null)
           ? await calendarState(tx)
           : null,
         agentId,
@@ -310,7 +306,7 @@ export function createPostgresRelationshipCadenceRepository(
     },
     decideTextReceipt(personId, command, now) {
       return withPostgresPrivacyObservationFence(db, agentId, async (tx) => {
-        await loadOwner(tx);
+        const owner = await loadOwner(tx);
         const [person] = await tx
           .select(readFields)
           .from(contacts)
@@ -325,6 +321,7 @@ export function createPostgresRelationshipCadenceRepository(
           textSource,
           command,
           now,
+          owner.timeZone,
         );
         if (decision.outcome === 'conflict') return null;
         if (decision.outcome === 'unchanged') return decision.state.revision;

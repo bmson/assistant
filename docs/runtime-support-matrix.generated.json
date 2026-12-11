@@ -5,8 +5,8 @@
     "packages/config/src/index.ts": "7e2c36c1fa68e7e60b04e780795e351a6dfb7bb5a103c9b022bf0d2ea55fa8cc",
     "apps/agent/src/deps.ts": "ee340612a0cb71085ada4ece49ab88b4b1f4e06613662b6e22db1bc7276117e4",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "09f33d8e82b90f07eb8dcb5cd910ea81cd2a81281d85911421ba0088de6d8487",
-    "apps/web/proxy.ts": "6ebb20e891378dabe5594782c77673a66e181b37a8784128eeeb318e478ba1d0",
+    "apps/web/lib/server.ts": "99a602b9d0e05e09a9b0fcfff1eb0f895e17285c88998e084d30febcf8c39fb7",
+    "apps/web/proxy.ts": "0363cb6692218004f28a71e8ef99b8f04b02abcb2ae7fc0e05620c9121c431af",
     "packages/db/drizzle/meta/_journal.json": "89d02000bec1d8b1e15ca9bd16748af2291f2af90ef5820d63bce1d374aff434",
     "infra/gcp/release-contracts.json": "5726030513595468bda31652a04bcdfc6af46427eda1e29b2ba7fb29db1539d5"
   },
@@ -75,7 +75,7 @@
     }
   },
   "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 141,
+  "webApiRouteCount": 143,
   "routes": {
     "apps/web/app/api/audit/[id]/route.ts": {
       "methods": ["GET"],
@@ -401,6 +401,10 @@
       "methods": ["DELETE", "PATCH", "POST"],
       "sha256": "ff31fd84fa32f18d02460dab63b8a2952301479a4d1a07eaaf0b60eec89ed011"
     },
+    "apps/web/app/api/mobile/v1/memory/people/[id]/contact-anniversary/route.ts": {
+      "methods": ["GET", "POST"],
+      "sha256": "650374b22f3da2f5138ecd002f15b17973b93c95b18be1e79b1688a437d940ee"
+    },
     "apps/web/app/api/mobile/v1/memory/people/[id]/contact-birthday/route.ts": {
       "methods": ["GET", "POST"],
       "sha256": "321104322a9e1fa62d01252c4d597b1ab1457155093c028572144a4f72f87135"
@@ -412,6 +416,10 @@
     "apps/web/app/api/mobile/v1/memory/people/[id]/contact-phone/route.ts": {
       "methods": ["GET", "POST"],
       "sha256": "02de784ae30cac5bfab143f2cc1606968fcc41e40924e638f9c62d91d60e56bd"
+    },
+    "apps/web/app/api/mobile/v1/memory/people/[id]/contact-relationship/route.ts": {
+      "methods": ["POST"],
+      "sha256": "cc89b57c3091f0f7f91b056d77cba2a112de821de57518c5e4bebebdea810599"
     },
     "apps/web/app/api/mobile/v1/memory/people/[id]/occasions/route.ts": {
       "methods": ["POST"],
@@ -447,11 +455,11 @@
     },
     "apps/web/app/api/mobile/v1/people/[id]/route.ts": {
       "methods": ["GET"],
-      "sha256": "07de978816d85669b1cb7b8961501f6e3ed1b67f057ba2e9b963d89f8f27507d"
+      "sha256": "2f25a9f419563b33b4b5283adfdf6f361118aacce549956f6748ef1d1f7778b8"
     },
     "apps/web/app/api/mobile/v1/people/route.ts": {
       "methods": ["GET"],
-      "sha256": "74714b977b79d77e019d8a38bcc6550f0d96f90b9f9c066e13b99fcb3e3c5560"
+      "sha256": "ea0562aa4e7a2f64bcc8f5af3dc1a22e94886c2a98cc415f7e1b5316384a658f"
     },
     "apps/web/app/api/mobile/v1/proactive-health/route.ts": {
       "methods": ["GET"],
@@ -607,7 +615,7 @@
     },
     "apps/web/app/api/people/reconnect-text-receipt/route.ts": {
       "methods": ["POST"],
-      "sha256": "9a183414e82d89e73294f93ea45c09e016bde4c8fde42e01dd83af9146aa45d9"
+      "sha256": "ef367e6b0ef4543503d3ece2773ccf3d99f33cd9a78e5866e9147a092e743097"
     },
     "apps/web/app/api/people/weekly-reconnect/route.ts": {
       "methods": ["POST"],
