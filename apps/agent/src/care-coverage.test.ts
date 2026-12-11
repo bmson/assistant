@@ -165,7 +165,11 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 QUEUE_DRIVER: 'local',
               }),
             )
-          : buildDeps();
+          : caregiverCase
+            ? // buildDeps() caches the agent from an earlier case; caregiver
+              // consent reads this case's stubbed household-consent settings.
+              { ...buildDeps(), config: loadConfig() }
+            : buildDeps();
         const persistence = sql ? createPostgresExecutionPersistence(sql.db) : agent.persistence;
         const chat = sql
           ? createPostgresApplicationChatPersistence(sql.db)
@@ -604,10 +608,14 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                   audienceEmail: 'synthetic@example.test',
                   sourceId,
                   selection: {
-                    window: { timeMin: '2026-11-27T19:00:00.000Z', timeMax: '2026-11-27T23:00:00.000Z' },
-                    intervals: scenario === 'Caregiver gap'
-                      ? [care(friday, '11', '12'), care(friday, '14', '15')]
-                      : [care(friday, '11', '15')],
+                    window: {
+                      timeMin: '2026-11-27T19:00:00.000Z',
+                      timeMax: '2026-11-27T23:00:00.000Z',
+                    },
+                    intervals:
+                      scenario === 'Caregiver gap'
+                        ? [care(friday, '11', '12'), care(friday, '14', '15')]
+                        : [care(friday, '11', '15')],
                   },
                 },
                 grant: null,
@@ -624,11 +632,13 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               if (!prior?.participant?.confirmedCare) return;
               const participant = { ...prior.participant };
               delete participant.confirmedCare;
-              expect(await caregiverRepository.replace(ownerId, prior.revision, {
-                ...prior,
-                revision: randomUUID(),
-                participant,
-              })).toBe(true);
+              expect(
+                await caregiverRepository.replace(ownerId, prior.revision, {
+                  ...prior,
+                  revision: randomUUID(),
+                  participant,
+                }),
+              ).toBe(true);
             };
             const fetcher = vi.fn(async () => {
               throw new Error('Confirmed care uses the participant’s saved selection.');
@@ -646,7 +656,11 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 const state = await caregiverRepository.read(id);
                 const source = state?.participant?.confirmedCare;
                 return state && source
-                  ? { revision: state.revision, sourceId: source.sourceId, expiresAt: source.selection.window.timeMax }
+                  ? {
+                      revision: state.revision,
+                      sourceId: source.sourceId,
+                      expiresAt: source.selection.window.timeMax,
+                    }
                   : null;
               },
             });
@@ -657,7 +671,11 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               ownerOutOfOffice: { start: '11:00', end: '15:00' },
               camp: { start: '13:00', end: '14:00' },
             };
-            const caregiver = { consentRevision, sourceId, hours: { start: '11:00', end: '15:00' } };
+            const caregiver = {
+              consentRevision,
+              sourceId,
+              hours: { start: '11:00', end: '15:00' },
+            };
             await expect(
               settings.save(ownerId, childId, weekStart, null, saved.revision, [
                 { ...selectedDay, caregiver: { ...caregiver, consentRevision: randomUUID() } },
@@ -676,7 +694,8 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             const runtime = { ...agent, persistence, ...(sql ? { db: sql.db } : {}) };
             const executor = executorDeps(runtime, () => fixtureTime);
             if (sql) await sql.db.update(schedules).set({ enabled: false });
-            else if (actualStore) await ensureWeeklyReviewSchedule(actualStore, ownerId, fixtureTime);
+            else if (actualStore)
+              await ensureWeeklyReviewSchedule(actualStore, ownerId, fixtureTime);
             const sunday = '2026-11-23T02:00:00Z';
             clockAt('2026-11-23T01:59:00Z');
             const weekly = await scheduleRepository.ensure({
@@ -711,7 +730,14 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 : undefined;
               if (message) {
                 const { id, text, parts, taskId, conversationId, createdAt } = message;
-                expect(reopened).toMatchObject({ id, text, parts, taskId, conversationId, createdAt });
+                expect(reopened).toMatchObject({
+                  id,
+                  text,
+                  parts,
+                  taskId,
+                  conversationId,
+                  createdAt,
+                });
               }
               expect(await executeTask(executor, admission.taskId)).toMatchObject({
                 outcome: 'not_claimable',
