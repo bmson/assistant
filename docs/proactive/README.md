@@ -93,6 +93,7 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 The person card opens confirmed occasions. Today uses the saved owner time zone and reports unavailable sources separately.
 
 The Scoreboard shows the saved or latest confirmed fetch in the owner’s time zone on web and iPhone.
+Generated timelines, journeys, countdowns, freshness and spending review timestamps display in the saved owner time zone. Countdown duration and UTC spending periods keep their existing definitions.
 
 | ID  | Item                                                                   | Phase | Size | Depends on | Status                                                                       |
 | --- | ---------------------------------------------------------------------- | ----- | ---- | ---------- | ---------------------------------------------------------------------------- |
@@ -108,7 +109,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | A10 | Retire `morning-brief` in Firestore                                    | 0     | S    | —          | in review                                                                    |
 | A11 | Email pipeline: verify #910, census, stall alert                       | 0     | M    | —          | in review (both mail modes, census and stall alerts)                         |
 | A12 | Isolate QA from production; purge QA data                              | 1     | M    | —          | in review (disposable smoke and synthetic cleanup preview)                   |
-| A13 | Owner time zone in every card                                          | 0     | S    | —          | in review (final Reminder and Drive displays)                                |
+| A13 | Owner time zone in every card                                          | 0     | S    | —          | in review (generated and spending displays)                                  |
 | A14 | Brief calendar answers                                                 | 1     | M    | —          | in review (inline iPhone calendar sync)                                      |
 | A15 | Each turn answers its own message                                      | 0     | M    | —          | in review (originating turns and independent read requests)                  |
 | A16 | Weather plausibility                                                   | 0     | S    | —          | in review (daily, current and hourly snow evidence)                          |
@@ -116,7 +117,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | B1  | Calendar connection health and warning                                 | 1     | S    | —          | in progress (read-only reconnect merged, owner warning open)                 |
 | B2  | Household calendar setup and classification                            | 1     | M    | B1         | Household, Work, School, Activity, Holidays and Ignore                       |
 | B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | Publisher recovery and controlled background refresh                         |
-| B4  | iPhone Contacts import (opt-in)                                        | 4     | M    | C4         | Selected iPhone birthday, phone and email import                             |
+| B4  | iPhone Contacts import (opt-in)                                        | 4     | M    | C4         | Anniversary and normalized family links in review                            |
 | B5  | Places and home-place weather fallback                                 | 1     | M    | —          | in progress (Home and Saved places local)                                    |
 | B6  | Weather at each outdoor event's place and time                         | 1     | S    | B5         | in review (owner-selected calendars and saved venues)                        |
 | B7  | News profile and feeds; public reads without approval                  | 4     | M    | —          | open                                                                         |
@@ -129,7 +130,7 @@ The Scoreboard shows the saved or latest confirmed fetch in the owner’s time z
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)                    |
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | Selected household school sources and attribution in Settings                |
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | Saved school care plans and Sunday coverage gaps                             |
-| C8  | Relationship cadence                                                   | 4     | M    | C4         | in review (People opt-in, encounter and text receipt review)                 |
+| C8  | Relationship cadence                                                   | 4     | M    | C4         | in review (mail, confirmed meetings, owner-reported texts)                   |
 | D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1, C2     | Ordinary morning brief carries eligible 48-hour RSVP reminders               |
 | D2  | 14-day change detection and change digest                              | 3     | M    | D1         | [operator opt-in](d2-calendar-change-digest.md)                              |
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | Household conflict review, timed trip estimates and approved handoffs        |

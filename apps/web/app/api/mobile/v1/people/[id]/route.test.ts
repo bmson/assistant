@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { GRAPH_EXTRACTION_VERSION } from '@assistant/application/knowledge-graph';
 import { resetConfigForTest } from '@assistant/config';
 import { createInstallationStore, embeddingSpaceKey } from '@assistant/firestore';
@@ -75,6 +75,17 @@ describe.skipIf(!localEmulator)('Firestore mobile person card with PostgreSQL of
     });
     route = await import('./route.js');
     const now = new Date();
+    const graphSources = [
+      ['home', 'Anna lives in Reykjavík'],
+      ['parent', 'Björk is Anna’s parent'],
+      ['met', 'Met at the conference'],
+      ['work', 'Anna works at Atlas'],
+    ] as const;
+    const boundSources = graphSources.map(([id, content]) => ({
+      id,
+      content,
+      contentHash: createHash('sha256').update(content).digest('hex'),
+    }));
     await Promise.all([
       store.doc('agents', agentId).set({ id: agentId }),
       store.doc('contacts', contactId).set({
@@ -193,15 +204,15 @@ describe.skipIf(!localEmulator)('Firestore mobile person card with PostgreSQL of
         validUntil: null,
         createdAt: now,
       }),
-      ...['home', 'parent', 'met', 'work'].map((id) =>
+      ...boundSources.map(({ id, contentHash }) =>
         store.doc('knowledgeGraphSources', id).set({
           memoryId: id,
           status: 'ready',
-          contentHash: `hash-${id}`,
+          contentHash,
           extractionVersion: GRAPH_EXTRACTION_VERSION,
         }),
       ),
-      ...['home', 'parent', 'met', 'work'].map((id) =>
+      ...boundSources.map(({ id, content, contentHash }) =>
         store.doc('memories', id).set({
           id,
           agentId,
@@ -213,7 +224,8 @@ describe.skipIf(!localEmulator)('Firestore mobile person card with PostgreSQL of
           validFrom: null,
           embedding: FieldValue.vector(embedding),
           embeddingSpace: embeddingSpaceKey(embeddingSpace),
-          contentHash: `hash-${id}`,
+          content,
+          contentHash,
         }),
       ),
       store.doc('memories', 'visit').set({
@@ -292,7 +304,7 @@ describe.skipIf(!localEmulator)('Firestore mobile person card with PostgreSQL of
       group: 'family',
       location: 'Reykjavík',
       factCount: 4,
-      lastContact: expect.any(String),
+      lastContact: null,
       birthday: expect.stringContaining('turns'),
       reminder: { headline: expect.stringContaining('birthday is today') },
       eventsAreRecent: true,
