@@ -465,17 +465,15 @@ export async function fetchOutdoorCalendarPage(
   return {
     nextPageToken: page.nextPageToken,
     events: (page.items ?? [])
-      .filter(
-        (event) =>
-          event.id &&
-          event.status !== 'cancelled' &&
-          event.visibility !== 'private' &&
-          event.visibility !== 'confidential',
-      )
+      .filter((event) => event.id && event.status !== 'cancelled')
       .map((raw) => {
         const event = normalizeEvent(raw, { ...calendar, primary: false });
+        // Carry the identity of a private occurrence so its other copies stay
+        // private too. No title, venue or description from it leaves this read.
+        const hidden = raw.visibility === 'private' || raw.visibility === 'confidential';
         return {
-          summary: event.summary,
+          summary: hidden ? 'Busy' : event.summary,
+          ...(hidden ? { visibility: raw.visibility } : {}),
           start: event.start,
           end: event.end,
           calendar: event.calendar,
@@ -487,8 +485,8 @@ export async function fetchOutdoorCalendarPage(
           recurringEventId: event.recurringEventId,
           originalStartTime: event.originalStartTime,
           calendarTimeZone: event.calendarTimeZone,
-          location: event.location,
-          description: event.description,
+          location: hidden ? undefined : event.location,
+          description: hidden ? undefined : event.description,
         };
       }),
   };

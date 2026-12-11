@@ -119,7 +119,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | Publisher recovery and controlled background refresh                         |
 | B4  | iPhone Contacts import (opt-in)                                        | 4     | M    | C4         | Anniversary and normalized family links in review                            |
 | B5  | Places and home-place weather fallback                                 | 1     | M    | —          | in progress (Home and Saved places local)                                    |
-| B6  | Weather at each outdoor event's place and time                         | 1     | S    | B5         | in review (owner-selected calendars and saved venues)                        |
+| B6  | Weather at each outdoor event's place and time                         | 1     | S    | B5         | Per-event hourly weather on calendar agendas and scheduled briefings                        |
 | B7  | News profile and feeds; public reads without approval                  | 4     | M    | —          | open                                                                         |
 | B8  | HealthKit sleep and activity (opt-in)                                  | 4     | L    | G2         | open · [phone-only slice](b8-phone-health.md)                                |
 | B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | open                                                                         |
