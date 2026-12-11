@@ -67,7 +67,7 @@ async function expectTotals(
   await card.waitFor();
   const text = await card.textContent();
   expect(text).toContain(
-    `${delivered} ${delivered === 1 ? 'card' : 'cards'} with a saved Chat notice in the last 24 hours.`,
+    `${delivered} ${delivered === 1 ? 'saved Chat delivery' : 'saved Chat deliveries'} in the last 24 hours.`,
   );
   const unmatched = Object.values(recordOnly).reduce((total, count) => total + count, 0);
   if (unmatched) {
@@ -519,13 +519,17 @@ globalThis.Date = new Proxy(RealDate, {
                   ).docs.map((doc) => decodeRecord<Records['pulseCardRatings']>(doc.data()))
                 : db.select().from(pulseCardRatings).where(eq(pulseCardRatings.agentId, agentId));
             const initial = await readRatings();
-            expect(initial).toHaveLength(3);
+            expect(initial).toHaveLength(4);
             expect(
               initial.every(({ revision, verdict }) => revision === 0 && verdict === null),
             ).toBe(true);
             const eventRating = initial.find(
               ({ momentId }) => momentId === calendarNotice.pulseMomentId,
             );
+            const mailRating = initial.find(
+              ({ momentId }) => momentId === mailNotice.pulseMomentId,
+            );
+            if (!mailRating) throw new Error('Missing rating link for held mail alert');
             const billA = initial.find(({ cardId }) => cardId.includes('H3-INVOICE-A'));
             const billB = initial.find(({ cardId }) => cardId.includes('H3-INVOICE-B'));
             // Invoice keys are source-derived. Resolve the stored card title if the key hashes it.
@@ -553,7 +557,7 @@ globalThis.Date = new Proxy(RealDate, {
             await otherTab.goto(chatUrl, { waitUntil: 'domcontentloaded' });
             const groups = page.getByRole('group', { name: 'Was this card useful?' });
             try {
-              await expect.poll(() => groups.count(), { timeout: 60_000 }).toBe(3);
+              await expect.poll(() => groups.count(), { timeout: 60_000 }).toBe(4);
             } catch (error) {
               await page.screenshot({ path: resolve(workspace, 'rating-controls-failure.png') });
               throw error;
@@ -561,7 +565,11 @@ globalThis.Date = new Proxy(RealDate, {
             // Use exact card shells to keep a nearby card or reply footer out of the action.
             const ratingShell = (tab: Page, title: string) =>
               tab
-                .locator('[data-response-card]')
+                .locator(
+                  title === titleMarker
+                    ? `[id="message-${eventRating.messageId}"] [data-response-card]`
+                    : '[data-response-card]',
+                )
                 .filter({ has: tab.getByText(title, { exact: true }) })
                 .getByRole('group', { name: 'Was this card useful?' });
             const verdictButton = (tab: Page, title: string, name: string, pressed: boolean) =>
@@ -580,6 +588,26 @@ globalThis.Date = new Proxy(RealDate, {
             await eventControl.getByRole('button', { name: 'Useful', exact: true }).click();
             const authorized = await eventWrite;
             await waitForVerdict(page, titleMarker, 'Useful');
+
+            const mailControl = page
+              .locator(`[id="message-${mailRating.messageId}"]`)
+              .getByRole('group', { name: 'Was this card useful?' });
+            await mailControl
+              .getByRole('button', { name: 'Useful', exact: true })
+              .and(page.locator('button[aria-pressed="false"]'))
+              .click();
+            await mailControl
+              .getByRole('button', { name: 'Useful', exact: true })
+              .and(page.locator('button[aria-pressed="true"]'))
+              .waitFor();
+            expect(
+              await repository.rating({
+                agentId,
+                conversationId: primary.id,
+                messageId: mailRating.messageId,
+                cardId: mailRating.cardId,
+              }),
+            ).toEqual({ conflict: false, receipt: { revision: 1, verdict: 'useful' } });
 
             const billTitle = 'Invoice H3-INVOICE-A';
             await Promise.all([
@@ -657,6 +685,14 @@ globalThis.Date = new Proxy(RealDate, {
                   .allTextContents(),
               )
               .toEqual(['2', '1', '0', '0%']);
+            await expect
+              .poll(() =>
+                ratingsPanel
+                  .getByRole('row', { name: /Mail actions/ })
+                  .getByRole('cell')
+                  .allTextContents(),
+              )
+              .toEqual(['1', '1', '1', '100%']);
             await ratingsPanel.screenshot({
               path: resolve(workspace, 'card-usefulness.png'),
               animations: 'disabled',

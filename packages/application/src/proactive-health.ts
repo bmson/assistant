@@ -24,7 +24,12 @@ import type {
   ReadPulseDeliveryClaims,
   ReadPulsePhoneHoldClaims,
 } from '@assistant/persistence';
-import { isPulseCardVerdict, isPulseRatingKind, pulseRatingKinds } from '@assistant/persistence';
+import {
+  isPingSuppression,
+  isPulseCardVerdict,
+  isPulseRatingKind,
+  pulseRatingKinds,
+} from '@assistant/persistence';
 
 /**
  * "Is the assistant actually able to notice anything?" as a view model.
@@ -106,11 +111,14 @@ const pulseDeliveryLabels = {
   'practice-change': 'Practice changes',
   'bill-due': 'Bills due',
   'commitment-due': 'Commitments due',
-  'situation-change': 'Situation changes',
+  'situation-change': 'Plan needs review',
+  'thanksgiving-pack': 'Thanksgiving plans',
+  'trip-pack': 'Trip plans',
   'calendar-unverified': 'Unverified calendar changes',
   'calendar-cancelled': 'Calendar cancellations',
   'calendar-moved': 'Calendar moves',
   'calendar-declined': 'Declined calendar events',
+  'watchdog-outage': 'Watchdog outage',
   other: 'Other Pulse deliveries',
 } as const;
 
@@ -166,6 +174,7 @@ export function postgresPulseDeliveriesView(db: Db, agentId: string, asOf: Date)
 
 const phoneHoldLabels = {
   'quiet-hours': 'Quiet hours',
+  'sleep-window': 'Sleep window',
   'daily-cap': 'Daily alert limit',
 } as const;
 
@@ -175,6 +184,7 @@ export async function pulsePhoneHoldsView(
   asOf: Date,
 ): Promise<{
   total: number;
+  unlinked?: { label: string; count: number }[];
   byKind: { label: string; reasons: { label: string; count: number }[] }[];
 } | null> {
   try {
@@ -188,9 +198,7 @@ export async function pulsePhoneHoldsView(
 
     const kindsByKey = new Map<string, string>();
     const counts = new Map<string, Record<keyof typeof phoneHoldLabels, number>>();
-    const holds = rows.filter(
-      (row) => row.moment && (row.reason === 'quiet-hours' || row.reason === 'daily-cap'),
-    );
+    const holds = rows.filter((row) => row.moment && isPingSuppression(row.reason));
     if (
       holds.some(
         ({ createdAt, moment }) =>
@@ -208,7 +216,7 @@ export async function pulsePhoneHoldsView(
         left.id.localeCompare(right.id, 'en'),
     );
     for (const { moment, reason } of holds) {
-      if (!moment || (reason !== 'quiet-hours' && reason !== 'daily-cap')) continue;
+      if (!moment || !isPingSuppression(reason)) continue;
       const existing = kindsByKey.get(moment.momentKey);
       if (existing !== undefined) {
         if (existing !== moment.kind) return null;
@@ -216,12 +224,17 @@ export async function pulsePhoneHoldsView(
       }
       kindsByKey.set(moment.momentKey, moment.kind);
       const kind = Object.hasOwn(pulseDeliveryLabels, moment.kind) ? moment.kind : 'other';
-      const byReason = counts.get(kind) ?? { 'quiet-hours': 0, 'daily-cap': 0 };
+      const byReason = counts.get(kind) ?? { 'quiet-hours': 0, 'sleep-window': 0, 'daily-cap': 0 };
       byReason[reason]++;
       counts.set(kind, byReason);
     }
+    const unlinked = Object.entries(phoneHoldLabels).flatMap(([reason, label]) => {
+      const count = rows.filter((row) => row.moment === null && row.reason === reason).length;
+      return count ? [{ label, count }] : [];
+    });
     return {
       total: kindsByKey.size,
+      ...(unlinked.length ? { unlinked } : {}),
       byKind: Object.entries(pulseDeliveryLabels).flatMap(([kind, label]) => {
         const byReason = counts.get(kind);
         if (!byReason) return [];
@@ -258,22 +271,26 @@ export async function pulseCardRatingsView(
       limit: PULSE_DELIVERY_READ_LIMIT + 1,
     });
     if (rows.length > PULSE_DELIVERY_READ_LIMIT) return null;
-    const counts = {
-      'event-lead': { eligible: 0, rated: 0, useful: 0 },
-      'bill-due': { eligible: 0, rated: 0, useful: 0 },
-    };
+    const counts = new Map(
+      pulseRatingKinds.map((kind) => [kind, { eligible: 0, rated: 0, useful: 0 }]),
+    );
     for (const row of rows) {
       if (
         !isPulseRatingKind(row.kind) ||
         (row.verdict !== null && !isPulseCardVerdict(row.verdict))
       )
         return null;
-      const bucket = counts[row.kind];
+      const bucket = counts.get(row.kind);
+      if (!bucket) return null;
       bucket.eligible++;
       if (row.verdict !== null) bucket.rated++;
       if (row.verdict === 'useful') bucket.useful++;
     }
-    return pulseRatingKinds.map((kind) => ({ label: pulseDeliveryLabels[kind], ...counts[kind] }));
+    return [...counts].flatMap(([kind, count]) =>
+      count.eligible > 0 || kind === 'event-lead' || kind === 'bill-due'
+        ? [{ label: pulseDeliveryLabels[kind], ...count }]
+        : [],
+    );
   } catch {
     return null;
   }

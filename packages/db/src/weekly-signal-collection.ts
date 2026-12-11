@@ -1,26 +1,81 @@
 import { randomUUID } from 'node:crypto';
 import {
+  boundedWeeklyCommitmentFacts,
   collectorScheduleTemplate,
   sameWeeklyAuditAuthority,
-  WEEKLY_SIGNAL_AUDIT,
-  WEEKLY_SIGNAL_COLLECTOR,
   WEEKLY_SIGNAL_RETENTION_MS,
+  type WeeklyAuditFamily,
   type WeeklySignalCollectionRepository,
   type WeeklySignalEvidence,
   weeklyAuditAuthority,
+  weeklyAuditDefinition,
   weeklyAuditHash,
   weeklyAuditManagementRevision,
+  weeklyCollectorDefinition,
   weeklyScheduleTemplate,
 } from '@assistant/persistence';
-import { and, eq, gt, gte, inArray, lte } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, inArray, lte } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { lockPostgresPrivacyObservationFence } from './privacy-erasure-repository.js';
-import { schedules, tasks, weeklySignalEvidence } from './schema.js';
+import { commitments, schedules, tasks, weeklySignalEvidence } from './schema.js';
 
-export function createPostgresWeeklySignalCollection(db: Db): WeeklySignalCollectionRepository {
+export function createPostgresWeeklySignalCollection(
+  db: Db,
+  family?: WeeklyAuditFamily,
+): WeeklySignalCollectionRepository {
+  const auditDefinition = weeklyAuditDefinition(family);
+  const collectorDefinition = weeklyCollectorDefinition(family);
   const auditSchedule = (agentId: string) =>
-    and(eq(schedules.agentId, agentId), eq(schedules.name, WEEKLY_SIGNAL_AUDIT.name));
+    and(eq(schedules.agentId, agentId), eq(schedules.name, auditDefinition.name));
   return {
+    readCommitments(lease, authority, from, until) {
+      const { agentId } = lease;
+      return db.transaction(async (tx) => {
+        await lockPostgresPrivacyObservationFence(tx, agentId);
+        const [schedule] = await tx
+          .select()
+          .from(schedules)
+          .where(auditSchedule(agentId))
+          .for('share');
+        if (
+          authority.grant.family !== 'commitment' ||
+          !sameWeeklyAuditAuthority(weeklyAuditAuthority(schedule, agentId), authority)
+        )
+          return { complete: false, facts: [] };
+        const [task] = await tx
+          .select()
+          .from(tasks)
+          .where(and(eq(tasks.id, lease.taskId), eq(tasks.agentId, agentId)))
+          .for('share');
+        if (
+          task?.status !== 'running' ||
+          task.leaseToken !== lease.leaseToken ||
+          !task.lockedUntil ||
+          task.lockedUntil <= new Date()
+        )
+          return { complete: false, facts: [] };
+        const rows = await tx
+          .select({
+            id: commitments.id,
+            dueAt: commitments.dueAt,
+            status: commitments.status,
+            resolvedAt: commitments.resolvedAt,
+            snoozedUntil: commitments.snoozedUntil,
+          })
+          .from(commitments)
+          .where(
+            and(
+              eq(commitments.agentId, agentId),
+              inArray(commitments.status, ['open', 'stale', 'snoozed']),
+              gte(commitments.dueAt, from),
+              lte(commitments.dueAt, until),
+            ),
+          )
+          .orderBy(asc(commitments.dueAt), asc(commitments.id))
+          .limit(31);
+        return boundedWeeklyCommitmentFacts(rows);
+      });
+    },
     async current(agentId) {
       const [schedule] = await db.select().from(schedules).where(auditSchedule(agentId));
       return weeklyAuditAuthority(schedule, agentId);
@@ -29,7 +84,8 @@ export function createPostgresWeeklySignalCollection(db: Db): WeeklySignalCollec
       const [schedule] = await db.select().from(schedules).where(auditSchedule(agentId));
       return weeklyAuditManagementRevision(schedule);
     },
-    change(agentId, expectedRevision, grant, now) {
+    async change(agentId, expectedRevision, grant, now) {
+      if (grant && weeklyAuditDefinition(grant.family).name !== auditDefinition.name) return false;
       return db.transaction(async (tx) => {
         await lockPostgresPrivacyObservationFence(tx, agentId);
         const [current] = await tx
@@ -42,15 +98,11 @@ export function createPostgresWeeklySignalCollection(db: Db): WeeklySignalCollec
         if (!current && !grant) return true;
         for (const [name, cron, taskTemplate] of [
           [
-            WEEKLY_SIGNAL_AUDIT.name,
-            WEEKLY_SIGNAL_AUDIT.cron,
+            auditDefinition.name,
+            auditDefinition.cron,
             weeklyScheduleTemplate(grant, grant?.revision ?? randomUUID()),
           ],
-          [
-            WEEKLY_SIGNAL_COLLECTOR.name,
-            WEEKLY_SIGNAL_COLLECTOR.cron,
-            collectorScheduleTemplate(grant),
-          ],
+          [collectorDefinition.name, collectorDefinition.cron, collectorScheduleTemplate(grant)],
         ] as const) {
           const patch = {
             cron,
@@ -67,7 +119,17 @@ export function createPostgresWeeklySignalCollection(db: Db): WeeklySignalCollec
               set: patch,
             });
         }
-        await tx.delete(weeklySignalEvidence).where(eq(weeklySignalEvidence.agentId, agentId));
+        const oldGrant = weeklyAuditAuthority(current, agentId);
+        if (oldGrant) {
+          await tx
+            .delete(weeklySignalEvidence)
+            .where(
+              and(
+                eq(weeklySignalEvidence.agentId, agentId),
+                eq(weeklySignalEvidence.grantRevision, oldGrant.grant.revision),
+              ),
+            );
+        }
         return true;
       });
     },
@@ -130,8 +192,10 @@ export function createPostgresWeeklySignalCollection(db: Db): WeeklySignalCollec
               gt(weeklySignalEvidence.expiresAt, now),
             ),
           )
-          .limit(1701);
-        return rows.length > 1700 ? [] : rows.map((row) => row.evidence as WeeklySignalEvidence);
+          .limit(family === 'commitment' ? 2201 : 1701);
+        return rows.length > (family === 'commitment' ? 2200 : 1700)
+          ? []
+          : rows.map((row) => row.evidence as WeeklySignalEvidence);
       });
     },
     async prune(now) {
