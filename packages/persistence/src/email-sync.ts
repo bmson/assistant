@@ -35,6 +35,7 @@ export type EmailIngestRecord = Pick<
   Records['emailIngest'],
   | 'id'
   | 'agentId'
+  | 'mailbox'
   | 'providerMessageId'
   | 'conversationId'
   | 'importance'

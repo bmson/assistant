@@ -288,7 +288,6 @@ DISPATCH_RELEASE_ROOT="$TEST_ROOT/dispatch/infra/gcp"
 mkdir -p "$DISPATCH_RELEASE_ROOT"
 cp "$ROOT/release.sh" "$ROOT/release-persistence.sh" "$ROOT/release-staged-services.sh" "$ROOT/estimated-cost-release-config.mjs" "$DISPATCH_RELEASE_ROOT/"
 cp "$LEGACY_RELEASE_ROOT/infra/gcp/release-contracts.json" "$DISPATCH_RELEASE_ROOT/"
-printf '#!/usr/bin/env bash\necho SELECTED:postgres\n' >"$DISPATCH_RELEASE_ROOT/release-postgres.sh"
 printf '#!/usr/bin/env bash\necho SELECTED:firestore\n' >"$DISPATCH_RELEASE_ROOT/release-firestore.sh"
 
 dispatch() {
@@ -297,8 +296,9 @@ dispatch() {
 
 reset
 export STUB_AGENT_DRIVER='' STUB_WEB_DRIVER=''
-out="$(dispatch)" || fail "unset drivers should release"
-grep -q 'SELECTED:postgres' <<<"$out" || fail "unset PERSISTENCE_DRIVER must select the PostgreSQL path: $out"
+if out="$(dispatch)"; then fail "unset drivers mean PostgreSQL, which must not release"; fi
+grep -q 'SELECTED' <<<"$out" && fail "unset drivers started a release path"
+grep -q 'PostgreSQL, which is retired' <<<"$out" || fail "a PostgreSQL installation needs an explanation: $out"
 
 reset
 export STUB_AGENT_DRIVER=firestore STUB_WEB_DRIVER=firestore
@@ -318,8 +318,9 @@ grep -q 'SELECTED' <<<"$out" && fail "a contradicted flag started a release path
 
 reset
 export STUB_AGENT_DRIVER=postgres STUB_WEB_DRIVER=postgres RELEASE_PERSISTENCE_DRIVER=postgres
-out="$(dispatch)" || fail "matching explicit flag should release"
-grep -q 'SELECTED:postgres' <<<"$out" || fail "explicit postgres must select PostgreSQL: $out"
+if out="$(dispatch)"; then fail "an explicit postgres release must stop"; fi
+grep -q 'SELECTED' <<<"$out" && fail "an explicit postgres release started a release path"
+grep -q 'PostgreSQL, which is retired' <<<"$out" || fail "explicit postgres needs the retirement explanation: $out"
 
 reset
 export RELEASE_PERSISTENCE_DRIVER=mysql
@@ -329,9 +330,8 @@ status=$?
 set -e
 [[ "$status" == 2 ]] || fail "an invalid flag must exit 2, got $status"
 
-# The PostgreSQL path is the original release script, renamed without edits.
-grep -q 'set-secrets "DATABASE_URL=database-url:latest"' "$ROOT/release-postgres.sh" ||
-  fail "release-postgres.sh no longer carries the original PostgreSQL release"
+# The PostgreSQL release script is gone with the retirement.
+[[ ! -e "$ROOT/release-postgres.sh" ]] || fail "release-postgres.sh must stay deleted"
 
 # ── deploy.sh refuses a Firestore installation ───────────────────────────────
 guard() {
@@ -388,12 +388,6 @@ export RELEASE_EMAIL_OBSERVER_WORKER_ENABLED='true,EXTRA=1'
 if out="$(firestore_release)"; then fail "invalid worker override must stop before Firestore release"; fi
 grep -q 'must be exactly true or false' <<<"$out" || fail "invalid worker override needs a clear error: $out"
 [[ ! -s "$STUB_CALLS" ]] || fail "invalid worker override must fail before release mutations"
-reset
-if out="$(GCP_PROJECT=test-project RELEASE_EMAIL_OBSERVER_WORKER_ENABLED=1 bash "$ROOT/release-postgres.sh" 2>&1)"; then
-  fail "invalid worker override must stop before PostgreSQL release"
-fi
-grep -q 'must be exactly true or false' <<<"$out" || fail "invalid worker override needs a clear PostgreSQL error: $out"
-[[ ! -s "$STUB_CALLS" ]] || fail "invalid worker override must fail before PostgreSQL release mutations"
 
 # Running the current BASIC5 source directly without protected workflow
 # identity must fail before staging a candidate, traffic, or worker template.
@@ -410,7 +404,6 @@ actual_basic5_direct_release() {
   # bookkeeping, rather than merely calling the later staging helper.
   case "$2" in
     firestore) bash "$ROOT/release-firestore.sh" ;;
-    postgres) bash "$ROOT/release-postgres.sh" ;;
     *) fail "unsupported negative fixture driver" ;;
   esac
 }
@@ -529,16 +522,9 @@ node -e '
   if(r.decision!=="rehydrate_original_children" || r.observationRequired!==true || r.mutationAuthorized!==false)process.exit(1)
 ' "$TEST_ROOT/owner-release-recovery-12345-1/outcome.json" || fail 'lost response lacked a read-only recovery outcome'
 
-# Valid protected metadata cannot authorize BASIC5 with the wrong driver or
-# component scope. Both refusals must happen before any provider call.
-reset
-set_valid_basic5_context
-if out="$(actual_basic5_direct_release agent,web postgres 2>&1)"; then
-  fail "BASIC5 with the PostgreSQL driver must fail before Cloud Run reads"
-fi
-grep -q 'requires a paired Firestore release' <<<"$out" || fail "wrong-driver BASIC5 error was unclear: $out"
-[[ ! -s "$STUB_CALLS" ]] || fail "wrong-driver BASIC5 path made a provider call"
-
+# Valid protected metadata cannot authorize BASIC5 with the wrong component
+# scope. The refusal must happen before any provider call. (The wrong driver
+# is covered by the bound dispatcher case below.)
 reset
 set_valid_basic5_context
 if out="$(actual_basic5_direct_release web firestore 2>&1)"; then

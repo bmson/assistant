@@ -201,10 +201,8 @@ These files still reference the database. They are reported as `postgres-only`, 
 
 | File                                                       | Why it cannot run on the Firestore path                                                                                                   |
 | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `infra/gcp/release-postgres.sh`                            | The original release, renamed without edits. `release.sh` runs it only when the live services use `PERSISTENCE_DRIVER=postgres`.          |
-| `infra/gcp/release-diagnostics.sh`                         | Migration diagnostics, sourced only by `release-postgres.sh`.                                                                             |
 | `infra/gcp/deploy.sh`                                      | The PostgreSQL provisioner. It refuses to run once `assistant-agent` uses Firestore, because it would reattach the `database-url` secret. |
-| `infra/docker/backup.sh`, `infra/docker/database-admin.sh` | The `pg_dump` backup image. Only `release-postgres.sh` runs it, and a Firestore deploy does not build it.                                 |
+| `infra/docker/backup.sh`, `infra/docker/database-admin.sh` | The `pg_dump` backup image. Only `deploy.sh` builds it (`cloudbuild.yaml`), and a Firestore deploy does not build it.                     |
 
 Delete these files together with the database. After a READY report, the report lists the retirement actions in order:
 

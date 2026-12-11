@@ -76,6 +76,16 @@ export const googleModule = defineModule<GoogleClient>({
       clientSecret: config.GOOGLE_OAUTH_CLIENT_SECRET,
       refreshToken: config.BOT_GOOGLE_REFRESH_TOKEN,
     });
+    // The owner's own Gmail (`pnpm auth:owner-gmail`). Mailbox sync and the
+    // Gmail read tools use it; drafts, sends and label changes stay in the
+    // assistant's account.
+    const ownerClient = config.OWNER_GMAIL_REFRESH_TOKEN
+      ? new GoogleClient({
+          clientId: config.GOOGLE_OAUTH_CLIENT_ID,
+          clientSecret: config.GOOGLE_OAUTH_CLIENT_SECRET,
+          refreshToken: config.OWNER_GMAIL_REFRESH_TOKEN,
+        })
+      : null;
 
     const syncDeps = (services: ModuleServices): EmailSyncDeps => ({
       config: services.config,
@@ -95,6 +105,18 @@ export const googleModule = defineModule<GoogleClient>({
       },
       durableEmailObservers: services.durableEmailObservers,
     });
+    const ownerSyncDeps = (services: ModuleServices): EmailSyncDeps | undefined => {
+      if (!ownerClient?.configured()) return undefined;
+      const base = syncDeps(services);
+      return {
+        ...base,
+        googleClient: ownerClient,
+        // The owner's mail is owner-directed but written by its senders: the
+        // forwarded-ingest trust policy, without forwarding.
+        config: { ...base.config, EMAIL_INGEST_MODE: 'forwarded' },
+        ownerMailbox: services.config.OWNER_EMAIL.trim().toLowerCase(),
+      };
+    };
     const confirmDeps = (services: ModuleServices) => ({
       persistence: applicationPersistence(services.persistence),
       notifyOwner: services.ownerNotifier.notifyOwner,
@@ -104,12 +126,14 @@ export const googleModule = defineModule<GoogleClient>({
     // coalesces concurrent Pub/Sub pokes and scheduler ticks, and lives in this
     // closure so tests (and any second create()) get their own.
     let nextSyncDeps: EmailSyncDeps | undefined;
+    let nextOwnerSyncDeps: EmailSyncDeps | undefined;
     const coordinator = new MailboxSyncCoordinator(async () => {
       if (!nextSyncDeps) throw new Error('mailbox sync dependencies unavailable');
-      return syncMailboxWithDistributedLock(nextSyncDeps);
+      return syncMailboxWithDistributedLock(nextSyncDeps, nextOwnerSyncDeps);
     });
     const sync = (services: ModuleServices) => {
       nextSyncDeps = syncDeps(services);
+      nextOwnerSyncDeps = ownerSyncDeps(services);
       // Observer rows are admitted atomically, but the worker remains paused
       // until every registered side effect has a fenced/idempotent delivery path.
       return coordinator.sync();
@@ -121,7 +145,12 @@ export const googleModule = defineModule<GoogleClient>({
     const hooks: ModuleHooks = {
       // Bookings, tickets, deliveries and appointments in the owner's mail
       // become saved cards as they arrive (email-cards.ts).
-      durableEmailObservers: googleDurableEmailObservers(client),
+      durableEmailObservers: googleDurableEmailObservers(
+        client,
+        ownerClient
+          ? { client: ownerClient, address: config.OWNER_EMAIL.trim().toLowerCase() }
+          : undefined,
+      ),
       emailObservers: [
         async (services, event) => {
           if (!services.config.GENERATIVE_CARDS_ENABLED) return;
@@ -179,7 +208,27 @@ export const googleModule = defineModule<GoogleClient>({
               syncDeps(services),
               services.config.GMAIL_PUBSUB_TOPIC,
             );
-            return { status: 200, json: { renewed: true, expiration: expiration.toISOString() } };
+            const owner = ownerSyncDeps(services);
+            let ownerExpiration: string | null = null;
+            if (owner) {
+              try {
+                ownerExpiration = (
+                  await renewWatch(owner, services.config.GMAIL_PUBSUB_TOPIC)
+                ).toISOString();
+              } catch (error) {
+                // The assistant's watch is renewed; the owner's retries tomorrow
+                // and the minute scheduler keeps the owner's mail current.
+                console.error('owner Gmail watch renewal failed', error);
+              }
+            }
+            return {
+              status: 200,
+              json: {
+                renewed: true,
+                expiration: expiration.toISOString(),
+                ...(owner ? { ownerExpiration } : {}),
+              },
+            };
           },
         },
         {
@@ -204,7 +253,11 @@ export const googleModule = defineModule<GoogleClient>({
           // Sync state, the mailbox lock, and ingest go through persistence.
           portable: true,
           run: async (services) => {
-            if (!client.configured() || !gmailSyncEnabled(services.config)) return;
+            if (
+              !(client.configured() || ownerClient?.configured()) ||
+              !gmailSyncEnabled(services.config)
+            )
+              return;
             await sync(services);
           },
         },
@@ -312,6 +365,7 @@ export const googleModule = defineModule<GoogleClient>({
 
     registerGmailTools(registry, {
       client,
+      ...(ownerClient ? { ownerClient } : {}),
       botEmail: config.ASSISTANT_EMAIL,
       ownerEmail: config.OWNER_EMAIL,
       botName: config.ASSISTANT_NAME,

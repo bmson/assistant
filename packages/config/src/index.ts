@@ -204,6 +204,12 @@ const ConfigSchema = z.object({
   GOOGLE_OAUTH_CLIENT_ID: z.string().default(''),
   GOOGLE_OAUTH_CLIENT_SECRET: z.string().default(''),
   BOT_GOOGLE_REFRESH_TOKEN: z.string().default(''),
+  /**
+   * The owner's own Gmail, granted with `pnpm auth:owner-gmail` (gmail.modify).
+   * When set, new Inbox mail is synced on the same push as the assistant's
+   * mailbox, scored, stored and announced. Empty leaves the owner's mail alone.
+   */
+  OWNER_GMAIL_REFRESH_TOKEN: z.string().default(''),
   /** Personal Calendar OAuth is disabled until an HTTPS callback is explicitly configured. */
   GOOGLE_CALENDAR_OAUTH_CALLBACK_URL: z.string().default(''),
   /** Local qualification for the extended Household Calendar purposes. */
@@ -571,6 +577,7 @@ export function validateRestoreRehearsalConfig(
     'GOOGLE_OAUTH_CLIENT_SECRET',
     'GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_SECRET',
     'BOT_GOOGLE_REFRESH_TOKEN',
+    'OWNER_GMAIL_REFRESH_TOKEN',
     'TWILIO_ACCOUNT_SID',
     'TWILIO_AUTH_TOKEN',
     'TWILIO_FROM_NUMBER',
