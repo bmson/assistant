@@ -9,6 +9,7 @@ import { estimatedCostReleaseEnvironment } from '../infra/gcp/estimated-cost-rel
 import {
   planApi3ForwardRecovery,
   reconcileApi3ForwardRecovery,
+  verifyRestoreCheckpointPair,
 } from './owner-release-api3-recovery.js';
 import {
   type BootstrapReceipt,
@@ -247,7 +248,7 @@ function advance(f: Case, plan: ReturnType<typeof planApi3ForwardRecovery>) {
     native = f.pair[action.role];
   const before = structuredClone(f.pair);
   const settlement = settle(f);
-  const traffic = action.body.traffic as ReturnType<typeof route>[];
+  const traffic = (action.body.traffic ?? native.service.traffic) as ReturnType<typeof route>[];
   native.service.traffic = structuredClone(traffic);
   native.service.trafficStatuses = observedRoutes(traffic, native.service.uri);
   if (action.body.scaling) native.service.scaling = structuredClone(manual);
@@ -269,6 +270,12 @@ function advance(f: Case, plan: ReturnType<typeof planApi3ForwardRecovery>) {
   return observed;
 }
 function readyAndPin(f: Case, role: Role, target = phase(role, 'park')) {
+  const warm = planApi3ForwardRecovery(f.review, f.pair, settle(f));
+  expect(warm).toMatchObject({
+    outcome: 'action',
+    action: { role, step: 'warm', updateMask: 'traffic' },
+  });
+  advance(f, warm);
   const pending = planApi3ForwardRecovery(f.review, f.pair, settle(f));
   expect(pending).toEqual({ outcome: 'startup-required', role, revision: target });
   f.pair[role].service.latestReadyRevision = target;
@@ -446,12 +453,9 @@ describe('recover a partially staged Firestore transition', () => {
         action: {
           role: 'agent',
           step: 'create-paused',
+          updateMask: 'template',
           body: {
             template: template('agent', phase('agent', 'park'), 'paused'),
-            traffic: [
-              route(promoted ? agent : f.old.agent),
-              route(phase('agent', 'park'), 0, warmTag),
-            ],
           },
         },
       });
@@ -528,6 +532,7 @@ describe('recover a partially staged Firestore transition', () => {
       agent: template('agent', phase('agent', 'p'), 'paused'),
     };
     advance(f, planApi3ForwardRecovery(f.review, f.pair, settle(f)));
+    advance(f, planApi3ForwardRecovery(f.review, f.pair, settle(f)));
     const state = f.pair.web.service;
     state.trafficStatuses = state.trafficStatuses.map((row) => ({
       ...row,
@@ -578,5 +583,191 @@ describe('recover a partially staged Firestore transition', () => {
     expect(reconcileApi3ForwardRecovery(f.review, prior, f.pair).operationProven).toBe(false);
     f.pair.agent.service.ingress = 'INGRESS_TRAFFIC_ALL';
     expect(() => reconcileApi3ForwardRecovery(f.review, prior, f.pair)).toThrow();
+  });
+
+  it('rehearses an actual mixed-pair recovery through successive offline CLI invocations', () => {
+    const f = scenario();
+    const web = f.add('web', 'p');
+    f.add('agent', 'p');
+    const agentSuccessor = f.add('agent', 'r');
+    f.setRouting('web', [route(web, 100, candidate)], true);
+    f.setRouting('agent', [route(f.old.agent), route(agentSuccessor, 0, candidate)]);
+    const directory = mkdtempSync(join(tmpdir(), 'assistant-api3-mixed-rehearsal-'));
+    const script = fileURLToPath(new URL('./owner-release-api3-recovery.ts', import.meta.url));
+    type Plan = ReturnType<typeof planApi3ForwardRecovery>;
+    type Prior = Parameters<typeof reconcileApi3ForwardRecovery>[1];
+    let call = 0;
+    function offline(
+      settlement?: ReturnType<typeof settle>,
+      prior?: Prior,
+      observed = f.pair,
+      expectedActionSha256?: string,
+    ) {
+      const input = join(directory, `input-${++call}.json`);
+      const output = join(directory, `output-${call}.json`);
+      const packet = {
+        review: f.review,
+        pair: observed,
+        imageProofs: [],
+        settlement,
+        expectedActionSha256,
+        ...(prior
+          ? { reconcile: prior, unresolvedAttemptSha256: bootstrapDigest(prior.action) }
+          : {}),
+      };
+      const serialized = JSON.stringify(packet);
+      const digest = bootstrapDigest(JSON.parse(serialized));
+      writeFileSync(input, serialized, { mode: 0o600, flag: 'wx' });
+      execFileSync(process.execPath, ['--import', 'tsx', script, input, digest, output], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 10000,
+      });
+      expect(statSync(output).mode & 0o777).toBe(0o600);
+      return JSON.parse(readFileSync(output, 'utf8')) as Plan;
+    }
+    function dispatch(step: string, role: Role, settlement?: ReturnType<typeof settle>) {
+      const plan = offline(settlement);
+      if (plan.outcome !== 'action') throw new Error('Expected a reviewed recovery action');
+      expect(plan.action).toMatchObject({ step, role, pairSha256: bootstrapDigest(f.pair) });
+      const requestDigest = bootstrapDigest(plan.action);
+      expect(offline(settlement, undefined, f.pair, requestDigest)).toMatchObject({
+        outcome: 'action',
+        action: plan.action,
+      });
+      if (settlement) {
+        const swapped = { ...settlement, evidenceSha256: '9'.repeat(64) };
+        expect(() => offline(swapped, undefined, f.pair, requestDigest)).toThrow();
+      }
+      const prior = { pair: structuredClone(f.pair), settlement, action: plan.action };
+      const unknown = offline(undefined, prior);
+      expect(unknown).toMatchObject({ outcome: 'observation-required', operationProven: false });
+      expect(unknown).not.toHaveProperty('action');
+      advance(f, plan);
+      expect(offline(undefined, prior)).toMatchObject({
+        outcome: 'observed-exact-effect',
+        requestSha256: requestDigest,
+        operationProven: false,
+      });
+      expect(() => offline(settlement, undefined, f.pair, requestDigest)).toThrow();
+      return plan.action;
+    }
+    try {
+      dispatch('close', 'web');
+      dispatch('close', 'agent');
+      expect(offline()).toMatchObject({ outcome: 'settlement-required' });
+      const create = dispatch('create-paused', 'agent', settle(f));
+      expect(create.updateMask).toBe('template');
+      expect(create.body).not.toHaveProperty('traffic');
+      expect(f.pair.agent.service.traffic).toEqual([route(f.old.agent)]);
+      const warm = dispatch('warm', 'agent', settle(f));
+      const parked = phase('agent', 'park');
+      expect(warm.body.traffic).toEqual([route(f.old.agent), route(parked, 0, warmTag)]);
+      expect(offline(settle(f))).toMatchObject({
+        outcome: 'startup-required',
+        role: 'agent',
+        revision: parked,
+      });
+      f.pair.agent.service.latestReadyRevision = parked;
+      const pin = dispatch('pin', 'agent', settle(f));
+      expect(pin.body.traffic).toEqual([route(parked)]);
+      expect(offline(settle(f))).toMatchObject({
+        outcome: 'closed-api3-pair',
+        receipt: {
+          source: resumeSource,
+          services: { web: { revision: web }, agent: { revision: parked } },
+        },
+      });
+      assertClosed(f, { web, agent: parked });
+    } finally {
+      rmSync(directory, { recursive: true });
+    }
+  }, 45000);
+});
+
+describe('restore target checkpoint routing', () => {
+  function staged() {
+    const f = scenario();
+    const agent = f.add('agent', 'p'),
+      web = f.add('web', 'p');
+    f.setRouting('agent', [route(f.old.agent), route(agent, 0, candidate)]);
+    f.setRouting('web', [route(web)], true);
+    return f;
+  }
+  it('accepts an untouched drained pair only for restoration and the exact staged pair for admission', () => {
+    const untouched = scenario();
+    expect(() =>
+      verifyRestoreCheckpointPair(untouched.review, untouched.pair, 'pre_admission_restore'),
+    ).not.toThrow();
+    expect(() =>
+      verifyRestoreCheckpointPair(untouched.review, untouched.pair, 'before_admission'),
+    ).toThrow();
+    const f = staged();
+    for (const stage of [
+      'before_admission',
+      'pre_admission_restore',
+      'post_admission_forward',
+    ] as const)
+      expect(() => verifyRestoreCheckpointPair(f.review, f.pair, stage)).not.toThrow();
+  });
+  it('rejects a pre-admission direction after an agent successor even with zero percent traffic', () => {
+    const f = staged();
+    const next = f.add('agent', 'r');
+    f.setRouting('agent', [route(f.old.agent), route(next, 0, candidate)]);
+    expect(() => verifyRestoreCheckpointPair(f.review, f.pair, 'pre_admission_restore')).toThrow();
+    expect(() =>
+      verifyRestoreCheckpointPair(f.review, f.pair, 'post_admission_forward'),
+    ).not.toThrow();
+  });
+  it('preserves provider-quoted etags in action preconditions and holds malformed values', () => {
+    const f = staged();
+    const quoted = `"${'aB3/'.repeat(26)}ZQ=="`;
+    f.pair.web.service.etag = quoted;
+    expect(() => verifyRestoreCheckpointPair(f.review, f.pair, 'before_admission')).not.toThrow();
+    expect(planApi3ForwardRecovery(f.review, f.pair)).toMatchObject({
+      outcome: 'action',
+      action: { body: { etag: quoted } },
+    });
+    for (const malformed of [
+      quoted.slice(1),
+      quoted.slice(0, -1),
+      '""',
+      `W/${quoted}`,
+      'malformed\r\netag',
+    ]) {
+      f.pair.web.service.etag = malformed;
+      expect(() => verifyRestoreCheckpointPair(f.review, f.pair, 'before_admission')).toThrow();
+    }
+  });
+  it('requires the resumed canonical agent and the paused canonical web immediately before web admission', () => {
+    const f = staged();
+    const agent = f.add('agent', 'r');
+    f.setRouting('agent', [route(f.old.agent), route(agent, 0, candidate)]);
+    expect(() =>
+      verifyRestoreCheckpointPair(f.review, f.pair, 'post_admission_forward'),
+    ).not.toThrow();
+    expect(() => verifyRestoreCheckpointPair(f.review, f.pair, 'before_web_resume')).toThrow();
+    f.setRouting('agent', [route(agent), route(agent, 0, candidate)], true);
+    expect(() => verifyRestoreCheckpointPair(f.review, f.pair, 'before_web_resume')).not.toThrow();
+    f.setRouting('agent', [route(agent), route(f.old.agent, 0, candidate)], true);
+    expect(() => verifyRestoreCheckpointPair(f.review, f.pair, 'before_web_resume')).toThrow();
+  });
+  it('holds on original revision substitution, exposed old traffic, foreign aliases and unhealthy staged readiness', () => {
+    for (const mutation of [
+      (f: Case) => {
+        const old = f.pair.web.revisions[f.old.web];
+        if (old) old.timeout = '900s';
+      },
+      (f: Case) => f.setRouting('web', [route(f.old.web)], true),
+      (f: Case) =>
+        f.setRouting('web', [route(phase('web', 'p')), route(f.old.web, 0, 'unrelated')], true),
+      (f: Case) => {
+        const revision = f.pair.web.revisions[phase('web', 'p')];
+        revision?.conditions.push({ type: 'Ready', state: 'CONDITION_FAILED' });
+      },
+    ]) {
+      const f = staged();
+      mutation(f);
+      expect(() => verifyRestoreCheckpointPair(f.review, f.pair, 'before_admission')).toThrow();
+    }
   });
 });

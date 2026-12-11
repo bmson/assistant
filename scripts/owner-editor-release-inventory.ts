@@ -2,6 +2,7 @@ import {
   createImageResolutionReader,
   verifyRevisionImage,
 } from './owner-release-image-resolution.js';
+import { loadRetainedServingImageEvidence } from './owner-serving-image-evidence.js';
 /** Protected, GET-only observations. Never authorizes traffic or maintenance. */
 
 import { execFile } from 'node:child_process';
@@ -22,7 +23,11 @@ import {
   encryptInventoryFailure,
   verifyFailureRecipient,
 } from './owner-editor-inventory-failure-envelope.js';
-import { compareIndexInventory } from './owner-editor-release-index-inventory.js';
+import {
+  compareIndexInventory,
+  INDEX_MANIFEST_DIGEST,
+  type IndexManifestScope,
+} from './owner-editor-release-index-inventory.js';
 import {
   createEditorMetadataRead,
   type EditorMetadataTarget,
@@ -34,6 +39,7 @@ import {
   type BootstrapReceipt,
   bootstrapDigest,
   disabled,
+  type ReclosedPair,
   reviewedCurrentEnvironment,
   verifyCurrentSnapshot,
 } from './owner-release-current-snapshot.js';
@@ -42,7 +48,6 @@ export const PROJECT = 'bmson-assistant';
 export const DATABASE = `projects/${PROJECT}/databases/assistant-production`;
 export const REGION = 'us-west1';
 export const SOURCE = '04c17b04ab9d76d005b04121927c189baa6edaf9';
-export const MANIFEST_HASH = '5baaca10aa089b2eac771de7c9086317206bd937d09a89ea6e937ac945e03cd1';
 const RUN_ROOT = `projects/${PROJECT}/locations/${REGION}`;
 const LIMIT = 2 * 1024 * 1024;
 const exec = promisify(execFile);
@@ -67,8 +72,12 @@ function instant(value: unknown, bound: 'floor' | 'ceil' = 'floor'): number {
   const fraction = /\.([0-9]+)Z$/.exec(value)?.[1] ?? '';
   return time + (bound === 'ceil' && /[1-9]/.test(fraction.slice(3)) ? 1 : 0);
 }
-export function verifyManifest(bytes: Buffer): { groups: string[] } {
-  if (hash(bytes) !== MANIFEST_HASH) throw new Error('manifest mismatch');
+export function verifyManifest(
+  bytes: Buffer,
+  scope: IndexManifestScope = 'approved-observer',
+): { groups: string[] } {
+  if (bytes.length > LIMIT || hash(bytes) !== INDEX_MANIFEST_DIGEST[scope])
+    throw new Error('manifest mismatch');
   const spec = record(JSON.parse(bytes.toString('utf8')));
   if (!Array.isArray(spec.indexes) || !Array.isArray(spec.fieldOverrides))
     throw new Error('invalid manifest');
@@ -395,9 +404,13 @@ export async function collectInventory(
   mark: InventoryStageMarker = () => undefined,
   current?: BootstrapReceipt,
   resolveImage?: (image: string) => Promise<void>,
+  candidateSource?: string,
+  reclosed?: ReclosedPair,
 ) {
+  const scope = candidateSource === undefined ? 'approved-observer' : 'release-candidate';
   mark('source_manifest');
-  const { groups } = verifyManifest(manifest);
+  const { groups } = verifyManifest(manifest, scope);
+  const source = text(candidateSource ?? SOURCE, /^[a-f0-9]{40}$/);
   mark('index_comparison');
   const composites =
     global?.composites ??
@@ -422,10 +435,16 @@ export async function collectInventory(
     global?.evidence === 'pinned-gcloud-576-complete-lists' ||
     global?.evidence === 'reviewed-local-gcloud-586-complete-lists';
   mark('index_comparison');
-  const indexes = await compareIndexInventory(manifest, composites, fields, {
-    compositesComplete: true,
-    fieldsComplete: complete,
-  });
+  const indexes = await compareIndexInventory(
+    manifest,
+    composites,
+    fields,
+    {
+      compositesComplete: true,
+      fieldsComplete: complete,
+    },
+    scope,
+  );
   mark('database_metadata');
   const database = record(await read(`https://firestore.googleapis.com/v1/${DATABASE}`));
   mark('recovery_metadata');
@@ -445,7 +464,16 @@ export async function collectInventory(
     const currentService = await read(
       `https://run.googleapis.com/v2/${RUN_ROOT}/services/assistant-${service}`,
     );
-    const facts = serviceFacts(currentService, service);
+    // The predecessor still owns the dormant template. Inventory describes the
+    // revision on the canonical route, whose template the protected read bound.
+    const roleEvidence = reclosed?.[service];
+    if (roleEvidence && !current) throw new Error('Reviewed current snapshot required');
+    const facts = serviceFacts(
+      roleEvidence
+        ? { ...record(currentService), template: roleEvidence.originalTemplate }
+        : currentService,
+      service,
+    );
     mark(service === 'agent' ? 'agent_revision' : 'web_revision');
     const revision = record(
       await read(
@@ -467,6 +495,7 @@ export async function collectInventory(
         currentService,
         revision,
         current.kind === 'disabled-bootstrap',
+        roleEvidence,
       );
     const admissionDisabled = disabled(record(currentService));
     const revisionFacts = serviceFacts(
@@ -525,8 +554,8 @@ export async function collectInventory(
       : { status: 'unknown', reason: 'editor_target_unbound_or_not_collected' };
   return {
     format: 1,
-    candidateSource: SOURCE,
-    manifestSha256: MANIFEST_HASH,
+    candidateSource: source,
+    manifestSha256: INDEX_MANIFEST_DIGEST[scope],
     target: DATABASE,
     observedAt: new Date(now).toISOString(),
     indexes,
@@ -695,40 +724,7 @@ export function requireBasicEditorReadiness(receipt: unknown, current?: Bootstra
   )
     throw new Error('basic editor release prerequisites unproven');
 }
-async function main(mark: InventoryStageMarker) {
-  mark('arguments');
-  const mode = process.argv[2];
-  if (
-    process.argv.length !== 3 ||
-    !['--verify-source', '--collect', '--release-preflight'].includes(mode ?? '')
-  )
-    throw new Error('invalid arguments');
-  const releasePreflight = mode === '--release-preflight';
-  mark('source_capability');
-  if (
-    releasePreflight &&
-    !requiresBasicEditorPreflight(
-      JSON.parse(readFileSync('infra/gcp/release-contracts.json', 'utf8')),
-      existsSync('apps/web/lib/owner-editor-runtime.ts'),
-    )
-  )
-    return;
-  mark('source_manifest');
-  const manifest = readFileSync(
-    releasePreflight
-      ? 'infra/gcp/firestore/firestore.indexes.json'
-      : '.approved-index-source/infra/gcp/firestore/firestore.indexes.json',
-  );
-  verifyManifest(manifest);
-  mark('protected_context');
-  verifyPreAuthEnvironment(process.env);
-  const diagnosticRecipient = verifyFailureRecipient(process.env);
-  if (mode === '--verify-source') {
-    verifyPrerequisitesBinding(process.env);
-    return;
-  }
-  const current = reviewedCurrentEnvironment(process.env, process.env.GITHUB_SHA ?? '');
-  const started = Date.now();
+function inventoryCredentialContext(mark: InventoryStageMarker) {
   mark('credential_file');
   const identity = verifyWifEnvironment(process.env, (file) => {
     const stat = lstatSync(file);
@@ -751,6 +747,128 @@ async function main(mark: InventoryStageMarker) {
     CLOUDSDK_CORE_DISABLE_PROMPTS: '1',
     CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK: 'true',
   };
+  return { identity, childEnv };
+}
+
+async function observeArchivedOriginal(mark: InventoryStageMarker) {
+  mark('protected_context');
+  verifyPrerequisitesBinding(process.env);
+  mark('archived_runtime_evidence');
+  const { loadReviewedArchivedRuntimePack } = await import('./owner-archived-runtime-input.js');
+  const { observeArchivedRuntimePair } = await import('./owner-archived-runtime-native.js');
+  const hosted = process.env.OWNER_ARCHIVED_RUNTIME_INTAKE !== undefined;
+  const intake = hosted ? await import('./owner-archived-runtime-hosted.js') : undefined;
+  if (hosted && process.env.OWNER_ARCHIVED_RUNTIME_INTAKE !== 'hosted')
+    throw new Error('invalid archived runtime intake mode');
+  if (intake) intake.verifyArchiveObjectBinding(process.env);
+  const localPack = intake ? undefined : await loadReviewedArchivedRuntimePack();
+  const { childEnv } = inventoryCredentialContext(mark);
+  mark('access_token');
+  const { stdout } = await exec('gcloud', ['auth', 'print-access-token', '--quiet'], {
+    env: childEnv,
+    timeout: 8000,
+    maxBuffer: 16384,
+    killSignal: 'SIGKILL',
+  });
+  const token = stdout.trim();
+  async function observe(pack: Awaited<ReturnType<typeof loadReviewedArchivedRuntimePack>>) {
+    mark('archived_runtime_observation');
+    return {
+      packSha256: pack.sha256,
+      observation: await observeArchivedRuntimePair(
+        pack.nativeBinding,
+        pack.roles,
+        createReadOnlyGet(token, Date.now() + 60_000),
+      ),
+    };
+  }
+  mark('archived_runtime_evidence');
+  const observation = intake
+    ? await intake.withHostedArchivedRuntimePack(process.env, token, async (pack, binding) => ({
+        ...(await observe(pack)),
+        archiveObject: binding,
+      }))
+    : localPack
+      ? await observe(localPack)
+      : undefined;
+  if (!observation) throw new Error('invalid archive input');
+  const receipt = {
+    format: 1,
+    kind: 'archived-original-runtime-observation',
+    ...observation,
+    workflowSource: process.env.GITHUB_SHA,
+    workflowRun: process.env.GITHUB_RUN_ID,
+    observedAt: new Date().toISOString(),
+    maintenanceAuthorized: false,
+    recoveryPairQualified: false,
+  };
+  mark('receipt_write');
+  writeFileSync('owner-archived-runtime-observation.json', `${JSON.stringify(receipt)}\n`, {
+    flag: 'wx',
+    mode: 0o600,
+  });
+}
+
+async function main(mark: InventoryStageMarker) {
+  mark('arguments');
+  const mode = process.argv[2];
+  if (process.argv.length === 3 && mode === '--verify-archived-source') {
+    mark('protected_context');
+    verifyPrerequisitesBinding(process.env);
+    mark('archived_runtime_evidence');
+    if (process.env.OWNER_ARCHIVED_RUNTIME_INTAKE !== 'hosted')
+      throw new Error('invalid archived runtime intake mode');
+    const { verifyArchiveObjectBinding } = await import('./owner-archived-runtime-hosted.js');
+    verifyArchiveObjectBinding(process.env);
+    return;
+  }
+  if (process.argv.length === 3 && mode === '--observe-archived-runtime') {
+    return observeArchivedOriginal(mark);
+  }
+  if (
+    process.argv.length !== 3 ||
+    !['--verify-source', '--collect', '--release-preflight'].includes(mode ?? '')
+  )
+    throw new Error('invalid arguments');
+  const releasePreflight = mode === '--release-preflight';
+  mark('source_capability');
+  if (
+    releasePreflight &&
+    !requiresBasicEditorPreflight(
+      JSON.parse(readFileSync('infra/gcp/release-contracts.json', 'utf8')),
+      existsSync('apps/web/lib/owner-editor-runtime.ts'),
+    )
+  )
+    return;
+  mark('source_manifest');
+  const manifest = readFileSync(
+    releasePreflight
+      ? 'infra/gcp/firestore/firestore.indexes.json'
+      : '.approved-index-source/infra/gcp/firestore/firestore.indexes.json',
+  );
+  verifyManifest(manifest, releasePreflight ? 'release-candidate' : 'approved-observer');
+  mark('protected_context');
+  verifyPreAuthEnvironment(process.env);
+  const diagnosticRecipient = verifyFailureRecipient(process.env);
+  if (mode === '--verify-source') {
+    verifyPrerequisitesBinding(process.env);
+    return;
+  }
+  const candidateSource = releasePreflight
+    ? text(process.env.RELEASE_SHA, /^[a-f0-9]{40}$/)
+    : undefined;
+  const current = reviewedCurrentEnvironment(
+    process.env,
+    candidateSource ?? process.env.GITHUB_SHA ?? '',
+  );
+  if (releasePreflight) {
+    const { preloadArchivedOriginalForProtectedRelease } = await import(
+      './owner-restore-target-verify.js'
+    );
+    await preloadArchivedOriginalForProtectedRelease(process.env, candidateSource);
+  }
+  const started = Date.now();
+  const { identity, childEnv } = inventoryCredentialContext(mark);
   let retainedBytes = 0;
   const command = async (args: readonly string[], maxBuffer = LIMIT / 2) => {
     const remaining = started + 60000 - Date.now();
@@ -801,6 +919,12 @@ async function main(mark: InventoryStageMarker) {
   }
   mark('access_token');
   const token = await command(['auth', 'print-access-token', '--quiet'], 16384);
+  const reclosed =
+    current && releasePreflight
+      ? await (await import('./owner-release-reclosed-hosted.js')).verifyHostedReclosedBaseline(
+          current,
+        )
+      : undefined;
   const receipt = await collectInventory(
     createReadOnlyGet(token.trim(), started + 60000),
     manifest,
@@ -817,7 +941,14 @@ async function main(mark: InventoryStageMarker) {
       ),
     mark,
     current,
-    createImageResolutionReader(token.trim(), fetch, started + 60000),
+    createImageResolutionReader(
+      token.trim(),
+      fetch,
+      started + 60000,
+      releasePreflight ? loadRetainedServingImageEvidence() : undefined,
+    ),
+    candidateSource,
+    reclosed,
   );
   mark('receipt_serialization');
   const output = JSON.stringify({

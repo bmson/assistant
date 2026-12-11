@@ -1,17 +1,25 @@
 import type {
+  CommitmentDueWindow,
+  HomeWeatherRepository,
+  HomeWeatherSettings,
   OwnerAmbientSnapshot,
   OwnerCommitment,
   OwnerContextRepository,
   OwnerLocationPing,
 } from '@assistant/persistence';
 import {
+  commitmentDueInWindow,
   commitmentIsActive,
   isOwnerContextCommitmentSourceEligible,
   isOwnerContextFixtureConversationMetadata,
   isOwnerContextFixtureMessageSource,
+  readHomeWeatherSettings,
 } from '@assistant/persistence';
-import type { QueryDocumentSnapshot } from '@google-cloud/firestore';
-import { privacyErasureIsActive } from './privacy-erasure.js';
+import type { QueryDocumentSnapshot, Transaction } from '@google-cloud/firestore';
+import {
+  assertPrivacyErasureInactiveInTransaction,
+  privacyErasureIsActive,
+} from './privacy-erasure.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
 const COMMITMENT_PAGE_SIZE = 100;
@@ -43,10 +51,34 @@ function decodedIdentityMatches(
  * require its stored `agentId` to match. A malformed or foreign document is
  * ignored; its content is never treated as installation-global context.
  */
-export class FirestoreOwnerContextRepository implements OwnerContextRepository {
+export class FirestoreOwnerContextRepository
+  implements OwnerContextRepository, HomeWeatherRepository
+{
   readonly kind = 'owner-context-repository' as const;
 
   constructor(readonly store: InstallationStore) {}
+
+  async getHomeWeather(agentId: string) {
+    const [owner, erasure] = await this.store.db.getAll(
+      this.store.doc('agents', agentId),
+      this.store.doc('privacyErasureJobs', agentId),
+    );
+    if (owner?.get('id') !== agentId) return null;
+    if (erasure?.exists && privacyErasureIsActive(erasure.get('status'))) return null;
+    return readHomeWeatherSettings(owner.get('homeWeather'));
+  }
+
+  async setHomeWeather(agentId: string, value: HomeWeatherSettings | null) {
+    return this.store.db.runTransaction(async (tx) => {
+      const owners = await tx.get(this.store.collection('agents').limit(2));
+      const owner = owners.docs[0];
+      if (owners.size !== 1 || owner?.id !== documentKey(agentId) || owner.get('id') !== agentId)
+        return false;
+      await assertPrivacyErasureInactiveInTransaction(tx, this.store, agentId);
+      tx.update(owner.ref, { homeWeather: value });
+      return true;
+    });
+  }
 
   async getOwnerCard(agentId: string) {
     const erasure = await this.store.doc('privacyErasureJobs', agentId).get();
@@ -118,16 +150,20 @@ export class FirestoreOwnerContextRepository implements OwnerContextRepository {
     agentId,
     now,
     limit: requestedLimit,
+    dueWindow,
+    personId,
   }: {
     agentId: string;
     now: Date;
     limit: number;
+    dueWindow?: CommitmentDueWindow;
+    personId?: string;
   }) {
     const limit = boundedCommitmentLimit(requestedLimit);
     const base = this.store.collection('commitments').where('agentId', '==', agentId);
     const [open, snoozed] = await Promise.all([
-      this.listOpenStatusCommitments(base, agentId, now, limit),
-      this.listElapsedSnoozes(base, agentId, now, limit),
+      this.listOpenStatusCommitments(base, agentId, now, limit, dueWindow, personId),
+      this.listElapsedSnoozes(base, agentId, now, limit, dueWindow, personId),
     ]);
     return [...open, ...snoozed]
       .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
@@ -139,6 +175,8 @@ export class FirestoreOwnerContextRepository implements OwnerContextRepository {
     agentId: string,
     now: Date,
     limit: number,
+    dueWindow?: CommitmentDueWindow,
+    personId?: string,
   ): Promise<OwnerCommitment[]> {
     const eligible: OwnerCommitment[] = [];
     let cursor: QueryDocumentSnapshot | undefined;
@@ -158,9 +196,11 @@ export class FirestoreOwnerContextRepository implements OwnerContextRepository {
         const row = decodeRecord<OwnerCommitment>(doc.data());
         if (
           row.agentId === agentId &&
+          (personId === undefined || row.personContactId === personId) &&
           decodedIdentityMatches(doc, row) &&
           row.updatedAt instanceof Date &&
-          commitmentIsActive(row, now)
+          commitmentIsActive(row, now) &&
+          (!dueWindow || commitmentDueInWindow(row.dueAt, dueWindow))
         ) {
           candidates.push(row);
         }
@@ -183,10 +223,15 @@ export class FirestoreOwnerContextRepository implements OwnerContextRepository {
     return eligible.slice(0, limit);
   }
 
-  async filterEligibleCommitmentProvenance(
-    rows: OwnerCommitment[],
-    agentId: string,
-  ): Promise<OwnerCommitment[]> {
+  async filterEligibleCommitmentProvenance<
+    T extends Pick<OwnerCommitment, 'agentId' | 'conversationId'> &
+      Partial<
+        Pick<
+          OwnerCommitment,
+          'sourceMessageId' | 'sourceOccurrenceKey' | 'reopenedFromId' | 'reopenOperationId'
+        >
+      >,
+  >(rows: T[], agentId: string, tx?: Transaction): Promise<T[]> {
     const candidates = rows.filter((row) =>
       isOwnerContextCommitmentSourceEligible({
         agentId: row.agentId,
@@ -212,8 +257,8 @@ export class FirestoreOwnerContextRepository implements OwnerContextRepository {
       ),
     ];
     const [conversationDocs, messageDocs] = await Promise.all([
-      this.readDocuments('conversations', conversationIds),
-      this.readDocuments('messages', messageIds),
+      this.readDocuments('conversations', conversationIds, tx),
+      this.readDocuments('messages', messageIds, tx),
     ]);
     const conversationsById = new Map(
       conversationDocs.map((snapshot) => {
@@ -267,7 +312,7 @@ export class FirestoreOwnerContextRepository implements OwnerContextRepository {
     });
   }
 
-  private async readDocuments(collection: string, ids: string[]) {
+  private async readDocuments(collection: string, ids: string[], tx?: Transaction) {
     const snapshots: FirebaseFirestore.DocumentSnapshot[] = [];
     for (let offset = 0; offset < ids.length; offset += PROVENANCE_READ_BATCH_SIZE) {
       const batch = ids.slice(offset, offset + PROVENANCE_READ_BATCH_SIZE);
@@ -279,7 +324,7 @@ export class FirestoreOwnerContextRepository implements OwnerContextRepository {
           return [];
         }
       });
-      if (references.length) snapshots.push(...(await this.store.db.getAll(...references)));
+      if (references.length) snapshots.push(...(await (tx ?? this.store.db).getAll(...references)));
     }
     return snapshots;
   }
@@ -289,6 +334,8 @@ export class FirestoreOwnerContextRepository implements OwnerContextRepository {
     agentId: string,
     now: Date,
     limit: number,
+    dueWindow?: CommitmentDueWindow,
+    personId?: string,
   ): Promise<OwnerCommitment[]> {
     const eligible: OwnerCommitment[] = [];
     let cursor: QueryDocumentSnapshot | undefined;
@@ -308,12 +355,14 @@ export class FirestoreOwnerContextRepository implements OwnerContextRepository {
         const row = decodeRecord<OwnerCommitment>(doc.data());
         if (
           row.agentId === agentId &&
+          (personId === undefined || row.personContactId === personId) &&
           row.status === 'snoozed' &&
           row.snoozedUntil instanceof Date &&
           row.snoozedUntil <= now &&
           row.updatedAt instanceof Date &&
           decodedIdentityMatches(doc, row) &&
-          commitmentIsActive(row, now)
+          commitmentIsActive(row, now) &&
+          (!dueWindow || commitmentDueInWindow(row.dueAt, dueWindow))
         ) {
           candidates.push(row);
         }

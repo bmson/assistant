@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { cardsReplaceProse, ResponseCards, rendersAllCards } from './response-card';
 import {
   liveScoreQuery,
@@ -9,6 +9,9 @@ import {
   scoreboardShouldPoll,
   scoreGames,
 } from './scoreboard-card';
+
+vi.mock('../pulse-rating-actions', () => ({ pulseCardRatingAction: vi.fn() }));
+vi.mock('../news-feedback-actions', () => ({ newsStoryFeedbackAction: vi.fn() }));
 
 const game = (id: string, state: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -136,6 +139,29 @@ describe('scoreboard card', () => {
     expect(html).toContain('>Live<');
     expect(html).toContain('Minnesota Twins at San Francisco Giants, Final');
   });
+
+  it.each([
+    ['2026-11-27T07:45:00Z', 'Nov 26, 11:45 PM GMT-8'],
+    ['2026-11-27T08:15:00Z', 'Nov 27, 12:15 AM GMT-8'],
+    ['2026-11-01T08:30:00Z', 'Nov 1, 1:30 AM GMT-7'],
+    ['2026-11-01T09:30:00Z', 'Nov 1, 1:30 AM GMT-8'],
+  ])('renders the owner date, clock and offset for %s', (fetchedAt, expected) => {
+    const html = renderToStaticMarkup(
+      <ResponseCards cards={[{ ...card, fetchedAt }]} timeZone="America/Los_Angeles" />,
+    );
+    expect(html).toContain(`Last confirmed update at ${expected} · ESPN`);
+    expect(html).toContain('Top 7th');
+  });
+
+  it.each(['', 'Not/AZone'])(
+    'keeps scores visible without guessing the clock for zone %s',
+    (timeZone) => {
+      const html = renderToStaticMarkup(<ResponseCards cards={[card]} timeZone={timeZone} />);
+      expect(html).toContain('Update time unavailable.');
+      expect(html).toContain('Top 7th');
+      expect(html).not.toContain('Last confirmed update at');
+    },
+  );
 
   it('keeps the reply above the board instead of replacing it', () => {
     expect(cardsReplaceProse([card])).toBe(false);

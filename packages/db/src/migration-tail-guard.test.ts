@@ -56,6 +56,150 @@ const expected: MigrationTailMetadata[] = [
     folderMillis: 1795055402677,
     hash: '96d4885c5b0b622079b2e4bb78d5d7b6969518fb14dae8485c653b3506d9f30b',
   },
+  {
+    folderMillis: 1795126823025,
+    hash: 'f7a937e2cde1800ee035b19a6ecc799e790b62631d77e7027430b3523de5d267',
+  },
+  {
+    folderMillis: 1795128160098,
+    hash: '94ff304e909bbf7f077a53c49c7611accc5b1a2ee6fd864e06ea8b76897d04d7',
+  },
+  {
+    folderMillis: 1795129102426,
+    hash: '4f70d3d8cc3f973504a0edebbe58ff34343b46cd05c17b585e4d75d178631511',
+  },
+  {
+    folderMillis: 1795146319726,
+    hash: 'cb3c08c4916d391b9cde8a8e54b49a021106c9fa925cfbc2422762f8fc726ece',
+  },
+  {
+    folderMillis: 1795711047896,
+    hash: '676b1049e2e167c5213fa062018282f261922be2b4d6261fdd55d40a4d831eb8',
+  },
+  {
+    folderMillis: 1795713930481,
+    hash: '56010d0978ec64d15d54f6ef70ce3fd1e18932c95376c933a082265837f9e4f7',
+  },
+  {
+    folderMillis: 1795717725181,
+    hash: '3de6874868e0c2ccd2f6f699b65dec63d15c00205a9eed3460ed7e74e35e17d5',
+  },
+  {
+    folderMillis: 1795719075266,
+    hash: 'da4c673462cd000abfc387a60774870e91c1d8adb21a2c5149ca14ac2fb0749d',
+  },
+  {
+    folderMillis: 1795720739402,
+    hash: '31b6db0a103729d278dc14fce48c66ebb4a0c98f43cb58946534eda5467d587b',
+  },
+  {
+    folderMillis: 1795748687154,
+    hash: '6ae218468f39523cb9081d2e5d553a5d5a67e48e470897f9b7020e4ff5362ab4',
+  },
+  {
+    folderMillis: 1795749565065,
+    hash: 'd39f313f6fd29ab38138a23d0cfe71a545dff6d86343fd08f22cc6e57a4094ad',
+  },
+  {
+    folderMillis: 1795753810167,
+    hash: '4df4b8ac44b5075af58a53c5b6af193ff475f45e18773c432c2fa5a00a083127',
+  },
+  {
+    folderMillis: 1795755321865,
+    hash: 'efa0ad11fb096da78472d962e1447b45f6e9559971c6786566382dec8401eed7',
+  },
+  {
+    folderMillis: 1795760031103,
+    hash: '6046672659e20fdd67a622a6405fbfdfc6c9611cf16abed2bb6d0aa00a4fdca9',
+  },
+  {
+    folderMillis: 1795763903698,
+    hash: 'f57fc7d44df2707ca08b5ce99f3e0ec574722bde3ec685df50f90cd877a88b4f',
+  },
+  {
+    folderMillis: 1795768399035,
+    hash: 'd2a0bed198116af1eb1768a2013370a56228624673e6b7b7db10237067be9c6e',
+  },
+  {
+    folderMillis: 1795772937420,
+    hash: '55c893f92e04bf8d80aca21a4d031b6bc35a6cb7f08799843132810a1ff4e1aa',
+  },
+  {
+    folderMillis: 1795774301743,
+    hash: '6698cebcbdcfd80641ef0be8d3e4fa9416886ce87e42615375336cb635745000',
+  },
+  {
+    folderMillis: 1795776343960,
+    hash: '79cd2a82a74dbe2199fafb0efcafce612df35eb03d7e86533a5b017449357925',
+  },
+  {
+    folderMillis: 1795778303562,
+    hash: '0c94c7d2433155a2264f5195fda3bae883fe3e762a26906d5f0dbf607bc10887',
+  },
+  {
+    folderMillis: 1795778760983,
+    hash: '3688f0148f33803e69c6d45a063c76e58dea346da644df64923ee3f6846983d0',
+  },
+  {
+    folderMillis: 1795784399726,
+    hash: '9fb98398bef56dde80ca41395f2d843ec559d41cadd333df37cd326ddba5adc8',
+  },
+  {
+    folderMillis: 1795786926166,
+    hash: '5bc4591f6a206db2a91bb84a59326db418a5951188ec711ccc9e84258dccf72f',
+  },
+  {
+    folderMillis: 1795810150899,
+    hash: '8abcb4ab072c94f51af8647dab95b6b1561608159dc4e2f7066f9f818634d7e9',
+  },
+  {
+    folderMillis: 1796200181812,
+    hash: '6719b0785e074c712847d9c04993a3551aa3f467b1405bb26b2c3ea3e42f274b',
+  },
+  {
+    folderMillis: 1796201431578,
+    hash: 'ad5c1f19be44eb5b16156ae181be4a4cdb6cd0cca3344b270105d00618ba2f3a',
+  },
+  {
+    folderMillis: 1796203787494,
+    hash: '4b2c0ac68eec288873da170ec8fea48ce94367823e4d03b16e8a3f4eaadccd15',
+  },
+  {
+    folderMillis: 1796242571362,
+    hash: 'b76ccf5ad4a077ebb41d656688be13ddf9341ec45da3d4980913eee723efe1ec',
+  },
+  {
+    folderMillis: 1796244034705,
+    hash: '856ccb494da765438de3b8f9a79efad65ef6fb05657fb99414d51a8829d2074b',
+  },
+  {
+    folderMillis: 1796244034706,
+    hash: 'd052825b6c3f19b4182950afcaace9f03898eadf2442b832f8329fe2f501cde2',
+  },
+  {
+    folderMillis: 1796331270344,
+    hash: '70515ef842f59110d8946f9f819479820c80ee826569209fca49c3644481326b',
+  },
+  {
+    folderMillis: 1796331794296,
+    hash: '59a1948a974b46f484279dbf3580d3728e56acc77333b149af80bd7dad2dd9c7',
+  },
+  {
+    folderMillis: 1796334658245,
+    hash: 'ea92f5b19626fdce96abd4a53bf80f3cba604e42f73923ce1f1abd5e319a1f89',
+  },
+  {
+    folderMillis: 1796334658246,
+    hash: 'e05e7ad6bc4fb88549601c331190fbdacc1ba820495ac51475bf4e70df70f5c0',
+  },
+  {
+    folderMillis: 1796334658247,
+    hash: 'cef0db7112d4dee9020d13d52af5347e75f3cd6ddea353bc67b2db853c04f1f1',
+  },
+  {
+    folderMillis: 1796334658248,
+    hash: '2db9e0894262a1e358e15d049a0b105b072d73f481eec51b30d03d2a5d2cca11',
+  },
 ];
 const applied = (count: number): AppliedMigrationTailRow[] =>
   expected.slice(0, count).map((migration) => ({
@@ -73,7 +217,7 @@ describe('owner-editor migration tail guard', () => {
     expect(shipped).toEqual(expected);
   });
 
-  it.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])(
+  it.each(Array.from({ length: expected.length + 1 }, (_, count) => count))(
     'accepts canonical strict prefix length %i',
     (count) => {
       expect(() =>
@@ -81,6 +225,18 @@ describe('owner-editor migration tail guard', () => {
       ).not.toThrow();
     },
   );
+
+  it('rejects the standalone B2 migration at the C1 ordinal', () => {
+    expect(() =>
+      assertCompatibleOwnerEditorMigrationTail(expected, [
+        ...applied(12),
+        {
+          hash: '94ff304e909bbf7f077a53c49c7611accc5b1a2ee6fd864e06ea8b76897d04d7',
+          createdAt: '1795127468858',
+        },
+      ]),
+    ).toThrow('Incompatible owner-editor migration ledger.');
+  });
 
   it('rejects the historical contact-only 0131 watermark', () => {
     expect(() =>

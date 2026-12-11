@@ -138,7 +138,7 @@ describe('executorDeps channel composition', () => {
     channelUnavailable: (taskType: string) => string | null = () => null,
   ): AgentDeps =>
     ({
-      config: { PERSISTENCE_DRIVER: 'postgres' },
+      config: { PERSISTENCE_DRIVER: 'postgres', NEWS_BRIEFING_SERVICE_SECRET: '' },
       db: {},
       // The composition root hands agentServices the policy-gated phone legs
       // as a unit; the fixture stands in for it directly.
@@ -293,7 +293,7 @@ describe('executorDeps channel composition', () => {
     const append = vi.fn().mockRejectedValue(new Error('conversation store unavailable'));
     const markAttentionNotified = vi.fn().mockResolvedValue(true);
     const failedDeps = {
-      config: { PERSISTENCE_DRIVER: 'postgres' },
+      config: { PERSISTENCE_DRIVER: 'postgres', NEWS_BRIEFING_SERVICE_SECRET: '' },
       // Dashboard delivery reaches the actual agentServices composition and
       // fails while looking up the owner. The phone leg then reports its own
       // failed/skipped outcomes through the same executorDeps port.
@@ -339,7 +339,11 @@ describe('executorDeps channel composition', () => {
 describe('executorDeps code-job availability', () => {
   const depsFor = (driver: 'postgres' | 'firestore', moduleOwned: string | null = null) =>
     ({
-      config: { PERSISTENCE_DRIVER: driver, FIRESTORE_AGENT_ID: 'agent' },
+      config: {
+        PERSISTENCE_DRIVER: driver,
+        FIRESTORE_AGENT_ID: 'agent',
+        NEWS_BRIEFING_SERVICE_SECRET: '',
+      },
       db: {},
       ...(driver === 'firestore'
         ? { firestoreStore: {}, persistence: { notificationOutbox: {} } }
@@ -400,7 +404,7 @@ describe('calendar reader occurrence provenance', () => {
     const deps = {
       db: {},
       persistence: {},
-      config: { OWNER_EMAIL: 'owner@example.com' },
+      config: { OWNER_EMAIL: 'owner@example.com', NEWS_BRIEFING_SERVICE_SECRET: '' },
       modules: { channels: [], requireExports: () => client },
     } as unknown as AgentDeps;
     const read = executorDeps(deps).calendarReader;
@@ -478,7 +482,7 @@ describe('calendar reader occurrence provenance', () => {
     const deps = {
       db: {},
       persistence: { toolExecution },
-      config: { OWNER_EMAIL: 'owner@example.com' },
+      config: { OWNER_EMAIL: 'owner@example.com', NEWS_BRIEFING_SERVICE_SECRET: '' },
       modules: { channels: [], requireExports: () => client },
     } as unknown as AgentDeps;
     const read = executorDeps(deps).calendarReader;

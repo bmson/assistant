@@ -1,3 +1,13 @@
+import type { BirthdayGiftReference, BirthdayGiftTarget } from './birthday-gift-idea.js';
+import type { BriefingSchoolPickupPublication, MorningCommitment } from './briefing.js';
+import type { BriefingDelivery } from './briefing-delivery.js';
+import type { GiftThankYouReference } from './gift-thank-you.js';
+import type { GroundedBill, GroundedBillWindow } from './grounded-bill.js';
+import type { HouseholdHandoffPublication } from './household-handoff.js';
+import type { InvitationReminder, InvitationReminderSlot } from './invitation-reminder.js';
+import type { NewsBriefingFence } from './news-briefing.js';
+import type { BirthdayReminder } from './occasion-reminders.js';
+import type { SchoolDeadlinePublication } from './school-deadline-reminder.js';
 /**
  * The owner's Notifications chat: where background work without a chat of its
  * own reports. It is created on first use, and concurrent first uses converge
@@ -13,8 +23,8 @@ export interface NotificationsConversationRepository {
 }
 
 /**
- * A background producer's dashboard copy (briefing, pulse, curiosity): the
- * owner's primary chat when there is one, otherwise their Notifications chat.
+ * A background producer can explicitly select the owner's Notifications chat.
+ * By default, notices use the primary chat when available and Notifications otherwise.
  */
 export interface OwnerNoticeRepository {
   readonly kind: 'owner-notice-repository';
@@ -23,12 +33,19 @@ export interface OwnerNoticeRepository {
   readBriefingPublication?(
     agentId: string,
     taskId: string,
-  ): Promise<{ conversationId: string; messageId: string } | null>;
+  ): Promise<{ conversationId: string; messageId: string; morningStackCount?: number } | null>;
+  readBirthdayGift?(
+    agentId: string,
+    target: BirthdayGiftTarget,
+    now: Date,
+  ): Promise<BirthdayGiftReference | null>;
+  readGiftThankYou?(agentId: string, now: Date): Promise<GiftThankYouReference | null>;
   post(input: {
     agentId: string;
     text: string;
     taskId?: string;
     extraParts?: readonly unknown[];
+    destination?: 'primary' | 'notifications';
   }): Promise<{ conversationId: string }>;
   /**
    * Append only if the exact source decisions still match at publication time.
@@ -45,19 +62,62 @@ export interface OwnerNoticeDecisionFenceInput {
   taskId?: string;
   /** Bind one dashboard publication to this briefing task across retries. */
   deduplicateBriefing?: boolean;
+  privateEarlyBriefing?: {
+    timeZone: string;
+    occurrenceId: string;
+    revision: string;
+    scope: string;
+  };
+  evening?: import('./evening-look-ahead.js').EveningPublicationFence;
+  eveningWeather?: import('./evening-look-ahead.js').EveningWeatherFence;
   extraParts?: readonly unknown[];
   now: Date;
   observationFence: string | null;
   suggestionSourceRefs: readonly string[];
   /** Missing rows are stale only for sources known to have an existing card. */
   requiredSuggestionSourceRefs: readonly string[];
+  schoolDeadlines?: SchoolDeadlinePublication;
+  deliveries?: readonly BriefingDelivery[];
+  birthdayReminders?: readonly BirthdayReminder[];
   securityIncidents: readonly { incidentId: string; revision: number }[];
+  newsBriefing?: NewsBriefingFence;
+  morningCommitments?: readonly MorningCommitment[];
+  /** Future stack cards use their own receipt and do not consume the interrupt. */
+  commitmentDigestIds?: readonly string[];
+  birthdayGift?: BirthdayGiftReference;
+  giftThankYou?: GiftThankYouReference;
+  groundedBill?: { bill: GroundedBill; window: GroundedBillWindow };
+  invitationReminders?: { slot: InvitationReminderSlot; items: readonly InvitationReminder[] };
+  schoolPickups?: readonly BriefingSchoolPickupPublication[];
+  householdHandoff?: HouseholdHandoffPublication;
 }
 
 export type OwnerNoticeDecisionFenceResult =
-  | { status: 'posted'; conversationId: string; messageId?: string; replayed?: boolean }
+  | {
+      status: 'posted';
+      conversationId: string;
+      messageId?: string;
+      replayed?: boolean;
+      shipmentCardId?: string;
+      morningStackCount?: number;
+      householdHandoffPublished?: boolean;
+    }
   | {
       status: 'stale';
+      inactiveEarlyBriefing?: true;
+      inactiveBirthdayGift?: true;
+      inactiveInvitationReminderKeys?: string[];
+      inactiveNewsBriefing?: boolean;
+      inactiveBirthdayReminderKeys?: string[];
+      inactiveGiftThankYou?: true;
       inactiveSuggestionSourceRefs: string[];
+      inactiveSchoolDeadlineIds?: string[];
+      inactiveDeliveryKeys?: string[];
+      inactiveMorningCommitmentIds?: string[];
+      inactiveEveningCommitment?: true;
+      inactiveEveningCalendar?: true;
+      inactiveWeatherOccurrences?: string[];
+      inactiveGroundedBill?: true;
+      inactiveSchoolChildIds?: string[];
       inactiveSecurityIncidents: Array<{ incidentId: string; revision: number }>;
     };

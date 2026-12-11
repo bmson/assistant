@@ -2,9 +2,15 @@ import SwiftUI
 
 /// The daily briefing: its one-line lead, then short labelled sections — the
 /// schedule by day, the weather in one line, and lists for what needs the
-/// owner. Agenda rows use the briefing's time zone.
+/// owner. Older agenda rows without a card zone use the configured owner zone.
 struct BriefingCardView: View {
     let card: MessageResponseCard.BriefingCard
+    private let invitationRsvpMessageId: String?
+    private let openApprovals: (() -> Void)?
+
+    @Environment(AppModel.self) private var model: AppModel?
+    @State private var isSyncingPhoneCalendars = false
+    @State private var phoneCalendarSyncResult: PhoneCalendarManualSyncResult?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -28,6 +34,16 @@ struct BriefingCardView: View {
 
     private var stacksRows: Bool { dynamicTypeSize.isAccessibilitySize }
 
+    private let ownerTimeZoneID: String?
+
+    init(card: MessageResponseCard.BriefingCard, ownerTimeZoneID: String? = nil,
+         invitationRsvpMessageId: String? = nil, openApprovals: (() -> Void)? = nil) {
+        self.card = card
+        self.ownerTimeZoneID = ownerTimeZoneID
+        self.invitationRsvpMessageId = invitationRsvpMessageId
+        self.openApprovals = openApprovals
+    }
+
     var body: some View {
         if card.presentation == .calendarAgenda {
             calendarAgendaBody
@@ -40,7 +56,7 @@ struct BriefingCardView: View {
         VStack(alignment: .leading, spacing: 14) {
             if stacksRows {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Briefing")
+                    Text(card.isWeeklyReview ? "Weekly review" : "Briefing")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(AssistantTheme.accent(for: colorScheme))
                         .accessibilityAddTraits(.isHeader)
@@ -53,7 +69,7 @@ struct BriefingCardView: View {
                 }
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("Briefing")
+                    Text(card.isWeeklyReview ? "Weekly review" : "Briefing")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(AssistantTheme.accent(for: colorScheme))
                         .accessibilityAddTraits(.isHeader)
@@ -74,12 +90,76 @@ struct BriefingCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            householdCalendarLink
             ForEach(Array(card.sections.enumerated()), id: \.offset) { _, section in
                 Divider().overlay(AssistantTheme.inkMuted(for: colorScheme).opacity(0.16))
                 sectionView(section)
             }
         }
         .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private func calendarCoverageLine(_ fallback: String) -> some View {
+        if card.offersPhoneCalendarSync, let model {
+            if isSyncingPhoneCalendars {
+                HStack(spacing: 8) {
+                    ProgressView().accessibilityHidden(true)
+                    Text("Syncing iPhone calendars…")
+                }
+                .font(.footnote)
+                .accessibilityIdentifier("assistant.agenda.calendar-sync.progress")
+            } else if case .complete? = phoneCalendarSyncResult {
+                Text("Calendar snapshot synced. Ask again for updated coverage.")
+                    .font(.footnote)
+                    .accessibilityIdentifier("assistant.agenda.calendar-sync.result")
+            } else {
+                let detail: String = switch phoneCalendarSyncResult {
+                case .incomplete: "Snapshot synced with incomplete coverage."
+                case .unconfirmed: "Calendar sync couldn’t be confirmed."
+                default: "Coverage is incomplete."
+                }
+                let canSync = model.canSyncPhoneCalendarsFromAgenda
+                let action = canSync ? "Sync now" : "Open iPhone calendars"
+                Button {
+                    if canSync {
+                        guard !isSyncingPhoneCalendars, !model.phoneCalendarSharing.isWorking,
+                              model.canSyncPhoneCalendarsFromAgenda else { return }
+                        isSyncingPhoneCalendars = true
+                        Task {
+                            let result = await model.refreshPhoneCalendarSharingSnapshot()
+                            phoneCalendarSyncResult = result
+                            isSyncingPhoneCalendars = false
+                            let announcement: String = switch result {
+                            case .complete: "Calendar snapshot synced. Ask again for updated coverage."
+                            case .incomplete: "Snapshot synced with incomplete coverage."
+                            case .unconfirmed: "Calendar sync couldn’t be confirmed."
+                            }
+                            AccessibilityNotification.Announcement(announcement).post()
+                        }
+                    } else {
+                        model.navigationPath.append(.phoneCalendars)
+                    }
+                } label: {
+                    Text("\(Text(detail).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))) \(Text(action).fontWeight(.semibold))")
+                        .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                .disabled(model.phoneCalendarSharing.isWorking)
+                .accessibilityLabel(action)
+                .accessibilityValue(detail)
+                .accessibilityIdentifier("assistant.agenda.calendar-sync")
+            }
+        } else {
+            Text(fallback)
+                .font(.footnote)
+                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var calendarAgendaBody: some View {
@@ -98,11 +178,9 @@ struct BriefingCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let coverage = card.compactCoverage, !coverage.isEmpty {
-                Text(coverage)
-                    .font(.footnote)
-                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
+                calendarCoverageLine(coverage)
             }
+            householdCalendarLink
             ForEach(Array(card.sections.filter { !coverageSections.contains($0) }.enumerated()), id: \.offset) { _, section in
                 switch section {
                 case let .agenda(title, complete, omittedCount, items):
@@ -145,6 +223,17 @@ struct BriefingCardView: View {
             }
         }
         .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder private var householdCalendarLink: some View {
+        if let url = card.householdCalendarLink {
+            Link(destination: url) {
+                Text("View shared calendar")
+                    .font(.subheadline.weight(.medium))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+        }
     }
 
     private var calendarAgendaHeader: some View {
@@ -249,7 +338,7 @@ struct BriefingCardView: View {
         } else if item.timeCategory == .timeUnavailable {
             timeLabel = "Time unavailable"
         } else {
-            timeLabel = item.localTimeLabel(timeZone: card.timeZone)
+            timeLabel = card.agendaTimeLabel(for: item, ownerTimeZoneID: ownerTimeZoneID)
         }
         let time = Text(timeLabel)
             .font(.caption.monospacedDigit().weight(.medium))
@@ -504,7 +593,7 @@ struct BriefingCardView: View {
     private func agendaRow(_ item: MessageResponseCard.BriefingCard.AgendaItem) -> some View {
         // "9:30 AM – 10:30 AM" stacks start over end, so the column stays
         // narrow and neither half is ever cut off.
-        let timeLabel = item.localTimeLabel(timeZone: card.timeZone)
+        let timeLabel = card.agendaTimeLabel(for: item, ownerTimeZoneID: ownerTimeZoneID)
         let bounds = timeLabel.components(separatedBy: " – ")
         let time = VStack(alignment: .leading, spacing: 1) {
             Text(bounds.first ?? timeLabel)
@@ -580,6 +669,16 @@ struct BriefingCardView: View {
                     .font(.caption)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if let sourceURL = item.sourceURL {
+                Link(destination: sourceURL) {
+                    Text(item.sourceLabel).font(.caption)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+            }
+            if let messageId = invitationRsvpMessageId, let signalId = item.invitationRsvpSignalId {
+                InvitationRsvpRow(messageId: messageId, signalId: signalId, openApprovals: openApprovals)
             }
         }
         let metadata = Text(item.meta)
@@ -670,5 +769,87 @@ private extension View {
 #else
         self
 #endif
+    }
+}
+
+private struct InvitationRsvpRow: View {
+    @Environment(AppModel.self) private var model: AppModel?
+    let messageId: String
+    let signalId: String
+    let openApprovals: (() -> Void)?
+    @State private var status: InvitationRsvpReadback?
+    @State private var showingChoices = false
+    @State private var busy = false
+    @State private var error = false
+
+    private var statusText: String? {
+        switch status?.status {
+        case "preparing": "Preparing approval…"
+        case "approval_pending": "Awaiting approval"
+        case "not_approved": "Reply was not approved"
+        case "accepted": "Accepted"
+        case "declined": "Declined"
+        case "sent": "Reply submitted. Invitation status is unconfirmed."
+        case "unconfirmed": "Reply status could not be confirmed."
+        case "unavailable": "An RSVP action is unavailable. You can review the invitation."
+        default: nil
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if status?.status == "provider_available", let raw = status?.providerRsvpURL,
+               raw.range(of: #"^https://calendar\.google\.com/calendar/event\?eid=[A-Za-z0-9_-]{8,512}$"#, options: .regularExpression) != nil,
+               let url = URL(string: raw) {
+                Link("Open RSVP in Google Calendar", destination: url)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+            }
+            if status?.status == "available" {
+                Button("Review RSVP") { showingChoices = true }
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            if let status, !["available", "provider_available"].contains(status.status) {
+                Text("From \(status.mailbox) to \(status.organizer) · Gmail thread \(status.threadId)")
+                if let choice = status.choice { Text("Choice · \(choice)") }
+                if let approval = status.approval {
+                    Button("Approval \(approval.shortCode) · \(approval.status)") { openApprovals?() }
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                if let receipt = status.receipt { Text("Gmail receipt \(receipt.messageId)") }
+            }
+            if let statusText { Text(statusText) }
+            if error { Text("RSVP status could not be confirmed.") }
+        }
+        .font(.caption)
+        .task(id: busy) {
+            guard !busy else { return }
+            repeat {
+                guard let value = await model?.invitationRsvp(messageId: messageId, signalId: signalId) else { return }
+                status = value
+                guard ["preparing", "approval_pending"].contains(value.status) else { return }
+                do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
+            } while !Task.isCancelled
+        }
+        .confirmationDialog("Review RSVP", isPresented: $showingChoices, titleVisibility: .visible) {
+            Button("Accept") { review("accepted") }
+            Button("Decline") { review("declined") }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if let status {
+                Text("From \(status.mailbox) to \(status.organizer) · Gmail thread \(status.threadId). The reply requires approval.")
+            }
+        }
+    }
+
+    private func review(_ choice: String) {
+        guard !busy else { return }
+        busy = true
+        error = false
+        Task {
+            defer { busy = false }
+            let saved = await model?.invitationRsvp(messageId: messageId, signalId: signalId, choice: choice)
+            if let saved { status = saved }
+            else { error = true }
+        }
     }
 }

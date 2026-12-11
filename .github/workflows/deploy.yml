@@ -32,6 +32,31 @@ on:
         required: false
         default: false
         type: boolean
+      prebuilt_run_id:
+        description: Successful exact-main build-only run whose signed Firestore images will be reused
+        required: false
+        type: string
+      api3_recovery_proof:
+        description: Signed recovery review for the exact prebuilt API 3 pair
+        required: false
+        type: string
+      ordinary_api3_recovery:
+        description: Use the reviewed recovery evidence for the serving API 3 release
+        required: false
+        default: false
+        type: boolean
+      archive_maintenance_run_id:
+        description: Exact protected maintenance run that established the disabled archive bootstrap
+        required: false
+        type: string
+      archive_restore_proof:
+        description: Independent signed archive restore target review for this closed bootstrap
+        required: false
+        type: string
+      reclosed_predecessor_run_id:
+        description: Exact failed deployment run to bind when observing or promoting the restored archived pair
+        type: string
+        required: false
       native_web_qualification:
         description: Read-only native web qualification; no image, release, delivery hold or cleanup
         required: false
@@ -161,6 +186,40 @@ jobs:
           repository: ${{ github.repository }}
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
+      - name: Validate ordinary API 3 recovery before authentication
+        if: inputs.ordinary_api3_recovery == true
+        env:
+          RELEASE_SHA: ${{ steps.release.outputs.sha }}
+          RELEASE_PREBUILT_RUN_ID: ${{ inputs.prebuilt_run_id }}
+          API3_RECOVERY_PROOF: ${{ inputs.api3_recovery_proof }}
+          REQUESTED_PERSISTENCE: ${{ inputs.persistence }}
+          REQUESTED_COMPONENTS: ${{ inputs.components }}
+          NATIVE_WEB_QUALIFICATION: ${{ inputs.native_web_qualification }}
+          BUILD_ONLY: ${{ inputs.build_only }}
+          BREAK_GLASS: ${{ inputs.break_glass }}
+          BREAK_GLASS_REASON: ${{ inputs.break_glass_reason }}
+          ARCHIVE_MAINTENANCE_RUN_ID: ${{ inputs.archive_maintenance_run_id }}
+          ARCHIVE_RESTORE_PROOF: ${{ inputs.archive_restore_proof }}
+          OWNER_RELEASE_RECLOSED_PREDECESSOR_RUN_ID: ${{ inputs.reclosed_predecessor_run_id }}
+          OWNER_RELEASE_BOOTSTRAP_RECEIPT: ${{ inputs.bootstrap_snapshot }}
+          OWNER_RELEASE_BOOTSTRAP_SHA256: ${{ inputs.bootstrap_snapshot_sha256 }}
+          ESTIMATED_COST_RELEASE_PROFILE_JSON: ${{ inputs.estimated_cost_release_profile }}
+          ESTIMATED_COST_DRAIN_PACKET_JSON: ${{ inputs.estimated_cost_drain_packet }}
+          GOOGLE_CALENDAR_OAUTH_CALLBACK_URL: ${{ inputs.google_calendar_oauth_callback_url }}
+        run: |
+          [[ "$GITHUB_JOB" == plan && -z "$API3_RECOVERY_PROOF" &&
+             -z "$ARCHIVE_MAINTENANCE_RUN_ID$ARCHIVE_RESTORE_PROOF$OWNER_RELEASE_RECLOSED_PREDECESSOR_RUN_ID" &&
+             -z "$ESTIMATED_COST_DRAIN_PACKET_JSON$GOOGLE_CALENDAR_OAUTH_CALLBACK_URL$BREAK_GLASS_REASON" &&
+             "$OWNER_RELEASE_BOOTSTRAP_SHA256" =~ ^[a-f0-9]{64}$ ]] || exit 1
+          node infra/gcp/verify-prebuilt-firestore.mjs validate-context "$RELEASE_SHA" || exit 1
+          node -e '
+            const env = process.env;
+            const profile = JSON.parse(env.ESTIMATED_COST_RELEASE_PROFILE_JSON);
+            const receipt = JSON.parse(env.OWNER_RELEASE_BOOTSTRAP_RECEIPT);
+            if (profile.mode !== "compatible-off" || profile.source !== env.RELEASE_SHA ||
+                receipt.kind !== "current-snapshot" || receipt.source !== env.RELEASE_SHA)
+              process.exit(1);
+          '
       - name: Validate build-only scope before source verification or authentication
         if: inputs.build_only == true
         env:
@@ -175,6 +234,31 @@ jobs:
           ESTIMATED_COST_RELEASE_PROFILE_JSON: ${{ inputs.estimated_cost_release_profile }}
           ESTIMATED_COST_DRAIN_PACKET_JSON: ${{ inputs.estimated_cost_drain_packet }}
         run: bash infra/gcp/verify-build-only-context.sh
+      - name: Validate reclosed predecessor opt-in before authentication
+        if: inputs.reclosed_predecessor_run_id != ''
+        env:
+          RECLOSED_PREDECESSOR_RUN_ID: ${{ inputs.reclosed_predecessor_run_id }}
+          ARCHIVE_MAINTENANCE_RUN_ID: ${{ inputs.archive_maintenance_run_id }}
+          ARCHIVE_RESTORE_PROOF: ${{ inputs.archive_restore_proof }}
+        run: |
+          [[ "$RECLOSED_PREDECESSOR_RUN_ID" == '44632388669' &&
+             -n "$ARCHIVE_MAINTENANCE_RUN_ID" && -n "$ARCHIVE_RESTORE_PROOF" ]]
+      - name: Validate paired archive promotion inputs before authentication
+        if: inputs.archive_maintenance_run_id != '' || inputs.archive_restore_proof != ''
+        env:
+          RELEASE_SHA: ${{ steps.release.outputs.sha }}
+          RELEASE_PREBUILT_RUN_ID: ${{ inputs.prebuilt_run_id }}
+          ARCHIVE_MAINTENANCE_RUN_ID: ${{ inputs.archive_maintenance_run_id }}
+          ARCHIVE_RESTORE_PROOF: ${{ inputs.archive_restore_proof }}
+          BOOTSTRAP_SNAPSHOT: ${{ inputs.bootstrap_snapshot }}
+          BOOTSTRAP_SNAPSHOT_SHA256: ${{ inputs.bootstrap_snapshot_sha256 }}
+          API3_RECOVERY_PROOF: ${{ inputs.api3_recovery_proof }}
+          REQUESTED_PERSISTENCE: ${{ inputs.persistence }}
+          REQUESTED_COMPONENTS: ${{ inputs.components }}
+          NATIVE_WEB_QUALIFICATION: ${{ inputs.native_web_qualification }}
+          BUILD_ONLY: ${{ inputs.build_only }}
+          BREAK_GLASS: ${{ inputs.break_glass }}
+        run: node infra/gcp/verify-prebuilt-firestore.mjs validate-archive-context "$RELEASE_SHA"
       # Manual releases use the same exact-source gate as automatic releases.
       # The explicit, audited break-glass input is only for a deliberate
       # exception; dispatching this privileged workflow from another branch is
@@ -188,6 +272,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: bash infra/gcp/verify-release-source.sh
+      - name: Validate prebuilt promotion scope
+        if: inputs.prebuilt_run_id != '' || inputs.api3_recovery_proof != ''
+        env:
+          RELEASE_SHA: ${{ steps.release.outputs.sha }}
+          RELEASE_PREBUILT_RUN_ID: ${{ inputs.prebuilt_run_id }}
+          REQUESTED_PERSISTENCE: ${{ inputs.persistence }}
+          REQUESTED_COMPONENTS: ${{ inputs.components }}
+          NATIVE_WEB_QUALIFICATION: ${{ inputs.native_web_qualification }}
+          BUILD_ONLY: ${{ inputs.build_only }}
+          BREAK_GLASS: ${{ inputs.break_glass }}
+        run: node infra/gcp/verify-prebuilt-firestore.mjs validate-context "$RELEASE_SHA"
       # Which release path the installation expects. A non-auto manual input wins,
       # then the PERSISTENCE_DRIVER repository variable (set it to firestore
       # after the cutover), then auto. release.sh always re-reads the live
@@ -286,7 +381,9 @@ jobs:
   # The release job still requires the entire matrix to succeed; images pushed
   # by successful siblings remain inert when any other image fails.
   image:
-    if: inputs.native_web_qualification == '' || inputs.native_web_qualification == 'off'
+    if: >-
+      inputs.prebuilt_run_id == '' &&
+      (inputs.native_web_qualification == '' || inputs.native_web_qualification == 'off')
     needs: plan
     runs-on: ubuntu-latest
     environment: production
@@ -434,8 +531,10 @@ jobs:
       contents: read
       id-token: write
     if: >-
-      inputs.build_only != true &&
-      (inputs.native_web_qualification == '' || inputs.native_web_qualification == 'off')
+      !cancelled() && needs.plan.result == 'success' && inputs.build_only != true &&
+      (inputs.native_web_qualification == '' || inputs.native_web_qualification == 'off') &&
+      ((inputs.prebuilt_run_id == '' && needs.image.result == 'success') ||
+       (inputs.prebuilt_run_id != '' && needs.image.result == 'skipped'))
     needs: [plan, image]
     runs-on: ubuntu-latest
     environment: production
@@ -448,12 +547,16 @@ jobs:
       GOOGLE_CALENDAR_OAUTH_CALLBACK_URL: ${{ inputs.google_calendar_oauth_callback_url }}
       ESTIMATED_COST_RELEASE_PROFILE_JSON: ${{ inputs.estimated_cost_release_profile }}
       ESTIMATED_COST_DRAIN_PACKET_JSON: ${{ inputs.estimated_cost_drain_packet }}
+      RELEASE_PREBUILT_RUN_ID: ${{ inputs.prebuilt_run_id }}
+      API3_RECOVERY_PROOF: ${{ inputs.api3_recovery_proof }}
+      OWNER_RELEASE_RECLOSED_PREDECESSOR_RUN_ID: ${{ inputs.reclosed_predecessor_run_id }}
+      ARCHIVE_MAINTENANCE_RUN_ID: ${{ inputs.archive_maintenance_run_id }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           ref: ${{ needs.plan.outputs.sha }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        if: contains(needs.plan.outputs.components, 'agent')
+        if: inputs.prebuilt_run_id == '' && contains(needs.plan.outputs.components, 'agent')
         with:
           name: release-sboms-${{ needs.plan.outputs.sha }}-agent
           path: ${{ runner.temp }}/agent-image-evidence
@@ -463,6 +566,26 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      - name: Verify prebuilt Firestore build provenance before downloading artifacts
+        if: inputs.prebuilt_run_id != ''
+        env:
+          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_PERSISTENCE: ${{ inputs.persistence }}
+          REQUESTED_COMPONENTS: ${{ inputs.components }}
+          NATIVE_WEB_QUALIFICATION: ${{ inputs.native_web_qualification }}
+          BUILD_ONLY: ${{ inputs.build_only }}
+          BREAK_GLASS: ${{ inputs.break_glass }}
+        run: node infra/gcp/verify-prebuilt-firestore.mjs verify-provenance "$RELEASE_SHA"
+      - name: Fetch prebuilt Firestore build evidence
+        if: inputs.prebuilt_run_id != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          github-token: ${{ github.token }}
+          repository: bmson/assistant
+          run-id: ${{ inputs.prebuilt_run_id }}
+          pattern: release-sboms-${{ needs.plan.outputs.sha }}-*
+          path: ${{ runner.temp }}/prebuilt-firestore
       - name: Check intrinsic BASIC5 context before cloud authentication
         env:
           IMAGE_TAG: ${{ needs.plan.outputs.sha }}
@@ -495,6 +618,85 @@ jobs:
         with:
           version: 576.0.0
           cache: true
+      - name: Install the fixed signature verifier for the reviewed spending profile
+        if: inputs.estimated_cost_release_profile != '' || inputs.prebuilt_run_id != ''
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: v3.1.3
+          install-dir: ${{ runner.temp }}/estimated-cost-cosign
+      - name: Download fixed reclosed predecessor journal
+        if: inputs.archive_maintenance_run_id != '' && inputs.archive_restore_proof != '' && inputs.reclosed_predecessor_run_id == '44632388669'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          repository: bmson/assistant
+          run-id: "44632388669"
+          artifact-ids: "14581194317"
+          merge-multiple: true
+          path: ${{ runner.temp }}/owner-reclosed-predecessor/journal
+      - name: Download fixed reclosed predecessor manifest
+        if: inputs.archive_maintenance_run_id != '' && inputs.archive_restore_proof != '' && inputs.reclosed_predecessor_run_id == '44632388669'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          repository: bmson/assistant
+          run-id: "44632388669"
+          artifact-ids: "14581827749"
+          merge-multiple: true
+          path: ${{ runner.temp }}/owner-reclosed-predecessor/manifest
+      - name: Download fixed reclosed predecessor handoff
+        if: inputs.archive_maintenance_run_id != '' && inputs.archive_restore_proof != '' && inputs.reclosed_predecessor_run_id == '44632388669'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          repository: bmson/assistant
+          run-id: "44632388669"
+          artifact-ids: "14582169166"
+          merge-multiple: true
+          path: ${{ runner.temp }}/owner-reclosed-predecessor/handoff
+      - name: Verify the exact prior archive maintenance observation
+        if: inputs.archive_maintenance_run_id != ''
+        id: archive_observation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER_RELEASE_RESTORE_TARGET_PROOF: ${{ inputs.archive_restore_proof }}
+          IMAGE_TAG: ${{ needs.plan.outputs.sha }}
+          RELEASE_COMPONENTS: ${{ needs.plan.outputs.components }}
+        run: pnpm exec tsx scripts/owner-release-archive-handoff.ts --artifact
+      - name: Download the exact archive maintenance observation
+        if: inputs.archive_maintenance_run_id != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          github-token: ${{ github.token }}
+          repository: bmson/assistant
+          run-id: ${{ inputs.archive_maintenance_run_id }}
+          artifact-ids: ${{ steps.archive_observation.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/archive-maintenance
+      - name: Install the fixed archived-runtime signature verifier
+        if: inputs.archive_maintenance_run_id != ''
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: v3.1.4
+          install-dir: ${{ github.workspace }}/.artifacts/archived-runtime-tools
+      - name: Verify and pin the signed prebuilt Firestore images
+        if: inputs.prebuilt_run_id != ''
+        env:
+          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          RELEASE_IMAGE_MATRIX: ${{ needs.plan.outputs.images }}
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_PERSISTENCE: ${{ inputs.persistence }}
+          REQUESTED_COMPONENTS: ${{ inputs.components }}
+          NATIVE_WEB_QUALIFICATION: ${{ inputs.native_web_qualification }}
+          BUILD_ONLY: ${{ inputs.build_only }}
+          BREAK_GLASS: ${{ inputs.break_glass }}
+        run: |
+          gcloud auth configure-docker us-west1-docker.pkg.dev --quiet
+          verified="$RUNNER_TEMP/verified-firestore-images.json"
+          node infra/gcp/verify-prebuilt-firestore.mjs verify "$RELEASE_SHA" "$RUNNER_TEMP/prebuilt-firestore" "$verified"
+          install -D -m 600 "$RUNNER_TEMP/prebuilt-firestore/release-sboms-$RELEASE_SHA-agent/agent-image-smoke-receipt.json" \
+            "$RUNNER_TEMP/agent-image-evidence/agent-image-smoke-receipt.json"
+          echo "RELEASE_PREBUILT_IMAGES_PATH=$verified" >> "$GITHUB_ENV"
       - name: Verify agent smoke receipt against Artifact Registry
         if: contains(needs.plan.outputs.components, 'agent')
         env:
@@ -507,7 +709,12 @@ jobs:
           [[ "$(jq -er '.imageTag' "$receipt")" == "$expected_tag" ]] || { echo 'agent smoke receipt tag mismatch' >&2; exit 1; }
           push_digest="$(jq -er '.registryManifestDigest' "$receipt")"
           [[ "$push_digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo 'agent push receipt digest is malformed' >&2; exit 1; }
-          resolved_digest="$(timeout --signal=TERM --kill-after=2s 20s gcloud artifacts docker images describe "$expected_tag" \
+          lookup="$expected_tag"
+          if [[ -n "$RELEASE_PREBUILT_RUN_ID" ]]; then
+            [[ "$(jq -er '.digests.agent' "$RELEASE_PREBUILT_IMAGES_PATH")" == "$push_digest" ]] || exit 1
+            lookup="${expected_tag%:*}@$push_digest"
+          fi
+          resolved_digest="$(timeout --signal=TERM --kill-after=2s 20s gcloud artifacts docker images describe "$lookup" \
             --project "$GCP_PROJECT" --format='value(image_summary.digest)')"
           [[ "$resolved_digest" == "$push_digest" ]] || { echo 'agent release tag no longer resolves to the smoked push digest' >&2; exit 1; }
           echo "AGENT_IMAGE_PUSH_DIGEST=$push_digest" >> "$GITHUB_ENV"
@@ -541,12 +748,71 @@ jobs:
           else
             echo 'basic5=false' >> "$GITHUB_OUTPUT"
           fi
+      - name: Install reviewed ordinary API 3 recovery evidence
+        if: inputs.ordinary_api3_recovery == true
+        env:
+          OWNER_ORDINARY_API3_RECOVERY: ${{ inputs.ordinary_api3_recovery }}
+          IMAGE_TAG: ${{ needs.plan.outputs.sha }}
+          RELEASE_COMPONENTS: ${{ needs.plan.outputs.components }}
+          REQUESTED_PERSISTENCE: ${{ inputs.persistence }}
+          REQUESTED_COMPONENTS: ${{ inputs.components }}
+          BUILD_ONLY: ${{ inputs.build_only }}
+          BREAK_GLASS: ${{ inputs.break_glass }}
+          NATIVE_WEB_QUALIFICATION: ${{ inputs.native_web_qualification }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_DEPLOY_SERVICE_ACCOUNT: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+          FIRESTORE_PAIR: ${{ steps.release_path.outputs.firestore_pair }}
+          BASIC5: ${{ steps.release_path.outputs.basic5 }}
+        run: |
+          [[ "$GITHUB_JOB" == release && "$FIRESTORE_PAIR" == true &&
+             "$BASIC5" == true && "$CURRENT_ONLY_CLEANUP" != true ]] || exit 1
+          pnpm exec tsx scripts/owner-api3-recovery-intake.ts --install
+      - name: Qualify the ordinary API 3 worker rollback before delivery guard mutations
+        if: inputs.ordinary_api3_recovery == true
+        env:
+          IMAGE_TAG: ${{ needs.plan.outputs.sha }}
+          REQUESTED_PERSISTENCE: ${{ inputs.persistence }}
+          REQUESTED_COMPONENTS: ${{ inputs.components }}
+          BUILD_ONLY: ${{ inputs.build_only }}
+          BREAK_GLASS: ${{ inputs.break_glass }}
+          NATIVE_WEB_QUALIFICATION: ${{ inputs.native_web_qualification }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_DEPLOY_SERVICE_ACCOUNT: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+        run: |
+          [[ "$GITHUB_JOB" == release ]] || exit 1
+          baseline="$(pnpm exec tsx scripts/owner-worker-recovery.ts --preflight)" || exit 1
+          [[ -n "$baseline" && "$baseline" != *$'\n'* && "$baseline" != *$'\r'* ]] || exit 1
+          printf 'OWNER_WORKER_BASELINE=%s\n' "$baseline" >> "$GITHUB_ENV"
+      - name: Bind the maintained native pair and archive before any delivery mutation
+        if: inputs.archive_maintenance_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER_RELEASE_RESTORE_TARGET_PROOF: ${{ inputs.archive_restore_proof }}
+          ARCHIVE_ARTIFACT_ID: ${{ steps.archive_observation.outputs.artifact_id }}
+          ARCHIVE_FIRESTORE_PAIR: ${{ steps.release_path.outputs.firestore_pair }}
+          IMAGE_TAG: ${{ needs.plan.outputs.sha }}
+          RELEASE_COMPONENTS: ${{ needs.plan.outputs.components }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_DEPLOY_SERVICE_ACCOUNT: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+        run: |
+          [[ "$ARCHIVE_FIRESTORE_PAIR" == true ]]
+          pnpm exec tsx scripts/owner-release-archive-handoff.ts --prepare
+          # Expose the compact reviewed input only to this opted-in release.
+          if [[ "$OWNER_RELEASE_RESTORE_TARGET_PROOF" == *$'\n'* || "$OWNER_RELEASE_RESTORE_TARGET_PROOF" == *$'\r'* ]]; then
+            exit 2
+          fi
+          echo "OWNER_RELEASE_RESTORE_TARGET_PROOF=$OWNER_RELEASE_RESTORE_TARGET_PROOF" >> "$GITHUB_ENV"
       - name: Check declared basic editor prerequisites before delivery guard mutations
         if: steps.release_path.outputs.firestore_pair == 'true'
         env:
           GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           GCP_DEPLOY_SERVICE_ACCOUNT: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
-        run: pnpm exec tsx scripts/owner-editor-release-inventory.ts --release-preflight
+          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          IMAGE_TAG: ${{ needs.plan.outputs.sha }}
+          RELEASE_COMPONENTS: ${{ needs.plan.outputs.components }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$RELEASE_SHA" ]]
+          pnpm exec tsx scripts/owner-editor-release-inventory.ts --release-preflight
       - name: Archive basic editor prerequisite observation
         if: always() && steps.release_path.outputs.firestore_pair == 'true'
         uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
@@ -555,12 +821,6 @@ jobs:
           path: owner-editor-release-inventory.json
           if-no-files-found: ignore
           retention-days: 14
-      - name: Install the fixed signature verifier for the reviewed spending profile
-        if: inputs.estimated_cost_release_profile != ''
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
-        with:
-          cosign-release: v3.1.3
-          install-dir: ${{ runner.temp }}/estimated-cost-cosign
       - name: Verify actual spending profile prerequisites before delivery guard mutations
         if: inputs.estimated_cost_release_profile != '' || steps.release_path.outputs.basic5 == 'true'
         env:
@@ -593,6 +853,12 @@ jobs:
       - name: Release Firestore pair with delivery guard
         if: steps.release_path.outputs.firestore_pair == 'true'
         env:
+          OWNER_ORDINARY_API3_RECOVERY: ${{ inputs.ordinary_api3_recovery }}
+          REQUESTED_PERSISTENCE: ${{ inputs.persistence }}
+          REQUESTED_COMPONENTS: ${{ inputs.components }}
+          BUILD_ONLY: ${{ inputs.build_only }}
+          BREAK_GLASS: ${{ inputs.break_glass }}
+          NATIVE_WEB_QUALIFICATION: ${{ inputs.native_web_qualification }}
           GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           GCP_DEPLOY_SERVICE_ACCOUNT: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
           RELEASE_BASIC5: ${{ steps.release_path.outputs.basic5 }}
@@ -689,8 +955,33 @@ jobs:
             ${{ runner.temp }}/owner-bootstrap-agent-successor-observed_exact_successor.json
           if-no-files-found: ignore
           retention-days: 14
+      - name: Archive reviewed restore decision journal
+        if: always() && steps.release_path.outputs.firestore_pair == 'true'
+        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
+        with:
+          name: owner-release-recovery-${{ needs.plan.outputs.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/owner-release-recovery-${{ github.run_id }}-${{ github.run_attempt }}/start.json
+            ${{ runner.temp }}/owner-release-recovery-${{ github.run_id }}-${{ github.run_attempt }}/admission.json
+            ${{ runner.temp }}/owner-release-recovery-${{ github.run_id }}-${{ github.run_attempt }}/outcome.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Archive the protected deployment handoff identity
+        if: always() && inputs.archive_maintenance_run_id != ''
+        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808
+        with:
+          name: owner-release-archive-handoff-${{ needs.plan.outputs.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/owner-release-archive-handoff.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Remove runner-local private archived runtime inputs
+        if: always() && inputs.archive_maintenance_run_id != ''
+        run: /usr/bin/rm -rf -- "$RUNNER_TEMP/owner-archived-runtime-pack" "$RUNNER_TEMP/archive-maintenance" "$RUNNER_TEMP/owner-reclosed-predecessor"
+      - name: Remove runner-local private ordinary API 3 recovery evidence
+        if: always() && inputs.ordinary_api3_recovery == true
+        run: /usr/bin/rm -f -- "$RUNNER_TEMP/ordinary-api3-identity.json" "$RUNNER_TEMP/ordinary-api3-workers.json"
       - name: Keep only the current deployment
-        if: vars.CURRENT_ONLY_CLEANUP == 'true'
+        if: vars.CURRENT_ONLY_CLEANUP == 'true' && inputs.archive_maintenance_run_id == '' && inputs.ordinary_api3_recovery != true
         run: >-
           python3 infra/gcp/cleanup-current.py
           --project "$GCP_PROJECT" --region "$GCP_REGION"
@@ -700,6 +991,9 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' &&
       inputs.native_web_qualification == 'read_only' && inputs.build_only != true &&
+      inputs.ordinary_api3_recovery != true &&
+      inputs.prebuilt_run_id == '' && inputs.api3_recovery_proof == '' &&
+      inputs.archive_maintenance_run_id == '' && inputs.archive_restore_proof == '' &&
       github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
       github.workflow_ref == 'bmson/assistant/.github/workflows/deploy.yml@refs/heads/main' &&
       github.workflow_sha == github.sha &&

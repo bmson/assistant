@@ -1,18 +1,154 @@
+import { commitmentReminderDecision } from '@assistant/application/commitments';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import {
+  assertFirestoreInstallationOwner,
+  assertPrivacyErasureFenceUnchanged,
   FirestoreCommitmentMutationRepository,
+  FirestoreOwnerContextRepository,
+  FirestoreProfilePeopleReadRepository,
   getFirestoreClosedCommitmentOverview,
   getFirestoreCommitmentOverview,
+  readPrivacyErasureFence,
 } from '@assistant/firestore';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
-import { getApplication, getFirestoreInstallationStore } from '@/lib/server';
-import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
+import {
+  createPostgresOwnerContextRepository,
+  createPostgresProfilePeopleReadRepository,
+  getApplication,
+  getCommitmentReminderService,
+  getDb,
+  getFirestoreInstallationStore,
+  getRelationshipCadence,
+  postgresPrivacyObservationFence,
+  setPostgresCommitmentPerson,
+} from '@/lib/server';
+import {
+  authenticateMobileBearer,
+  authenticateMobileOwner,
+  isMobileAuthed,
+  mobileJson,
+  mobileUnauthorized,
+  resolveAuthenticatedInstallationOwner,
+  resolveMobileOwner,
+} from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
 
-const ACTIONS = 'resolve, snooze, dismiss, correct, or reopen';
+const ACTIONS = 'resolve, resolve-reminder, snooze, snooze-reminder, dismiss, correct, or reopen';
 /** Matches the web hub's snooze: one day, chosen by the action rather than the caller. */
 const SNOOZE_MS = 24 * 3600 * 1000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const PERSON_ITEMS_LIMIT = 30;
+
+async function readPersonReconnect(ownerId: string, personId: string, now: Date) {
+  try {
+    const repository = await getRelationshipCadence(ownerId);
+    const view = await repository.readWeekly(now);
+    if (view.enabled && !view.available) return { state: 'unavailable' } as const;
+    const suggestion =
+      view.available && view.enabled
+        ? view.suggestions.find((row) => row.personId === personId && row.actionable)
+        : undefined;
+    return {
+      state: 'available',
+      suggestion: suggestion ? { reconnectEveryDays: suggestion.reconnectEveryDays } : null,
+    } as const;
+  } catch {
+    return { state: 'unavailable' } as const;
+  }
+}
+
+async function readPersonItems(request: Request, personId: string): Promise<Response> {
+  const principal = await authenticateMobileBearer(request);
+  if (!principal) return mobileUnauthorized();
+  const owner = await resolveMobileOwner(principal);
+  if (!owner.ok) return mobileJson({ error: 'Open items unavailable' }, { status: 503 });
+  if (!UUID.test(personId)) return mobileJson({ error: 'invalid person id' }, { status: 400 });
+  const { ownerId } = owner;
+  try {
+    const store =
+      loadConfig().PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
+    const fence = store ? await readPrivacyErasureFence(store, ownerId) : null;
+    const postgresFence = store ? null : await postgresPrivacyObservationFence(getDb(), ownerId);
+    if (store) await assertFirestoreInstallationOwner(store, ownerId);
+    const people = store
+      ? new FirestoreProfilePeopleReadRepository(store, ownerId)
+      : createPostgresProfilePeopleReadRepository(getDb(), ownerId, undefined, {
+          browseOnly: true,
+        });
+    const commitments = store
+      ? new FirestoreOwnerContextRepository(store)
+      : createPostgresOwnerContextRepository(getDb());
+    const person = await people.getContact(personId);
+    if (
+      !person ||
+      person.id !== personId ||
+      person.trust === 'owner' ||
+      ('agentId' in person && person.agentId !== undefined && person.agentId !== ownerId)
+    )
+      return mobileJson({ error: 'person not found' }, { status: 404 });
+    const now = new Date();
+    const [rows, reconnect] = await Promise.all([
+      commitments.listOpenCommitments({
+        agentId: ownerId,
+        personId,
+        now,
+        limit: PERSON_ITEMS_LIMIT + 1,
+      }),
+      readPersonReconnect(ownerId, personId, now),
+    ]);
+    const current = await people.getContact(personId);
+    if (!current || current.identityRevision !== person.identityRevision)
+      throw new Error('Person changed during the read');
+    if (store) {
+      await assertFirestoreInstallationOwner(store, ownerId);
+      await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
+    } else if ((await postgresPrivacyObservationFence(getDb(), ownerId)) !== postgresFence) {
+      throw new Error('Privacy erasure changed during the read');
+    }
+    return mobileJson({
+      personId,
+      name: person.name,
+      relationship: person.relationship ?? '',
+      hasMore: rows.length > PERSON_ITEMS_LIMIT,
+      reconnect,
+      commitments: rows
+        .slice(0, PERSON_ITEMS_LIMIT)
+        .map(({ id, kind, title, details, nextAction, dueAt, status }) => ({
+          id,
+          kind,
+          title,
+          details,
+          nextAction,
+          dueAt: dueAt?.toISOString() ?? null,
+          status,
+        })),
+    });
+  } catch {
+    return mobileJson({ error: 'Open items unavailable' }, { status: 503 });
+  }
+}
+
+async function commitmentReminderResponse(
+  input: unknown,
+  apply: boolean,
+  action: 'resolve-reminder' | 'snooze-reminder',
+): Promise<Response> {
+  const parsed = commitmentReminderDecision.safeParse(input);
+  if (!parsed.success)
+    return mobileJson({ error: 'Invalid commitment reminder decision' }, { status: 400 });
+  const owner = await resolveAuthenticatedInstallationOwner();
+  if (!owner.ok) return mobileJson({ error: 'Commitment unavailable' }, { status: 503 });
+
+  const receipt = await getCommitmentReminderService(owner.ownerId).decide(
+    action,
+    parsed.data,
+    apply,
+  );
+  return receipt
+    ? mobileJson(receipt)
+    : mobileJson({ error: 'Commitment reminder unavailable' }, { status: apply ? 409 : 404 });
+}
 
 /**
  * Open loops the assistant is tracking. The memory desk has always had these on
@@ -20,7 +156,16 @@ const SNOOZE_MS = 24 * 3600 * 1000;
  * raised in conversation and then only ever be resolved from a browser.
  */
 export async function GET(request: Request): Promise<Response> {
+  const personId = new URL(request.url).searchParams.get('personId');
+  if (personId !== null) return readPersonItems(request, personId);
   if (!(await isMobileAuthed(request))) return mobileUnauthorized();
+  const { searchParams } = new URL(request.url);
+  if (searchParams.has('operationId'))
+    return commitmentReminderResponse(
+      Object.fromEntries(searchParams),
+      false,
+      searchParams.get('action') === 'snooze-reminder' ? 'snooze-reminder' : 'resolve-reminder',
+    );
   const config = loadConfig();
   const { commitments, closedCommitments } = await (async () => {
     if (config.PERSISTENCE_DRIVER !== 'firestore') {
@@ -61,10 +206,16 @@ export async function POST(request: Request): Promise<Response> {
     'id',
     'nextAction',
     'expectedUpdatedAt',
+    'dueAt',
     'operationId',
     'title',
+    'personId',
+    'expectedPersonId',
   ]);
   if (!mutationBody.ok) return mutationBody.response;
+  const action = mutationBody.value?.action;
+  if (action === 'resolve-reminder' || action === 'snooze-reminder')
+    return commitmentReminderResponse(mutationBody.value, true, action);
   const config = loadConfig();
   const body = mutationBody.value as {
     action?: unknown;
@@ -74,6 +225,8 @@ export async function POST(request: Request): Promise<Response> {
     nextAction?: unknown;
     expectedUpdatedAt?: unknown;
     operationId?: unknown;
+    personId?: unknown;
+    expectedPersonId?: unknown;
   } | null;
   const id = typeof body?.id === 'string' ? body.id : '';
   if (!id) return mobileJson({ error: 'id is required' }, { status: 400 });
@@ -129,6 +282,29 @@ export async function POST(request: Request): Promise<Response> {
 
   try {
     switch (body?.action) {
+      case 'link-person':
+      case 'unlink-person': {
+        const owner = await authenticateMobileOwner(request);
+        if (!owner) return mobileUnauthorized();
+        const personId = body.action === 'link-person' ? body.personId : null;
+        const expected = body.expectedPersonId ?? null;
+        if (
+          !UUID.test(id) ||
+          (body.action === 'link-person' &&
+            (typeof personId !== 'string' || !UUID.test(personId))) ||
+          (expected !== null && (typeof expected !== 'string' || !UUID.test(expected))) ||
+          (body.action === 'unlink-person' && expected === null)
+        )
+          return mobileJson({ error: 'invalid commitment or person id' }, { status: 400 });
+        const target = typeof personId === 'string' ? personId : null;
+        const previous = typeof expected === 'string' ? expected : null;
+        const changed = firestore
+          ? await firestore.setPerson(id, target, previous)
+          : await setPostgresCommitmentPerson(getDb(), owner.ownerId, id, target, previous);
+        return changed
+          ? mobileJson({ ok: true })
+          : mobileJson({ error: 'The person or open item changed.' }, { status: 409 });
+      }
       case 'resolve':
         return settled(await operations.resolve(id, 'Owner confirmed this loop is resolved.'));
       case 'snooze':

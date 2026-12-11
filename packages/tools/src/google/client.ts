@@ -261,10 +261,14 @@ export class GoogleClient {
     }
   }
 
-  async api<T>(url: string, init: RequestInit = {}): Promise<T> {
+  async api<T>(
+    url: string,
+    init: RequestInit = {},
+    beforeRequest?: () => Promise<void>,
+  ): Promise<T> {
     try {
       return await providerTransaction(init.signal, this.timeoutMs, 'Google', (signal) =>
-        this.apiWithinDeadline<T>(url, { ...init, signal }),
+        this.apiWithinDeadline<T>(url, { ...init, signal }, beforeRequest),
       );
     } catch (error) {
       if (
@@ -279,7 +283,11 @@ export class GoogleClient {
     }
   }
 
-  private async apiWithinDeadline<T>(url: string, init: RequestInit): Promise<T> {
+  private async apiWithinDeadline<T>(
+    url: string,
+    init: RequestInit,
+    beforeRequest?: () => Promise<void>,
+  ): Promise<T> {
     assertGoogleApiUrl(url);
     const method = (init.method ?? 'GET').toUpperCase();
     const retryableRead = method === 'GET' || method === 'HEAD';
@@ -301,6 +309,7 @@ export class GoogleClient {
       headers.set('authorization', `Bearer ${token}`);
 
       await this.opts.tokenProvider?.authorizeRequest?.(url, method);
+      await beforeRequest?.();
       let res: Response;
       try {
         res = await this.fetchWithTimeout(url, { ...init, method, headers });
@@ -606,6 +615,7 @@ export function buildRawEmail(input: {
   subject: string;
   body: string;
   html?: string;
+  literalBody?: boolean;
   inReplyTo?: string;
   references?: string;
   attachments?: EmailAttachment[];
@@ -647,7 +657,16 @@ export function buildRawEmail(input: {
     ].join('\r\n');
   } else {
     bodyHeaderLines = ['Content-Type: text/plain; charset=UTF-8'];
-    bodyContent = input.body;
+    if (input.literalBody) {
+      bodyHeaderLines.push('Content-Transfer-Encoding: base64');
+      bodyContent =
+        Buffer.from(input.body, 'utf8')
+          .toString('base64')
+          .match(/.{1,76}/g)
+          ?.join('\r\n') ?? '';
+    } else {
+      bodyContent = input.body;
+    }
   }
 
   const attachments = input.attachments ?? [];

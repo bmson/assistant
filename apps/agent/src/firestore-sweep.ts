@@ -1,4 +1,5 @@
 import { parseFirestoreEmbeddingSpace } from '@assistant/config';
+import { calendarChangeDigestEnabled } from '@assistant/config/google-calendar';
 import {
   backfillMessageEmbeddings,
   dispatchOutbox,
@@ -19,19 +20,33 @@ import {
   runDueSchedules,
 } from '@assistant/core';
 import {
+  createFirestoreWeeklySignalCollection,
   FirestoreBudgetCapsRepository,
   FirestoreOutbox,
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
-import { ASSISTANT_HEALTH_MONITOR_SCHEDULE, type TaskQueue } from '@assistant/persistence';
-import { ensureAwarenessSchedule } from './awareness-schedule.js';
+import {
+  ASSISTANT_HEALTH_MONITOR_SCHEDULE,
+  CALENDAR_DIGEST_PULSE_SCHEDULE,
+  type TaskQueue,
+} from '@assistant/persistence';
+import {
+  ensureAwarenessSchedule,
+  ensureCareLeadSchedule,
+  ensureRenewalDigestSchedule,
+  ensureWeatherImpactSchedule,
+  ensureWeeklyReconnectSchedule,
+  ensureWeeklyReviewSchedule,
+} from './awareness-schedule.js';
 import {
   type AgentDeps,
   agentServices,
   firestoreMaintenanceReady,
   pinnedMemoryEmbed,
 } from './deps.js';
+import { advanceDeviceWakeBrief } from './device-sleep-briefing.js';
 import { executorDeps } from './executor-deps.js';
+import { configuredLeaveTripWake } from './leave-trip-wake.js';
 import { ensureRepairSchedule } from './repair-schedule.js';
 import {
   acknowledgeFirestoreSweepRecovery,
@@ -109,7 +124,18 @@ export async function runFirestoreSweep(
   const step = (name: string, fn: () => Promise<number>) => attempt(name, fn, 0);
   let releasedReservations = 0;
   let reservationsMarkedUnknown = 0;
+  if (deps.config.QUEUE_DRIVER === 'cloudtasks') {
+    await attempt(
+      'dispatchLeaveTripWake',
+      async () => configuredLeaveTripWake(deps, clock)?.(),
+      null,
+    );
+  }
+
   const report: Record<string, number> = {
+    expiredWeeklySignalEvidence: await step('expireWeeklySignalEvidence', () =>
+      createFirestoreWeeklySignalCollection(store).prune(new Date()),
+    ),
     expiredApprovalsWoke: await step(
       'expireStaleApprovals',
       async () => (await expireStaleApprovals(persistence.approvals)).length,
@@ -138,7 +164,7 @@ export async function runFirestoreSweep(
     ),
     awarenessSchedulesCreated: timezone
       ? await step('ensureAwarenessSchedule', () =>
-          ensureAwarenessSchedule(store, deps.config.FIRESTORE_AGENT_ID, new Date()),
+          ensureAwarenessSchedule(store, deps.config.FIRESTORE_AGENT_ID, startedAt),
         )
       : 0,
     schedulesFired: await step('runDueSchedules', async () => {
@@ -149,17 +175,56 @@ export async function runFirestoreSweep(
           deps.config.FIRESTORE_AGENT_ID,
           deps.config.SELF_REPAIR_DAILY_LIMIT,
         );
+      await step('ensureWeeklyReconnectSchedule', () =>
+        ensureWeeklyReconnectSchedule(store, deps.config.FIRESTORE_AGENT_ID, startedAt),
+      );
+      if (isCodeJobEnabled('weather-impact.evening'))
+        await step('ensureWeatherImpactSchedule', () =>
+          ensureWeatherImpactSchedule(store, deps.config.FIRESTORE_AGENT_ID, startedAt),
+        );
+      await step('ensureRenewalDigestSchedule', () =>
+        ensureRenewalDigestSchedule(store, deps.config.FIRESTORE_AGENT_ID),
+      );
+      await step('ensureWeeklyReviewSchedule', () =>
+        ensureWeeklyReviewSchedule(store, deps.config.FIRESTORE_AGENT_ID, startedAt),
+      );
+      if (deps.config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED)
+        await step('ensureCareLeadSchedule', () =>
+          ensureCareLeadSchedule(store, deps.config.FIRESTORE_AGENT_ID, startedAt),
+        );
       const scheduleRepository = new FirestoreScheduleRepository(store);
       await step('updateDefaultHealthMonitorCadence', async () => {
         await scheduleRepository.updateDefaultHealthMonitorCadence(
           deps.config.FIRESTORE_AGENT_ID,
-          nextRun(ASSISTANT_HEALTH_MONITOR_SCHEDULE.cron, timezone, new Date()),
+          nextRun(ASSISTANT_HEALTH_MONITOR_SCHEDULE.cron, timezone, startedAt),
         );
         return 0;
       });
+      if (calendarChangeDigestEnabled(deps.config)) {
+        await step('ensureCalendarDigestPulseCadence', async () => {
+          await scheduleRepository.ensureCalendarDigestPulseCadence(
+            deps.config.FIRESTORE_AGENT_ID,
+            nextRun(CALENDAR_DIGEST_PULSE_SCHEDULE.cron, timezone, new Date()),
+          );
+          return 0;
+        });
+      }
       if (isCodeJobEnabled('briefing.compose') && !firestoreCodeJobUnavailable('briefing.compose'))
         await scheduleRepository.retireDefaultMorningBrief(deps.config.FIRESTORE_AGENT_ID);
+      if (!firestoreCodeJobUnavailable('briefing.compose'))
+        await attempt(
+          'advanceDeviceWakeBrief',
+          () =>
+            advanceDeviceWakeBrief(
+              deps,
+              scheduleRepository,
+              { id: deps.config.FIRESTORE_AGENT_ID, timezone },
+              startedAt,
+            ),
+          false,
+        );
       const fired = await runDueSchedules(scheduleRepository, timezone, {
+        now: startedAt,
         // SQL-only jobs advance their schedule without creating a task.
         isJobEnabled: (job) => isCodeJobEnabled(job) && !firestoreCodeJobUnavailable(job),
         // Goal sessions pass the same gate as PostgreSQL. A goal whose state

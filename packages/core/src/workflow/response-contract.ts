@@ -8,6 +8,15 @@ import {
 } from '../model-router/audit-graders.js';
 import type { PublicActivityScopeData } from './active-read-intent.js';
 import { billingAuditProjection, renderBillingAudit } from './billing-audit.js';
+import {
+  bookingDepositFacts,
+  bookingEvidence,
+  bookingHotelProperty,
+  bookingMailSubject,
+  bookingMailTitle,
+  bookingTotalFacts,
+  type VerifiedHotelTotal,
+} from './booking-disclosure.js';
 import type { BriefingCalendarEvent } from './briefing.js';
 import { calendarEventAnalysisResponse } from './calendar-event-analysis.js';
 import {
@@ -32,6 +41,7 @@ import {
   renderCompoundTripReadResponse,
   upcomingFlightReadProjection,
 } from './compound-trip-read.js';
+import { contactAliasReply } from './contact-alias-chat.js';
 import { createdDocumentVerification } from './document-verification.js';
 import {
   type ExplicitSourceSelection,
@@ -39,7 +49,13 @@ import {
   explicitSourceResponse,
 } from './explicit-source-read.js';
 import { correctFlightWriteClaims } from './flight-write-contract.js';
-import { detectFutureWatchIntent, type FutureWatchIntent } from './future-watch-intent.js';
+import {
+  detectFutureWatchIntent,
+  type FutureWatchIntent,
+  namedWatchCancellation,
+  normalizeWatchTopic,
+} from './future-watch-intent.js';
+import { memoryForgetReply } from './memory-forget.js';
 import {
   familyBirthdayReadProjection,
   type MemoryReadSelection,
@@ -47,6 +63,7 @@ import {
   validMemoryReadSelection,
 } from './memory-read-answer.js';
 import { guardMutationReply } from './mutation-receipt.js';
+import { occasionCorrectionReply } from './occasion-correction.js';
 import { personCalendarResponse } from './person-calendar.js';
 import { matchesHistoricalMemorySearch, type PersonalReadRequest } from './read-intent.js';
 import { effectiveReminders } from './reminder-state.js';
@@ -147,6 +164,8 @@ interface ResponseContractOptions {
   requestText?: string;
   /** Raw owner request taken from this operation's admission, never from mutable prompt history. */
   admittedMutationText?: string;
+  /** The ordinary chat step actually exposed reminder.create. */
+  reminderToolAvailable?: boolean;
   pendingMutationApprovalToolCallIds?: ReadonlySet<string>;
   urlCorpus?: string;
   /** Deterministically detected from the latest owner turn. */
@@ -174,6 +193,10 @@ const OUTBOUND_OBJECTS = 'email|message|sms|text|call|outreach|reply|follow-?up'
 const APPLICATION_OBJECTS =
   'application|applications|job application|application form|career portal|form submission|jobs?|roles?|positions?';
 const CALENDAR_OBJECTS = 'calendar|calendar event|event|appointment|meeting|interview';
+const CALENDAR_NAMED_REMINDER = new RegExp(
+  String.raw`(?:“[^”\n]{1,500}”|"[^"\n]{1,500}"|\b(?:${CALENDAR_OBJECTS})\b)\s+reminders?\b`,
+  'gi',
+);
 const CALENDAR_READ_OBJECTS = 'calendars?|schedule|agenda|upcoming events|appointments';
 const INBOX_READ_OBJECTS = 'inbox|e-?mails?|mail|messages|threads|texts';
 // Read claims are past-tense only, so "check your calendar" (advice) and
@@ -182,7 +205,8 @@ const READ_ACTIONS =
   'checked|reviewed|looked (?:at|through|over|in|into)|went (?:through|over)|searched|scanned|read through|pulled up|examined|inspected';
 const RESEARCH_OBJECTS =
   'research|companies|company list|target companies|job boards?|sources?|search results?';
-const BACKGROUND_OBJECTS = 'mission|task|watch(?:er|es)?|monitor(?:ing)?|tracker';
+const BACKGROUND_OBJECTS =
+  'mission|task|watch(?:er|es)?|monitor(?:ing)?|tracker|digest(?: schedule)?';
 
 const FIRST_PERSON_PREFIX = String.raw`\b(?:i|we|the assistant)(?:['’]ve\s+|\s+(?:(?:have|has|had|just|already|successfully|now|am|are|was|were)\s+)*)`;
 
@@ -368,6 +392,8 @@ export type ActiveWatchReceipt =
       expiresAt: string;
       expectedSenderEmails: string[];
       keywords: string[];
+      topic?: string;
+      importance?: true;
     }
   | {
       channel: 'web';
@@ -402,6 +428,28 @@ export function activeWatchReceipt(
   const expiry = Date.parse(result.expiresAt);
   if (!Number.isFinite(expiry) || expiry <= nowMs) return undefined;
   if (evidence.toolName === 'watch.create') {
+    if (result.mode === 'importance') {
+      if (result.minImportance !== 4 || result.actionableOnly !== true) return undefined;
+      return {
+        channel: 'email',
+        watchId: result.watchId,
+        expiresAt: new Date(expiry).toISOString(),
+        expectedSenderEmails: [],
+        keywords: [],
+        importance: true,
+      };
+    }
+    if (result.mode === 'topic') {
+      if (typeof result.topic !== 'string' || !normalizeWatchTopic(result.topic)) return undefined;
+      return {
+        channel: 'email',
+        watchId: result.watchId,
+        expiresAt: new Date(expiry).toISOString(),
+        expectedSenderEmails: [],
+        keywords: [],
+        topic: result.topic,
+      };
+    }
     const senders = result.expectedSenderEmails;
     if (
       !Array.isArray(senders) ||
@@ -464,6 +512,15 @@ function watchMatchesRequest(
         return false;
       }
     });
+  }
+  if (intent.importance || receipt.importance)
+    return intent.importance === true && receipt.importance === true;
+  if (intent.topic || receipt.topic) {
+    return Boolean(
+      intent.topic &&
+        receipt.topic &&
+        normalizeWatchTopic(intent.topic) === normalizeWatchTopic(receipt.topic),
+    );
   }
   if (intent.explicitEmails.length > 0) {
     return intent.explicitEmails.some((email) => receipt.expectedSenderEmails.includes(email));
@@ -673,6 +730,22 @@ function supports(
             name === 'applications.watch_confirmation',
         ) ||
         usable.some((item) => {
+          if (item.toolName === 'digest.manage') {
+            const result = record(item.result);
+            return (
+              result?.status === 'moved' ||
+              result?.status === 'cancelled' ||
+              result?.status === 'deleted'
+            );
+          }
+          if (item.toolName === 'digest.schedule') {
+            const result = record(item.result);
+            return (
+              result?.enabled === true &&
+              typeof result.scheduleId === 'string' &&
+              typeof result.nextRunAt === 'string'
+            );
+          }
           const receipt = activeWatchReceipt(item);
           if (!receipt) return false;
           const intent = requestText ? detectFutureWatchIntent(requestText) : null;
@@ -826,7 +899,8 @@ function claimedKinds(text: string): ActionKind[] {
   }
   if (
     completedActionClaim(
-      text,
+      // In “cancelled the dentist appointment reminder”, the action is on the reminder.
+      text.replace(CALENDAR_NAMED_REMINDER, 'reminder'),
       CALENDAR_OBJECTS,
       'scheduled|booked|created|updated|cancelled|canceled|confirmed|added|set up|put',
       'scheduled|booked|created|updated|cancelled|canceled|confirmed|added|set up|put|ready|set|on your calendar',
@@ -1032,6 +1106,8 @@ function toolKind(name: string): ActionKind | undefined {
   if (
     name === 'mission.update' ||
     name === 'task.schedule' ||
+    name === 'digest.schedule' ||
+    name === 'digest.manage' ||
     name === 'applications.watch_confirmation' ||
     name === 'watch.create' ||
     name === 'watch.web'
@@ -1376,6 +1452,97 @@ function matchingGmailThreadRows(
       record(row.result)?.complete === true
     );
   });
+}
+
+/** Show one explicitly requested deposit only from one fully read booking thread. */
+export function verifiedBookingDeposit(
+  request: PersonalReadRequest,
+  evidence: ActionEvidence[],
+): string | undefined {
+  if (request.scopeIssue || request.temporalIssue || request.kind === 'calendar') return undefined;
+  const current = currentSuccessfulEvidence(evidence);
+  const searches = matchingGmailSearchRows(request, current);
+  if (!gmailMetadataCoverageComplete(searches)) return undefined;
+
+  const candidates = new Set(
+    searches
+      .flatMap((row) => resultItems(row, 'results'))
+      .map((item) => stringField(item, 'threadId')),
+  );
+  if (candidates.size !== 1) return undefined;
+  const [threadId] = candidates;
+  if (!threadId || !/^[A-Za-z0-9_-]+$/.test(threadId)) return undefined;
+  const facts = new Set(
+    matchingGmailThreadRows(searches, current)
+      .flatMap((row) => resultItems(row, 'messages'))
+      .filter((message) => {
+        const subject = bookingMailSubject(stringField(message, 'subject')).toLowerCase();
+        return (
+          bookingMailTitle(subject) &&
+          request.queryTerms.length > 0 &&
+          request.queryTerms.every((term) => subject.includes(term.toLowerCase()))
+        );
+      })
+      .flatMap((message) => bookingDepositFacts(rawStringField(message, 'text')))
+      .map((fact) => fact.trim().replace(/[!.]$/, '')),
+  );
+  if (facts.size !== 1) return undefined;
+  return `${[...facts][0]}. [Booking email](https://mail.google.com/mail/u/0/#all/${threadId})`;
+}
+
+/** A total is usable only from one complete, current confirmation selected by the read. */
+export function verifiedHotelBookingTotal(
+  request: PersonalReadRequest,
+  evidence: ActionEvidence[],
+): VerifiedHotelTotal | undefined {
+  if (request.scopeIssue || request.temporalIssue || request.kind === 'calendar') return undefined;
+  const current = currentSuccessfulEvidence(evidence);
+  const searches = matchingGmailSearchRows(request, current);
+  if (!gmailMetadataCoverageComplete(searches)) return undefined;
+  const threadIds = new Set(
+    searches
+      .flatMap((row) => resultItems(row, 'results'))
+      .map((hit) => stringField(hit, 'threadId'))
+      .filter(Boolean),
+  );
+  const [threadId] = threadIds;
+  if (threadIds.size !== 1 || !threadId || !/^[A-Za-z0-9_-]+$/.test(threadId)) return undefined;
+
+  const reads = matchingGmailThreadRows(searches, current).filter((row) => {
+    const args = record(row.args);
+    const result = record(row.result);
+    return (
+      row.fromCurrentTask === true &&
+      !args?.startMessageIndex &&
+      !args?.startMessageOffset &&
+      result?.hasMore !== true &&
+      result?.truncated !== true
+    );
+  });
+  if (reads.length !== 1) return undefined;
+  const [read] = reads;
+  if (!read) return undefined;
+  const messages = resultItems(read, 'messages');
+  if (messages.length !== 1 || messages.some((message) => message.truncated === true))
+    return undefined;
+  const projected = resultItems(bookingEvidence(read), 'messages')[0];
+  const message = messages[0];
+  if (!projected || !message) return undefined;
+  const subject = stringField(projected, 'subject');
+  const property = bookingHotelProperty(subject);
+  if (!property || !/\b(?:reservation|booking|confirmation)\b/i.test(subject)) return undefined;
+  const logistics = rawStringField(projected, 'text');
+  if (
+    !logistics
+      .split('\n')
+      .some((line) => bookingHotelProperty(line)?.toLowerCase() === property.toLowerCase()) ||
+    !/\bcheck[ -]?in\b/i.test(logistics)
+  )
+    return undefined;
+  const values = new Set(bookingTotalFacts(rawStringField(message, 'text')));
+  if (values.size !== 1) return undefined;
+  const [value] = values;
+  return value ? { threadId, value } : undefined;
 }
 
 function gmailMetadataCoverageComplete(searches: ActionEvidence[]): boolean {
@@ -4523,7 +4690,13 @@ export function enforcePersonalReadResponse(
   if (request.sourceReads) {
     const result = explicitSourceResponse(request, evidence);
     const unsupported = explicitSourceGaps(request, evidence);
-    return { ...result, blocked: unsupported.length > 0, unsupported };
+    return {
+      ...result,
+      blocked:
+        unsupported.length > 0 ||
+        Boolean((request.schoolRead || request.datedSourceRead) && result.blocked),
+      unsupported,
+    };
   }
   if (request.personCalendar && !request.temporalIssue) {
     const result = personCalendarResponse(request, evidence);
@@ -5051,12 +5224,108 @@ function publicActivityStatusText(
   }
 }
 
+function namedWatchCancellationReply(
+  admittedText: string,
+  evidence: ActionEvidence[],
+): ResponseContractResult | undefined {
+  const requested = namedWatchCancellation(admittedText);
+  if (
+    !requested ||
+    evidence.some((row) => row.fromCurrentTask !== false && row.toolName !== 'watch.cancel')
+  )
+    return;
+  const receipt = evidence.findLast((row) => {
+    const value = record(row.result);
+    return (
+      row.fromCurrentTask !== false &&
+      row.toolName === 'watch.cancel' &&
+      row.status === 'succeeded' &&
+      typeof value?.query === 'string' &&
+      normalizeWatchTopic(value.query) === normalizeWatchTopic(requested)
+    );
+  });
+  const value = record(receipt?.result);
+  const plainName = (name: string) => name.replace(/[\r\n]+/g, ' ').replace(/[`*_[\]<>]/g, '\\$&');
+  if (!value) return;
+  if (
+    value.cancelled === true &&
+    value.status === 'cancelled' &&
+    typeof value.watchId === 'string' &&
+    typeof value.name === 'string'
+  ) {
+    return {
+      text: `I cancelled the “${plainName(value.name)}” watch. Watch ID ${value.watchId}.`,
+      blocked: false,
+      unsupported: [],
+    };
+  }
+  if (value.cancelled === false && value.reason === 'not_found') {
+    return {
+      text: 'I couldn’t find an active watch matching that name.',
+      blocked: false,
+      unsupported: [],
+    };
+  }
+  if (value.cancelled === false && value.reason === 'target_mismatch') {
+    return {
+      text: 'The selected watch did not match the name you gave. Which watch should I cancel?',
+      blocked: false,
+      unsupported: [],
+    };
+  }
+  if (value.cancelled === false && value.reason === 'ambiguous' && Array.isArray(value.matches)) {
+    const choices = value.matches.slice(0, 5).flatMap((option) => {
+      const match = record(option);
+      return typeof match?.name === 'string' && typeof match.watchId === 'string'
+        ? [`- ${plainName(match.name)} (${match.watchId})`]
+        : [];
+    });
+    return {
+      text: ['Which watch should I cancel?', ...choices].join('\n'),
+      blocked: false,
+      unsupported: [],
+    };
+  }
+}
+
 export function enforceResponseContract(
   text: string,
   evidence: ActionEvidence[],
   opts?: ResponseContractOptions,
 ): ResponseContractResult {
+  const watchRequest = detectFutureWatchIntent(opts?.requestText ?? '');
+  if (watchRequest?.importance) {
+    const receipt = evidence
+      .map((row) => activeWatchReceipt(row))
+      .findLast((result) => result?.channel === 'email' && result.importance);
+    if (receipt)
+      return {
+        text: `Your important inbox watch is active in this chat. It alerts you about authenticated incoming email that triage marks as needing your action soon or today. It expires at ${receipt.expiresAt}. Watch ID ${receipt.watchId}.`,
+        blocked: false,
+        unsupported: [],
+      };
+  }
+  const watchCancellation = namedWatchCancellationReply(opts?.admittedMutationText ?? '', evidence);
+  if (watchCancellation) return watchCancellation;
+  const occasionCorrection =
+    contactAliasReply(opts?.admittedMutationText ?? '', evidence) ??
+    memoryForgetReply(opts?.admittedMutationText ?? '', evidence) ??
+    occasionCorrectionReply(opts?.admittedMutationText ?? '', evidence);
+  if (occasionCorrection)
+    return {
+      text: occasionCorrection.text,
+      blocked: !occasionCorrection.confirmed,
+      unsupported: [],
+    };
   text = stripBackgroundNoticeEcho(text);
+  if (
+    opts?.reminderToolAvailable &&
+    opts.admittedMutationText &&
+    !/\b(?:remind|reminders?|alerts?)\b/i.test(opts.admittedMutationText)
+  ) {
+    // Preserve the advice and leave scoped limitations and action receipts alone.
+    text = text.replace(/(?<=[.!?])\s+I (?:cannot|can['’]t) set reminders\.\s*$/i, '');
+  }
   if (opts?.admittedMutationText !== undefined && !opts.publicActivity) {
     const checked = guardMutationReply(
       text,

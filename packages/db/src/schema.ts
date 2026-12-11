@@ -1,10 +1,14 @@
 import type {
+  CommitmentResolutionReceipt,
+  CommitmentSnoozeReceipt,
   DirectEmailRecoveryReason,
   DirectEmailRouting,
   DocumentExtractionMetadata,
   EmailContentProvenanceSnapshot,
+  HomeWeatherSettings,
   ImportArchiveDiagnostics,
   ImportUnitProvenance,
+  NewsFeedbackRule,
   OwnerCallGrantOperation,
   OwnerCallGrantOperationPhase,
   OwnerCallGrantOperationSlot,
@@ -12,7 +16,11 @@ import type {
   OwnerEditorCommand,
   OwnerEditorTerminalResult,
   OwnerMemoryWriteWitness,
+  PayrollSourceState,
   Records,
+  SavedPlaceDetails,
+  Signal,
+  WeeklyReconnectState,
 } from '@assistant/persistence';
 import { sql } from 'drizzle-orm';
 import {
@@ -81,7 +89,7 @@ export const ownerEditorOperations = pgTable(
     ),
     check(
       'owner_editor_operation_command',
-      sql`${t.command} IN ('create_person','update_person_identity','add_family_relationship','correct_owner_family_relationship','correct_owner_memory','create_owner_memory')`,
+      sql`${t.command} IN ('create_person','update_person_identity','add_family_relationship','correct_owner_family_relationship','correct_owner_memory','create_owner_memory','remove_owner_memory')`,
     ),
     check(
       'owner_editor_operation_state',
@@ -147,7 +155,35 @@ export const agents = pgTable('agents', {
   browserProfilePath: text('browser_profile_path'),
   /** Secret Manager secret NAMES (never raw secrets): { googleRefreshToken, twilioFrom, ... } */
   credentialRefs: jsonb('credential_refs').notNull().default({}),
+  homeWeather: jsonb('home_weather').$type<HomeWeatherSettings>(),
+  weeklyReconnect: jsonb('weekly_reconnect').$type<WeeklyReconnectState>(),
   ...timestamps,
+});
+
+export const payrollSources = pgTable('payroll_sources', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => agents.id, { onDelete: 'cascade' }),
+  state: jsonb('state').$type<PayrollSourceState>().notNull(),
+});
+
+/** An owner-selected public feed. Missing rows and unsigned sources are inactive. */
+export const newsProfiles = pgTable('news_profiles', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => agents.id, { onDelete: 'cascade' }),
+  topics: jsonb('topics').$type<string[]>().notNull().default([]),
+  places: jsonb('places').$type<string[]>().notNull().default([]),
+  feedUrl: text('feed_url'),
+  revision: uuid('revision').notNull().defaultRandom(),
+  sourceAuthority: text('source_authority'),
+});
+
+export const newsFeedback = pgTable('news_feedback', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => newsProfiles.agentId, { onDelete: 'cascade' }),
+  rules: jsonb('rules').$type<NewsFeedbackRule[]>().notNull(),
 });
 
 // ── External MCP connections ────────────────────────────────────────────────
@@ -437,11 +473,17 @@ export const commitments = pgTable(
     sourceTaskId: uuid('source_task_id').references((): AnyPgColumn => tasks.id, {
       onDelete: 'set null',
     }),
+    personContactId: uuid('person_contact_id').references((): AnyPgColumn => contacts.id, {
+      onDelete: 'set null',
+    }),
     /** Stable evidence identity; retained across status changes to fence replay. */
     sourceOccurrenceKey: text('source_occurrence_key'),
     /** Owner-authored reopen creates a new occurrence while preserving the closed source row. */
     reopenedFromId: uuid('reopened_from_id'),
     reopenOperationId: uuid('reopen_operation_id'),
+    notificationResolveReceipt: jsonb(
+      'notification_resolve_receipt',
+    ).$type<CommitmentResolutionReceipt>(),
     kind: text('kind').notNull(),
     title: text('title').notNull(),
     details: text('details').notNull().default(''),
@@ -475,8 +517,24 @@ export const commitments = pgTable(
       .on(t.agentId, t.reopenedFromId)
       .where(sql`${t.reopenedFromId} IS NOT NULL`),
     index('commitments_agent_status_idx').on(t.agentId, t.status, t.updatedAt),
+    index('commitments_agent_person_idx')
+      .on(t.agentId, t.personContactId, t.updatedAt)
+      .where(sql`${t.personContactId} IS NOT NULL`),
     index('commitments_conversation_idx').on(t.conversationId, t.status, t.createdAt),
   ],
+);
+
+/** Operational receipts are retained only with their owning commitment. */
+export const commitmentSnoozeReceipts = pgTable(
+  'commitment_snooze_receipts',
+  {
+    commitmentId: uuid('commitment_id')
+      .notNull()
+      .references(() => commitments.id, { onDelete: 'cascade' }),
+    operationId: uuid('operation_id').notNull(),
+    receipt: jsonb('receipt').$type<CommitmentSnoozeReceipt>().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.commitmentId, table.operationId] })],
 );
 
 /**
@@ -1496,9 +1554,25 @@ export const contacts = pgTable(
     aliases: text('aliases').array().notNull().default([]),
     emails: text('emails').array().notNull().default([]),
     phones: text('phones').array().notNull().default([]),
+    /** Bounded recovery metadata, co-located with the private value it verifies. */
+    phoneImportReceipts:
+      jsonb('phone_import_receipts').$type<
+        import('@assistant/persistence').ContactFieldImportReceipt[]
+      >(),
     relationship: text('relationship').notNull().default(''),
     trust: text('trust').notNull().default('unknown'),
     identityAuthority: text('identity_authority', { enum: ['owner', 'inferred'] }),
+    relationshipTextReceipt: jsonb('relationship_text_receipt').$type<
+      NonNullable<Records['contacts']['relationshipTextReceipt']>
+    >(),
+    relationshipEncounter:
+      jsonb('relationship_encounter').$type<
+        NonNullable<Records['contacts']['relationshipEncounter']>
+      >(),
+    relationshipCadence:
+      jsonb('relationship_cadence').$type<
+        NonNullable<Records['contacts']['relationshipCadence']>
+      >(),
     notes: text('notes').notNull().default(''),
     ...timestamps,
   },
@@ -1830,17 +1904,24 @@ export const occasions = pgTable(
     recurrence: text('recurrence').notNull().default('annual'),
     /** Days before the date to start surfacing it in the brief. */
     leadDays: smallint('lead_days').notNull().default(7),
+    /** Optional owner-entered planning estimate in calendar days. */
+    shippingLeadDays: smallint('shipping_lead_days'),
+    shipReminderOccurrence: text('ship_reminder_occurrence'),
+    preparationReminderOccurrence: text('preparation_reminder_occurrence'),
+    wishReminderOccurrence: text('wish_reminder_occurrence'),
     /** Gift ideas / context for this occasion. */
     notes: text('notes').notNull().default(''),
     originTrust: text('origin_trust').notNull().default('owner'),
     quarantined: boolean('quarantined').notNull().default(false),
     ownerConfirmed: boolean('owner_confirmed').notNull().default(false),
     source: text('source'),
+    deceased: boolean('deceased').notNull().default(false),
     ...timestamps,
   },
   (t) => [
     check('occasions_kind_check', sql`${t.kind} IN ('birthday','anniversary','custom')`),
     check('occasions_recurrence_check', sql`${t.recurrence} IN ('annual','once')`),
+    check('occasions_shipping_lead_check', sql`${t.shippingLeadDays} BETWEEN 1 AND 60`),
     check('occasions_month_check', sql`${t.month} >= 1 AND ${t.month} <= 12`),
     check('occasions_day_check', sql`${t.day} >= 1 AND ${t.day} <= 31`),
     check(
@@ -3066,13 +3147,26 @@ export const notificationPrefs = pgTable(
       .references(() => agents.id, { onDelete: 'cascade' }),
     quietStartMin: integer('quiet_start_min'),
     quietEndMin: integer('quiet_end_min'),
+    sleepStartMin: integer('sleep_start_min'),
+    sleepEndMin: integer('sleep_end_min'),
+    windDownEnabled: boolean('wind_down_enabled').notNull().default(false),
+    shortNightEnabled: boolean('short_night_enabled').notNull().default(false),
     /** Most ambient pings allowed out-of-band per owner-local day; null = no cap. */
     ambientDailyCap: integer('ambient_daily_cap'),
+    /** Missing means all supported routine Pulse kinds are enabled. */
+    disabledPulseKinds: text('disabled_pulse_kinds').array(),
     ...timestamps,
   },
   (t) => [
     check('notification_prefs_quiet_start_range', sql`${t.quietStartMin} between 0 and 1439`),
     check('notification_prefs_quiet_end_range', sql`${t.quietEndMin} between 0 and 1439`),
+    check(
+      'notification_prefs_sleep_window',
+      sql`(sleep_start_min is null and sleep_end_min is null)
+          or (sleep_start_min is not null and sleep_end_min is not null
+            and sleep_start_min between 1 and 1439 and sleep_end_min between 0 and 1438
+            and sleep_start_min > sleep_end_min)`,
+    ),
     check('notification_prefs_cap_positive', sql`${t.ambientDailyCap} > 0`),
   ],
 );
@@ -3093,6 +3187,8 @@ export const proactivePings = pgTable(
     urgency: text('urgency').notNull(),
     channel: text('channel').notNull(),
     delivered: boolean('delivered').notNull(),
+    /** Exact owned Pulse occurrence for a recorded policy hold. Older receipts lack it. */
+    pulseMomentId: uuid('pulse_moment_id'),
     /** Suppression reason ('quiet-hours' | 'daily-cap') when not delivered. */
     reason: text('reason'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -3161,6 +3257,21 @@ export const notificationOutbox = pgTable(
       sql`not ${t.retryable} or ${t.status} = 'failed'`,
     ),
   ],
+);
+
+/** A briefing mention is committed with its message and does not consume Pulse capacity. */
+export const commitmentDigestMentions = pgTable(
+  'commitment_digest_mentions',
+  {
+    id: text('id').primaryKey(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    momentKey: text('moment_key').notNull(),
+    messageId: text('message_id').notNull(),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [uniqueIndex('commitment_digest_mentions_owner_key_idx').on(t.agentId, t.momentKey)],
 );
 
 /**
@@ -3784,4 +3895,201 @@ export const googleCalendarConnections = pgTable('google_calendar_connections', 
     .references(() => agents.id, { onDelete: 'cascade' }),
   state: jsonb('state').notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const signals = pgTable(
+  'signals',
+  {
+    id: text().primaryKey(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    kind: text().$type<Signal['kind']>().notNull(),
+    at: text().notNull(),
+    subjectPersonIds: text('subject_person_ids').array().notNull(),
+    record: jsonb().$type<Signal>().notNull(),
+  },
+  (t) => [
+    index('signals_agent_at_idx').on(t.agentId, t.at),
+    index('signals_agent_kind_at_idx').on(t.agentId, t.kind, t.at),
+    index('signals_subject_person_ids_idx').using('gin', t.subjectPersonIds),
+  ],
+);
+/** Owner choices scoped to the current personal Calendar grant. */
+export const googleHouseholdCalendarChoices = pgTable('google_household_calendar_choices', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => googleCalendarConnections.agentId, { onDelete: 'cascade' }),
+  settings: jsonb('settings').notNull(),
+});
+
+export const googleHouseholdAttribution = pgTable('google_household_attribution', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => googleCalendarConnections.agentId, { onDelete: 'cascade' }),
+  settings: jsonb('settings').notNull(),
+});
+
+export const savedPlaces = pgTable(
+  'saved_places',
+  {
+    id: uuid('id').primaryKey(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    revision: uuid('revision').notNull(),
+    details: jsonb('details').$type<SavedPlaceDetails>(),
+  },
+  (t) => [index('saved_places_agent_idx').on(t.agentId)],
+);
+
+export const householdHandoffs = pgTable('household_handoffs', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => agents.id, { onDelete: 'cascade' }),
+  revision: uuid('revision').notNull(),
+  plan: jsonb('plan'),
+});
+
+export const householdCalendarConsents = pgTable('household_calendar_consents', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => agents.id, { onDelete: 'cascade' }),
+  state: jsonb('state').notNull(),
+});
+
+export const schoolRhythms = pgTable(
+  'school_rhythms',
+  {
+    id: text('id').primaryKey(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    revision: uuid('revision').notNull(),
+    record: jsonb('record').notNull(),
+  },
+  (t) => [index('school_rhythms_agent_idx').on(t.agentId)],
+);
+
+export const weeklyCarePlans = pgTable(
+  'weekly_care_plans',
+  {
+    id: text('id').primaryKey(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    revision: uuid('revision').notNull(),
+    record: jsonb('record').notNull(),
+  },
+  (t) => [index('weekly_care_plans_agent_idx').on(t.agentId)],
+);
+
+export const householdMailConsents = pgTable('household_mail_consents', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => agents.id, { onDelete: 'cascade' }),
+  state: jsonb('state').notNull(),
+});
+
+/** Observed Calendar revisions and their quiet owner digest commit together. */
+export const calendarChangeDigests = pgTable('calendar_change_digests', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => googleCalendarConnections.agentId, { onDelete: 'cascade' }),
+  authority: jsonb('authority').$type<Records['calendarChangeDigests']['authority']>().notNull(),
+  state: jsonb('state').$type<Records['calendarChangeDigests']['state']>().notNull(),
+  observedAt: timestamp('observed_at', { withTimezone: true }).notNull(),
+});
+
+/** A revocable one-trip route grant and the next durable deadline check. */
+export const leaveTrips = pgTable('leave_trips', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => agents.id, { onDelete: 'cascade' }),
+  revision: uuid('revision').notNull(),
+  record: jsonb('record').$type<import('@assistant/persistence').LeaveTripRecord>().notNull(),
+});
+
+/** Private feedback for one delivered Pulse mail card. Message deletion removes the receipt. */
+export const pulseCardRatings = pgTable(
+  'pulse_card_ratings',
+  {
+    messageId: uuid('message_id')
+      .primaryKey()
+      .references(() => messages.id, { onDelete: 'cascade' }),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    momentId: uuid('moment_id')
+      .notNull()
+      .unique()
+      .references(() => proactiveMoments.id, { onDelete: 'cascade' }),
+    cardId: text('card_id').notNull(),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }).notNull(),
+    verdict: text('verdict').$type<'useful' | 'not_useful'>(),
+    revision: integer('revision').notNull().default(0),
+    operationId: uuid('operation_id'),
+    ratedAt: timestamp('rated_at', { withTimezone: true }),
+  },
+  (t) => [
+    index('pulse_card_ratings_owner_delivery_idx').on(t.agentId, t.deliveredAt),
+    check(
+      'pulse_card_ratings_verdict_check',
+      sql`(
+        (${t.verdict} IS NULL AND ${t.revision} = 0 AND ${t.operationId} IS NULL AND ${t.ratedAt} IS NULL)
+        OR (${t.verdict} IS NOT NULL AND ${t.verdict} IN ('useful','not_useful') AND
+            ${t.revision} > 0 AND ${t.operationId} IS NOT NULL AND ${t.ratedAt} IS NOT NULL)
+      )`,
+    ),
+  ],
+);
+
+export const pulseMailFeedback = pgTable(
+  'pulse_mail_feedback',
+  {
+    messageId: uuid('message_id')
+      .primaryKey()
+      .references(() => messages.id, { onDelete: 'cascade' }),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    cardId: text('card_id').notNull(),
+    reason: text('reason').notNull(),
+    operationId: uuid('operation_id').notNull(),
+    savedAt: timestamp('saved_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    check(
+      'pulse_mail_feedback_reason_check',
+      sql`${t.reason} IN ('already_knew', 'wrong_or_outdated', 'not_relevant')`,
+    ),
+    index('pulse_mail_feedback_agent_idx').on(t.agentId),
+  ],
+);
+
+/** Short-lived audit evidence. Calendar contents never enter this table. */
+export const weeklySignalEvidence = pgTable(
+  'weekly_signal_evidence',
+  {
+    id: text('id').primaryKey(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    grantRevision: uuid('grant_revision').notNull(),
+    observedAt: timestamp('observed_at', { withTimezone: true }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    evidence: jsonb('evidence').notNull(),
+  },
+  (t) => [
+    index('weekly_signal_evidence_owner_week_idx').on(t.agentId, t.grantRevision, t.observedAt),
+    index('weekly_signal_evidence_expiry_idx').on(t.expiresAt),
+  ],
+);
+
+// Frozen structural predecessor. No runtime reads or writes are enabled here.
+export const derivedHealth = pgTable('derived_health', {
+  agentId: uuid('agent_id')
+    .primaryKey()
+    .references(() => agents.id, { onDelete: 'cascade' }),
+  state: jsonb('state').notNull(),
 });

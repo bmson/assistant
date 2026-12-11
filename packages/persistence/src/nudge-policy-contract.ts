@@ -9,6 +9,9 @@ export interface NudgePolicyFixture {
     prefs: {
       quietStartMin?: number | null;
       quietEndMin?: number | null;
+      sleepStartMin?: number | null;
+      sleepEndMin?: number | null;
+      windDownEnabled?: boolean;
       ambientDailyCap?: number | null;
     } | null,
   ): Promise<void>;
@@ -80,21 +83,80 @@ export function nudgePolicyContract(
       ]);
     });
 
-    it('holds ambient pings inside an overnight quiet window, end exclusive', async () => {
+    it('holds ambient pings from the owner-local overnight start up to the exclusive end', async () => {
       await f.setPrefs({ quietStartMin: 22 * 60, quietEndMin: 7 * 60 });
-      const evaluate = (now: Date) =>
-        f.repository.evaluate(utcOwner(), { urgency: 'ambient', now });
-      expect(await evaluate(LATE_NIGHT)).toEqual({ deliver: false, reason: 'quiet-hours' });
-      expect(await evaluate(new Date('2026-08-25T22:00:00Z'))).toEqual({
+      const owner = { id: f.agentId, timezone: 'America/Los_Angeles' };
+      const evaluate = (iso: string) =>
+        f.repository.evaluate(owner, { urgency: 'ambient', now: new Date(iso) });
+      // In PDT these are 21:59, 22:00, 00:30, 06:59, and 07:00.
+      expect(await evaluate('2026-08-26T04:59:00Z')).toEqual({ deliver: true });
+      const held = { deliver: false, reason: 'quiet-hours' };
+      expect(await evaluate('2026-08-26T05:00:00Z')).toEqual(held);
+      expect(await evaluate('2026-08-26T07:30:00Z')).toEqual(held);
+      expect(await evaluate('2026-08-26T13:59:00Z')).toEqual(held);
+      expect(await evaluate('2026-08-26T14:00:00Z')).toEqual({ deliver: true });
+    });
+
+    it('holds an overnight sleep window across a clock change without spending quota', async () => {
+      await f.setPrefs({ sleepStartMin: 22 * 60, sleepEndMin: 7 * 60, ambientDailyCap: 1 });
+      const owner = { id: f.agentId, timezone: 'America/Los_Angeles' };
+      const evaluate = (iso: string) =>
+        f.repository.evaluate(owner, { urgency: 'ambient', now: new Date(iso) });
+      // Both occurrences of 01:30 on the fall-back morning are inside the window.
+      expect(await evaluate('2026-11-01T08:30:00Z')).toEqual({
         deliver: false,
-        reason: 'quiet-hours',
+        reason: 'sleep-window',
       });
-      expect(await evaluate(new Date('2026-08-26T06:59:00Z'))).toEqual({
+      expect(await evaluate('2026-11-01T09:30:00Z')).toEqual({
         deliver: false,
-        reason: 'quiet-hours',
+        reason: 'sleep-window',
       });
-      expect(await evaluate(new Date('2026-08-26T07:00:00Z'))).toEqual({ deliver: true });
-      expect(await evaluate(MIDDAY)).toEqual({ deliver: true });
+      expect(await evaluate('2026-11-01T15:00:00Z')).toEqual({ deliver: true });
+      expect(await evaluate('2026-11-01T15:01:00Z')).toEqual({
+        deliver: false,
+        reason: 'daily-cap',
+      });
+    });
+
+    it('starts optional wind-down thirty minutes before the overnight window', async () => {
+      const prefs = { sleepStartMin: 22 * 60, sleepEndMin: 7 * 60 };
+      const evaluate = (time: string, urgency: 'ambient' | 'interrupt' = 'ambient') =>
+        f.repository.evaluate(utcOwner(), { urgency, now: new Date(`2026-08-25T${time}:00Z`) });
+      await f.setPrefs(prefs);
+      expect(await evaluate('21:30')).toEqual({ deliver: true });
+      await f.setPrefs({ ...prefs, windDownEnabled: true });
+      expect(await evaluate('21:29')).toEqual({ deliver: true });
+      expect(await evaluate('21:30')).toEqual({ deliver: false, reason: 'sleep-window' });
+      expect(await evaluate('21:31', 'interrupt')).toEqual({ deliver: true });
+      expect(
+        await f.repository.evaluate(utcOwner(), {
+          urgency: 'ambient',
+          sleepWindowOnly: true,
+          now: new Date('2026-08-25T21:45:00Z'),
+        }),
+      ).toEqual({ deliver: false, reason: 'sleep-window' });
+      await f.setPrefs({ windDownEnabled: true });
+      expect(await evaluate('21:45')).toEqual({ deliver: true });
+    });
+
+    it('rechecks the sleep window on an existing reservation and before an outbox send', async () => {
+      const opts = { urgency: 'ambient' as const, channel: 'answer-ready:sleep-retry' };
+      expect(await f.repository.evaluate(utcOwner(), { ...opts, now: MIDDAY })).toEqual({
+        deliver: true,
+      });
+      await f.setPrefs({ sleepStartMin: 22 * 60, sleepEndMin: 7 * 60 });
+      expect(await f.repository.evaluate(utcOwner(), { ...opts, now: LATE_NIGHT })).toEqual({
+        deliver: false,
+        reason: 'sleep-window',
+      });
+      expect(
+        await f.repository.evaluate(utcOwner(), {
+          urgency: 'ambient',
+          sleepWindowOnly: true,
+          now: LATE_NIGHT,
+        }),
+      ).toEqual({ deliver: false, reason: 'sleep-window' });
+      expect(await f.pings()).toHaveLength(1);
     });
 
     it('applies a same-day window in the owner’s own zone', async () => {

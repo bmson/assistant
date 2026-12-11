@@ -1,6 +1,7 @@
 import { toPersonSummaryView } from '@assistant/application/people-view';
 import { mobilePageMetadata } from '@/lib/mobile-document-pages';
 import { parseMobilePeoplePageSize } from '@/lib/mobile-people-pages';
+import { readPeopleLastContactLabels } from '@/lib/people-last-contact';
 import { getMobilePeoplePage } from '@/lib/server';
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
@@ -23,9 +24,13 @@ export async function GET(request: Request): Promise<Response> {
   try {
     const page = await getMobilePeoplePage({ limit, cursor: rawCursor });
     const generatedAt = new Date(page.generatedAt);
+    const labels = await readPeopleLastContactLabels(generatedAt);
     return mobileJson({
       generatedAt: page.generatedAt,
-      people: page.people.map((person) => toPersonSummaryView(person, generatedAt)),
+      people: page.people.map((person) => ({
+        ...toPersonSummaryView(person, generatedAt),
+        lastContact: labels.get(person.id) ?? null,
+      })),
       pagination: mobilePageMetadata({
         limit,
         hasMore: page.hasMore,

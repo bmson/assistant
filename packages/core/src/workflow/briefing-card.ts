@@ -1,3 +1,4 @@
+import type { NewsBriefingStory } from '@assistant/persistence';
 import {
   collapseWhitespace,
   ownerDate,
@@ -13,6 +14,7 @@ import {
   presentationOccurrenceGroups,
   probableCalendarMatchEvidence,
 } from './calendar-relationship.js';
+import { hasVerifiedEventStart } from './outdoor-event-weather.js';
 
 /**
  * The daily briefing as sections rather than prose.
@@ -44,12 +46,21 @@ export interface BriefingAgendaItem {
 
 export interface BriefingListItem {
   title: string;
+  source?: { href: string; label?: 'Open booking email' | 'Open bill email' | 'Review invitation' };
+  invitationEmailReply?: import('@assistant/persistence').InvitationEmailReplyAnchor;
+  invitationProviderRsvp?: import('@assistant/persistence').InvitationReminder['providerRsvp'];
+  birthdaySource?: { calendarId: string; eventId: string; start: string };
   detail?: string;
   /** A short right-aligned tag: an approval code, a date, a count. */
   meta?: string;
 }
 
 export type BriefingSection =
+  | {
+      type: 'news';
+      title: string;
+      items: (NewsBriefingStory & { detail: string })[];
+    }
   | {
       type: 'agenda';
       title: string;
@@ -75,11 +86,14 @@ export type BriefingSection =
 
 export interface BriefingCard {
   kind: 'briefing';
+  modelDispatch?: 'briefing-model-not-dispatched-v1';
+  householdCalendarLink?: string;
   id: string;
   /** The day the briefing is for, as the owner reads it. */
   date: string;
   timeZone: string;
   lead: string;
+  morningStackCount?: number;
   sections: BriefingSection[];
 }
 
@@ -115,6 +129,7 @@ function eventTime(event: BriefingCalendarEvent, timeZone: string, now: Date): s
  * their incoming order within a day (the sort is stable).
  */
 function localDayOrder(event: BriefingCalendarEvent, timeZone: string): string {
+  if (!Number.isFinite(Date.parse(event.start))) return '~';
   const day = event.allDay
     ? event.start.slice(0, 10)
     : new Intl.DateTimeFormat('en-CA', {
@@ -144,10 +159,14 @@ export function agendaSection(input: {
   complete: boolean;
   conflicts: CalendarConflict[];
   salient: EventSalience[];
+  displayEvent?: (event: BriefingCalendarEvent) => BriefingCalendarEvent;
+  outdoorForecasts?: ReadonlyMap<BriefingCalendarEvent, string>;
+  forecastFirst?: boolean;
   timeZone: string;
   now: Date;
 }): BriefingSection | undefined {
   if (!input.events.length && input.complete) return undefined;
+  const displayEvent = input.displayEvent ?? ((event) => event);
   const conflicting = new Set(
     input.conflicts
       .filter((conflict) => !isCalendarAdvisoryRelationship(conflict.relationship))
@@ -186,11 +205,13 @@ export function agendaSection(input: {
       ...new Set(
         events.map(
           (event) =>
-            `${tidy(event.calendar) || 'Calendar'} ${ownerTime(event.start, input.timeZone)}${new Set(events.map((source) => Date.parse(source.end))).size > 1 ? `–${ownerTime(event.end, input.timeZone)}` : ''}`,
+            `${tidy(displayEvent(event).calendar) || 'Calendar'} ${ownerTime(event.start, input.timeZone)}${new Set(events.map((source) => Date.parse(source.end))).size > 1 ? `–${ownerTime(event.end, input.timeZone)}` : ''}`,
         ),
       ),
     ];
-    const locations = [...new Set(events.map((event) => tidy(event.location)).filter(Boolean))];
+    const locations = [
+      ...new Set(events.map((event) => tidy(displayEvent(event).location)).filter(Boolean)),
+    ];
     addConflictNote(
       representative,
       `Likely the same event: ${sourceTimes.join('; ')}${locations.length > 1 ? '; source locations differ' : ''}.`,
@@ -210,9 +231,11 @@ export function agendaSection(input: {
   }
   const important = (events: BriefingCalendarEvent[]) =>
     events.some((event) => conflicting.has(eventKey(event)) || notes.has(eventKey(event)));
+  const forecastGroup = (events: BriefingCalendarEvent[]) =>
+    events.some((event) => input.outdoorForecasts?.has(event));
   const selected = [...groups]
     .sort((a, b) => Number(important(b.events)) - Number(important(a.events)))
-    .slice(0, MAX_AGENDA)
+    .filter(({ events }, index) => index < MAX_AGENDA || forecastGroup(events))
     .sort(
       (a, b) =>
         localDayOrder(a.representative, input.timeZone).localeCompare(
@@ -230,6 +253,7 @@ export function agendaSection(input: {
     ...(omittedCount > 0 ? { omittedCount } : {}),
     items: selected.map(({ events, representative }) => {
       const key = eventKey(representative);
+      const display = displayEvent(representative);
       const note =
         conflictNotes.get(key) ?? events.map((event) => notes.get(eventKey(event))).find(Boolean);
       const flag = events.some((event) => conflicting.has(eventKey(event)))
@@ -241,14 +265,41 @@ export function agendaSection(input: {
         (latest, event) => (Date.parse(event.end) > Date.parse(latest) ? event.end : latest),
         representative.end,
       );
+      const forecastNote = forecastGroup(events)
+        ? events.some((event) => tidy(event.location) !== tidy(representative.location))
+          ? 'Event location unconfirmed'
+          : events.some(
+                (event) =>
+                  event.allDay !== representative.allDay ||
+                  (event.allDay
+                    ? event.start !== representative.start
+                    : Date.parse(event.start) !== Date.parse(representative.start)),
+              )
+            ? 'Event time unconfirmed'
+            : events.map((event) => input.outdoorForecasts?.get(event)).find(Boolean)
+        : undefined;
+      const calendarNote = note ? truncateAtBoundary(note, DETAIL_LIMIT) : undefined;
+      const details = (
+        input.forecastFirst ? [forecastNote, calendarNote] : [calendarNote, forecastNote]
+      )
+        .filter(Boolean)
+        .join(' · ');
+      const timeUnconfirmed =
+        !representative.allDay &&
+        forecastNote !== undefined &&
+        !hasVerifiedEventStart(representative);
       return {
-        day: eventDay(representative, input.timeZone, input.now),
-        time: eventTime({ ...representative, end }, input.timeZone, input.now),
-        ...(!representative.allDay ? { start: representative.start, end } : {}),
-        title: tidy(representative.summary) || 'Untitled event',
-        ...(representative.location ? { location: tidy(representative.location) } : {}),
+        day: timeUnconfirmed
+          ? 'Date unconfirmed'
+          : eventDay(representative, input.timeZone, input.now),
+        time: timeUnconfirmed
+          ? 'Time unconfirmed'
+          : eventTime({ ...representative, end }, input.timeZone, input.now),
+        ...(!representative.allDay && !timeUnconfirmed ? { start: representative.start, end } : {}),
+        title: tidy(display.summary) || 'Untitled event',
+        ...(display.location ? { location: tidy(display.location) } : {}),
         ...(flag ? { flag } : {}),
-        ...(note ? { note: truncateAtBoundary(note, DETAIL_LIMIT) } : {}),
+        ...(details ? { note: details } : {}),
       };
     }),
   };
@@ -289,6 +340,8 @@ export function listSection(
       title: tidy(item.title),
       ...(item.detail && tidy(item.detail) ? { detail: brief(item.detail) } : {}),
       ...(item.meta && tidy(item.meta) ? { meta: tidy(item.meta) } : {}),
+      ...(item.source ? { source: item.source } : {}),
+      ...(item.birthdaySource ? { birthdaySource: item.birthdaySource } : {}),
     }))
     .filter((item) => item.title);
   return kept.length ? { type, title, items: kept } : undefined;
@@ -302,6 +355,8 @@ export function listSection(
 export function briefingMarkdown(lead: string, sections: BriefingSection[]): string {
   const blocks = [lead.trim()];
   for (const section of sections) {
+    // Feed content is view-only. Persist it in card parts, outside model history.
+    if (section.type === 'news') continue;
     if (section.type === 'weather') {
       const reading = [
         `${section.temperature}, ${section.condition.toLowerCase()}`,
@@ -340,7 +395,7 @@ export function briefingMarkdown(lead: string, sections: BriefingSection[]): str
     }
     const rows = section.items.map(
       (item) =>
-        `- ${item.meta ? `**${item.meta}** — ` : ''}${item.title}${item.detail ? ` — ${item.detail}` : ''}`,
+        `- ${item.meta ? `**${item.meta}** — ` : ''}${item.title}${item.detail ? ` — ${item.detail}` : ''}${item.source?.href ? ` · [Open source message](${item.source.href})` : ''}`,
     );
     blocks.push(`**${section.title}**\n${rows.join('\n')}`);
   }

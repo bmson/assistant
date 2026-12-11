@@ -280,6 +280,7 @@ export async function fetchPublicWebPage(
   rawUrl: string,
   signal: AbortSignal,
   io: WebFetchIo = DEFAULT_WEB_FETCH_IO,
+  options: { exactDestination?: boolean } = {},
 ): Promise<{
   status: number;
   contentType: string;
@@ -295,6 +296,10 @@ export async function fetchPublicWebPage(
     signal.throwIfAborted();
     const response = await io.get(url, address, signal);
     const isRedirect = [301, 302, 303, 307, 308].includes(response.status);
+    if (isRedirect && options.exactDestination) {
+      response.cancel();
+      throw new Error('saved news source redirected');
+    }
     if (isRedirect && response.headers.location) {
       response.cancel();
       if (redirects >= WEB_FETCH_MAX_REDIRECTS) throw new Error('too many redirects');

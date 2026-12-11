@@ -27,6 +27,8 @@ export {
   createFirestoreEstimatedCostApprovalRepository,
   FirestoreCostRepository,
 } from './costs.js';
+export { firestoreDeliveryNotice } from './delivery-notice.js';
+export { firestoreDerivedHealth } from './derived-health.js';
 export { FirestoreDeviceTokenRepository } from './device-tokens.js';
 export { FirestoreDocumentCatalogRepository } from './document-catalog.js';
 export { FirestoreDocumentDeletionRepository } from './document-deletion.js';
@@ -48,6 +50,7 @@ export { FirestoreExecutionContextRepository } from './execution-context.js';
 export { FirestoreExecutionEvidenceRepository } from './execution-evidence.js';
 export { FirestoreExecutionJobRepository } from './execution-jobs.js';
 export { FirestoreGeneratedCardRepository } from './generated-cards.js';
+export { readFirestoreGiftArrivalSource } from './gift-arrival-source.js';
 export { FirestoreGoalMutationRepository } from './goal-mutations.js';
 export { FirestoreGoalProgressRepository } from './goal-progress.js';
 export { FirestoreGoalRuntimeRepository } from './goal-runtime.js';
@@ -57,6 +60,15 @@ export { FirestoreGraphCuriosityRepository } from './graph-curiosity.js';
 export { FirestoreGraphDateBackfillRepository } from './graph-date-backfill.js';
 export { FirestoreGraphRecallRepository } from './graph-recall.js';
 export { FirestoreHistoryRecallRepository } from './history-recall.js';
+export {
+  createFirestoreHouseholdCalendarConsentRepository,
+  prepareRestoredHouseholdCalendarConsent,
+} from './household-calendar-consent.js';
+export { createFirestoreHouseholdHandoffRepository } from './household-handoffs.js';
+export {
+  createFirestoreHouseholdMailConsentRepository,
+  prepareRestoredHouseholdMailConsent,
+} from './household-mail-consent.js';
 export { FirestoreImportOverviewRepository } from './import-overview.js';
 export { FirestoreImportCommandRepository, FirestoreImportJobRepository } from './imports.js';
 export { assertFirestoreInstallationOwner } from './installation-owner.js';
@@ -69,6 +81,7 @@ export {
 export { FirestoreKnowledgeGraphRelationMutationRepository } from './knowledge-graph-relation-mutations.js';
 export { FirestoreKnowledgeGraphSyncRepository } from './knowledge-graph-sync.js';
 export { FirestoreKnowledgeWorkspaceReadRepository } from './knowledge-workspace-read.js';
+export { createFirestoreLeaveTripRepository } from './leave-trips.js';
 export { FirestoreLocationPingRepository } from './location-pings.js';
 export { FirestoreMaintenanceRepository } from './maintenance.js';
 export type { McpDiscoveryResult } from './mcp-connections.js';
@@ -91,6 +104,8 @@ export {
   FirestoreModelConnectionRepository,
 } from './model-connections.js';
 export { FirestoreModelRoutingRepository } from './model-routing.js';
+export * from './news-briefing.js';
+export { createFirestoreNewsProfileRepository } from './news-profile.js';
 export { FirestoreNotificationOutboxRepository } from './notification-outbox.js';
 export { FirestoreOccasionToolRepository } from './occasion-tools.js';
 export {
@@ -133,6 +148,7 @@ export * from './owner-editor-retention.js';
 export { readOwnerFamilyRejectionReview } from './owner-family-rejection.js';
 export { FirestoreOwnerKnowledgeGraphFactRepository } from './owner-knowledge-graph-fact.js';
 export { FirestoreOwnerNoticeRepository, firestoreOwnerNotices } from './owner-notices.js';
+export { createFirestorePayrollSourceRepository } from './payroll-source.js';
 export {
   getFirestoreMobilePeopleDirectory,
   getFirestoreMobilePeopleDirectoryPage,
@@ -150,7 +166,12 @@ export {
 } from './privacy-erasure.js';
 export { FirestorePrivacyExportRepository } from './privacy-export.js';
 export { createFirestoreProactiveCanaryRepository } from './proactive-canaries.js';
-export { FirestoreProactiveHealthRepository } from './proactive-health.js';
+export {
+  FirestoreProactiveHealthRepository,
+  firestorePulseDeliveryClaims,
+  firestorePulsePhoneHoldClaims,
+} from './proactive-health.js';
+export * from './proactive-publishing-costs.js';
 export { FirestoreProfileOverviewRepository } from './profile-full-overview.js';
 export { FirestoreProfileLibraryRepository } from './profile-library.js';
 export { createFirestoreProfileMemoryCommandPersistence } from './profile-memory-commands.js';
@@ -163,9 +184,14 @@ export { FirestoreProfilePeopleCommandRepository } from './profile-people-comman
 export { FirestoreProfilePeopleReadRepository } from './profile-people-read.js';
 export { FirestoreProfilePeopleRemovalRepository } from './profile-people-removal.js';
 export { FirestorePulseRepository } from './pulse.js';
+export * from './pulse-card-ratings.js';
+export * from './pulse-deliveries.js';
+export { FirestorePulseMailFeedbackRepository } from './pulse-mail-feedback.js';
+export * from './pulse-plan-review-dismissals.js';
 export { FirestoreRecallFeedbackRepository } from './recall-feedback.js';
 export { FirestoreRecallMetricsRepository } from './recall-metrics.js';
 export { FirestoreRecallSurfacingRepository } from './recall-surfacing.js';
+export { createFirestoreRelationshipCadenceRepository } from './relationship-cadence.js';
 export { FirestoreReminderDeliveryRepository, FirestoreReminderRepository } from './reminders.js';
 export { FirestoreResearchAssignmentRepository } from './research-assignments.js';
 export {
@@ -173,7 +199,11 @@ export {
   type RuntimeDataIssue,
   type RuntimeDataPreflight,
 } from './runtime-data-preflight.js';
+export { createFirestoreSavedPlacesRepository } from './saved-places.js';
 export { FirestoreScheduleRepository } from './schedules.js';
+export * from './school-deadline-reconciliation.js';
+export * from './school-deadline-settings.js';
+export * from './school-rhythms.js';
 export { FirestoreSelfImprovementRepository } from './self-improvement.js';
 export { FirestoreSelfMaintenanceRepository } from './self-maintenance.js';
 export { FirestoreSelfRepairRepository } from './self-repair.js';
@@ -181,6 +211,11 @@ export { FirestoreSettingsRepository } from './settings.js';
 export { createFirestoreSettingsPersistence } from './settings-persistence.js';
 export { FirestoreShellPresenceRepository } from './shell-presence.js';
 export { FirestoreShellStatusRepository } from './shell-status.js';
+export {
+  createFirestoreSignalRepository,
+  listFirestoreSignals,
+  readFirestoreRenewalSource,
+} from './signals.js';
 export { FirestoreSituationPackMutationRepository } from './situation-pack-mutations.js';
 export { FirestoreSituationPackReadRepository } from './situation-packs.js';
 export { FirestoreSituationToolRepository } from './situation-tools.js';
@@ -201,6 +236,9 @@ export { FirestoreVoiceContextRepository } from './voice-context.js';
 export { FirestoreVoiceProfileRepository } from './voice-profile.js';
 export { FirestoreVoiceSamplePurgeRepository } from './voice-purge.js';
 export { FirestoreWatchRepository } from './watches.js';
+export * from './weekly-care-plans.js';
+export { createFirestoreWeeklySignalAudit } from './weekly-signal-audit.js';
+export { createFirestoreWeeklySignalCollection } from './weekly-signal-collection.js';
 export { FirestoreWorkspaceAnomalyRepository } from './workspace-anomalies.js';
 export { FirestoreWorkspaceCapabilityRepository } from './workspace-capabilities.js';
 export { FirestoreWorkspaceFileLookup } from './workspace-files.js';

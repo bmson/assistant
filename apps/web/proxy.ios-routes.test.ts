@@ -14,10 +14,20 @@ const client = readFileSync(join(ios, 'Networking/APIClient.swift'), 'utf8');
 const models = readFileSync(join(ios, 'Models/APIModels.swift'), 'utf8');
 const id = 'bbbbaaaa-0000-5000-8000-bbbbaaaabbbb';
 const digest = 'c'.repeat(64);
-const sections = models.match(/enum WorkspacePageSection[^{]*\{([^}]+)\}/)?.[1] ?? '';
-const sectionNames = [...sections.matchAll(/^\s*case (.+)$/gm)].flatMap(([, entries]) =>
-  entries.split(',').map((entry) => entry.match(/"([^"]+)"/)?.[1] ?? entry.trim()),
-);
+const contactView = readFileSync(join(ios, 'Views/ContactFieldImportView.swift'), 'utf8');
+const contactPeopleView = readFileSync(join(ios, 'Views/ContactPeopleImportView.swift'), 'utf8');
+const swiftCases = (source: string, name: string) => {
+  const body = source.match(new RegExp(`enum ${name}[^{]*\\{([^}]+)\\}`))?.[1] ?? '';
+  return [...body.matchAll(/^\s*case (.+)$/gm)].flatMap(([, entries]) =>
+    entries.split(',').map((entry) => entry.match(/"([^"]+)"/)?.[1] ?? entry.trim()),
+  );
+};
+const sectionNames = swiftCases(models, 'WorkspacePageSection');
+const contactKindSlot = '\\(submission.kind.rawValue)';
+const contactKinds = swiftCases(contactView, 'ContactImportKind');
+// Anniversary and relationship imports post to one fixed route per kind.
+const contactPeopleKindSlot = '\\(kind.rawValue)';
+const contactPeopleKinds = swiftCases(contactPeopleView, 'ContactPeopleImportKind');
 
 const paths = new Set([
   ...[...client.matchAll(/"api\/mobile\/v1\/([^"]+)"/g)].map((match) => match[1]),
@@ -42,7 +52,18 @@ describe('native routes reach their Firestore handlers', () => {
   it('reads the phone workspace sections from its model', () => {
     expect(sectionNames).toContain('import-files');
   });
-  for (const path of paths) {
+  it('reads the phone contact import kinds from their view', () => {
+    expect(contactKinds).toEqual(['phone', 'email']);
+    expect(contactPeopleKinds).toEqual(['anniversary', 'relationship']);
+  });
+  const concretePaths = [...paths].flatMap((path) =>
+    path.includes(contactKindSlot)
+      ? contactKinds.map((kind) => path.replace(contactKindSlot, kind))
+      : path.includes(`contact-${contactPeopleKindSlot}`)
+        ? contactPeopleKinds.map((kind) => path.replace(contactPeopleKindSlot, kind))
+        : [path],
+  );
+  for (const path of concretePaths) {
     it(path, () => {
       const handler = handlers.find((route) => route.path === path.replace(/\\\([^)]+\)/g, '[]'));
       expect(handler?.methods.length, path).toBeGreaterThan(0);

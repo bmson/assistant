@@ -1,4 +1,8 @@
-import { approveAndRememberApproval, decideApproval } from '@assistant/application/approvals';
+import {
+  approveAndRememberApproval,
+  approveReviewedEmail,
+  decideApproval,
+} from '@assistant/application/approvals';
 import {
   approveOwnerCallNumberGrant,
   checkOwnerCallGrantOperation,
@@ -109,6 +113,14 @@ export async function POST(
   if (body?.action === 'remember') {
     const result = await withApprovalDecisionStore((store) =>
       approveAndRememberApproval(store, id),
+    );
+    return result.ok ? mobileJson(result) : mobileJson({ error: result.reason }, { status: 409 });
+  }
+  if (body.action === 'approve_email_body') {
+    if (!exact(['action', 'payload']))
+      return mobileJson({ error: 'Invalid email review' }, { status: 400 });
+    const result = await withApprovalDecisionStore((store) =>
+      approveReviewedEmail(store, id, body.payload),
     );
     return result.ok ? mobileJson(result) : mobileJson({ error: result.reason }, { status: 409 });
   }
