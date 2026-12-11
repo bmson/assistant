@@ -408,13 +408,23 @@ struct WeeklyCareDay: Codable, Sendable {
         var end = ""
     }
 
+    struct Caregiver: Codable, Sendable {
+        let consentRevision: String
+        let sourceId: String
+        var hours: Hours
+    }
+
     let date: String
     var kind: Kind
     var camp: Hours?
     var ownerCare: Hours?
+    var ownerOutOfOffice: Hours?
+    var caregiver: Caregiver?
     var primaryDutyBlocksCare: Bool?
 
-    private enum CodingKeys: String, CodingKey { case date, kind, camp, ownerCare, primaryDutyBlocksCare }
+    private enum CodingKeys: String, CodingKey {
+        case date, kind, camp, ownerCare, ownerOutOfOffice, caregiver, primaryDutyBlocksCare
+    }
 
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -423,6 +433,8 @@ struct WeeklyCareDay: Codable, Sendable {
         if kind == .confirmed {
             try values.encode(camp, forKey: .camp)
             try values.encode(ownerCare, forKey: .ownerCare)
+            try values.encodeIfPresent(ownerOutOfOffice, forKey: .ownerOutOfOffice)
+            try values.encodeIfPresent(caregiver, forKey: .caregiver)
             if ownerCare != nil, primaryDutyBlocksCare == true {
                 try values.encode(true, forKey: .primaryDutyBlocksCare)
             }
@@ -431,11 +443,18 @@ struct WeeklyCareDay: Codable, Sendable {
 }
 
 struct WeeklyCareSetup: Decodable, Sendable {
+    struct CaregiverCoverage: Decodable, Sendable {
+        let revision: String
+        let sourceId: String
+        let expiresAt: String
+    }
+
     let revision: String?
     let schoolRevision: String?
     let editable: Bool
     let primaryDutyPolicyEnabled: Bool?
     let days: [WeeklyCareDay]?
+    let caregiverCoverage: CaregiverCoverage?
 }
 
 struct WeeklyCareSave: Encodable, Sendable {

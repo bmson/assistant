@@ -52,49 +52,53 @@ export async function eveningCareCards(
     }),
   );
 
-  return checked.flat().flatMap(({ date, childId, school, pickupAt, coverage, gaps }) => {
-    const pickup =
-      school === 'early-dismissal' && pickupAt ? calendarSourceInstant(pickupAt) : undefined;
-    const hasPickup = pickup !== undefined && pickup >= start && pickup < end;
-    const uncovered =
-      coverage === 'uncovered'
-        ? gaps
-            .flatMap((gap) => {
-              const interval = calendarSourceInterval(gap);
-              if (!interval || interval.start >= end || interval.end <= start) return [];
-              return [
-                {
-                  start: new Date(Math.max(interval.start, start)).toISOString(),
-                  end: new Date(Math.min(interval.end, end)).toISOString(),
-                },
-              ];
-            })
-            .slice(0, 4)
-        : [];
-    if (!hasPickup && !uncovered.length) return [];
-    return [
-      {
-        type: 'data-card',
-        data: {
-          kind: 'proactive-alert',
-          id: `evening-care:${tomorrow}:${childId}:${date}`,
-          category: 'event',
-          urgencyLabel: 'Tomorrow',
-          title: uncovered.length ? 'Care coverage gap tomorrow' : 'Earlier school pickup tomorrow',
-          summary: uncovered.length
-            ? 'Review the times without confirmed care.'
-            : 'Check the pickup plan.',
-          details: [
-            ...(hasPickup && pickupAt
-              ? [{ label: 'Pickup', value: ownerDateTime(pickupAt, timeZone) }]
-              : []),
-            ...uncovered.map(({ start, end }) => ({
-              label: 'Uncovered',
-              value: `${ownerDateTime(start, timeZone)} to ${ownerDateTime(end, timeZone)}`,
-            })),
-          ],
+  return checked
+    .flat()
+    .flatMap(({ date, childId, school, pickupAt, coverage, gaps, extendedCare }) => {
+      const pickup =
+        school === 'early-dismissal' && pickupAt ? calendarSourceInstant(pickupAt) : undefined;
+      const hasPickup = pickup !== undefined && pickup >= start && pickup < end;
+      const uncovered =
+        coverage === 'uncovered' && !extendedCare
+          ? gaps
+              .flatMap((gap) => {
+                const interval = calendarSourceInterval(gap);
+                if (!interval || interval.start >= end || interval.end <= start) return [];
+                return [
+                  {
+                    start: new Date(Math.max(interval.start, start)).toISOString(),
+                    end: new Date(Math.min(interval.end, end)).toISOString(),
+                  },
+                ];
+              })
+              .slice(0, 4)
+          : [];
+      if (!hasPickup && !uncovered.length) return [];
+      return [
+        {
+          type: 'data-card',
+          data: {
+            kind: 'proactive-alert',
+            id: `evening-care:${tomorrow}:${childId}:${date}`,
+            category: 'event',
+            urgencyLabel: 'Tomorrow',
+            title: uncovered.length
+              ? 'Care coverage gap tomorrow'
+              : 'Earlier school pickup tomorrow',
+            summary: uncovered.length
+              ? 'Review the times without confirmed care.'
+              : 'Check the pickup plan.',
+            details: [
+              ...(hasPickup && pickupAt
+                ? [{ label: 'Pickup', value: ownerDateTime(pickupAt, timeZone) }]
+                : []),
+              ...uncovered.map(({ start, end }) => ({
+                label: 'Uncovered',
+                value: `${ownerDateTime(start, timeZone)} to ${ownerDateTime(end, timeZone)}`,
+              })),
+            ],
+          },
         },
-      },
-    ];
-  });
+      ];
+    });
 }

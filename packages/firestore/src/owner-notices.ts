@@ -20,6 +20,7 @@ import {
   birthdayReminderReceiptField,
   briefingDeliveryFromSource,
   briefingMessageKey,
+  briefingSchoolCareIsCurrent,
   briefingSchoolPickupIsCurrent,
   commitmentDigestMomentKey,
   commitmentDueMomentKey,
@@ -89,7 +90,11 @@ import {
 } from './store.js';
 
 import { newSuggestionRecord, suggestionIdFor } from './suggestions.js';
-import { firestoreSchoolPickupCurrent } from './weekly-care-plans.js';
+import {
+  firestoreCaregiverCoverageCurrent,
+  firestoreSchoolPickupCurrent,
+  firestoreWeeklyCareCurrent,
+} from './weekly-care-plans.js';
 
 type Conversation = Records['conversations'];
 
@@ -1058,6 +1063,23 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         if (!(await firestoreSchoolPickupCurrent(tx, this.store, this.agentId, source)))
           inactiveSchoolChildIds.push(source.childId);
       }
+      const schoolCare = input.schoolCare ?? [];
+      const inactiveSchoolCareChildIds: string[] = [];
+      for (const source of schoolCare) {
+        if (
+          source.plan.ownerId !== this.agentId ||
+          !(await firestoreWeeklyCareCurrent(tx, this.store, source.plan, this.store.now())) ||
+          (source.caregiver &&
+            !(await firestoreCaregiverCoverageCurrent(
+              tx,
+              this.store,
+              this.agentId,
+              source.caregiver,
+              this.store.now(),
+            )))
+        )
+          inactiveSchoolCareChildIds.push(source.plan.childId);
+      }
       const giftProposal = gift
         ? birthdayGiftPlanProposal(this.agentId, gift, this.store.now())
         : null;
@@ -1134,6 +1156,10 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         if (!briefingSchoolPickupIsCurrent(source, owner.timezone, publicationNow))
           inactiveSchoolChildIds.push(source.childId);
       }
+      for (const source of schoolCare) {
+        if (!briefingSchoolCareIsCurrent(source, owner.timezone, publicationNow))
+          inactiveSchoolCareChildIds.push(source.plan.childId);
+      }
       if (
         handoff &&
         !householdHandoffPublicationCurrent(
@@ -1174,6 +1200,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         inactiveMorningCommitmentIds.length ||
         inactiveSchool.length ||
         inactiveSchoolChildIds.length ||
+        inactiveSchoolCareChildIds.length ||
         inactiveGroundedBill ||
         inactiveBirthdayGift ||
         inactiveInvitationReminderKeys.size ||
@@ -1192,6 +1219,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             ? { inactiveInvitationReminderKeys: [...inactiveInvitationReminderKeys] }
             : {}),
           ...(inactiveSchoolChildIds.length ? { inactiveSchoolChildIds } : {}),
+          ...(inactiveSchoolCareChildIds.length ? { inactiveSchoolCareChildIds } : {}),
           ...(inactiveGiftThankYou ? { inactiveGiftThankYou: true } : {}),
           inactiveSuggestionSourceRefs,
           inactiveSchoolDeadlineIds: inactiveSchool,

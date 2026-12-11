@@ -1096,6 +1096,8 @@ private struct WeeklyCarePlanEditor: View {
                             if days[date]?.kind == .confirmed {
                                 hours("Confirmed camp", date: date, source: \.camp)
                                 hours("My confirmed care", date: date, source: \.ownerCare)
+                                hours("Out of office and unavailable for care", date: date, source: \.ownerOutOfOffice)
+                                caregiverHours(date, coverage: setup.caregiverCoverage)
                                 if setup.primaryDutyPolicyEnabled == true, days[date]?.ownerCare != nil {
                                     Toggle("Primary on-call duty blocks my care", isOn: Binding(
                                         get: { days[date]?.primaryDutyBlocksCare == true },
@@ -1152,6 +1154,37 @@ private struct WeeklyCarePlanEditor: View {
                 TextField("End (HH:MM)", text: Binding(
                     get: { days[date]?[keyPath: source]?.end ?? "" },
                     set: { value in days[date]?[keyPath: source]?.end = value }
+                )).keyboardType(.numbersAndPunctuation)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func caregiverHours(_ date: String, coverage: WeeklyCareSetup.CaregiverCoverage?) -> some View {
+        if let prior = days[date]?.caregiver,
+           prior.consentRevision != coverage?.revision || prior.sourceId != coverage?.sourceId {
+            Text("Caregiver sharing changed. Remove the previous choice before saving.")
+                .foregroundStyle(.secondary)
+            Button("Remove previous caregiver choice") { days[date]?.caregiver = nil }
+                .frame(minHeight: 44)
+        } else if let coverage {
+            Toggle("Use the caregiver’s confirmed availability", isOn: Binding(
+                get: { days[date]?.caregiver != nil },
+                set: { enabled in
+                    days[date]?.caregiver = enabled
+                        ? .init(consentRevision: coverage.revision, sourceId: coverage.sourceId, hours: .init())
+                        : nil
+                }
+            ))
+            .frame(minHeight: 44)
+            if days[date]?.caregiver != nil {
+                TextField("Care start (HH:MM)", text: Binding(
+                    get: { days[date]?.caregiver?.hours.start ?? "" },
+                    set: { value in days[date]?.caregiver?.hours.start = value }
+                )).keyboardType(.numbersAndPunctuation)
+                TextField("Care end (HH:MM)", text: Binding(
+                    get: { days[date]?.caregiver?.hours.end ?? "" },
+                    set: { value in days[date]?.caregiver?.hours.end = value }
                 )).keyboardType(.numbersAndPunctuation)
             }
         }

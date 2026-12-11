@@ -1,5 +1,9 @@
 import {
+  type ConfirmedCareFence,
   canConfirmHouseholdRole,
+  confirmedCareIsCurrent,
+  plannedCaregiverSelection,
+  selectedCaregiverSourceCurrent,
   profileContactIdentityRevision,
   type SchoolPickupAuthority,
   type SchoolRhythmFence,
@@ -14,7 +18,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { readLockedPostgresHouseholdCalendar } from './google-calendar-connection-repository.js';
 import { lockPostgresPrivacyObservationFence } from './privacy-erasure-repository.js';
-import { contacts, schoolRhythms, weeklyCarePlans } from './schema.js';
+import { contacts, householdCalendarConsents, schoolRhythms, weeklyCarePlans } from './schema.js';
 
 const key = ({ ownerId, childId, weekStart }: WeeklyCarePlanFence) =>
   weeklyCarePlanKey(ownerId, childId, weekStart);
@@ -83,6 +87,19 @@ export async function postgresWeeklyCareCurrent(db: Db, input: WeeklyCarePlanFen
   );
 }
 
+async function readLockedCaregiverConsent(db: Db, ownerId: string) {
+  const [row] = await db
+    .select({ state: householdCalendarConsents.state })
+    .from(householdCalendarConsents)
+    .where(eq(householdCalendarConsents.agentId, ownerId))
+    .for('share');
+  return row?.state;
+}
+
+export async function postgresCaregiverCoverageCurrent(db: Db, ownerId: string, expected: ConfirmedCareFence, at: Date) {
+  return confirmedCareIsCurrent(await readLockedCaregiverConsent(db, ownerId), ownerId, expected, at);
+}
+
 export function createPostgresWeeklyCarePlanRepository(db: Db): WeeklyCarePlanRepository {
   return {
     async read(ownerId, childId, weekStart) {
@@ -112,6 +129,9 @@ export function createPostgresWeeklyCarePlanRepository(db: Db): WeeklyCarePlanRe
       return db.transaction(async (tx) => {
         await lockPostgresPrivacyObservationFence(tx, record.ownerId);
         if (record.days !== null && !(await postgresSchoolCareCurrent(tx as unknown as Db, record)))
+          return false;
+        const caregiver = plannedCaregiverSelection(record.days);
+        if (caregiver && !selectedCaregiverSourceCurrent(await readLockedCaregiverConsent(tx as unknown as Db, record.ownerId), caregiver, new Date()))
           return false;
         const rows =
           expected === null

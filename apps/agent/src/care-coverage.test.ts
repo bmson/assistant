@@ -21,20 +21,24 @@ import {
   contacts,
   createPostgresApplicationChatPersistence,
   createPostgresExecutionPersistence,
+  createPostgresHouseholdCalendarConsentRepository,
   createPostgresScheduleRepository,
   createPostgresSchoolRhythmRepository,
   createPostgresWeeklyCarePlanRepository,
   maintenanceCursors,
   messages,
+  prepareRestoredHouseholdCalendarConsent as preparePostgresCalendarConsent,
   readPostgresSavedBriefing,
   schedules,
   tasks,
 } from '@assistant/db';
 import {
+  createFirestoreHouseholdCalendarConsentRepository,
   createFirestoreSchoolRhythmRepository,
   createFirestoreWeeklyCarePlanRepository,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
+  prepareRestoredHouseholdCalendarConsent as prepareFirestoreCalendarConsent,
   readFirestoreSavedBriefing,
 } from '@assistant/firestore';
 import {
@@ -103,10 +107,18 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
       'plan-withdrawn',
       'Sunday dismissal',
       'Evening exceptions',
+      'Caregiver covered',
+      'Caregiver gap',
+      'Caregiver revoked',
+      'Caregiver revoked before morning',
+      'Caregiver plan withdrawn',
+      'Caregiver unselected',
     ] as const)(
     `replays S05 and S11 through saved school care on ${driver} (%s lead)`,
     async (leadCase) => {
       const scenario = leadCase;
+      const caregiverCase = scenario.startsWith('Caregiver');
+      const caregiverEpoch = randomUUID();
       if (!process.env.ASSISTANT_TEST_TARGET_TOKEN || process.env.NODE_ENV === 'production')
         throw new Error('Use pnpm test with isolated targets');
       let fixtureTime = now;
@@ -132,6 +144,11 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
           'https://assistant.example.test/api/oauth/google-calendar/callback',
         );
         vi.stubEnv('MCP_ENC_KEY', 'a'.repeat(64));
+        if (caregiverCase) {
+          vi.stubEnv('GOOGLE_HOUSEHOLD_CONSENT_PREVIEW_ENABLED', 'true');
+          vi.stubEnv('GOOGLE_HOUSEHOLD_CONSENT_EPOCH', caregiverEpoch);
+          vi.stubEnv('OWNER_EMAIL', 'synthetic@example.test');
+        }
         resetConfigForTest();
         if (store) await store.doc('agents', ownerId).set(owner);
         if (sql) await sql.db.update(agents).set({ timezone: timeZone });
@@ -414,7 +431,9 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               connectedAt: earlyPrep.toISOString(),
               accessTokenExpiresAt: new Date(
                 +now +
-                  (scenario === 'Sunday dismissal' || scenario === 'Evening exceptions'
+                  (caregiverCase ||
+                  scenario === 'Sunday dismissal' ||
+                  scenario === 'Evening exceptions'
                     ? 30 * 86_400_000
                     : 3_600_000),
               ).toISOString(),
@@ -542,6 +561,242 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             };
           });
         try {
+          if (caregiverCase) {
+            const actualStore = agent.firestoreStore;
+            const caregiverRepository = sql
+              ? createPostgresHouseholdCalendarConsentRepository(sql.db, caregiverEpoch)
+              : actualStore &&
+                createFirestoreHouseholdCalendarConsentRepository(actualStore, caregiverEpoch);
+            const carePlans = sql
+              ? createPostgresWeeklyCarePlanRepository(sql.db)
+              : actualStore && createFirestoreWeeklyCarePlanRepository(actualStore);
+            const scheduleRepository = sql
+              ? createPostgresScheduleRepository(sql.db)
+              : actualStore && new FirestoreScheduleRepository(actualStore);
+            if (!caregiverRepository || !carePlans || !scheduleRepository)
+              throw new Error('Missing durable care fixture');
+            if (sql) await preparePostgresCalendarConsent(sql.db, ownerId, caregiverEpoch);
+            else if (actualStore)
+              await prepareFirestoreCalendarConsent(actualStore, ownerId, caregiverEpoch);
+            const reset = await caregiverRepository.read(ownerId);
+            if (!reset) throw new Error('Missing recovered consent state');
+
+            const participantEmail = 'caregiver-participant@example.test';
+            const calendarId = 'caregiver-busy@example.test';
+            const unselected = 'different-purpose@example.test';
+            const consentRevision = randomUUID();
+            const sourceId = randomUUID();
+            const selectedGrant = {
+              calendarId,
+              label: 'PRIVATE CARE SOURCE',
+              visibility: 'busy' as const,
+              audienceEmail: 'synthetic@example.test',
+            };
+            const grant = {
+              revision: consentRevision,
+              invitation: { id: randomUUID(), email: participantEmail },
+              participant: {
+                email: participantEmail,
+                subject: 'fixture-caregiver-identity',
+                generation: randomUUID(),
+                sealedRefreshToken: 'fixture-caregiver-refresh',
+                confirmedCare: {
+                  audienceEmail: 'synthetic@example.test',
+                  sourceId,
+                  selection: {
+                    window: { timeMin: '2026-11-27T19:00:00.000Z', timeMax: '2026-11-27T23:00:00.000Z' },
+                    intervals: scenario === 'Caregiver gap'
+                      ? [care(friday, '11', '12'), care(friday, '14', '15')]
+                      : [care(friday, '11', '15')],
+                  },
+                },
+                grant: null,
+                consumerGrants: {
+                  agenda: { ...selectedGrant, calendarId: unselected },
+                  briefing: null,
+                  coverage: selectedGrant,
+                },
+              },
+            };
+            expect(await caregiverRepository.replace(ownerId, reset.revision, grant)).toBe(true);
+            const revokeCaregiver = async () => {
+              const prior = await caregiverRepository.read(ownerId);
+              if (!prior?.participant?.confirmedCare) return;
+              const participant = { ...prior.participant };
+              delete participant.confirmedCare;
+              expect(await caregiverRepository.replace(ownerId, prior.revision, {
+                ...prior,
+                revision: randomUUID(),
+                participant,
+              })).toBe(true);
+            };
+            const fetcher = vi.fn(async () => {
+              throw new Error('Confirmed care uses the participant’s saved selection.');
+            });
+            vi.stubGlobal('fetch', fetcher);
+
+            const clockAt = (at: string) => {
+              fixtureTime = new Date(at);
+              vi.setSystemTime(fixtureTime);
+            };
+            const settings = createWeeklyCarePlanService({
+              repository: carePlans,
+              readSchool: async (...args) => (await schoolSettings.readDay(...args)).care,
+              caregiverCoverage: async (id) => {
+                const state = await caregiverRepository.read(id);
+                const source = state?.participant?.confirmedCare;
+                return state && source
+                  ? { revision: state.revision, sourceId: source.sourceId, expiresAt: source.selection.window.timeMax }
+                  : null;
+              },
+            });
+            const selectedDay = {
+              date: friday,
+              kind: 'confirmed' as const,
+              ownerCare: { start: '09:00', end: '17:00' },
+              ownerOutOfOffice: { start: '11:00', end: '15:00' },
+              camp: { start: '13:00', end: '14:00' },
+            };
+            const caregiver = { consentRevision, sourceId, hours: { start: '11:00', end: '15:00' } };
+            await expect(
+              settings.save(ownerId, childId, weekStart, null, saved.revision, [
+                { ...selectedDay, caregiver: { ...caregiver, consentRevision: randomUUID() } },
+              ]),
+            ).rejects.toThrow('The weekly care plan changed');
+            const carePlan = await settings.save(
+              ownerId,
+              childId,
+              weekStart,
+              null,
+              saved.revision,
+              [{ ...selectedDay, ...(scenario === 'Caregiver unselected' ? {} : { caregiver }) }],
+            );
+            expect(carePlan).toMatchObject({ caregiverCoverage: { revision: consentRevision } });
+
+            const runtime = { ...agent, persistence, ...(sql ? { db: sql.db } : {}) };
+            const executor = executorDeps(runtime, () => fixtureTime);
+            if (sql) await sql.db.update(schedules).set({ enabled: false });
+            else if (actualStore) await ensureWeeklyReviewSchedule(actualStore, ownerId, fixtureTime);
+            const sunday = '2026-11-23T02:00:00Z';
+            clockAt('2026-11-23T01:59:00Z');
+            const weekly = await scheduleRepository.ensure({
+              ...WEEKLY_REVIEW_SCHEDULE,
+              agentId: ownerId,
+              enabled: true,
+              nextRunAt: new Date(sunday),
+            });
+            await scheduleRepository.setOwnerEnabled(ownerId, weekly.id, true);
+            await runDueSchedules(scheduleRepository, timeZone, { now: fixtureTime });
+            const fire = async (at: string, schedule: string) => {
+              clockAt(at);
+              const admission = (
+                await runDueSchedules(scheduleRepository, timeZone, {
+                  now: fixtureTime,
+                })
+              ).find((row) => row.schedule === schedule);
+              if (!admission) throw new Error(`Missing ${schedule} occurrence at ${at}`);
+              expect(await executeTask(executor, admission.taskId)).toMatchObject({
+                outcome: 'done',
+              });
+              const { conversations } = await chat.listConversations(ownerId, { archived: false });
+              const output = (
+                await Promise.all(conversations.map(({ id }) => chat.listMessages(ownerId, id)))
+              )
+                .flatMap((page) => page?.messages ?? [])
+                .filter(({ taskId }) => taskId === admission.taskId);
+              expect(output.length).toBeLessThanOrEqual(1);
+              const [message] = output;
+              const reopened = message
+                ? (await chat.listMessagesByIds(ownerId, message.conversationId, [message.id]))?.[0]
+                : undefined;
+              if (message) {
+                const { id, text, parts, taskId, conversationId, createdAt } = message;
+                expect(reopened).toMatchObject({ id, text, parts, taskId, conversationId, createdAt });
+              }
+              expect(await executeTask(executor, admission.taskId)).toMatchObject({
+                outcome: 'not_claimable',
+              });
+              return reopened;
+            };
+
+            if (scenario === 'Caregiver revoked') await revokeCaregiver();
+            const sundayCard = await fire(sunday, WEEKLY_REVIEW_SCHEDULE.name);
+            expect(sundayCard).toBeDefined();
+            if (scenario === 'Caregiver revoked') {
+              expect(sundayCard?.text).toContain('Care coverage is unverified.');
+              expect(sundayCard?.text).not.toMatch(/Care coverage (confirmed|needed)/);
+            } else if (scenario === 'Caregiver gap' || scenario === 'Caregiver unselected') {
+              expect(sundayCard?.text).toMatch(
+                scenario === 'Caregiver gap'
+                  ? /Care coverage needed.*12:00 PM.*1:00 PM/
+                  : /Care coverage needed.*11:00 AM.*1:00 PM/,
+              );
+            } else {
+              expect(sundayCard?.text).toMatch(/Care coverage confirmed.*9:00 AM.*5:00 PM/);
+            }
+
+            if (scenario === 'Caregiver plan withdrawn') {
+              await settings.save(
+                ownerId,
+                childId,
+                weekStart,
+                carePlan.revision,
+                saved.revision,
+                null,
+              );
+            }
+            if (scenario === 'Caregiver revoked before morning') await revokeCaregiver();
+            const fridayMorning = '2026-11-27T15:45:00Z';
+            clockAt('2026-11-27T15:44:00Z');
+            const morning = await scheduleRepository.ensure({
+              agentId: ownerId,
+              name: DAILY_BRIEFING,
+              cron: '45 7 * * *',
+              taskTemplate: { type: 'scheduled', job: 'briefing.compose' },
+              nextRunAt: new Date(fridayMorning),
+            });
+            await scheduleRepository.setOwnerEnabled(ownerId, morning.id, true);
+            await runDueSchedules(scheduleRepository, timeZone, { now: fixtureTime });
+            const morningCard = await fire(fridayMorning, DAILY_BRIEFING);
+            const cards = JSON.stringify([sundayCard, morningCard]);
+            expect(cards).not.toMatch(
+              /PRIVATE CARE|caregiver-participant|caregiver-busy|different-purpose|fixture-caregiver/,
+            );
+            if (scenario === 'Caregiver gap' || scenario === 'Caregiver unselected') {
+              expect(JSON.stringify(morningCard)).toMatch(
+                scenario === 'Caregiver gap'
+                  ? /Care coverage needed.*12:00 PM.*1:00 PM/
+                  : /Care coverage needed.*11:00 AM.*1:00 PM/,
+              );
+            } else if (scenario === 'Caregiver covered') {
+              expect(JSON.stringify(morningCard)).toMatch(
+                /Care coverage confirmed.*9:00 AM.*5:00 PM/,
+              );
+            } else {
+              expect(JSON.stringify(morningCard ?? null)).not.toContain('School care');
+            }
+            expect(fetcher).not.toHaveBeenCalled();
+            const proof = process.env.ASSISTANT_C7_ROTA_PROOF_DIR;
+            if (proof)
+              await writeFile(
+                join(
+                  proof,
+                  `${driver.toLowerCase()}-${scenario.toLowerCase().replaceAll(' ', '-')}.json`,
+                ),
+                JSON.stringify(
+                  {
+                    scenario,
+                    sundayCard,
+                    morningCard,
+                    providerCalls: fetcher.mock.calls.length,
+                  },
+                  null,
+                  2,
+                ),
+                { mode: 0o600 },
+              );
+            return;
+          }
           if (scenario === 'Evening exceptions') {
             if (!saved.settings) throw new Error('Missing school settings');
             await schoolSettings.save(ownerId, childId, saved.revision, saved.authorityRevision, {
@@ -1979,6 +2234,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
       } finally {
         vi.useRealTimers();
         vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
         resetConfigForTest();
         if (sql) await sql.close();
         if (store) await disposeStore(store);

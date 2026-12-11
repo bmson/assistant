@@ -3345,6 +3345,10 @@ export function getWeeklyCarePlanService() {
     repository,
     primaryDutyPolicyEnabled: googleOnCallRotaReady(config),
     readSchool: async (...args) => (await school.readDay(...args)).care,
+    caregiverCoverage: async (ownerId) => {
+      const service = await householdCalendarConsentRuntime(ownerId);
+      return (await service?.confirmedCareSource())?.fence ?? null;
+    },
   });
 }
 
