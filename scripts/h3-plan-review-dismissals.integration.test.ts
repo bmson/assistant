@@ -611,8 +611,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         end: new Date(morning.getTime() + (index + 1.5) * hour).toISOString(),
         calendar: 'Fixture calendar',
         allDay: false,
-        location: 'Synthetic clinic',
-        organizer: 'clinic@example.test',
+        location: 'Synthetic studio',
+        organizer: 'studio@example.test',
         attendees: [`${ownerEmail} (needsAction)`],
       }));
       const birthday = {
