@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
 export const householdCalendarVisibility = z.enum(['busy', 'titles']);
-export const householdCalendarUse = z.enum(['settings', 'agenda', 'briefing']);
+export const householdCalendarUse = z.enum(['settings', 'agenda', 'briefing', 'coverage']);
 export type HouseholdCalendarUse = z.infer<typeof householdCalendarUse>;
 
 const sourceGrant = z.object({
@@ -27,11 +27,15 @@ export const householdCalendarConsent = z
           .extend({ audience: z.literal('owner_settings') })
           .strict()
           .nullable(),
-        // Legacy preview grants never populate either downstream use.
+        // Existing grants never imply permission for a new use.
         consumerGrants: z
           .object({
             agenda: sourceGrant.strict().nullable(),
             briefing: sourceGrant.strict().nullable(),
+            coverage: sourceGrant
+              .extend({ visibility: z.literal('busy') })
+              .strict()
+              .optional(),
           })
           .strict()
           .optional(),
@@ -73,7 +77,7 @@ export interface HouseholdCalendarConsentRepository {
 
 export type HouseholdCalendarConsumerLink = (input: {
   agentId: string;
-  use: Exclude<HouseholdCalendarUse, 'settings'>;
+  use: Exclude<HouseholdCalendarUse, 'settings' | 'coverage'>;
   compareWork?: true;
   timeMin: string;
   timeMax: string;

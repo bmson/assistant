@@ -3067,8 +3067,8 @@ export async function householdCalendarConsentRuntime(expectedOwnerId?: string) 
     ownerCalendarIdentity: async () =>
       (await ownerCalendar.get(ownerId))?.connection?.account ?? null,
     ownerCalendar,
-    readOwnerWorkBusy: (expected, window) =>
-      getGoogleHouseholdCalendarService().workBusy(ownerId, expected, window),
+    readOwnerWorkBusy: (expected, window, assertSharing) =>
+      getGoogleHouseholdCalendarService().workBusy(ownerId, expected, window, assertSharing),
     oauth,
     repository,
     sealKey: config.MCP_ENC_KEY,
