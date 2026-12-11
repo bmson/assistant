@@ -151,9 +151,352 @@ extension GeneratedCardValue {
         let facts = card.facts
             .filter { !$0.sensitive }
             .map { fact in
-                let value = displayInstant(fact.value) ?? fact.value
+                let value = sourceDisplayInstant(fact.value) ?? fact.value
                 return "\(CardText.presentationLabel(fact.label)): \(value)"
             }
         return ([card.title, card.subtitle].filter { !$0.isEmpty } + facts).joined(separator: "\n")
+    }
+}
+
+struct PulseMailCardContext {
+    let cardId: String
+    let messageId: String
+    let read: (PulseMailCardChoice?, PulseMailFeedbackChoice?) async -> PulseMailCardReadback?
+}
+
+struct PulseMailCardActions: View {
+    let context: PulseMailCardContext
+    let timeZone: TimeZone
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var state: PulseMailCardReadback.State?
+    @State private var unavailable = false
+    @State private var working = false
+    @State private var notice: String?
+    @State private var readGeneration = 0
+    @State private var supportsFeedback = false
+    @State private var feedback: PulseMailFeedbackReceipt?
+    @State private var editingFeedback = false
+    @State private var reason: PulseMailFeedbackReason?
+    @State private var submission: PulseMailFeedbackChoice?
+
+    private var wake: Date? {
+        guard state?.status == .snoozed, let value = state?.snoozedUntil else { return nil }
+        return ISO8601DateFormatter.assistant.date(from: value)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            switch state?.status {
+            case .open:
+                AssistantFlowLayout(spacing: 8) {
+                    button("Snooze for 1 day", decision: .snooze)
+                    button("Done", decision: .resolve)
+                }
+            case .done:
+                Text("Marked done")
+                button("Reopen", decision: .reopen)
+            case .snoozed:
+                if let wake {
+                    Text("Snoozed until \(wake.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: timeZone)))")
+                }
+            case nil:
+                if unavailable { Text("This email no longer has an available action.") }
+            }
+            feedbackControls
+            if working { ProgressView("Saving…").controlSize(.small) }
+            if let notice { Text(notice) }
+        }
+        .font(.footnote)
+        .task(id: scenePhase) {
+            if scenePhase == .active { await refresh() }
+        }
+        .task(id: wake) {
+            guard let wake else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, wake.timeIntervalSinceNow) + 0.1))
+                await refresh()
+            } catch is CancellationError {
+                // The card left the screen or its wake time changed.
+            } catch {
+                return
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var feedbackControls: some View {
+        if let feedback {
+            Text("Feedback saved · \(feedback.reason.label)")
+        } else if supportsFeedback {
+            if editingFeedback {
+                Text("Why wasn’t this useful?")
+                ForEach(PulseMailFeedbackReason.allCases) { option in
+                    Button {
+                        reason = option
+                    } label: {
+                        Label(option.label, systemImage: reason == option ? "checkmark.circle.fill" : "circle")
+                    }
+                    .buttonStyle(AssistantActionButtonStyle(kind: .neutral))
+                    .accessibilityAddTraits(reason == option ? .isSelected : [])
+                    .disabled(working)
+                }
+                AssistantFlowLayout(spacing: 8) {
+                    Button("Save feedback") { saveFeedback() }
+                        .buttonStyle(AssistantActionButtonStyle(kind: .neutral))
+                        .disabled(working || reason == nil)
+                    Button("Cancel") {
+                        editingFeedback = false
+                        reason = nil
+                        notice = nil
+                    }
+                    .buttonStyle(AssistantActionButtonStyle(kind: .neutral))
+                    .disabled(working)
+                }
+            } else {
+                Button("Not useful") { editingFeedback = true }
+                    .buttonStyle(AssistantActionButtonStyle(kind: .neutral))
+                    .disabled(working)
+            }
+        }
+    }
+
+    private func saveFeedback() {
+        guard !working, feedback == nil, let reason else { return }
+        let choice = submission.flatMap { $0.reason == reason ? $0 : nil }
+            ?? PulseMailFeedbackChoice(reason: reason, operationId: UUID().uuidString.lowercased())
+        submission = choice
+        working = true
+        readGeneration += 1
+        notice = nil
+        Task {
+            if let receipt = await context.read(nil, choice)?.feedback {
+                feedback = receipt
+                editingFeedback = false
+                if receipt.reason != choice.reason || receipt.operationId != choice.operationId {
+                    notice = "Feedback was already saved for this card."
+                }
+            } else {
+                notice = "Could not confirm feedback. You can try saving again."
+            }
+            working = false
+        }
+    }
+
+    private func button(_ label: String, decision: PulseMailCardDecision) -> some View {
+        Button {
+            guard !working, let state else { return }
+            working = true
+            readGeneration += 1
+            notice = nil
+            let choice = PulseMailCardChoice(decision: decision, expectedVersion: state.version)
+            Task {
+                let result = await context.read(choice, nil)
+                apply(result)
+                if result?.state?.confirms(choice) != true {
+                    notice = result == nil
+                        ? "This change could not be confirmed. Reopen the chat to check the card."
+                        : "This change could not be confirmed. The latest state is shown."
+                }
+                working = false
+            }
+        } label: {
+            Text(label)
+        }
+        .buttonStyle(AssistantActionButtonStyle(kind: .neutral))
+        .disabled(working)
+    }
+
+    private func refresh() async {
+        guard !working else { return }
+        readGeneration += 1
+        let generation = readGeneration
+        let result = await context.read(nil, nil)
+        guard generation == readGeneration, !Task.isCancelled else { return }
+        apply(result)
+        notice = result == nil ? "Could not check this card. Reopen the chat to try again." : nil
+    }
+
+    private func apply(_ result: PulseMailCardReadback?) {
+        if result?.supportsFeedback == true {
+            supportsFeedback = true
+            feedback = result?.feedback
+        }
+        state = result?.state
+        unavailable = result != nil && result?.state == nil
+    }
+}
+
+struct DeliveryNoticeContext {
+    let messageId: String
+    let load: (String, DeliveryNoticeChoice?) async throws -> DeliveryNoticeState?
+}
+
+struct DeliveryNoticeCard<Content: View>: View {
+    let title: String
+    let load: (DeliveryNoticeChoice?) async throws -> DeliveryNoticeState?
+    @ViewBuilder let content: () -> Content
+
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var state: DeliveryNoticeState?
+    @State private var pending = false
+    @State private var revision = 0
+    @State private var failed = false
+    @State private var unconfirmed: DeliveryNoticeChoice?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let state, state.status == .done || state.status == .snoozed {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text(receipt(state)).font(.subheadline)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+            } else {
+                content()
+            }
+            if let state, state.status == .active {
+                if let choice = unconfirmed {
+                    actionButton(choice.decision == .done ? "Retry Done" : "Retry Snooze", choice)
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) { actions(state) }
+                        VStack(alignment: .leading, spacing: 4) { actions(state) }
+                    }
+                }
+            }
+            if failed {
+                Text("Couldn’t confirm the notice. Return to this chat to refresh.")
+                    .font(.caption)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+            }
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await refresh() }
+        }
+        .task(id: state?.snoozedUntil) {
+            guard let state, state.status == .snoozed, let deadline = state.deadline else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow) + 0.25))
+                await refresh()
+            } catch { return }
+        }
+    }
+
+    @ViewBuilder private func actions(_ state: DeliveryNoticeState) -> some View {
+        if state.canSnooze {
+            actionButton("Snooze 30 min", DeliveryNoticeChoice(decision: .snooze, expectedVersion: state.version))
+        }
+        actionButton("Done", DeliveryNoticeChoice(decision: .done, expectedVersion: state.version))
+    }
+
+    private func actionButton(_ label: String, _ choice: DeliveryNoticeChoice) -> some View {
+        Button(label) {
+            guard !pending else { return }
+            pending = true
+            revision += 1
+            Task { await decide(choice) }
+        }
+        .buttonStyle(AssistantActionButtonStyle(kind: .neutral, compact: true))
+        .frame(minHeight: 44)
+        .disabled(pending)
+    }
+
+    private func receipt(_ state: DeliveryNoticeState) -> String {
+        if state.status == .done { return "Done" }
+        guard let deadline = state.deadline, let timeZone = TimeZone(identifier: state.timeZone) else { return "Snoozed" }
+        var format = Date.FormatStyle(date: .omitted, time: .shortened)
+        format.timeZone = timeZone
+        return "Snoozed until \(deadline.formatted(format))"
+    }
+
+    private func refresh() async {
+        guard !pending else { return }
+        revision += 1
+        let startedAt = revision
+        do {
+            let latest = try await load(nil)
+            guard !Task.isCancelled, startedAt == revision else { return }
+            state = latest
+            if latest?.version != unconfirmed?.expectedVersion { unconfirmed = nil }
+            failed = false
+        } catch is CancellationError {
+        } catch {
+            if startedAt == revision { failed = true }
+        }
+    }
+
+    private func decide(_ choice: DeliveryNoticeChoice) async {
+        defer { pending = false }
+        failed = false
+        do {
+            let latest: DeliveryNoticeState?
+            do {
+                latest = try await load(choice)
+            } catch {
+                latest = try await load(nil)
+                if latest?.version == choice.expectedVersion { throw error }
+            }
+            state = latest
+            unconfirmed = nil
+        } catch is CancellationError {
+        } catch {
+            unconfirmed = choice
+            failed = true
+        }
+    }
+}
+
+struct SavedCommitmentCardAction: View {
+    let timeZone: TimeZone
+    let load: (CommitmentReminderDecision.Action?) async throws -> SavedCommitmentCardState?
+    @State private var state: SavedCommitmentCardState?
+    @State private var pending = false
+    @State private var failed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if state?.status == .done {
+                Label("Done", systemImage: "checkmark").font(.caption)
+            } else if state?.status == .snoozed,
+                      let value = state?.receipt?.snoozedUntil,
+                      let date = ISO8601DateFormatter.assistant.date(from: value) {
+                Label("Reminder snoozed until \(date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: timeZone)))",
+                      systemImage: "clock").font(.caption)
+            } else if state?.status == .active {
+                AssistantFlowLayout(spacing: 8) {
+                    if state?.canSnooze == true {
+                        decisionButton("Snooze 1 hour", action: .snooze)
+                    }
+                    decisionButton(pending ? "Saving…" : "Mark done", action: .resolve)
+                }
+            }
+            if failed {
+                Text("Couldn’t confirm the change. Reopen the saved card to check.").font(.caption)
+            }
+        }
+        .task { state = try? await load(nil) }
+    }
+
+    private func decisionButton(_ title: String, action: CommitmentReminderDecision.Action) -> some View {
+        Button(title) {
+            pending = true
+            failed = false
+            Task {
+                defer { pending = false }
+                do {
+                    let saved: SavedCommitmentCardState?
+                    do { saved = try await load(action) }
+                    catch is CancellationError { return }
+                    catch { saved = try await load(nil) }
+                    state = saved
+                    failed = saved?.status != (action == .snooze ? .snoozed : .done)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    failed = true
+                }
+            }
+        }
+        .buttonStyle(AssistantActionButtonStyle(kind: .neutral, compact: true))
+        .disabled(pending)
     }
 }

@@ -103,7 +103,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     await put('emailIngest', {
       id: randomUUID(),
       agentId,
-      channelMessageId: 'mail-dentist',
+      channelMessageId: bookingSource,
       category: 'appointment',
       importance: 4,
       fromEmail: 'front-desk@dentist.test',
@@ -277,7 +277,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
         '1 goal delta(s)',
     );
     const prompt = prompts[0] ?? '';
-    expect(prompt).toContain('Dentist: "Your cleaning appointment"');
+    expect(prompt).toContain('Your booking: "Booking update"');
+    expect(prompt).not.toContain('Your cleaning appointment');
     expect(prompt).toContain('- Learn to sail (active) — next: Book a lesson');
     expect(prompt).toContain('- Concert tickets: Tickets went on sale');
     expect(prompt).toContain('- Book flights: Stopped: Book flights needs a decision');
@@ -295,7 +296,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
       expect(prompt).not.toContain(excluded);
 
     const [notice] = await notices();
-    expect(notice?.text).toContain('A dentist visit is coming up and one approval is waiting.');
+    expect(notice?.text).toMatch(/^Briefing: /);
+    expect(notice?.text).not.toContain('A dentist visit is coming up');
+    expect(notice?.text).toContain('Booking — from your booking');
     const parts = (notice?.parts ?? []) as Array<{ type: string; suggestionId?: string }>;
     const suggestionPart = parts.find((part) => part.type === 'suggestion');
     const bookingSourceRef = `booking:${emailBookingKey(agentId, 'dentist-cleaning-appointment')}:1:event_start:${new Date(now + 48 * HOUR).toISOString().slice(0, 10)}`;
@@ -319,6 +322,39 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
       .where('sourceRef', '==', bookingSourceRef)
       .get();
     expect(suggestions.size).toBe(1);
+  });
+
+  it('checks briefing sharing after composition and stores only the authorized reference', async () => {
+    await seedDay();
+    const sharedCalendarReference =
+      'https://assistant.example.test/api/household-calendar-sharing?view=briefing&ref=synthetic';
+    let authorized = true;
+    const object = deps.router.object.bind(deps.router);
+    let withdrawDuringCompose = false;
+    deps.router.object = (...args) => {
+      if (withdrawDuringCompose) authorized = false;
+      return object(...args);
+    };
+    const uses: string[] = [];
+    deps.householdCalendarLink = async ({ agentId: audience, use, timeMin, timeMax }) => {
+      expect(audience).toBe(agentId);
+      expect(Date.parse(timeMax)).toBeGreaterThan(Date.parse(timeMin));
+      uses.push(use);
+      return authorized ? sharedCalendarReference : null;
+    };
+
+    expect(await runJob()).toContain('briefing: delivered');
+    const [shared] = await notices();
+    expect(JSON.stringify(shared?.parts)).toContain(sharedCalendarReference);
+    expect(shared?.text).not.toContain(sharedCalendarReference);
+
+    withdrawDuringCompose = true;
+    expect(await runJob()).toContain('briefing: delivered');
+    const afterWithdrawal = (await notices()).find(({ id }) => id !== shared?.id);
+    expect(afterWithdrawal).toBeDefined();
+    expect(JSON.stringify(afterWithdrawal?.parts)).not.toContain(sharedCalendarReference);
+    expect(uses).toEqual(['briefing', 'briefing']);
+    expect(prompts.join(' ')).not.toContain(sharedCalendarReference);
   });
 
   it('delivers personal dates and older promises even without new mail or calendar news', async () => {

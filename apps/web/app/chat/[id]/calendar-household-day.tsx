@@ -2,6 +2,7 @@
 
 import {
   calendarHouseholdItemHasAcceptedRSVP,
+  calendarSubjectLabel,
   parseCalendarHouseholdComparison,
   parseCalendarHouseholdDay,
   parseCalendarHouseholdItem,
@@ -108,7 +109,11 @@ function EventEvidence({ details }: { details: ItemDetails }) {
       <dl className="grid min-w-0 gap-2">
         <div>
           <dt className="text-sm font-medium text-strong">For</dt>
-          <dd className="text-base text-muted">Not stated</dd>
+          <dd className="text-base text-muted">
+            {details.subjectAttribution
+              ? calendarSubjectLabel(details.subjectAttribution)
+              : 'Not stated'}
+          </dd>
         </div>
         <div>
           <dt className="text-sm font-medium text-strong">Driving</dt>

@@ -88,6 +88,30 @@ describe('personal Calendar mobile endpoints', () => {
     expect((await POST(request('/connect', 'POST', '{}'))).status).toBe(200);
     expect(state.service.connect).toHaveBeenCalledWith('owner');
   });
+  it('starts read onboarding for the native POST with no body', async () => {
+    state.service.connect.mockResolvedValue({
+      authorizationUrl: 'https://accounts.google.com/auth',
+      flowId,
+      expiresAt: '2026-11-14T13:00:00Z',
+    });
+    expect((await POST(request('/connect', 'POST'))).status).toBe(200);
+    const legacy = new Request(request('/connect').url, {
+      method: 'POST',
+      body: new Uint8Array(),
+    });
+    expect(legacy.headers.has('content-type')).toBe(false);
+    expect((await POST(legacy)).status).toBe(200);
+    expect(state.service.connect.mock.calls).toEqual([['owner'], ['owner']]);
+    state.service.connect.mockClear();
+    expect((await POST(request('/connect', 'POST', ''))).status).toBe(400);
+    expect((await POST(request('/connect', 'POST', '{'))).status).toBe(400);
+    const invalidUntyped = new Request(request('/connect').url, {
+      method: 'POST',
+      body: new TextEncoder().encode('{'),
+    });
+    expect((await POST(invalidUntyped)).status).toBe(400);
+    expect(state.service.connect).not.toHaveBeenCalled();
+  });
   it('starts only an explicit supported write upgrade for the authenticated owner', async () => {
     state.service.connect.mockResolvedValue({
       authorizationUrl: 'https://accounts.google.com/auth',

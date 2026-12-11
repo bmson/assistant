@@ -10,6 +10,7 @@ import {
   messages,
   modelCallAudit,
   modelCalls,
+  postgresDerivedHealth,
   pruneExpiredPostgresOwnerEditorReceipts,
   tasks,
   toolCache,
@@ -26,6 +27,9 @@ import type {
 import {
   compactToolCallReceipt,
   embeddingSpaceIdentityKey,
+  PAYROLL_NOTICE_PART,
+  pruneDerivedHealth,
+  RENEWAL_DIGEST_MESSAGE_PART,
   toolCallReceiptKeysForReceipt,
 } from '@assistant/persistence';
 import { and, eq, inArray, isNotNull, isNull, lt, lte, notExists, or, sql } from 'drizzle-orm';
@@ -68,6 +72,8 @@ export async function backfillMessageEmbeddings(
         isNull(messages.embedding),
         or(eq(messages.role, 'user'), eq(messages.role, 'assistant')),
         sql`length(${messages.text}) > 20`,
+        sql`NOT (${messages.parts} @> ${JSON.stringify([{ type: PAYROLL_NOTICE_PART }])}::jsonb)`,
+        sql`NOT (${messages.parts} @> ${JSON.stringify([{ type: RENEWAL_DIGEST_MESSAGE_PART }])}::jsonb)`,
         sql`(${messages.channelMessageId} is null or (${messages.channelMessageId} not like 'visual-qa:%' and ${messages.channelMessageId} not like 'readability-%'))`,
       ),
     )
@@ -170,11 +176,13 @@ export async function purgeExpired(
   const db = store as Db;
   // One bounded page per existing sweep. Replay expiry never means a write
   // failed; old signed scopes retire independently of receipt presence.
-  await pruneExpiredPostgresOwnerEditorReceipts(
-    db,
-    await assertPostgresInstallationOwner(db),
-    new Date(),
-  );
+  const ownerId = await assertPostgresInstallationOwner(db);
+  const now = new Date();
+  await pruneExpiredPostgresOwnerEditorReceipts(db, ownerId, now);
+  await postgresDerivedHealth(db).transact(ownerId, (state) => ({
+    result: null,
+    next: pruneDerivedHealth(state, now),
+  }));
   const expiredCache = db
     .select({ id: toolCache.cacheKey })
     .from(toolCache)

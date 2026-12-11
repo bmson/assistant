@@ -3,13 +3,24 @@ import { Badge, btn, cardShellClass, focusRing, MetaLine } from '@/lib/ui';
 import type { FactView } from './fact-row';
 
 /** Already-loaded text and GET destinations; mutation authority is checked on the exact note. */
-export function BrowseFact({ fact }: { fact: FactView }) {
+export function BrowseFact({
+  fact,
+  possiblePermission,
+}: {
+  fact: FactView;
+  possiblePermission?: boolean;
+}) {
   return (
     <article className={`${cardShellClass} min-w-0 p-4`}>
       <p className="whitespace-pre-wrap break-words text-sm leading-6 text-strong">
         {fact.content}
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
+        {possiblePermission ? (
+          <Badge tone="muted" size="xs">
+            Possible permission
+          </Badge>
+        ) : null}
         <Badge tone="muted" size="xs">
           {fact.ownerConfirmed ? 'Confirmed' : 'Unreviewed'}
         </Badge>

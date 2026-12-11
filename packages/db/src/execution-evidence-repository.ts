@@ -1,5 +1,5 @@
 import type { ExecutionEvidenceRepository, ResponseCheckInput } from '@assistant/persistence';
-import { evidenceLimit, taskEvidenceLimit } from '@assistant/persistence';
+import { evidenceLimit, hasEmailBodyBinding, taskEvidenceLimit } from '@assistant/persistence';
 import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { approvals, conversations, messages, responseChecks, tasks, toolCalls } from './schema.js';
@@ -32,13 +32,30 @@ export function createPostgresExecutionEvidenceRepository(db: Db): ExecutionEvid
     async taskEvidence({ agentId, taskId, maxRows }) {
       const max = taskEvidenceLimit(maxRows);
       const query = db
-        .select({ toolCall: toolCalls })
+        .select({ toolCall: toolCalls, resolutionPayload: approvals.resolutionPayload })
         .from(toolCalls)
         .innerJoin(tasks, and(eq(toolCalls.taskId, tasks.id), eq(tasks.agentId, agentId)))
+        .leftJoin(
+          approvals,
+          and(
+            eq(toolCalls.toolName, 'gmail.send'),
+            eq(toolCalls.status, 'succeeded'),
+            eq(toolCalls.approvalId, approvals.id),
+            eq(toolCalls.taskId, approvals.taskId),
+            eq(toolCalls.id, approvals.toolCallId),
+            eq(approvals.status, 'approved'),
+          ),
+        )
         .where(eq(toolCalls.taskId, taskId))
         .orderBy(toolCalls.step, toolCalls.createdAt, toolCalls.id);
       const rows = await query.limit(max + 1);
-      const values = rows.map(({ toolCall }) => evidence(toolCall));
+      const values = rows.map(({ toolCall, resolutionPayload }) => ({
+        ...evidence(toolCall),
+        args:
+          hasEmailBodyBinding(toolCall.args) && resolutionPayload
+            ? resolutionPayload
+            : toolCall.args,
+      }));
       return bounded(values, max);
     },
     async conversationEvidence({ agentId, conversationId, excludeTaskId, maxRows }) {

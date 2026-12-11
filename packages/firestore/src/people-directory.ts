@@ -290,7 +290,11 @@ export async function getFirestoreMobilePeopleDirectory(
   }
   const birthdays = new Map<string, Records['occasions']>();
   for (const occasion of occasions.sort(
-    (a, b) => a.month - b.month || a.day - b.day || a.id.localeCompare(b.id),
+    (a, b) =>
+      Number(b.ownerConfirmed) - Number(a.ownerConfirmed) ||
+      a.month - b.month ||
+      a.day - b.day ||
+      a.id.localeCompare(b.id),
   )) {
     if (
       occasion.kind === 'birthday' &&

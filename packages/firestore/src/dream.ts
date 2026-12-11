@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto';
-import type { DreamRepository, NewDreamNote, Records } from '@assistant/persistence';
+import type {
+  DreamRepository,
+  GroundedBillWindow,
+  NewDreamNote,
+  Records,
+} from '@assistant/persistence';
+import { dreamPromiseNomination, dreamPromiseNoteId } from '@assistant/persistence';
 import type { QueryDocumentSnapshot } from '@google-cloud/firestore';
+import { readFirestoreGroundedBill, readFirestoreGroundedBillNomination } from './grounded-bill.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { decodeRecord, encodeRecord, type InstallationStore } from './store.js';
 
@@ -101,25 +108,53 @@ export class FirestoreDreamRepository implements DreamRepository {
     });
   }
 
+  groundedBill(agentId: string, channelMessageId: string, window: GroundedBillWindow) {
+    this.owned(agentId);
+    return readFirestoreGroundedBill(this.store, agentId, channelMessageId, window);
+  }
+
+  billNomination(agentId: string, window: GroundedBillWindow) {
+    this.owned(agentId);
+    return readFirestoreGroundedBillNomination(this.store, agentId, window);
+  }
+
+  async promiseNomination(agentId: string, day: string, now: Date) {
+    this.owned(agentId);
+    const snapshot = await this.store.doc('dreamNotes', dreamPromiseNoteId(agentId, day)).get();
+    return dreamPromiseNomination(
+      snapshot.exists ? decodeRecord<Records['dreamNotes']>(snapshot.data()) : undefined,
+      agentId,
+      day,
+      now,
+    );
+  }
+
   async addNotes(agentId: string, taskId: string, notes: NewDreamNote[]): Promise<void> {
     this.owned(agentId);
     if (notes.length === 0) return;
     await this.store.db.runTransaction(async (tx) => {
       await assertPrivacyErasureInactiveInTransaction(tx, this.store, agentId);
       const now = this.store.now();
-      notes.forEach((note, index) => {
-        const id = noteIdFor(taskId, index, note);
+      const prepared = await Promise.all(
+        notes.map(async (note, index) => {
+          const id = note.id ?? noteIdFor(taskId, index, note);
+          const ref = this.store.doc('dreamNotes', id);
+          return { note, id, ref, occupied: Boolean(note.id && (await tx.get(ref)).exists) };
+        }),
+      );
+      for (const { note, id, ref, occupied } of prepared) {
+        if (occupied) continue;
         const row: Records['dreamNotes'] = {
           id,
           agentId,
           kind: note.kind,
           content: note.content,
           expiresAt: note.expiresAt,
-          refIds: [],
+          refIds: note.refIds ?? [],
           createdAt: now,
         };
-        tx.set(this.store.doc('dreamNotes', id), encodeRecord(row));
-      });
+        tx.set(ref, encodeRecord(row));
+      }
     });
   }
 }

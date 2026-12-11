@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   cardsReplaceProse,
   ResponseCards,
@@ -7,6 +7,9 @@ import {
   rendersSomeCards,
 } from './response-card';
 import { formatDistance, formatDuration } from './route-card';
+
+vi.mock('../pulse-rating-actions', () => ({ pulseCardRatingAction: vi.fn() }));
+vi.mock('../news-feedback-actions', () => ({ newsStoryFeedbackAction: vi.fn() }));
 
 const card = {
   kind: 'route',

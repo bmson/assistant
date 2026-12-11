@@ -1,0 +1,189 @@
+import {
+  type BriefingCostPublication,
+  briefingCostPublication,
+  savedScheduledPublicationClaims,
+  TOMORROW_CHECK_SCHEDULE,
+} from '@assistant/persistence';
+import { expect, it } from 'vitest';
+import { proactivePublishingCostsView } from './proactive-publishing-costs.js';
+
+const publication: BriefingCostPublication = {
+  kind: 'morning-briefing',
+  publicationKey: 'briefing:task',
+  messageId: 'briefing',
+  taskId: 'task',
+  cardKeys: ['delivery-today:fixture'],
+  noModelDispatch: false,
+  canonicalPublication: true,
+  taskDone: true,
+  events: [],
+  attempts: [],
+};
+
+it('counts one saved briefing and keeps shared cards outside the cost denominator', () => {
+  const event = {
+    id: 'settled',
+    reservationId: 'attempt',
+    usd: '0.017000',
+    evidence: { basis: 'provider_reported' as const },
+  };
+  const saved = {
+    ...publication,
+    events: [event, event],
+    attempts: [{ id: 'attempt', status: 'reconciled', attemptStartedAt: new Date() }],
+  };
+  const shipment = {
+    kind: 'delivery-today',
+    momentKey: 'delivery-today:fixture',
+    hasSavedNotice: true,
+  };
+  expect(proactivePublishingCostsView([shipment, shipment], [saved, saved])).toMatchObject({
+    briefing: { saved: 1, known: 1, reportedMicros: 17_000 },
+    byKind: [{ label: 'Delivery expected today', saved: 1, shared: 1, unknown: 0 }],
+  });
+});
+
+it('distinguishes documented zero, absent evidence and incomplete attempts', () => {
+  expect(proactivePublishingCostsView([], [publication]).briefing).toMatchObject({
+    saved: 1,
+    known: 0,
+    unknown: 1,
+    provenZero: 0,
+  });
+  const withoutDispatch = { ...publication, noModelDispatch: true };
+  expect(proactivePublishingCostsView([], [withoutDispatch]).briefing).toMatchObject({
+    saved: 1,
+    known: 1,
+    unknown: 0,
+    provenZero: 1,
+  });
+  const open = {
+    ...withoutDispatch,
+    attempts: [{ id: 'attempt', status: 'unknown', attemptStartedAt: new Date() }],
+    events: [
+      {
+        id: 'settled',
+        reservationId: null,
+        usd: '0.003000',
+        evidence: { basis: 'token_rate' as const },
+      },
+    ],
+  };
+  expect(proactivePublishingCostsView([], [open]).briefing).toMatchObject({
+    saved: 1,
+    known: 0,
+    unknown: 1,
+    provenZero: 0,
+    hasPartialAmount: true,
+    partialEstimatedMicros: 3_000,
+  });
+});
+
+it('withholds costs on ambiguous or unbound publications and reservations', () => {
+  const event = {
+    id: 'stray-event',
+    reservationId: 'foreign-reservation',
+    usd: '0.010000',
+    evidence: { basis: 'provider_reported' as const },
+  };
+  const orphan = { ...publication, events: [event] };
+  const legacy = { ...orphan, canonicalPublication: false };
+  const duplicate = { ...orphan, messageId: 'another-copy' };
+  for (const rows of [[orphan], [legacy], [orphan, duplicate]]) {
+    expect(proactivePublishingCostsView([], rows).briefing).toMatchObject({
+      saved: 1,
+      known: 0,
+      unknown: 1,
+      hasPartialAmount: false,
+    });
+  }
+});
+
+it('recognizes the whole evening only with its canonical message and owned schedule task', () => {
+  const owner = 'fixture-owner';
+  const occurrence = 'schedule:fixture:2026-11-26T19:30:00.000Z';
+  const key = 'evening-look-ahead:combined:fixture-owner:2026-11-27';
+  const task = {
+    id: 'fixture-task',
+    agentId: owner,
+    createdAt: new Date('2026-11-26T19:30:00Z'),
+    type: 'scheduled',
+    trust: 'assistant',
+    status: 'done',
+    externalEventId: occurrence,
+    parentTaskId: null,
+    trigger: {
+      source: 'schedule',
+      externalEventId: occurrence,
+      payload: {
+        schedule: TOMORROW_CHECK_SCHEDULE.name,
+        scheduleId: 'fixture',
+        occurrenceId: occurrence,
+        eveningCommitmentCheck: true,
+      },
+    },
+  } as const;
+  const message = {
+    id: 'fixture-message',
+    taskId: task.id,
+    role: 'assistant',
+    origin: 'assistant',
+    hiddenAt: null,
+    channelMessageId: key,
+    parts: [
+      {
+        type: 'data-card',
+        data: { kind: 'proactive-alert', id: 'evening-school-closure:2026-11-27' },
+      },
+    ],
+  } as const;
+  const evening = briefingCostPublication(message, task, owner);
+  expect(evening).toMatchObject({ kind: 'evening-look-ahead', publicationKey: key });
+  if (!evening) throw new Error('Missing evening publication');
+  expect(savedScheduledPublicationClaims([{ ...evening, events: [], attempts: [] }])).toEqual([
+    { momentKey: key, kind: 'evening-look-ahead', hasSavedNotice: true },
+    {
+      momentKey: 'evening-school-closure:2026-11-27',
+      kind: 'evening-school-closure',
+      hasSavedNotice: true,
+    },
+  ]);
+  expect(briefingCostPublication(message, { ...task, agentId: 'foreign' }, owner)).toBeNull();
+  expect(briefingCostPublication(message, { ...task, externalEventId: 'other' }, owner)).toBeNull();
+  expect(
+    briefingCostPublication(
+      { ...message, channelMessageId: 'evening-look-ahead:fixture-owner:2026-11-27' },
+      task,
+      owner,
+    ),
+  ).toBeNull();
+  expect(
+    briefingCostPublication({ ...message, channelMessageId: null, id: key }, task, owner),
+  ).toEqual({ ...evening, messageId: key });
+});
+
+it('keeps the cost of a whole evening and its exact child separate', () => {
+  const evening = {
+    ...publication,
+    kind: 'evening-look-ahead' as const,
+    messageId: 'ev-message',
+    taskId: 'ev-task',
+    publicationKey: 'ev-key',
+    cardKeys: ['evening-school-closure:fixture'],
+    events: [
+      {
+        id: 'ev-event',
+        reservationId: null,
+        usd: '0.004000',
+        evidence: { basis: 'token_rate' as const },
+      },
+    ],
+  };
+  expect(proactivePublishingCostsView([], [evening, evening])).toMatchObject({
+    evening: { saved: 1, known: 1, estimatedMicros: 4000 },
+    byKind: [{ label: 'School closures', saved: 1, shared: 1, unknown: 0 }],
+  });
+  expect(
+    proactivePublishingCostsView([], [evening, { ...evening, messageId: 'other' }]),
+  ).toMatchObject({ evening: { saved: 1, known: 0, unknown: 1 } });
+});

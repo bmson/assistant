@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto';
 import type { TaskRow } from '@assistant/db';
 import { createPostgresExecutionPersistence } from '@assistant/db';
-import type { ExecutionContextRepository } from '@assistant/persistence';
+import {
+  type ExecutionContextRepository,
+  emailBodyFromChat,
+  isActivityDiagnosticJob,
+} from '@assistant/persistence';
 import type { ModelMessage } from 'ai';
 import { BudgetReservationError } from '../cost.js';
 import { isForwardedIngest } from '../email-provenance.js';
@@ -25,10 +29,13 @@ import {
   projectChecklistCorrectionResume,
   taskBoundCorrectionReadRequest,
 } from './checklist-correction-resume.js';
+import { renderWeeklyCare, weeklyCareRequest } from './executor/care-read.js';
 import { isKnownSenderReplyTask } from './executor/context-helpers.js';
 import { refreshResumedConversationSearch } from './executor/conversation-search-refresh.js';
 import { finalizePendingResponse, stageFinalResponse } from './executor/finalize.js';
+import { executeHouseholdHandoff } from './executor/household-handoff.js';
 import { unreadSharedDocumentIntent } from './executor/intent.js';
+import { executeInvitationRsvp } from './executor/invitation-rsvp.js';
 import {
   isBackgroundTask,
   noticeParts,
@@ -72,6 +79,7 @@ import {
   ownerAuthoredReadWindow,
   ownerAuthoredWindow,
   ownerIntentForResolvedRead,
+  quotedOwnerCalendarScope,
 } from './owner-intent.js';
 import {
   buildRequestChecklist,
@@ -87,6 +95,10 @@ async function admittedReadIntent(
   task: TaskRow,
   window: ModelMessage[],
   timeZone: string,
+  sourceOptions: Pick<
+    Parameters<typeof resolveActiveReadIntent>[0],
+    'locale' | 'holidayCalendarId' | 'schoolCalendarIds' | 'schoolSenders'
+  >,
 ): Promise<ResolvedReadIntent> {
   if (
     task.type !== 'chat_turn' ||
@@ -105,8 +117,15 @@ async function admittedReadIntent(
   const text = typeof trigger?.payload?.text === 'string' ? trigger.payload.text : '';
   const admittedOwnerIntent = extractOwnerIntent({ text, trust: 'owner' });
   const ownerText = admittedOwnerIntent.ownerAuthoredText;
+  const quotedCalendarScope = quotedOwnerCalendarScope(text, admittedOwnerIntent);
   const unavailable = () =>
-    resolveActiveReadIntent({ text: ownerText, now: task.createdAt, timeZone });
+    resolveActiveReadIntent({
+      text: ownerText,
+      now: task.createdAt,
+      timeZone,
+      ...sourceOptions,
+      quotedCalendarScope,
+    });
   if (
     trigger?.source !== 'chat' ||
     trigger.agentId !== task.agentId ||
@@ -182,6 +201,8 @@ async function admittedReadIntent(
       text: ownerText,
       now: task.createdAt,
       timeZone,
+      ...sourceOptions,
+      quotedCalendarScope,
       provenance: {
         agentId: task.agentId,
         conversationId: task.conversationId,
@@ -309,7 +330,7 @@ export async function executeTask(
           }
           const disposition = await recordFailedAttempt(persistence.tasks, task, String(err));
           if (disposition === 'lost_lease') return LOST_LEASE;
-          if (disposition === 'dead_letter') {
+          if (disposition === 'dead_letter' && !isActivityDiagnosticJob(task)) {
             // Retry budget exhausted: the task is now needs_attention and will not
             // self-resume. Every other terminal/park branch notifies the owner, so
             // this one must too — otherwise the request dies silently in its thread.
@@ -487,6 +508,14 @@ async function runSteps(deps: ExecutorDeps, task: TaskLease): Promise<ExecuteRes
     externalEventId?: unknown;
     payload?: Record<string, unknown>;
   } | null;
+  if (
+    trigger?.source === 'internal' &&
+    trigger.payload &&
+    Object.hasOwn(trigger.payload, 'householdHandoffRef')
+  )
+    return executeHouseholdHandoff(deps, persistence, task, trigger.payload);
+  if (trigger?.source === 'internal' && trigger.payload?.invitationRsvp)
+    return executeInvitationRsvp(deps, persistence, task);
   if (trigger?.payload?.kind === 'arrival') {
     const observationId = trigger.payload.arrivalObservationId;
     const validTask =
@@ -953,11 +982,13 @@ async function runSteps(deps: ExecutorDeps, task: TaskLease): Promise<ExecuteRes
   // instruction embeds the sender's own draft, whose free text could otherwise
   // trip the artifact/doc-URL heuristics and force docs.create over gmail.send.
   const isKnownReply = isKnownSenderReplyTask(task);
+  const sourceOptions = { ...deps.personalReadSources, locale: agent.locale };
   const resolvedReadIntent = await admittedReadIntent(
     persistence.executionContext,
     task,
     window,
     state.requestTimeZone ?? agent.timezone,
+    sourceOptions,
   );
   const publicOnly = resolvedReadIntent.kind === 'public_activity';
   if (resolvedReadIntent.kind === 'public_activity' || resolvedReadIntent.kind === 'combined') {
@@ -1131,11 +1162,13 @@ async function runSteps(deps: ExecutorDeps, task: TaskLease): Promise<ExecuteRes
                 parent,
                 [],
                 state.requestTimeZone ?? agent.timezone,
+                sourceOptions,
               )
             : resolveActiveReadIntent({
                 text: reply.text,
                 now: reply.createdAt,
                 timeZone: state.requestTimeZone ?? agent.timezone,
+                ...sourceOptions,
               });
         const disposition = publicActivityFollowupDisposition(
           resolvedReadIntent.public,
@@ -1417,7 +1450,11 @@ async function runSteps(deps: ExecutorDeps, task: TaskLease): Promise<ExecuteRes
       : undefined;
   const payload = (task.trigger as { payload?: { text?: unknown } } | null)?.payload;
   // Never promote an older conversation message into fresh authorization.
-  const originalRequest = typeof payload?.text === 'string' ? payload.text : '';
+  const triggerText = typeof payload?.text === 'string' ? payload.text : '';
+  const emailRequest =
+    task.type === 'chat_turn' ? emailBodyFromChat(triggerText, task.trigger) : null;
+  const originalRequest =
+    emailRequest && emailRequest !== 'ambiguous' ? emailRequest.instruction : triggerText;
   if (
     !state.requestChecklist &&
     task.trust === 'owner' &&
@@ -1432,6 +1469,63 @@ async function runSteps(deps: ExecutorDeps, task: TaskLease): Promise<ExecuteRes
     !(await checkpointTask(persistence.tasks, lease, state, { preserveFailureCounters: true }))
   )
     return LOST_LEASE;
+
+  // Weekly care is a bounded, read-only owner request. Bind it to the admitted
+  // message so quoted history, resumed checklists and scheduled tasks cannot run it.
+  const careWeek =
+    !correction &&
+    !cancellation &&
+    !isKnownReply &&
+    task.type === 'chat_turn' &&
+    task.trust === 'owner' &&
+    task.conversationId &&
+    trigger?.source === 'chat' &&
+    typeof trigger.payload?.triggerMessageId === 'string' &&
+    !isForwardedIngest(task) &&
+    !state.untrustedContext &&
+    !rc.ctx.tainted &&
+    state.step === 0 &&
+    originalRequest === resumedOwnerIntent.ownerAuthoredText
+      ? weeklyCareRequest(originalRequest, state.requestTimeZone, task.createdAt)
+      : undefined;
+  if (careWeek && task.conversationId && typeof trigger?.payload?.triggerMessageId === 'string') {
+    const request = await persistence.executionContext
+      .getOwnerMessage({
+        agentId: task.agentId,
+        conversationId: task.conversationId,
+        messageId: trigger.payload.triggerMessageId,
+      })
+      .catch(() => null);
+    const current =
+      request?.role === 'user' &&
+      request.origin === 'owner' &&
+      request.taskId === task.id &&
+      request.text === originalRequest;
+    let careFences: import('@assistant/persistence').WeeklyCarePlanFence[] | undefined;
+    const result =
+      current &&
+      (await deps
+        .weeklyCareReader?.(
+          {
+            ownerId: task.agentId,
+            timeZone: state.requestTimeZone,
+            weekStart: careWeek,
+            now: new Date(),
+          },
+          (witness) => {
+            careFences = witness.carePlanFences;
+          },
+        )
+        .catch(() => undefined));
+    const text = renderWeeklyCare(result || { status: 'unverified' }, careWeek);
+    return stageFinalResponse(deps, lease, state, rc.window, {
+      text,
+      progress: 'Weekly school and care read finished.',
+      weeklyCareFences: careFences?.length ? careFences : undefined,
+      terminalStatus: 'done',
+      outcome: 'done',
+    });
+  }
 
   // Save-status questions are read-only receipt checks, not new work for a
   // planner to invent or clarify. Resolve them before any model call.

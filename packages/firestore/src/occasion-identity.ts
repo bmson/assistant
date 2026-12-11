@@ -40,6 +40,26 @@ export function supersededOccasionDateKey(
   return { ...occasionDateKey(agentId, identity, occasionId), superseded: true };
 }
 
+/** Automatic observations cannot create a second date alongside a confirmed birthday. */
+export async function hasConfirmedBirthday(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  contactId: string,
+): Promise<boolean> {
+  const matches = await tx.get(
+    store
+      .collection('occasions')
+      .where('agentId', '==', agentId)
+      .where('contactId', '==', contactId)
+      .where('kind', '==', 'birthday')
+      .where('ownerConfirmed', '==', true)
+      .where('quarantined', '==', false)
+      .limit(1),
+  );
+  return !matches.empty;
+}
+
 /** Resolve the unique tuple while supporting pre-marker legacy occasions. */
 export async function resolveOccasionIdentity(
   tx: Transaction,

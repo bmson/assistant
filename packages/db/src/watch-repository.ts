@@ -1,8 +1,20 @@
-import type { WatchCreateInput, WatchRepository } from '@assistant/persistence';
-import { and, asc, desc, eq, gt, inArray, lte, or, sql } from 'drizzle-orm';
+import {
+  isInboxTopicWatch,
+  type WatchCreateInput,
+  type WatchRepository,
+  watchDashboardMessageText,
+} from '@assistant/persistence';
+import { and, asc, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { lockPostgresPrivacyObservationFence } from './privacy-erasure-repository.js';
-import { conversations, suggestions, watches, watchFireEffects, watchFires } from './schema.js';
+import {
+  conversations,
+  messages,
+  suggestions,
+  watches,
+  watchFireEffects,
+  watchFires,
+} from './schema.js';
 
 function fireEffectIdempotencyKey(watchId: string, triggerRef: string, kind: string): string {
   return `watch-fire:${watchId}:${triggerRef}:${kind}`;
@@ -18,6 +30,9 @@ async function ensureFireEffects(
   watch: typeof watches.$inferSelect,
   fire: typeof watchFires.$inferSelect,
 ): Promise<void> {
+  const exactDashboard = Boolean(
+    watch.conversationId && isInboxTopicWatch(watch) && fire.triggerRef.startsWith('gmail:'),
+  );
   const rows: Array<typeof watchFireEffects.$inferInsert> = [
     {
       agentId: watch.agentId,
@@ -31,6 +46,7 @@ async function ensureFireEffects(
             conversationId: watch.conversationId,
             text: fire.summary,
             channelMessageId: `watch-fire:${watch.id}:${sourceEventId(fire.triggerRef)}`,
+            ...(exactDashboard ? { exactDashboard } : {}),
           }
         : { reason: 'watch has no conversation' },
     },
@@ -40,7 +56,11 @@ async function ensureFireEffects(
       fireId: fire.id,
       kind: 'owner_notification',
       idempotencyKey: fireEffectIdempotencyKey(watch.id, fire.triggerRef, 'owner_notification'),
-      payload: { text: fire.summary, urgency: 'ambient' },
+      payload: {
+        text: fire.summary,
+        urgency: 'ambient',
+        ...(exactDashboard ? { exactDashboard } : {}),
+      },
     },
   ];
   if (watch.tier === 'suggest') {
@@ -270,6 +290,28 @@ export function createPostgresWatchRepository(db: Db): WatchRepository {
         return { recorded: true, watch: updated ?? watch, fireId: fire.id };
       });
     },
+    async readDashboardMessageId({ agentId, conversationId, channelMessageId, text }) {
+      const [message] = await db
+        .select({ id: messages.id, parts: messages.parts })
+        .from(messages)
+        .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+        .where(
+          and(
+            eq(conversations.id, conversationId),
+            eq(conversations.agentId, agentId),
+            eq(conversations.channel, 'chat'),
+            eq(messages.channelMessageId, channelMessageId),
+            eq(messages.text, text),
+            eq(messages.role, 'assistant'),
+            eq(messages.origin, 'assistant'),
+            isNull(messages.hiddenAt),
+          ),
+        )
+        .limit(1);
+      return message && watchDashboardMessageText(channelMessageId, message.parts) === text
+        ? message.id
+        : null;
+    },
     async pendingFireEffects(agentId, limit = 100) {
       return db.transaction(async (tx) => {
         await lockPostgresPrivacyObservationFence(tx, agentId);
@@ -314,6 +356,27 @@ export function createPostgresWatchRepository(db: Db): WatchRepository {
           )
           .returning({ id: watchFireEffects.id });
         return Boolean(claimed);
+      });
+    },
+    async skipUnavailableTopicWatchNotification({ agentId, effectId, now }) {
+      await db.transaction(async (tx) => {
+        await lockPostgresPrivacyObservationFence(tx, agentId);
+        await tx
+          .update(watchFireEffects)
+          .set({
+            status: 'skipped',
+            result: { reason: 'saved dashboard message unavailable' },
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(watchFireEffects.agentId, agentId),
+              eq(watchFireEffects.id, effectId),
+              eq(watchFireEffects.kind, 'owner_notification'),
+              inArray(watchFireEffects.status, ['pending', 'failed']),
+              sql`${watchFireEffects.payload}->'exactDashboard' = 'true'::jsonb`,
+            ),
+          );
       });
     },
     async finishFireEffect({ agentId, effectId, status, result, now }) {

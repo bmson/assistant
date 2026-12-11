@@ -10,6 +10,10 @@ import {
   embeddingSpaceIdentityKey,
   findCardForm,
   googleCalendarConnectionAfterMigration,
+  householdAttributionAfterRestore,
+  householdCalendarChoicesAfterRestore,
+  householdHandoffAfterTransfer,
+  isC2MailNoticeKind,
   type MigrationBundle,
   type MigrationRecord,
   type MigrationTarget,
@@ -18,6 +22,7 @@ import {
   PreciseMigrationTimestamp,
   parseOwnerEditorEpochCursor,
   parseOwnerEditorOperationRecord,
+  portableSignal,
   snapshotEmbeddingSpace,
   tableDefinition,
   validateMigrationBundle,
@@ -466,7 +471,14 @@ function materialize(
   const data = Object.fromEntries(
     Object.entries(record.data).map(([key, value]) => [key, deserializeMigrationValue(value)]),
   );
+  if (record.table === 'signals') return portableSignal(record);
   if (record.table === 'mcp_connections') delete data.oauthState;
+  if (record.table === 'google_household_attribution') {
+    data.settings = householdAttributionAfterRestore(data.settings, String(data.agentId));
+  }
+  if (record.table === 'google_household_calendar_choices') {
+    data.settings = householdCalendarChoicesAfterRestore(data.settings) ?? data.settings;
+  }
   if (record.table === 'google_calendar_connections') {
     data.state = googleCalendarConnectionAfterMigration(data.state, String(data.agentId));
   }
@@ -545,6 +557,8 @@ function projectRecord(
   const data =
     (record.table === 'memories' && memoryProjections.get(record.id)) ||
     materialize(record, bundle.manifest.source.embeddingSpace);
+  if (record.table === 'household_handoffs')
+    return householdHandoffAfterTransfer(data, record.id, 'import', bundle.manifest.target);
   if (bundle.manifest.formatVersion >= 3 && record.table === 'knowledge_graph_sources') {
     const memoryId = data.memoryId;
     const memory = typeof memoryId === 'string' ? memoryProjections.get(memoryId) : undefined;
@@ -979,6 +993,9 @@ export async function importWorkspaceBundle(
     target: MigrationTarget;
     mode?: WorkspaceImportMode;
     failAfterBatches?: number;
+    /** Set only for a destination with qualified v2 serving and rollback readers. */
+    allowSignalV2Writes?: boolean;
+    allowExtendedMailSignals?: boolean;
   },
 ): Promise<WorkspaceImportResult> {
   bundle = captureBundleEmbeddingSpace(bundle);
@@ -1065,6 +1082,22 @@ export async function importWorkspaceBundle(
       destinationOwnerChecked: false,
       ...previewStats,
     };
+  if (
+    mode === 'write' &&
+    options.allowSignalV2Writes !== true &&
+    records.some((record) => record.table === 'signals' && record.data.kind === 'occasion')
+  )
+    throw new Error('Signal v2 writes are disabled');
+  if (
+    mode === 'write' &&
+    options.allowExtendedMailSignals !== true &&
+    records.some((record) => {
+      if (record.table !== 'signals') return false;
+      const signal = portableSignal(record);
+      return isC2MailNoticeKind(signal.kind) || (signal.kind === 'delivery' && !!signal.window);
+    })
+  )
+    throw new Error('Extended mail signal writes require compatible readers');
   if (store.installationId !== options.target.installationId)
     throw new Error('Firestore installation identity does not match migration target');
   if (store.projectId && store.projectId !== options.target.projectId)

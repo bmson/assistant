@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { occasionDateKeyRef } from './occasion-identity.js';
 import { FirestoreProfileOccasionCommandRepository } from './profile-occasion-command.js';
 import { FirestoreProfilePeopleRemovalRepository } from './profile-people-removal.js';
 import { disposeStore, emulatorStore } from './test-store.js';
@@ -32,6 +33,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         store.doc('contacts', targetId).set(person(targetId, 'Target')),
       ]);
       const commands = new FirestoreProfileOccasionCommandRepository(store, agentId);
+      const marker = (contactId: string, day: number) =>
+        occasionDateKeyRef(store, agentId, { contactId, kind: 'birthday', month: 4, day });
       try {
         await commands.create({
           contactId: sourceId,
@@ -58,14 +61,29 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           notes: 'Explicit corrected date',
         });
 
+        expect((await marker(sourceId, 12).get()).data()).toMatchObject({
+          occasionId: sourceOccasionId,
+          superseded: true,
+        });
+
         const moved = await new FirestoreProfilePeopleRemovalRepository(store, agentId).finishMerge(
           sourceId,
           targetId,
         );
         expect(moved.movedOccasions).toBe(1);
-        expect((await store.doc('contacts', targetId).get()).get('identityAuthority')).toBe(
-          'owner',
-        );
+        expect((await store.doc('contacts', sourceId).get()).exists).toBe(false);
+        expect((await store.doc('contacts', targetId).get()).data()).toMatchObject({
+          id: targetId,
+          aliases: ['Source'],
+          identityAuthority: 'owner',
+        });
+        expect((await marker(sourceId, 13).get()).exists).toBe(false);
+        expect((await marker(targetId, 13).get()).data()).toMatchObject({
+          contactId: targetId,
+          occasionId: sourceOccasionId,
+          day: 13,
+        });
+        expect((await marker(targetId, 12).get()).exists).toBe(false);
         const existing = await store.doc('occasions', sourceOccasionId).get();
         expect(existing.data()).toMatchObject({
           id: sourceOccasionId,
@@ -74,31 +92,33 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           notes: 'Explicit corrected date',
           ownerConfirmed: true,
         });
-        const reingested = await commands.record(
-          {
-            contactId: targetId,
-            kind: 'birthday',
-            label: 'Birthday',
-            month: 4,
-            day: 12,
-            year: null,
-            leadDays: 7,
-            notes: 'Old source date',
-          },
-          {
-            originTrust: 'assistant',
-            quarantined: true,
-            ownerConfirmed: false,
-            source: 'extraction',
-          },
-        );
-        expect(reingested.created).toBe(true);
+        // The old source tuple has no marker on the survivor. Rejection follows
+        // from the surviving confirmed birthday, even without a superseded key.
+        for (const day of [12, 13]) {
+          const reingested = await commands.record(
+            {
+              contactId: targetId,
+              kind: 'birthday',
+              label: 'Birthday',
+              month: 4,
+              day,
+              year: 1981,
+              leadDays: 7,
+              notes: '',
+            },
+            {
+              originTrust: 'assistant',
+              quarantined: true,
+              ownerConfirmed: false,
+              source: 'extraction',
+            },
+          );
+          expect(reingested.created).toBe(false);
+        }
         const rows = await store.collection('occasions').where('contactId', '==', targetId).get();
-        expect(rows.size).toBe(2);
-        expect(rows.docs.find((row) => row.get('id') === sourceOccasionId)?.get('day')).toBe(13);
-        expect(rows.docs.find((row) => row.get('day') === 12)?.get('notes')).toBe(
-          'Old source date',
-        );
+        expect(rows.docs.map((row) => row.data())).toEqual([existing.data()]);
+        expect((await marker(targetId, 12).get()).exists).toBe(false);
+        expect((await marker(targetId, 13).get()).get('occasionId')).toBe(sourceOccasionId);
       } finally {
         await disposeStore(store);
       }

@@ -4,7 +4,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { z } from 'zod';
-import { type AssistantModule, assistantModuleNames, parseAssistantModules } from './modules.js';
+import {
+  type AssistantModule,
+  assistantModuleNames,
+  isModuleEnabled,
+  parseAssistantModules,
+} from './modules.js';
 
 export { mcpOAuthReleaseReady } from './mcp-oauth-release.js';
 export {
@@ -34,12 +39,30 @@ const enabledBooleanString = z
   .default('true')
   .transform((value) => value === 'true');
 
+function optionalSourceList(value: z.ZodType<string, string>, limit: number) {
+  return z
+    .string()
+    .default('')
+    .transform((list) => [
+      ...new Set(
+        list
+          .split(',')
+          .map((entry) => entry.trim())
+          .filter(Boolean),
+      ),
+    ])
+    .pipe(z.array(value).max(limit));
+}
+
 /**
  * The single authoritative configuration schema for every app, package, worker,
  * and deployment script. Values stay flat because they map one-to-one to
  * environment variables and Secret Manager bindings.
  */
 const ConfigSchema = z.object({
+  G2_SELF_HOSTED_ENABLED: booleanString,
+  G2_SYNTHETIC_SANDBOX: z.uuid().optional(),
+  G2_ACTIVATION_DIRECTORY: z.string().optional(),
   // Safe generic identity defaults. Real installations write explicit values.
   ASSISTANT_NAME: z.string().trim().min(1).default('Assistant'),
   ASSISTANT_EMAIL: z.string().trim().email().default('assistant@example.com'),
@@ -50,6 +73,15 @@ const ConfigSchema = z.object({
     .default('assistant'),
   ASSISTANT_TIMEZONE: z.string().trim().min(1).default('UTC'),
   ASSISTANT_LOCALE: z.string().trim().min(2).default('en'),
+  ASSISTANT_HOLIDAY_CALENDAR_ID: z.string().trim().max(200).default(''),
+  ASSISTANT_SCHOOL_CALENDAR_IDS: optionalSourceList(z.string().max(200), 8),
+  ASSISTANT_SCHOOL_SENDERS: optionalSourceList(
+    z
+      .email()
+      .max(100)
+      .regex(/^[a-z0-9._+%-]+@[a-z0-9.-]+$/i),
+    8,
+  ),
   ASSISTANT_SIGNATURE: z.string().default('— Assistant'),
   ASSISTANT_MODULES: z
     .string()
@@ -152,6 +184,8 @@ const ConfigSchema = z.object({
    */
   INTERNAL_AUTH_MODE: z.enum(['oidc', 'shared-secret']).default('oidc'),
   INTERNAL_API_SECRET: z.string().default(''),
+  /** Dedicated agent-to-owner-web credential. Empty disables scheduled news. */
+  NEWS_BRIEFING_SERVICE_SECRET: z.string().default(''),
   /** Service URL used to derive a distinct OIDC audience for each internal route. */
   INTERNAL_OIDC_AUDIENCE: z.string().default(''),
   INTERNAL_OIDC_SERVICE_ACCOUNT: z.string().default(''),
@@ -172,6 +206,22 @@ const ConfigSchema = z.object({
   BOT_GOOGLE_REFRESH_TOKEN: z.string().default(''),
   /** Personal Calendar OAuth is disabled until an HTTPS callback is explicitly configured. */
   GOOGLE_CALENDAR_OAUTH_CALLBACK_URL: z.string().default(''),
+  /** Local qualification for the extended Household Calendar purposes. */
+  GOOGLE_HOUSEHOLD_CONSENT_PREVIEW_ENABLED: booleanString,
+  GOOGLE_HOUSEHOLD_MAIL_PREVIEW_ENABLED: booleanString,
+  GOOGLE_HOUSEHOLD_MAIL_EPOCH: z.union([z.literal(''), z.uuid()]).default(''),
+  GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_ID: z.string().default(''),
+  GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_SECRET: z.string().default(''),
+  GOOGLE_HOUSEHOLD_MAIL_OAUTH_CALLBACK_URL: z.string().default(''),
+  CALENDAR_CHANGE_DIGEST_PREVIEW_ENABLED: booleanString,
+  GOOGLE_HOUSEHOLD_CONSENT_EPOCH: z.union([z.literal(''), z.uuid()]).default(''),
+  GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_ENABLED: booleanString,
+  GOOGLE_OUTDOOR_EVENT_FORECASTS_ENABLED: booleanString,
+  PROACTIVE_WEATHER_IMPACT_ENABLED: booleanString,
+  GOOGLE_HOUSEHOLD_EXTENDED_PURPOSES_COMPATIBILITY_CONFIRMED: booleanString,
+  GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED: booleanString,
+  GOOGLE_ON_CALL_ROTA_PREVIEW_ENABLED: booleanString,
+  GOOGLE_ON_CALL_ROTA_COMPATIBILITY_CONFIRMED: booleanString,
   /** projects/<id>/topics/<name> — enables Gmail push; local dev polls instead. */
   GMAIL_PUBSUB_TOPIC: z.string().default(''),
   GCP_PROJECT: z.string().default(''),
@@ -296,11 +346,23 @@ const ConfigSchema = z.object({
     .refine((days) => days === 0 || days >= 60, {
       message: 'COST_RETENTION_DAYS must be 0 (keep forever) or at least 60',
     }),
+  /** Active school issuers approved by the installation owner, as exact addresses. */
+  SCHOOL_FORM_ISSUERS: z
+    .string()
+    .default('')
+    .transform((value) =>
+      value
+        .split(',')
+        .map((address) => address.trim().toLowerCase())
+        .filter(Boolean),
+    )
+    .pipe(z.array(z.email()).max(32)),
   /**
    * Explicit true/false wins; otherwise Gmail sync runs only in production.
    * The google module is an additional hard gate.
    */
   GMAIL_SYNC_ENABLED: z.enum(['true', 'false']).optional(),
+  GMAIL_EXTENDED_SIGNAL_READERS_CONFIRMED: booleanString,
   /** Rollout gate for draining durable email observer work; deliberately off until acceptance closes. */
   EMAIL_OBSERVER_WORKER_ENABLED: booleanString,
   /**
@@ -380,6 +442,8 @@ const ConfigSchema = z.object({
   PROACTIVE_CARDS_ENABLED: enabledBooleanString,
   // Inactive until legacy-key migration and mixed-version writer barriers are reviewed.
   PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED: booleanString,
+  PROACTIVE_LEAVE_TRIPS_ENABLED: booleanString,
+  PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED: booleanString,
   /** Explicit opt-in: graph-backed personal-memory recall, layered over chat recall. */
   GRAPH_RAG_ENABLED: booleanString,
   /**
@@ -486,6 +550,7 @@ export function validateRestoreRehearsalConfig(
     'OPENROUTER_API_KEY',
     'AUTH_GOOGLE_SECRET',
     'GOOGLE_OAUTH_CLIENT_SECRET',
+    'GOOGLE_HOUSEHOLD_MAIL_OAUTH_CLIENT_SECRET',
     'BOT_GOOGLE_REFRESH_TOKEN',
     'TWILIO_ACCOUNT_SID',
     'TWILIO_AUTH_TOKEN',
@@ -580,6 +645,7 @@ export const FIRESTORE_PORTABLE_MODULES: readonly AssistantModule[] = [
   'sms',
   'documents',
   'google',
+  'feeds',
 ];
 
 /**
@@ -713,4 +779,42 @@ export function configuredOwnerPhoneRecipientFingerprint(recipientE164: string):
   return createHash('sha256')
     .update(JSON.stringify(['configured-owner-phone-v1', configured]))
     .digest('hex');
+}
+
+/** The vehicle signal writer and weekly reader qualify together in the local preview. */
+export function vehicleServicePreviewEnabled(
+  config: Pick<Config, 'PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED'>,
+) {
+  return (
+    config.PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED &&
+    ['development', 'test'].includes(process.env.NODE_ENV ?? '')
+  );
+}
+
+/** D4 respects the installation's opt-in and active queue driver. */
+export function leaveTripsEnabled(
+  config: Pick<
+    Config,
+    | 'PROACTIVE_LEAVE_TRIPS_ENABLED'
+    | 'QUEUE_DRIVER'
+    | 'RESTORE_REHEARSAL'
+    | 'ASSISTANT_RELEASE_WRITES_PAUSED'
+  >,
+) {
+  return (
+    config.PROACTIVE_LEAVE_TRIPS_ENABLED &&
+    config.QUEUE_DRIVER !== 'inert' &&
+    !config.RESTORE_REHEARSAL &&
+    !config.ASSISTANT_RELEASE_WRITES_PAUSED
+  );
+}
+
+/** Current local authority for publishing a saved direct-mail gift arrival. */
+export function configuredGiftArrivalOwnerEmail(config: Config = loadConfig()): string | undefined {
+  const syncEnabled =
+    config.GMAIL_SYNC_ENABLED === 'true' ||
+    (config.GMAIL_SYNC_ENABLED !== 'false' && process.env.NODE_ENV === 'production');
+  return syncEnabled && isModuleEnabled(config, 'google') && config.EMAIL_INGEST_MODE === 'direct'
+    ? config.OWNER_EMAIL?.toLowerCase()
+    : undefined;
 }

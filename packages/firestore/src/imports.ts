@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   type EmbeddingSpace,
+  FAMILY_OCCASION_SOURCE,
   type ImportCommandRepository,
   type ImportDeletionAsset,
   type ImportFactWrite,
@@ -10,6 +11,7 @@ import {
   type ImportProgress,
   type ImportRunCursor,
   type ImportStartInput,
+  isFamilyOccasionSlot,
   MAX_OWNER_CARD_CONTACT_SCAN,
   newTaskRecord,
   type Records,
@@ -17,6 +19,7 @@ import {
   type VoiceIngestCursor,
   type VoiceSampleWrite,
   validateEmbedding,
+  validBirthdayDate,
 } from '@assistant/persistence';
 import {
   type DocumentReference,
@@ -30,6 +33,7 @@ import {
 import { isEmulatorClosedTransaction } from './emulator-transaction.js';
 import { embeddingSpaceKey, memoryDocument } from './memory.js';
 import {
+  hasConfirmedBirthday,
   occasionDateKey,
   occasionDateKeyId,
   occasionDateKeyRef,
@@ -647,13 +651,47 @@ export class FirestoreImportJobRepository implements ImportJobRepository {
           .filter((snapshot, index) => snapshot.exists && snapshot.get('id') === contactIds[index])
           .map((snapshot) => String(snapshot.get('id'))),
       );
-      const occasionResolutions = [];
-      for (const occasion of input.occasions)
-        occasionResolutions.push(
-          await resolveOccasionIdentity(tx, this.store, fence.agentId, occasion),
+      const reviewed = new Map<string, Set<string>>();
+      if (input.occasions.length) {
+        const reviewedRows = await tx.get(
+          this.store
+            .collection('occasions')
+            .where('agentId', '==', fence.agentId)
+            .where('source', '==', FAMILY_OCCASION_SOURCE)
+            .where('ownerConfirmed', '==', true)
+            .where('quarantined', '==', false),
         );
-
+        for (const doc of reviewedRows.docs) {
+          const key = JSON.stringify([doc.get('contactId'), doc.get('kind')]);
+          const dates = reviewed.get(key) ?? new Set();
+          dates.add(`${doc.get('month')}/${doc.get('day')}`);
+          reviewed.set(key, dates);
+        }
+      }
       const now = this.store.now();
+      const occasionResolutions = [];
+      const confirmedBirthdays = new Map<string, boolean>();
+      for (const occasion of input.occasions) {
+        const { contactId, kind } = occasion;
+        const birthday = kind === 'birthday';
+        const valid = !birthday || validBirthdayDate(occasion, now);
+        if (birthday && valid && !confirmedBirthdays.has(contactId))
+          confirmedBirthdays.set(
+            contactId,
+            await hasConfirmedBirthday(tx, this.store, fence.agentId, contactId),
+          );
+        const reviewedDates = reviewed.get(JSON.stringify([contactId, kind]));
+        const blocked =
+          !valid ||
+          (reviewedDates &&
+            (isFamilyOccasionSlot(kind, occasion.label ?? '') ||
+              reviewedDates.has(`${occasion.month}/${occasion.day}`))) ||
+          (birthday && confirmedBirthdays.get(contactId));
+        occasionResolutions.push(
+          blocked ? null : await resolveOccasionIdentity(tx, this.store, fence.agentId, occasion),
+        );
+      }
+
       const memoryIdByHash = new Map<string, string>();
       const seenHashes = new Set<string>();
       const plans = input.facts.map((fact, index) => {

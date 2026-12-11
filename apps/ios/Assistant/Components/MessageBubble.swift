@@ -269,7 +269,13 @@ struct MessageBubble: View {
                         .buttonStyle(AssistantTactileButtonStyle(reduceMotion: reduceMotion, pressedScale: 0.985))
                         // Approvals answer from the chat row itself; the card tap
                         // still opens the full review sheet for the payload.
+                        if let emailReview = part.emailReview {
+                            EmailApprovalContent(review: emailReview)
+                                .padding(.horizontal, 15)
+                                .padding(.bottom, 15)
+                        }
                         if part.type == "approval",
+                           part.emailReview?.requiresChoice != true,
                            let decideApproval,
                            let approvalId = part.approvalId,
                            !approvalId.isEmpty {
@@ -330,7 +336,12 @@ struct MessageBubble: View {
                     onSend: retry,
                     onRefresh: refreshCard,
                     cardFormActions: cardFormActions,
-                    cardFormTaskRevision: cardFormTaskRevision
+                    cardFormTaskRevision: cardFormTaskRevision,
+                    pulseMailContext: pulseMailCardContext,
+                    deliveryNotice: deliveryNoticeContext(for: responseCards),
+                    invitationRsvpMessageId: message.isDurableLogRow ? message.id : nil,
+                    invitationRsvpOpenApprovals: openApprovals,
+                    billSourceURLs: billSourceURLs
                 )
             }
 
@@ -340,6 +351,46 @@ struct MessageBubble: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
+    }
+
+    private var billSourceURLs: [String: URL] {
+        guard message.isDurableLogRow else { return [:] }
+        return Dictionary(partsForBillSource(), uniquingKeysWith: { first, _ in first })
+    }
+
+    private func partsForBillSource() -> [(String, URL)] {
+        message.parts.compactMap { part in
+            guard part.type == "data-card",
+                  let data = part.data?.objectValue,
+                  let id = data["id"]?.string, id.hasPrefix("bill-due:"),
+                  let href = data["billSourceURL"]?.string,
+                  href.range(of: #"^https://mail\.google\.com/mail/u/0/#all/[A-Za-z0-9_-]+$"#,
+                      options: .regularExpression) != nil,
+                  let url = URL(string: href) else { return nil }
+            return (id, url)
+        }
+    }
+
+    private var pulseMailCardContext: PulseMailCardContext? {
+        guard let model, let conversationId = model.conversationId, message.isDurableLogRow,
+              let part = message.parts.first(where: {
+                  $0.type == "data-card" && $0.data?.objectValue?["pulseMailSource"]?.string != nil
+              }),
+              let id = part.data?.objectValue?["id"]?.string else { return nil }
+        return PulseMailCardContext(cardId: id, messageId: message.id) { choice, feedback in
+            await model.pulseMailCard(conversationId: conversationId, messageId: message.id,
+                choice: choice, feedback: feedback)
+        }
+    }
+
+    private func deliveryNoticeContext(for responseCards: [MessageResponseCard]) -> DeliveryNoticeContext? {
+        guard let model, let conversationId = model.conversationId, message.isDurableLogRow,
+              responseCards.contains(where: { $0.id.hasPrefix("delivery-today:gmail:") }) else { return nil }
+        let messageId = message.id
+        return DeliveryNoticeContext(messageId: messageId) { cardId, choice in
+            try await model.deliveryNotice(conversationId: conversationId, messageId: messageId,
+                                           cardId: cardId, choice: choice)
+        }
     }
 
     private func sendPhaseLabel(_ phase: ChatSendDisplayPhase) -> some View {
@@ -884,6 +935,9 @@ struct MessageBubble: View {
         return VStack(alignment: .leading, spacing: 8) {
             DecisionReceiptCard(title: presentation.title, summary: part.summary ?? presentation.detail,
                 detail: presentation.detail, code: part.shortCode, symbol: presentation.symbol, tint: presentation.tint)
+            if let emailReview = part.emailReview {
+                EmailApprovalContent(review: emailReview)
+            }
             if review.reviewInActivity, let openActivity {
                 Button("Review Activity", systemImage: "list.bullet", action: openActivity)
                     .buttonStyle(AssistantActionButtonStyle(kind: .secondary, compact: true))
@@ -1008,7 +1062,8 @@ struct MessageBubble: View {
             )
         }
         let shape = RoundedRectangle(cornerRadius: AssistantTheme.chatCardCornerRadius, style: .continuous)
-        let diagnostics = kind == .responseContract ? [] : (compact?.diagnostics ?? (text == presentation.summary ? [] : [text]))
+        let isBudgetPause = kind == .parked && text.hasSuffix("[Costs](/costs).")
+        let diagnostics = kind == .responseContract || isBudgetPause ? [] : (compact?.diagnostics ?? (text == presentation.summary ? [] : [text]))
         return Group {
             if kind == .turnFailed || kind == .providerFailed {
                 recoveryNoticeCard(kind, headline: compact?.headline ?? presentation.headline,
@@ -1039,8 +1094,12 @@ struct MessageBubble: View {
                         Text(presentation.summary)
                             .font(.subheadline)
                             .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize || isBudgetPause ? nil : 2)
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if isBudgetPause, let costsURL = URL(string: "/costs") {
+                        Link("Open Costs", destination: costsURL)
+                            .buttonStyle(AssistantActionButtonStyle(kind: .secondary, compact: true))
                     }
                     if let facts = compact?.facts?.prefix(3), !facts.isEmpty {
                         AssistantFlowLayout(spacing: 8) {
@@ -1550,6 +1609,9 @@ enum MessageResponseCard: Identifiable {
             let title: String
             let detail: String
             let meta: String
+            var sourceURL: URL? = nil
+            var sourceLabel: String = "Open source message"
+            var invitationRsvpSignalId: String? = nil
         }
         struct Overlap: Hashable {
             let title: String
@@ -1575,8 +1637,16 @@ enum MessageResponseCard: Identifiable {
         let lead: String
         let title: String
         let presentation: Presentation?
+        let isWeeklyReview: Bool
         let compactCoverage: String?
+        let offersPhoneCalendarSync: Bool
+        let householdCalendarLink: URL?
         let sections: [Section]
+
+        func agendaTimeLabel(for item: AgendaItem, ownerTimeZoneID: String?, locale: Locale = .current) -> String {
+            let zone = timeZone ?? ownerTimeZoneID.flatMap(TimeZone.init(identifier:))
+            return item.localTimeLabel(timeZone: zone, locale: locale)
+        }
 
         init?(data: [String: JSONValue]) {
             guard let id = data["id"]?.string else { return nil }
@@ -1629,7 +1699,24 @@ enum MessageResponseCard: Identifiable {
                                                  temperature: text(section, "temperature"), condition: text(section, "condition"),
                                                  symbol: text(section, "symbol"), detail: detail))
                     case let kind where !kind.isEmpty:
-                        let rows = items.map { ListItem(title: text($0, "title"), detail: text($0, "detail"), meta: text($0, "meta")) }
+                        let rows = items.map { item -> ListItem in
+                            let href = item["source"]?.objectValue?["href"]?.string ?? ""
+                            let sourceURL = href.range(
+                                of: #"^https://mail\.google\.com/mail/u/0/#all/[\w%-]+$"#,
+                                options: .regularExpression
+                            ) != nil ? URL(string: href) : nil
+                            let label = item["source"]?.objectValue?["label"]?.string ?? ""
+                            let sourceLabel = ["Open bill email", "Open booking email", "Review invitation"].contains(label)
+                                ? label : "Open source message"
+                            let anchor = item["invitationEmailReply"] ?? item["invitationProviderRsvp"]
+                            let signalId = anchor?.objectValue?["signalId"]?.string
+                            return ListItem(
+                                title: text(item, "title"), detail: text(item, "detail"), meta: text(item, "meta"),
+                                sourceURL: sourceURL,
+                                sourceLabel: sourceLabel,
+                                invitationRsvpSignalId: signalId?.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil ? signalId : nil
+                            )
+                        }
                             .filter { !$0.title.isEmpty }
                         let overlaps: [Overlap] = {
                             guard case let .array(values)? = section["overlaps"] else { return [] }
@@ -1666,12 +1753,26 @@ enum MessageResponseCard: Identifiable {
             let lead = text(data, "lead")
             guard !lead.isEmpty || !sections.isEmpty else { return nil }
             self.id = id
+            self.isWeeklyReview = text(data, "review") == "weekly"
             self.date = text(data, "date")
             self.timeZone = TimeZone(identifier: text(data, "timeZone"))
             self.lead = lead
             self.title = text(data, "title")
             self.presentation = Presentation(rawValue: text(data, "presentation"))
             self.compactCoverage = data["compactCoverage"]?.string
+            self.offersPhoneCalendarSync = data["compactCoverageAction"]?.string == "phone-calendar-sync"
+            let use = self.presentation == .calendarAgenda ? "agenda" : "briefing"
+            if let raw = data["householdCalendarLink"]?.string,
+               let url = URLComponents(string: raw),
+               url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
+               url.path == "/api/household-calendar-sharing",
+               url.queryItems?.first(where: { $0.name == "view" })?.value == use,
+               let reference = url.queryItems?.first(where: { $0.name == "ref" })?.value,
+               !reference.isEmpty {
+                self.householdCalendarLink = url.url
+            } else {
+                self.householdCalendarLink = nil
+            }
             self.sections = sections
         }
 
@@ -2733,6 +2834,7 @@ enum CardFreshnessPresentation {
 struct GeneratedCardFreshness: View {
     let card: MessageResponseCard.GeneratedCard
     let refresh: ((String, String?) async -> String?)?
+    let ownerTimeZoneID: String?
     @State private var requesting = false
     @State private var failure: String?
     @Environment(\.colorScheme) private var colorScheme
@@ -2753,8 +2855,9 @@ struct GeneratedCardFreshness: View {
                             stale: card.stale, state: card.refreshState,
                             hasTimestamp: card.updatedAt.flatMap(CalendarEventPresentation.timestamp) != nil))
                             .font(.caption.weight(.semibold))
-                        if let stamp = card.updatedAt, let date = CalendarEventPresentation.timestamp(stamp) {
-                            Text("Checked \(date.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
+                        if let stamp = card.updatedAt,
+                           let label = GeneratedCardValue.displayInstant(stamp, ownerTimeZoneID: ownerTimeZoneID) {
+                            Text("Checked \(label)")
                                 .font(.caption2)
                         }
                     }
@@ -2831,18 +2934,36 @@ struct RichResponseCards: View {
     let onRefresh: ((String, String?) async -> String?)?
     let cardFormActions: NativeCardFormActions?
     let cardFormTaskRevision: Int
+    let deliveryNotice: DeliveryNoticeContext?
+
+    let pulseMailContext: PulseMailCardContext?
+    let invitationRsvpMessageId: String?
+    let invitationRsvpOpenApprovals: (() -> Void)?
+    let billSourceURLs: [String: URL]
 
     init(cards: [MessageResponseCard], onSend: ((String) -> Void)? = nil,
          onRefresh: ((String, String?) async -> String?)? = nil,
          cardFormActions: NativeCardFormActions? = nil,
-         cardFormTaskRevision: Int = 0) {
+         cardFormTaskRevision: Int = 0,
+         pulseMailContext: PulseMailCardContext? = nil,
+         deliveryNotice: DeliveryNoticeContext? = nil,
+         invitationRsvpMessageId: String? = nil,
+         invitationRsvpOpenApprovals: (() -> Void)? = nil,
+         billSourceURLs: [String: URL] = [:]) {
         self.cards = cards
         self.onSend = onSend
         self.onRefresh = onRefresh
         self.cardFormActions = cardFormActions
         self.cardFormTaskRevision = cardFormTaskRevision
+        self.pulseMailContext = pulseMailContext
+        self.deliveryNotice = deliveryNotice
+        self.invitationRsvpMessageId = invitationRsvpMessageId
+        self.invitationRsvpOpenApprovals = invitationRsvpOpenApprovals
+        self.billSourceURLs = billSourceURLs
     }
 
+    @Environment(\.shipmentNotificationScroll) private var shipmentNotificationScroll
+    @Environment(AppModel.self) private var model: AppModel?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -2949,8 +3070,8 @@ struct RichResponseCards: View {
                 weatherCard(location: location, temperature: temperature, condition: condition, details: details, symbol: symbol, forecast: forecast)
             case let .duration(title, duration, detail, confidence):
                 durationCard(title: title, duration: duration, detail: detail, confidence: confidence)
-            case let .reminder(_, title, schedule, nextFires, enabled):
-                reminderCard(title: title, schedule: schedule, nextFires: nextFires, enabled: enabled)
+            case let .reminder(id, title, schedule, nextFires, enabled):
+                reminderCard(id: id, title: title, schedule: schedule, nextFires: nextFires, enabled: enabled)
             case let .emails(_, title, query, mailbox, complete, estimate, messages):
                 emailResultsCard(title: title, query: query, mailbox: mailbox, complete: complete, estimate: estimate, messages: messages)
             case let .documents(_, title, query, passages):
@@ -2973,8 +3094,9 @@ struct RichResponseCards: View {
                 knowledgeGraphCard(title: title, edges: edges, complete: complete)
             case let .calendarConflicts(_, title, conflicts, complete):
                 calendarConflictsCard(title: title, conflicts: conflicts, complete: complete)
-            case let .proactiveAlert(_, category, urgency, title, summary, startsAt, dueAt, timeZone, details):
+            case let .proactiveAlert(id, category, urgency, title, summary, startsAt, dueAt, timeZone, details):
                 proactiveAlertCard(
+                    id: id,
                     category: category,
                     urgency: urgency,
                     title: title,
@@ -2987,11 +3109,13 @@ struct RichResponseCards: View {
             case let .generated(card):
                 generatedCard(card)
             case let .briefing(card):
-                BriefingCardView(card: card)
+                BriefingCardView(card: card, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone, invitationRsvpMessageId: invitationRsvpMessageId,
+                                 openApprovals: invitationRsvpOpenApprovals)
                     .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 22)
             case let .scoreboard(_, title, games, fetchedAt, pollSeconds, live):
                 ScoreboardCardView(title: title, initialGames: games, fetchedAt: fetchedAt,
-                                   pollSeconds: pollSeconds, live: live)
+                                   pollSeconds: pollSeconds, live: live,
+                                   ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone)
                     .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)
             case let .route(route):
                 RouteCardView(route: route)
@@ -3602,7 +3726,7 @@ struct RichResponseCards: View {
         }
     }
 
-    private func reminderCard(title: String, schedule: String, nextFires: String, enabled: Bool) -> some View {
+    private func reminderCard(id: String, title: String, schedule: String, nextFires: String, enabled: Bool) -> some View {
         HStack(alignment: .top, spacing: 13) {
             Image(systemName: enabled ? "bell.badge.fill" : "bell.slash.fill")
                 .font(.system(size: 18, weight: .semibold))
@@ -3617,10 +3741,13 @@ struct RichResponseCards: View {
                     .font(.headline)
                     .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
-                if !nextFires.isEmpty {
-                    Label(cardDate(nextFires), systemImage: "clock")
+                if let nextRun = CardText.reminderNextRunLabel(
+                    nextFires, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone
+                ) {
+                    Label(nextRun, systemImage: "clock")
                         .font(.caption)
                         .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                        .accessibilityIdentifier("assistant.reminder.\(id).next-run")
                 }
                 // Legacy one-time cards used the ISO next-run instant as their
                 // schedule line. Keep transport timestamps out of the UI;
@@ -3785,13 +3912,17 @@ struct RichResponseCards: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                             }
-                            let metadata = [file.mimeType, file.size, file.modifiedTime.isEmpty ? "" : cardDate(file.modifiedTime)]
+                            let modifiedAt = CardText.driveModifiedTimeLabel(
+                                file.modifiedTime, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone
+                            )
+                            let metadata = [file.mimeType, file.size, modifiedAt ?? ""]
                                 .filter { !$0.isEmpty }
                                 .joined(separator: " · ")
                             if !metadata.isEmpty {
                                 Text(metadata)
                                     .font(.caption)
                                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                                    .accessibilityIdentifier("assistant.drive.\(file.id).metadata")
                             }
                         }
                         Spacer(minLength: 0)
@@ -4141,7 +4272,9 @@ struct RichResponseCards: View {
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                                 Spacer(minLength: 6)
-                                if let stamp = CardText.compactDateLabel(message.date) {
+                                if let stamp = CardText.mailDateLabel(
+                                    message.date, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone
+                                ) {
                                     Text(stamp)
                                         .font(.caption2.monospacedDigit())
                                         .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
@@ -4306,6 +4439,7 @@ struct RichResponseCards: View {
     }
 
     private func proactiveAlertCard(
+        id: String,
         category: String,
         urgency: String,
         title: String,
@@ -4315,9 +4449,52 @@ struct RichResponseCards: View {
         timeZone: TimeZone?,
         details: [MessageResponseCard.Detail]
     ) -> some View {
-        ProactiveAlertContent(category: category, urgency: urgency, title: title, summary: summary,
+        let alert = ProactiveAlertContent(category: category, urgency: urgency, title: title, summary: summary,
             startsAt: startsAt, dueAt: dueAt, timeZone: timeZone, details: details)
-            .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)
+        return Group {
+            if let deliveryNotice, id.hasPrefix("delivery-today:gmail:") {
+                DeliveryNoticeCard(title: title, load: { try await deliveryNotice.load(id, $0) }) {
+                    alert
+                }
+                .id("\(deliveryNotice.messageId)/\(id)")
+            } else {
+        VStack(alignment: .leading, spacing: 10) {
+            alert
+            if let source = billSourceURLs[id] {
+                Link(destination: source) {
+                    Text("Open bill email").font(.subheadline)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+            }
+            if let messageId = invitationRsvpMessageId, let model,
+               id.hasPrefix("evening-commitment:") || id.hasPrefix("commitment-due:") {
+                SavedCommitmentCardAction(timeZone: timeZone ?? .current) { action in
+                    try await model.savedCommitmentCard(messageId: messageId, cardId: id, action: action)
+                }
+                .id("\(messageId)/\(id)")
+            }
+            if let context = pulseMailContext, context.cardId == id {
+                PulseMailCardActions(context: context, timeZone: timeZone ?? .current)
+                    .id(context.messageId)
+            }
+        }
+            }
+        }
+        .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)
+        .background {
+            if let focus = model?.notificationMessageFocus, focus.shipmentCardID == id,
+               focus.messageID == deliveryNotice?.messageId, let shipmentNotificationScroll {
+                Color.clear.onGeometryChange(for: CGFloat?.self) { proxy in
+                    guard proxy.size.height > 0,
+                          let viewport = proxy.bounds(of: .scrollView(axis: .vertical)),
+                          viewport.height > 0 else { return nil }
+                    return proxy.frame(in: .named("assistantTranscriptContent")).midY - viewport.height / 2
+                } action: { position in
+                    if let position { shipmentNotificationScroll(focus, position) }
+                }
+            }
+        }
     }
 
     private func generatedCard(_ card: MessageResponseCard.GeneratedCard) -> some View {
@@ -4409,7 +4586,8 @@ struct RichResponseCards: View {
                 .padding(.top, 4)
             }
 
-            GeneratedCardFreshness(card: card, refresh: onRefresh)
+            GeneratedCardFreshness(card: card, refresh: onRefresh,
+                                   ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone)
 
             // A revealed secret is a value, not a button, so it sits above
             // the row. Everything else shares one row of equal tiles.
@@ -4544,7 +4722,7 @@ struct RichResponseCards: View {
                             .padding(.top, 5)
                             VStack(alignment: .leading, spacing: CardStyle.labelSpacing) {
                                 CardEyebrow(fact.label)
-                                generatedFactValue(fact, prominent: false)
+                                generatedFactValue(fact, prominent: false, showOwnerTime: true)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.bottom, index < ids.count - 1 ? 16 : 0)
@@ -4591,18 +4769,24 @@ struct RichResponseCards: View {
         default:
             // The layout blocks added since (GeneratedCardBlocks.swift); a
             // type neither knows draws nothing and leaves the card intact.
-            GeneratedCardBlockView(block: block, facts: facts, cardId: cardId, shownElsewhere: shownElsewhere)
+            GeneratedCardBlockView(block: block, facts: facts, cardId: cardId, shownElsewhere: shownElsewhere,
+                                   ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone)
         }
     }
 
     @ViewBuilder
-    private func generatedFactValue(_ fact: MessageResponseCard.GeneratedFact, prominent: Bool) -> some View {
+    private func generatedFactValue(
+        _ fact: MessageResponseCard.GeneratedFact, prominent: Bool, showOwnerTime: Bool = false
+    ) -> some View {
         if fact.sensitive {
             // It used to be a disclosure labeled "Reveal" — no idea what it was
             // about to reveal, and no way to put the number away again.
             SensitiveCardValue(fact: fact, prominent: prominent)
         } else {
-            Text(fact.value)
+            let ownerTime = showOwnerTime ? GeneratedCardValue.displayInstant(
+                fact.value, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone
+            ) : nil
+            Text(ownerTime ?? fact.value)
                 .font(prominent ? .title3.weight(.semibold) : CardStyle.value)
                 .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
@@ -4791,7 +4975,9 @@ struct RichResponseCards: View {
                     // Tail, not middle: the front of a name carries the identity.
                     .truncationMode(.tail)
                 Spacer(minLength: 6)
-                if let stamp = CardText.compactDateLabel(message.date) {
+                if let stamp = CardText.mailDateLabel(
+                    message.date, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone
+                ) {
                     Text(stamp)
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
@@ -4828,11 +5014,6 @@ struct RichResponseCards: View {
     private func emailCountLabel(messages: [MessageResponseCard.EmailResult], estimate: Int?, complete: Bool) -> String {
         if !complete { return "Partial · \(estimate ?? messages.count)" }
         return "\(messages.count) \(messages.count == 1 ? "email" : "emails")"
-    }
-
-    private func cardDate(_ value: String) -> String {
-        guard let date = cardTimestamp(value) else { return value }
-        return date.formatted(date: .abbreviated, time: .shortened)
     }
 
     private func cardTime(_ value: String, timeZone: TimeZone = .current) -> String {
@@ -5705,6 +5886,47 @@ enum CardText {
 
     // MARK: Timestamps
 
+    static func reminderNextRunLabel(
+        _ value: String, ownerTimeZoneID: String?, locale: Locale = .autoupdatingCurrent
+    ) -> String? {
+        guard !value.isEmpty else { return nil }
+        let day = String(value.prefix(10))
+        // The schedule's next run is an instant with a bounded source offset.
+        // Foundation alone can normalize an invalid offset or calendar day.
+        guard let ownerTimeZoneID, let timeZone = TimeZone(identifier: ownerTimeZoneID),
+              value.range(
+                of: #"^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)\z"#,
+                options: .regularExpression
+              ) != nil,
+              let calendarDay = isoCalendarDay.date(from: day),
+              isoCalendarDay.string(from: calendarDay) == day,
+              let instant = iso8601.date(from: value) ?? iso8601Fractional.date(from: value) else {
+            return "Next run time unavailable"
+        }
+        return instant.formatted(
+            Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: timeZone)
+                .timeZone(.localizedGMT(.short))
+        )
+    }
+
+    static func driveModifiedTimeLabel(
+        _ value: String, ownerTimeZoneID: String?, locale: Locale = .autoupdatingCurrent
+    ) -> String? {
+        let day = String(value.prefix(10))
+        guard let ownerTimeZoneID, let timeZone = TimeZone(identifier: ownerTimeZoneID),
+              value.range(
+                of: #"^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)\z"#,
+                options: .regularExpression
+              ) != nil,
+              let calendarDay = isoCalendarDay.date(from: day),
+              isoCalendarDay.string(from: calendarDay) == day,
+              let instant = iso8601.date(from: value) ?? iso8601Fractional.date(from: value) else { return nil }
+        return instant.formatted(
+            Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: timeZone)
+                .timeZone(.localizedGMT(.short))
+        )
+    }
+
     /// Cards carry timestamps in two shapes: ISO 8601 from the Google APIs, and
     /// a raw RFC 5322 `Date:` header straight off a Gmail message. Anything that
     /// parses as neither is not a date, and the caller decides what to do.
@@ -5803,26 +6025,46 @@ enum CardText {
         return style.month(.abbreviated).day().year().format(date)
     }
 
-    /// The row's stamp from the raw card field: a parsed date, or a short
-    /// unparseable value passed through (a server can still send `today`), or
-    /// nothing at all. A wall of raw header is worse than an empty column.
-    static func compactDateLabel(
+    /// Mail Date is either a literal calendar day or an instant with a source offset.
+    /// The owner zone controls both the clock and the comparison with today.
+    static func mailDateLabel(
         _ value: String,
+        ownerTimeZoneID: String?,
         now: Date = Date(),
-        calendar: Calendar = .current,
         locale: Locale = .autoupdatingCurrent
     ) -> String? {
-        if let date = timestamp(value) {
-            return compactDateLabel(for: date, now: now, calendar: calendar, locale: locale)
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.count == 10, let day = isoCalendarDay.date(from: text),
+           isoCalendarDay.string(from: day) == text {
+            return day.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale,
+                                                  calendar: Calendar(identifier: .gregorian), timeZone: .gmt))
         }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= passthroughDateLimit else { return nil }
-        return trimmed
+
+        guard let ownerTimeZoneID, let timeZone = TimeZone(identifier: ownerTimeZoneID),
+              hasMailDateOffset(text), let date = timestamp(text) else { return nil }
+        var calendar = Calendar.current
+        calendar.timeZone = timeZone
+        return compactDateLabel(for: date, now: now, calendar: calendar, locale: locale)
     }
 
-    /// Anything short enough to fit the column is trusted; anything longer is a
-    /// header we failed to parse, and is dropped rather than shown in pieces.
-    private static let passthroughDateLimit = 12
+    private static let isoCalendarDay: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = .gmt
+        formatter.formatOptions = [.withFullDate]
+        return formatter
+    }()
+
+    /// Foundation can normalize invalid offsets or accept text after an ISO zone.
+    /// Require an explicit, bounded offset before using the existing parser.
+    private static func hasMailDateOffset(_ value: String) -> Bool {
+        let header = strippingTrailingComment(value)
+        let offsetHour = #"[+-](?:[01][0-9]|2[0-3])"#
+        let iso = #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\#(offsetHour)(?::?[0-5][0-9])?)$"#
+        let rfcDate = #"(?:[A-Z]{3},\s*)?\d{1,2}\s+[A-Z]{3}\s+\d{2,4}\s+\d{1,2}:\d{2}(?::\d{2})?"#
+        let rfc = #"^\#(rfcDate)\s+(?:(?:GMT)?\#(offsetHour):?[0-5][0-9]|UT|UTC|GMT|[ECMP][DS]T)$"#
+        return header.range(of: iso, options: [.regularExpression, .caseInsensitive]) != nil
+            || header.range(of: rfc, options: [.regularExpression, .caseInsensitive]) != nil
+    }
 
     // MARK: Prose
 

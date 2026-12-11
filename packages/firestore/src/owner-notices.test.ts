@@ -141,6 +141,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore owner dashboard
       status: 'stale',
       inactiveSuggestionSourceRefs: [sourceRef],
       inactiveSecurityIncidents: [],
+      inactiveSchoolDeadlineIds: [],
     });
     expect((await store.collection('messages').get()).size).toBe(0);
     await store.doc('suggestions', suggestionId).delete();

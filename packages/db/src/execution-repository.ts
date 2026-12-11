@@ -20,7 +20,10 @@ import { createPostgresGoalRuntimeRepository } from './goal-runtime-repository.j
 import { createPostgresGoogleCalendarConnectionRepository } from './google-calendar-connection-repository.js';
 import { createPostgresGraphRecallRepository } from './graph-recall-repository.js';
 import { createPostgresHistoryRecallRepository } from './history-recall-repository.js';
+import { readPostgresAcceptedHouseholdSuggestion } from './household-handoffs.js';
+import { assertPostgresInstallationOwner } from './installation-owner.js';
 import { createPostgresKnowledgeGraphSyncRepository } from './knowledge-graph-sync-repository.js';
+import { createPostgresLeaveTripRepository } from './leave-trips.js';
 import { createPostgresMemorySupersedeRepository } from './memory-supersede-repository.js';
 import { createPostgresMemoryToolRepository } from './memory-tool-repository.js';
 import { createPostgresMessageRepository } from './message-repository.js';
@@ -33,7 +36,9 @@ import { createPostgresNotificationsConversationRepository } from './notificatio
 import { createPostgresNudgePolicyRepository } from './nudge-policy-repository.js';
 import { createPostgresOwnerCardCompilationRepository } from './owner-card-compilation-repository.js';
 import { createPostgresOwnerContextRepository } from './owner-context-repository.js';
+import { createPostgresPayrollSourceRepository } from './payroll-source.js';
 import { createPostgresProactiveCanaryRepository } from './proactive-canaries.js';
+import { createPostgresProfilePeopleReadRepository } from './profile-people-read-repository.js';
 import { createPostgresRecallMetricsRepository } from './recall-metrics-repository.js';
 import { createPostgresRecallSurfacingRepository } from './recall-surfacing-repository.js';
 import { createPostgresSkillContextRepository } from './skill-context-repository.js';
@@ -44,11 +49,22 @@ import { createPostgresToolExecutionRepository } from './tool-execution-reposito
 import { createPostgresVoiceContextRepository } from './voice-context-repository.js';
 import { createPostgresWatchRepository } from './watch-repository.js';
 
-export function createPostgresExecutionPersistence(db: Db): ExecutionPersistence {
+export function createPostgresExecutionPersistence(
+  db: Db,
+  calendarDigestEnabled = false,
+): ExecutionPersistence {
   return {
+    payrollSource: (agentId) => createPostgresPayrollSourceRepository(db, agentId),
     driver: 'postgres',
     proactiveCanaries: createPostgresProactiveCanaryRepository(db),
-    googleCalendarConnection: createPostgresGoogleCalendarConnectionRepository(db),
+    googleCalendarConnection: createPostgresGoogleCalendarConnectionRepository(
+      db,
+      calendarDigestEnabled,
+    ),
+    listHouseholdCalendarContacts: async (agentId) => {
+      if ((await assertPostgresInstallationOwner(db)) !== agentId) return [];
+      return createPostgresProfilePeopleReadRepository(db, agentId).listContacts();
+    },
     conversationSearch: createPostgresConversationSearchRepository(db),
     tasks: createPostgresTaskRepository(db),
     costs: createPostgresCostRepository(db),
@@ -61,6 +77,7 @@ export function createPostgresExecutionPersistence(db: Db): ExecutionPersistence
     toolExecution: createPostgresToolExecutionRepository(db),
     executionContext: createPostgresExecutionContextRepository(db),
     executionJobs: createPostgresExecutionJobRepository(db),
+    readAcceptedHouseholdSuggestion: (input) => readPostgresAcceptedHouseholdSuggestion(db, input),
     executionEvidence: createPostgresExecutionEvidenceRepository(db),
     ownerContext: createPostgresOwnerContextRepository(db),
     ownerCardCompilation: createPostgresOwnerCardCompilationRepository(db),
@@ -75,6 +92,7 @@ export function createPostgresExecutionPersistence(db: Db): ExecutionPersistence
     recallSurfacing: createPostgresRecallSurfacingRepository(db),
     watches: createPostgresWatchRepository(db),
     notifications: createPostgresNotificationsConversationRepository(db),
+    leaveTrips: createPostgresLeaveTripRepository(db),
     notificationOutbox: createPostgresNotificationOutboxRepository(db),
     goals: createPostgresGoalRuntimeRepository(db),
     missions: createPostgresMissionRepository(db),

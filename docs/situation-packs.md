@@ -13,6 +13,24 @@ The first connected planning release lives at **Cards → Situation packs** on i
 
 Both clients support creating packs, adding linked items, recording decisions, editing/rehearsing an item, applying/discarding a preview, marking dependencies reviewed and archiving a pack. “Discuss next steps” prepares a chat draft; it does not send it. Native drafts already in progress are preserved.
 
+## Thanksgiving-week proposals
+
+Pulse can offer an in-app Thanksgiving-week plan from 10 owner-local days before the holiday through the day before the holiday week. It uses the F7 regional date rules, including the selected holiday calendar when configured, and requires at least one confirmed all-day school-break weekday in that week from an explicitly configured, readable school calendar. Incomplete or conflicting evidence stays quiet.
+
+The proposal shows the dates and prompts the owner to check camp and caregiver coverage. It uses ordinary Pulse pacing and offers one suggestion per owner and Thanksgiving year. Accepting the suggestion starts the usual approval flow for creating the pack with two planning notes. The proposal itself does not create a pack or send a push alert. Birthday packs and verified coverage gaps remain open.
+
+## Trip proposals
+
+Pulse can offer an in-app trip plan from seven owner-local calendar days before a confirmed flight departure until that departure. It reuses the owner-scoped, authenticated booking record and requires one unambiguous flight departure with an explicit time offset. Ambiguous, lodging-only, tentative, and cancelled records stay quiet.
+
+The proposal shows the departure in the owner's time zone and suggests reviewing travel documents and airport transfer. One initial proposal is offered per booking identity. A reschedule or cancellation retires an open proposal through the existing booking lifecycle. A changed booking revision blocks stale acceptance and pack creation. Pulse can offer a replacement for a different confirmed departure when the earlier proposal is inactive, the owner has never dismissed a proposal for the booking, and no pack has been saved. The replacement keeps the same pack identity and normal approval flow. The owner can ask for the current itinerary and explicitly edit an existing pack. The producer does not update saved packs or send a push alert.
+
+## Birthday gift plans
+
+The private D6 gift card offers **Plan this birthday gift** when the confirmed birthday and current People preferences support a gift idea 21 owner-local days ahead. The card and suggestion save together in the owner's conversation. D6's same-year receipt keeps the proposal to one per person and birthday year. An opt-out or excluded gift idea leaves the slot unused.
+
+Accepting starts the ordinary pack approval flow. Approval rechecks the saved occasion and current preferences. If they still support the same idea, the pack stores the confirmed birthday, gift idea, and a checklist to verify budget and delivery. A retry returns the same pack. A late opt-out blocks creation, and the saved conversation hides the outdated suggestion when reopened. Purchases, messages, reminders, and bookings are outside the pack flow.
+
 ## Agent integration
 
 `situations.read`, `situations.sources`, `situations.decisions`, and `situations.change` share the same core use cases as the authenticated web/mobile endpoints. Explicit pack/what-if requests use the executor, with a bounded initial pack read rather than tool-less roleplay. Prompt version 39 tells the agent to consult decision reasons and distinguish review from execution.

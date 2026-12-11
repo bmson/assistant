@@ -5,7 +5,6 @@ import {
 } from '@assistant/application/people';
 import {
   birthdayLabel,
-  lastContactLabel,
   PERSON_GROUP_LABELS,
   PERSON_GROUPS,
   type PersonGroup,
@@ -24,14 +23,17 @@ import {
   type OwnerEditorControlsProps,
 } from '@/app/people/owner-editor-controls';
 import { PersonAvatar } from '@/app/people/person-avatar';
+import { WeeklyReconnect } from '@/app/people/weekly-reconnect';
 import { MemoryNavigation } from '@/app/profile/memory-navigation';
 import { requireOwner } from '@/auth';
 import { listFirestorePeopleDirectory } from '@/lib/firestore-people';
 import { memoryNoteReturnTo } from '@/lib/memory-note-context';
 import { ownerEditorAvailability } from '@/lib/owner-editor-availability';
 import { buildOwnerEditorView } from '@/lib/owner-editor-view';
+import { readPeopleLastContactLabels } from '@/lib/people-last-contact';
 import {
   getFirestoreInstallationStore,
+  getRelationshipCadence,
   readPostgresOwnerEditorViewInputs,
   withPostgresMemoryBrowseRead,
 } from '@/lib/server';
@@ -45,6 +47,7 @@ import {
   PageShell,
   SectionHeading,
 } from '@/lib/ui';
+import { FamilyOccasionReview } from './family-occasion-review';
 
 export const metadata = { title: 'People' };
 export const dynamic = 'force-dynamic';
@@ -157,6 +160,14 @@ export default async function PeoplePage({
       </PageShell>
     );
   }
+  const reconnect =
+    addingPersonNote || query
+      ? null
+      : await Promise.resolve()
+          .then(() => getRelationshipCadence())
+          .then((repo) => repo.readWeekly(now))
+          .catch(() => null);
+  const contactLabels = addingPersonNote ? null : await readPeopleLastContactLabels(now);
   const people = everyone.filter((person) => matchesPersonSearch(person, query));
 
   const byGroup = PERSON_GROUPS.map((group) => ({
@@ -181,6 +192,8 @@ export default async function PeoplePage({
         intro="Find a person to edit their details and manage their connections."
       />
       <MemoryNavigation current="people" />
+      {!addingPersonNote && !query ? <WeeklyReconnect initial={reconnect} /> : null}
+      {!addingPersonNote ? <FamilyOccasionReview /> : null}
 
       {addingPersonNote ? (
         <p
@@ -304,7 +317,7 @@ export default async function PeoplePage({
                                   {person.location}
                                 </>
                               ) : null,
-                              lastContactLabel(person.lastContactAt, now),
+                              contactLabels?.get(person.id) ?? null,
                               person.birthday ? birthdayLabel(person.birthday, now) : null,
                             ]}
                           />

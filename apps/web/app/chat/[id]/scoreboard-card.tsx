@@ -261,12 +261,28 @@ function GameRow({ game }: { game: ScoreGame }) {
   );
 }
 
+function freshnessLabel(timestamp: number, timeZone: string): string {
+  if (!Number.isFinite(timestamp) || !timeZone) return '';
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZoneName: 'shortOffset',
+    }).format(timestamp);
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Games from the scores tool, re-read from the live endpoint while one is on.
  * Polling stops when every game is final, the tab is hidden, or the card has
  * scrolled away — a transcript full of old scoreboards costs nothing.
  */
-export function ScoreboardCard({ data }: { data: Raw }) {
+export function ScoreboardCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const initialGames = scoreGames(data.games);
   const initialRevision = snapshotRevision(data, initialGames);
   const [snapshot, setSnapshot] = useState<ScoreboardSnapshot>(() => ({
@@ -414,9 +430,7 @@ export function ScoreboardCard({ data }: { data: Raw }) {
     };
   }, [live, visible, documentVisible, query, pollSeconds, refreshFence]);
 
-  const updatedLabel = Number.isFinite(updated)
-    ? new Date(updated).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-    : '';
+  const updatedLabel = freshnessLabel(updated, timeZone);
   const stale =
     snapshot.refreshState === 'error' ||
     (clockNow !== null && Number.isFinite(updated) && clockNow - updated >= staleAfterMs);
@@ -454,7 +468,9 @@ export function ScoreboardCard({ data }: { data: Raw }) {
                     : 'Score updates stopped. '}
         {updatedLabel
           ? `Last confirmed update at ${updatedLabel} · ESPN`
-          : 'No confirmed update yet.'}
+          : Number.isFinite(updated)
+            ? 'Update time unavailable.'
+            : 'No confirmed update yet.'}
       </p>
     </div>
   );
