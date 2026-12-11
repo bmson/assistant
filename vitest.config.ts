@@ -53,6 +53,9 @@ const serial = (root: string, groupOrder: number) => ({
     name: root === 'scripts' ? 'scripts' : `@assistant/${root.split('/').at(-1)}`,
     fileParallelism: false,
     sequence: { groupOrder },
+    // Preparing an isolated database takes about three seconds, and dozens of tests that
+    // do so ran 3 to 5 seconds against the 5-second default, failing on slower runners.
+    testTimeout: 30_000,
   },
 });
 
