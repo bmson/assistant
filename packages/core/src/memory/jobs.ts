@@ -24,6 +24,9 @@ import type {
   ReminderEventDependency,
 } from '@assistant/persistence';
 import {
+  PROACTIVE_AWARENESS_SCHEDULE,
+  awarenessTaskSchedule,
+  currentAwarenessSchedule,
   repairNoticeNeedsOwner,
   SAVED_NEWS_SEARCH,
   WEEKLY_SIGNAL_AUDIT,
@@ -162,6 +165,7 @@ export type CodeJobName =
   | 'self.repair'
   | 'health.monitor'
   | 'watch.suggest'
+  | 'life-awareness.review'
   | 'pulse.check'
   | 'graph.curiosity';
 
@@ -196,6 +200,7 @@ const CODE_JOBS: ReadonlySet<string> = new Set([
   'health.monitor',
   'watch.suggest',
   'pulse.check',
+  'life-awareness.review',
   'graph.curiosity',
 ]);
 
@@ -205,6 +210,8 @@ const CODE_JOBS: ReadonlySet<string> = new Set([
  * task rows, and a manually queued job completes without provider work.
  */
 export function isCodeJobEnabled(job: string): boolean {
+  if (job === 'life-awareness.review')
+    return loadConfig().PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED;
   if (job === 'weather-impact.evening') {
     const config = loadConfig();
     return config.PROACTIVE_WEATHER_IMPACT_ENABLED && config.GOOGLE_OUTDOOR_EVENT_FORECASTS_ENABLED;
@@ -246,6 +253,7 @@ const FIRESTORE_PORTABLE_CODE_JOBS: ReadonlySet<string> = new Set([
   'voice.ingest',
   'dream.run',
   'pulse.check',
+  'life-awareness.review',
   'anomaly.scan',
   'skill.reflect',
   'self.maintain',
@@ -280,6 +288,8 @@ export interface CodeJobOutcome {
 
 export function codeJobName(task: TaskRow): CodeJobName | null {
   const payload = (task.trigger as { payload?: { job?: unknown } } | null)?.payload;
+  if (awarenessTaskSchedule(task) && isCodeJobEnabled('life-awareness.review')) return 'life-awareness.review';
+  if (payload?.job === 'life-awareness.review') return null;
   const job = typeof payload?.job === 'string' ? payload.job : null;
   return job && CODE_JOBS.has(job) ? (job as CodeJobName) : null;
 }
@@ -761,6 +771,24 @@ export async function runCodeJob(
       return {
         done: true,
         summary: captured ? 'Weekly audit evidence captured' : 'Weekly audit collection skipped',
+      };
+    }
+    case 'life-awareness.review': {
+      const scheduleId = awarenessTaskSchedule(task);
+      const scheduling = deps.persistence?.schedules ?? (!deps.persistence ? createPostgresScheduleRepository(deps.db) : null);
+      if (!scheduleId || !isCodeJobEnabled(job) || !scheduling || !currentAwarenessSchedule(await scheduling.getByName(task.agentId,PROACTIVE_AWARENESS_SCHEDULE.name),task.agentId,scheduleId))
+        return { done: true, summary: 'Life awareness: managed review unavailable' };
+      await deps.heartbeat?.();
+      const review = await runPulse(deps, {
+        agentId: task.agentId,
+        taskId: task.id,
+        now: deps.weeklySignalRuntime?.now(),
+        awarenessScheduleId: scheduleId,
+      });
+      const coverage = review.groundedCoverage;
+      return {
+        done: true,
+        summary: `Life awareness: ${review.delivered ?? (review.heldBy === 'no-candidates' ? 'no qualifying observation' : review.heldBy)}. ${coverage ? `Calendar ${coverage.calendar}; mail ${coverage.mail}; due commitments checked.` : 'Source scan held by pacing.'}`,
       };
     }
     case 'pulse.check': {

@@ -4,6 +4,7 @@ export const pulseMomentKinds = {
   'practice-change': 'Practice changes',
   'bill-due': 'Bills due',
   'commitment-due': 'Commitments due',
+  'commitment-closed': 'Completed email follow-ups',
   'situation-change': 'Situation updates',
   'calendar-unverified': 'Unverified calendar changes',
   'calendar-cancelled': 'Calendar cancellations',

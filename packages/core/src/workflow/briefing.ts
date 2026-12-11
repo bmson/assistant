@@ -1995,6 +1995,11 @@ async function composeBriefing(
           ? salientEvents(agendaEvents, {
               timeZone: agent.timezone,
               selfEmails: [ownerEmail, agent.email],
+              verifiedSubjectConflicts: Boolean(
+                morningStack &&
+                  calendar.complete &&
+                  loadConfig().PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED,
+              ),
             }).filter((scored) => {
               if (
                 calendarPrivacy.isPrivate(scored.event) &&
@@ -2041,6 +2046,7 @@ async function composeBriefing(
     const selectStack = () =>
       morningStack
         ? selectMorningStack({
+            rankingV2: loadConfig().PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED,
             now,
             timeZone: agent.timezone,
             deliveries,

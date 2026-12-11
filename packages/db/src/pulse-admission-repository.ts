@@ -8,6 +8,8 @@ import {
   isPulseKindDisabled,
   isPulseRatingCard,
   isTextOnlyProactiveNotice,
+  awarenessTaskSchedule,
+  currentAwarenessSchedule,
   leaveTripAdmissionCurrent,
   leaveTripMomentPrefix,
   leaveTripSupersedesFixedLead,
@@ -45,6 +47,7 @@ import {
   pulseCardRatings,
   securityIncidentAttention,
   securityIncidents,
+  schedules,
   situationPacks,
   suggestions,
   tasks,
@@ -81,10 +84,15 @@ export function createPostgresPulseAdmissionRepository(
           throw new Error('Privacy erasure changed during pulse observation');
         if (input.taskId) {
           const [task] = await tx
-            .select({ id: tasks.id })
+            .select({id:tasks.id,type:tasks.type,trust:tasks.trust,trigger:tasks.trigger})
             .from(tasks)
             .where(and(eq(tasks.id, input.taskId), eq(tasks.agentId, input.agentId)));
           if (!task) throw new Error('Pulse task belongs to another owner');
+          if (input.awarenessScheduleId) {
+            if(awarenessTaskSchedule(task) !== input.awarenessScheduleId) return {status:'permission-revoked' as const};
+            const [row] = await tx.select().from(schedules).where(and(eq(schedules.agentId,input.agentId),eq(schedules.id,input.awarenessScheduleId))).for('share');
+            if (!currentAwarenessSchedule(row,input.agentId,input.awarenessScheduleId)) return {status:'permission-revoked' as const};
+          }
         }
         const [previous] = await tx
           .select({ id: proactiveMoments.id })

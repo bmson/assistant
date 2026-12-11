@@ -385,6 +385,8 @@ export interface PulseNoticeInput {
   leaveTripSource?: LeaveTripAdmission;
   fixedLeaveLead?: FixedLeaveLead & { allowWhileTripPending?: boolean };
   renewalDigest?: readonly RenewalDigestItem[];
+  /** Ordinary managed awareness requires its saved enabled schedule and its exact queued task. */
+  awarenessScheduleId?: string;
   bookingSource?: PulseBookingSourceFence;
 }
 
@@ -419,6 +421,8 @@ export function pulseDailyCap(maximum: number, owner: number | null): number {
 }
 
 export function validatePulseNotice(input: PulseNoticeInput): void {
+  if (input.awarenessScheduleId !== undefined && (!input.taskId || !input.awarenessScheduleId || input.awarenessScheduleId.length > 256))
+    throw new Error('Invalid awareness schedule source');
   if (
     (input.moment.kind === 'leave-by') !== !!input.leaveTripSource ||
     (input.fixedLeaveLead && input.moment.kind !== 'event-lead')
@@ -540,6 +544,11 @@ export interface PulseRepository {
   ambientDailyCap(agentId: string): Promise<number | null>;
   /** Current Upcoming events choice, read only for an active weekly audit. */
   eventLeadDisabled?(agentId: string): Promise<boolean>;
+  /** Rank just this observation using owner preferences and its exact historical occurrence keys. */
+  rankingState?(
+    agentId: string,
+    keys: string[],
+  ): Promise<{ disabledKinds: string[]; saidKeys: string[] }>;
   /** Keys of every moment of this kind already delivered. */
   momentKeys(agentId: string, kind: string): Promise<string[]>;
   recordCalendarRecovery?(
