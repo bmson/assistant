@@ -1022,9 +1022,10 @@ final class AppModel {
                 continue
             }
             if destination.messageID != nil { notificationMessageFocus = nil }
+            // Route changes clear the previous notification detail. Install the new target afterward.
             if let target = destination.callCheckin {
-                notificationCall = target
                 presentedRoute = .activity
+                notificationCall = target
                 continue
             }
             if let taskID = destination.activityTaskID {
@@ -1035,10 +1036,9 @@ final class AppModel {
                           connectionIsCurrent(client, version: connection),
                           self.bootstrap?.identity.id == bootstrap.identity.id else { continue }
                     guard status.id.lowercased() == taskID else { throw APIError.invalidResponse }
-                    notificationCall = nil
+                    presentedRoute = .activity
                     notificationActivity = status
                     clearRecoveredError(from: .notification)
-                    presentedRoute = .activity
                 } catch {
                     guard version == notificationNavigationVersion,
                           connectionIsCurrent(client, version: connection),
@@ -1057,9 +1057,9 @@ final class AppModel {
                 do {
                     let card = try await client.savedNotificationCard(id: cardID)
                     guard isCurrent() else { continue }
+                    presentedRoute = .cards
                     notificationSavedCard = card
                     clearRecoveredError(from: .notification)
-                    presentedRoute = .cards
                 } catch {
                     guard isCurrent(), !isRequestCancellation(error) else { continue }
                     errorMessage = "This notification’s card is no longer available."
