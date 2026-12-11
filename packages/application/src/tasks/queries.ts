@@ -869,8 +869,8 @@ function timelinePage(
   };
 }
 
-export async function getPostgresPlanReviewDismissals(db: Db, asOf: Date) {
-  return postgresPlanReviewDismissals(db)(await assertPostgresInstallationOwner(db), asOf);
+export async function getPostgresPlanReviewDismissalReader(db: Db) {
+  return { id: await assertPostgresInstallationOwner(db), read: postgresPlanReviewDismissals(db) };
 }
 
 export async function getPostgresProactivePublicationReaders(db: Db) {

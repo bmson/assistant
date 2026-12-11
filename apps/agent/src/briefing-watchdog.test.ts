@@ -20,6 +20,7 @@ import {
   createPostgresNudgePolicyRepository,
   createPostgresScheduleRepository,
   createPostgresSettingsRepository,
+  createPostgresWeeklySignalAudit,
   type Db,
   messages,
   postgresDerivedHealth,
@@ -32,6 +33,7 @@ import {
 import { exportWorkspaceSnapshot } from '@assistant/db/workspace-migration';
 import {
   createFirestoreExecutionPersistence,
+  createFirestoreWeeklySignalAudit,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
   FirestoreSettingsRepository,
@@ -48,6 +50,7 @@ import {
   ownerDerivedHealthScope,
   readDerivedHealth,
   type ScheduleRepository,
+  weeklyAuditHash,
   writeDerivedHealthSummary,
 } from '@assistant/persistence';
 import { and, eq, like } from 'drizzle-orm';
@@ -91,6 +94,7 @@ interface Fixture {
     move(at: Date): Promise<void>;
   }>;
   countMoment(key: string): Promise<number>;
+  commitmentBriefingReceipts(from: Date, until: Date): Promise<Array<{ digest: string; at: Date }>>;
   getSaved(
     taskId: string,
   ): Promise<{ conversationId: string; messageId: string; createdAt: Date } | null>;
@@ -190,6 +194,9 @@ async function postgresFixture(): Promise<Fixture> {
         },
       };
     },
+    commitmentBriefingReceipts: (from, until) =>
+      createPostgresWeeklySignalAudit(db).commitmentBriefingReceipts?.(agentId, from, until) ??
+      Promise.resolve([]),
     async countMoment(key) {
       return (
         await db
@@ -321,6 +328,9 @@ async function firestoreFixture(): Promise<Fixture> {
         },
       };
     },
+    commitmentBriefingReceipts: (from, until) =>
+      createFirestoreWeeklySignalAudit(store).commitmentBriefingReceipts?.(agentId, from, until) ??
+      Promise.resolve([]),
     async countMoment(key) {
       return (
         await store
@@ -816,6 +826,18 @@ async function exerciseDreamPromise(fixture: Fixture) {
         expect(saved, scenario).toBeNull();
         expect(ping).not.toHaveBeenCalled();
         expect(await fixture.countMoment(key)).toBe(scenario === 'pulse first' ? 1 : 0);
+      }
+      const receipts = await fixture.commitmentBriefingReceipts(new Date(+due - HOUR), deadline);
+      const recorded = receipts.map(({ digest }) => digest);
+      if (scenario === 'current') {
+        expect(recorded).toContain(weeklyAuditHash(key));
+      } else if (scenario === 'moved') {
+        expect(recorded).not.toContain(weeklyAuditHash(key));
+        expect(recorded).toContain(
+          weeklyAuditHash(commitmentDueMomentKey(promise.id, movedDeadline)),
+        );
+      } else {
+        expect(recorded).toEqual([]);
       }
       await earlier?.close(due);
       await promise.close(due);

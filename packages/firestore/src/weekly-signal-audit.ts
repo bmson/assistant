@@ -1,17 +1,29 @@
 import {
+  DAILY_BRIEFING,
+  deliveryMorning,
   isWeeklyAuditProposal,
   type Records,
   reportMatchesWeeklyAuthority,
   sameWeeklyAuditAuthority,
-  WEEKLY_SIGNAL_AUDIT,
+  scheduledBriefingIdentity,
   type WeeklySignalAuditRepository,
   weeklyAuditAuthority,
+  weeklyAuditDefinition,
   weeklyAuditHash,
   weeklyAuditNoticeMatches,
   weeklyAuditReport,
+  weeklyBriefingCommitmentKeys,
 } from '@assistant/persistence';
+import { readFirestoreSavedBriefing } from './briefing-watchdog.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
-import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
+import { FirestoreScheduleRepository } from './schedules.js';
+import {
+  decodeRecord,
+  documentKey,
+  encodeRecord,
+  type InstallationStore,
+  proactiveMomentDocumentId,
+} from './store.js';
 
 export function createFirestoreWeeklySignalAudit(
   store: InstallationStore,
@@ -24,7 +36,105 @@ export function createFirestoreWeeklySignalAudit(
         : null;
     },
 
-    async receipts(agentId, links) {
+    async commitmentBriefingReceipts(agentId, from, until) {
+      const schedule = await new FirestoreScheduleRepository(store).getByName(
+        agentId,
+        DAILY_BRIEFING,
+      );
+      if (!schedule) return [];
+      const prefix = `schedule:${schedule.id}:`;
+      const rows = await store
+        .collection('tasks')
+        .where('externalEventId', '>=', prefix + new Date(+from - 86_400_000).toISOString())
+        .where('externalEventId', '<', prefix + until.toISOString())
+        .limit(32)
+        .get();
+      if (rows.size === 32) return [];
+      const saved = await Promise.all(
+        rows.docs.flatMap((row) => {
+          const task = decodeRecord<Records['tasks']>(row.data());
+          return task.agentId === agentId && scheduledBriefingIdentity(task)
+            ? [readFirestoreSavedBriefing(store, agentId, task.id)]
+            : [];
+        }),
+      );
+      const candidates = await Promise.all(
+        saved
+          .flatMap((receipt) =>
+            receipt && receipt.createdAt >= from && receipt.createdAt < until ? [receipt] : [],
+          )
+          .map(async (receipt) => {
+            const notice = await store.doc('messages', receipt.messageId).get();
+            return notice.get('hiddenAt')
+              ? []
+              : weeklyBriefingCommitmentKeys(decodeRecord(notice.get('parts'))).map((key) => ({
+                  key,
+                  at: receipt.createdAt,
+                }));
+          }),
+      );
+      const facts = candidates.flat();
+      const refs = [
+        ...new Map(
+          facts.map(({ key }) => [
+            key,
+            store.doc('proactiveMoments', proactiveMomentDocumentId(agentId, key)),
+          ]),
+        ).values(),
+      ];
+      if (!refs.length) return [];
+      const byPath = new Map(
+        (await store.db.getAll(...refs)).map((moment) => [moment.ref.path, moment]),
+      );
+      return facts.flatMap(({ key, at }) => {
+        const moment = byPath.get(
+          store.doc('proactiveMoments', proactiveMomentDocumentId(agentId, key)).path,
+        );
+        const deliveredAt = moment?.get('deliveredAt')?.toDate();
+        return moment?.get('agentId') === agentId &&
+          moment.get('momentKey') === key &&
+          moment.get('kind') === 'commitment-due' &&
+          moment.get('summary') === 'Commitment due today' &&
+          deliveredAt &&
+          +deliveredAt === +at
+          ? [{ digest: weeklyAuditHash(key), at }]
+          : [];
+      });
+    },
+
+    async shipmentReceipt(agentId, taskId, ingestId, day, zone) {
+      const source = await store.doc('emailIngest', ingestId).get();
+      if (
+        !source.exists ||
+        source.get('agentId') !== agentId ||
+        typeof source.get('channelMessageId') !== 'string'
+      )
+        return 'unknown';
+      const key = `delivery-today:${source.get('channelMessageId')}`;
+      const id = proactiveMomentDocumentId(agentId, key);
+      const [moment, saved] = await Promise.all([
+        store.doc('proactiveMoments', id).get(),
+        readFirestoreSavedBriefing(store, agentId, taskId),
+      ]);
+      const notice = saved ? await store.doc('messages', saved.messageId).get() : undefined;
+      if (saved && (!notice?.exists || notice.get('hiddenAt'))) return 'unknown';
+      const hasCard = weeklyAuditNoticeMatches(decodeRecord(notice?.get('parts')), key, 'shipment');
+      if (!moment.exists && !hasCard) return 'absent';
+      const deliveredAt = moment.get('deliveredAt')?.toDate();
+      const createdAt = notice?.get('createdAt')?.toDate();
+      return moment.get('agentId') === agentId &&
+        moment.get('kind') === 'delivery-today' &&
+        moment.get('momentKey') === key &&
+        hasCard &&
+        deliveredAt &&
+        createdAt &&
+        deliveryMorning(deliveredAt, zone)?.date === day &&
+        deliveryMorning(createdAt, zone)?.date === day
+        ? 'delivered'
+        : 'unknown';
+    },
+
+    async receipts(agentId, links, family) {
       if (!links.length) return [];
       const refs = new Map(
         links
@@ -46,12 +156,12 @@ export function createFirestoreWeeklySignalAudit(
           if (
             moment.id !== link.momentId ||
             moment.agentId !== agentId ||
-            moment.kind !== 'event-lead' ||
+            moment.kind !== (family === 'commitment' ? 'commitment-due' : 'event-lead') ||
             notice.id !== link.messageId ||
             notice.role !== 'assistant' ||
             notice.origin !== 'assistant' ||
             moment.deliveredAt.getTime() !== notice.createdAt.getTime() ||
-            !weeklyAuditNoticeMatches(notice.parts, moment.momentKey)
+            !weeklyAuditNoticeMatches(notice.parts, moment.momentKey, family)
           )
             return null;
           const conversation = await store.doc('conversations', notice.conversationId).get();
@@ -91,7 +201,7 @@ export function createFirestoreWeeklySignalAudit(
           !(task.get('lockedUntil')?.toMillis() > store.now().getTime())
         )
           return false;
-        const title = WEEKLY_SIGNAL_AUDIT.titlePrefix + report.startDate;
+        const title = weeklyAuditDefinition(report.family).titlePrefix + report.startDate;
         const existing = await tx.get(
           store
             .collection('improvementProposals')
@@ -102,7 +212,12 @@ export function createFirestoreWeeklySignalAudit(
         );
         if (!existing.empty) return false;
         const now = store.now();
-        const hash = weeklyAuditHash('weekly-audit-report', lease.agentId, report.startDate);
+        const hash = weeklyAuditHash(
+          'weekly-audit-report',
+          lease.agentId,
+          report.startDate,
+          ...(report.family ? [report.family] : []),
+        );
         const id = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
         const row: Records['improvementProposals'] = {
           id,
@@ -121,14 +236,14 @@ export function createFirestoreWeeklySignalAudit(
       });
     },
 
-    listReports(agentId, accountKey) {
+    listReports(agentId, accountKey, family) {
       return store.db.runTransaction(async (tx) => {
         await assertPrivacyErasureInactiveInTransaction(tx, store, agentId);
         const schedules = await tx.get(
           store
             .collection('schedules')
             .where('agentId', '==', agentId)
-            .where('name', '==', WEEKLY_SIGNAL_AUDIT.name)
+            .where('name', '==', weeklyAuditDefinition(family).name)
             .limit(2),
         );
         const schedule = schedules.docs[0];
@@ -147,6 +262,7 @@ export function createFirestoreWeeklySignalAudit(
         if (
           !authority ||
           (accountKey !== undefined &&
+            authority.grant.family !== 'commitment' &&
             authority.grant.pulseScheduleId &&
             authority.grant.accountId !== accountKey)
         )

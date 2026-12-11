@@ -2376,6 +2376,7 @@ export async function prepareOwnerKnowledgeGraphFactWithRepository(
     router: Pick<ModelRouter, 'embed' | 'embeddingSpace'>;
     agentId?: string;
     context?: import('@assistant/persistence').OwnerKnowledgeGraphFactContext;
+    scopeSourceToPeople?: boolean;
   },
   input: OwnerGraphFactInput,
   correction?: { target: OwnerGraphCorrectionTarget; disposition: OwnerGraphCorrectionDisposition },
@@ -2401,6 +2402,13 @@ export async function prepareOwnerKnowledgeGraphFactWithRepository(
   const objectParsed = GraphEntitySchema.safeParse(objectRow);
   const predicate = canonicalPredicate(cleanPredicate(input.predicate)).id;
   const note = input.note.replace(/\s+/g, ' ').trim().slice(0, 1_000);
+  // Include the verified People references in the source so namesakes can have
+  // identical relationship sentences with independently verifiable content.
+  const peopleReference =
+    deps.scopeSourceToPeople && input.subject.contactId && input.object.contactId
+      ? `People records ${input.subject.contactId} and ${input.object.contactId}.`
+      : '';
+  const sourceNote = [note, peopleReference].filter(Boolean).join(' ');
   if (!subjectParsed.success || !objectParsed.success || !predicate)
     return { error: 'Add both items and how they are related.' };
   const subject = { ...subjectParsed.data, label: cleanLabel(subjectParsed.data.label) };
@@ -2419,11 +2427,11 @@ export async function prepareOwnerKnowledgeGraphFactWithRepository(
           subjectLabel: subject.label,
           objectLabel: object.label,
           predicate,
-          note,
+          note: sourceNote,
           validity: input.validity,
           timing: input.timing,
         })
-      : ownerFactContent(subject.label, predicate, object.label, note);
+      : ownerFactContent(subject.label, predicate, object.label, sourceNote);
   const contentHash = createHash('sha256').update(content).digest('hex');
   for (const [endpoint, row] of [
     [subject, subjectRow],
