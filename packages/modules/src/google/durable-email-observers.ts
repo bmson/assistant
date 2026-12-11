@@ -325,7 +325,29 @@ const attachmentObserver: InboundEmailObserver = {
   apply: async () => ({ kind: 'unknown', errorCode: 'attachment_client_missing' }),
 };
 
-export function googleDurableEmailObservers(client: GoogleClient): readonly InboundEmailObserver[] {
+/** The owner's own Gmail grant, for mail ingested from the owner's mailbox. */
+export interface OwnerMailboxClient {
+  client: GoogleClient;
+  /** Lowercase address recorded on every ingest from that mailbox. */
+  address: string;
+}
+
+export function googleDurableEmailObservers(
+  client: GoogleClient,
+  owner?: OwnerMailboxClient,
+): readonly InboundEmailObserver[] {
+  // A message lives in one mailbox: owner-mailbox ingests are re-read with the
+  // owner's grant, everything else with the assistant's.
+  const clientFor = (ingest: { mailbox?: string | null } | null | undefined): GoogleClient =>
+    owner && ingest?.mailbox?.trim().toLowerCase() === owner.address ? owner.client : client;
+  const sourceClient = async (
+    services: Parameters<NonNullable<InboundEmailObserver['prepare']>>[0],
+    source: { ingestMode?: string },
+    channelMessageId: string,
+  ): Promise<GoogleClient> =>
+    owner && source.ingestMode === 'forwarded'
+      ? clientFor(await services.persistence.emailSync?.ingestRecord(channelMessageId))
+      : client;
   const attachments: InboundEmailObserver = {
     ...attachmentObserver,
     shouldRun: (services) => services.config.ASSISTANT_MODULES.includes('documents'),
@@ -336,14 +358,16 @@ export function googleDurableEmailObservers(client: GoogleClient): readonly Inbo
         (!source.authenticated || !['owner', 'known'].includes(source.contentTrust))
       )
         return { kind: 'no_op' };
+      let mailboxClient = client;
       if (source.ingestMode === 'forwarded') {
         const ingest = await services.persistence.emailSync?.ingestRecord(claim.channelMessageId);
         if (!ingest || ingest.importance <= 1) return { kind: 'no_op' };
+        mailboxClient = clientFor(ingest);
       }
       const messageId = providerMessageId(claim.channelMessageId);
       if (!messageId) return { kind: 'unknown', errorCode: 'email_provider_id_invalid' };
       try {
-        const message = await client.api<{ payload?: GmailPayload }>(
+        const message = await mailboxClient.api<{ payload?: GmailPayload }>(
           `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}?format=full&fields=id,threadId,internalDate,labelIds,snippet,payload`,
           { signal: AbortSignal.timeout(30_000) },
         );
@@ -362,7 +386,7 @@ export function googleDurableEmailObservers(client: GoogleClient): readonly Inbo
           return { kind: 'unknown', errorCode: 'attachment_ingest_retryable' };
         await fileEmailAttachmentsForObserver(
           services,
-          client,
+          await sourceClient(services, source, claim.channelMessageId),
           source,
           claim,
           result as EmailAttachmentPreparedResult,

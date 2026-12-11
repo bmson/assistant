@@ -96,8 +96,8 @@ export interface EmailSyncDeps {
    * Set when this run reads the owner's own Gmail (lowercase address) through
    * `googleClient`. The owner's mail keeps forwarded-ingest trust: owner-
    * directed, sender-authored and tainted. Only Inbox arrivals are observed,
-   * every ingest records this mailbox, and no triage task is queued until the
-   * assistant's Gmail tools can reach this mailbox.
+   * every ingest records this mailbox, and triage tasks are marked
+   * `ingest.mailbox: 'owner'`; the mail read tools reach this mailbox.
    */
   ownerMailbox?: string;
 }
@@ -1624,17 +1624,6 @@ export async function processForwardedIngest(
     }
   }
 
-  if (deps.ownerMailbox !== undefined) {
-    // The triage task reads and answers the thread through the assistant's own
-    // Gmail tools, which cannot reach the owner's mailbox yet. The score, the
-    // stored message and any arrival notice above are this mail's outcome.
-    console.log(
-      `email-sync: ingested owner mail ("${subject.slice(0, 40)}") at importance ${score.importance} — stored without triage`,
-    );
-    await sync.completeForwardedIngest(ingestId, { triaged: false, now: new Date() }, input.lease);
-    return 'skipped';
-  }
-
   if (
     score.importance < threshold &&
     !(deps.config.PROACTIVE_CARDS_ENABLED && score.cardCandidate)
@@ -1720,6 +1709,9 @@ async function enqueueIngestTriage(
           importance: input.importance,
           category: input.category,
           ownerAlerted: input.ownerAlerted === true,
+          // Read from the owner's own Gmail rather than forwarded: the thread
+          // lives in the owner's mailbox, which the mail read tools default to.
+          ...(deps.ownerMailbox !== undefined ? { mailbox: 'owner' } : {}),
         },
       },
     },
