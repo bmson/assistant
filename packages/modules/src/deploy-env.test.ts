@@ -71,10 +71,25 @@ describe('deploy.sh delivers every module setting', () => {
     ['PUBLIC_URL', 'the agent service URL, discovered after its first deploy'],
   ]);
 
+  /**
+   * Optional personal grants the owner attaches to the running agent from
+   * Secret Manager. deploy.sh provisions only the PostgreSQL composition and
+   * refuses a Firestore installation, and the Firestore release updates
+   * services incrementally, so an attached secret survives every release.
+   */
+  const ATTACHED_BY_OWNER = new Map<string, string>([
+    [
+      'OWNER_GMAIL_REFRESH_TOKEN',
+      "the owner's own Gmail grant (pnpm auth:owner-gmail), attached as described in infra/gcp/oauth-setup.md",
+    ],
+  ]);
+
   const declared = [...new Set(assistantModuleMetas.flatMap((meta) => meta.configKeys))].sort();
 
   it('reads every module config key from the env file, or derives it on purpose', () => {
-    const unreachable = declared.filter((key) => !sourced.has(key) && !DERIVED.has(key));
+    const unreachable = declared.filter(
+      (key) => !sourced.has(key) && !DERIVED.has(key) && !ATTACHED_BY_OWNER.has(key),
+    );
     expect(unreachable).toEqual([]);
   });
 
