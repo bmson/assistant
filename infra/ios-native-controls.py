@@ -21,7 +21,7 @@ if phase == 'calendar':
     result_name = 'household-calendar.xcresult'
     scope = 'synthetic household calendar picker and school settings smoke only'
     qualification = 'synthetic calendar picker and school settings simulator smoke'
-    build_seconds, test_seconds, allowance = 350, 300, '240'
+    build_seconds, test_seconds, allowance = 480, 300, '240'
 elif phase == 'noticing':
     evidence_name = 'noticing-smoke'
     expected_methods = [
@@ -31,7 +31,7 @@ elif phase == 'noticing':
     result_name = 'Noticing.xcresult'
     scope = 'synthetic Noticing status and daily alert limit controls'
     qualification = 'synthetic Noticing status and daily alert limit smoke; no physical-device or live push acceptance'
-    build_seconds, test_seconds, allowance = 405, 150, '120'
+    build_seconds, test_seconds, allowance = 480, 150, '120'
 else:
     evidence_name = 'native-controls'
     expected_methods = [
@@ -52,7 +52,9 @@ if action == 'run':
     env = {k:v for k,v in os.environ.items() if k in {'HOME','USER','LOGNAME','SHELL','TMPDIR','LANG','LC_ALL'}}
     env['PATH'] = '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin'
     log_bytes = 0
-    budget = 600 if smoke else 2100
+    # A smoke phase builds the fixture app cold when the earlier phases were skipped, so each
+    # phase allows the full phase's 480-second build, then its own test time.
+    budget = 840 if smoke else 2100
     elapsed = time.time() - float((Path(os.environ['RUNNER_TEMP'])/(evidence_name+'-start')).read_text())
     if not 0 <= elapsed < budget: raise RuntimeError('Job budget unavailable')
     main_deadline = time.monotonic() + budget - elapsed

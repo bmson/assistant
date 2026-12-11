@@ -65,10 +65,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.ios == 'true'
     runs-on: macos-latest
-    # Each independent fixture smoke adds ten minutes to run, three to clean up and one to upload.
+    # Each independent fixture smoke adds fourteen minutes to run, three to clean up and one to upload.
     timeout-minutes: >-
-      ${{ needs.changes.outputs.calendar_smoke == 'true' && needs.changes.outputs.noticing == 'true' && 108 ||
-      (needs.changes.outputs.calendar_smoke == 'true' || needs.changes.outputs.noticing == 'true') && 94 || 80 }}
+      ${{ needs.changes.outputs.calendar_smoke == 'true' && needs.changes.outputs.noticing == 'true' && 116 ||
+      (needs.changes.outputs.calendar_smoke == 'true' || needs.changes.outputs.noticing == 'true') && 98 || 80 }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -194,7 +194,7 @@ jobs:
           ${{ !cancelled() && steps.app_tests.outcome == 'success' &&
           needs.changes.outputs.calendar_smoke == 'true' &&
           (steps.native_controls.outcome == 'skipped' || steps.native_cleanup.outcome == 'success') }}
-        timeout-minutes: 10
+        timeout-minutes: 14
         env:
           DESTINATION_UDID: ${{ steps.simulator.outputs.udid }}
           EXPECTED_HEAD: ${{ github.sha }}
@@ -228,7 +228,7 @@ jobs:
           needs.changes.outputs.noticing == 'true' &&
           (steps.native_controls.outcome == 'skipped' || steps.native_cleanup.outcome == 'success') &&
           (steps.calendar_smoke.outcome == 'skipped' || steps.calendar_cleanup.outcome == 'success') }}
-        timeout-minutes: 10
+        timeout-minutes: 14
         env:
           DESTINATION_UDID: ${{ steps.simulator.outputs.udid }}
           EXPECTED_HEAD: ${{ github.sha }}
