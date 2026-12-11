@@ -277,9 +277,23 @@ export async function outdoorForecastNotes(
     }
   }
 
-  for (let offset = 0; offset < events.length; offset += MAX_CONCURRENT_EVENT_FORECASTS) {
+  // Reach every distinct venue before repeat events at one, so a long window cannot spend
+  // the shared read budget on one venue. Notes stay keyed by event; display order is unchanged.
+  const venues = new Set<string>();
+  const firstAtVenue: OutdoorCalendarEvent[] = [];
+  const repeats: OutdoorCalendarEvent[] = [];
+  for (const event of events) {
+    const venue = normalized(event.location ?? '');
+    if (venues.has(venue)) repeats.push(event);
+    else {
+      venues.add(venue);
+      firstAtVenue.push(event);
+    }
+  }
+  const ordered = [...firstAtVenue, ...repeats];
+  for (let offset = 0; offset < ordered.length; offset += MAX_CONCURRENT_EVENT_FORECASTS) {
     await Promise.all(
-      events
+      ordered
         .slice(offset, offset + MAX_CONCURRENT_EVENT_FORECASTS)
         .map(async (event) => notes.set(event, await note(event))),
     );
