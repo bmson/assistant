@@ -30,9 +30,9 @@ describe('MCP OAuth release declarations', () => {
       ASSISTANT_RELEASE_WEB_API_MIN: '3',
       ASSISTANT_RELEASE_WEB_API_MAX: '3',
       ASSISTANT_RELEASE_SCHEMA_DRIVER: 'postgres',
-      ASSISTANT_RELEASE_SCHEMA_MIN: '165',
-      ASSISTANT_RELEASE_SCHEMA_MAX: '165',
-      ASSISTANT_RELEASE_SCHEMA_VERSION: '165',
+      ASSISTANT_RELEASE_SCHEMA_MIN: '177',
+      ASSISTANT_RELEASE_SCHEMA_MAX: '177',
+      ASSISTANT_RELEASE_SCHEMA_VERSION: '177',
     };
     const postgresConfig = { ...config, PERSISTENCE_DRIVER: 'postgres' as const };
     expect(mcpOAuthReleaseReady(postgresConfig, 'agent', postgres)).toBe(true);
