@@ -1,4 +1,4 @@
-import { getPersonDossier, type PersonDossier } from '@assistant/application/people';
+import type { PersonDossier } from '@assistant/application/people';
 import {
   eventDateLabel,
   PERSON_GROUP_LABELS,
@@ -41,13 +41,9 @@ import { buildOwnerEditorView } from '@/lib/owner-editor-view';
 import { readPeopleLastContactLabels } from '@/lib/people-last-contact';
 import { savedNoteCreatedLabel, savedNoteValidityLabel } from '@/lib/saved-note-date-display';
 import {
-  assertPostgresInstallationOwner,
-  createPostgresProfilePeopleReadRepository,
   getAgentTimezone,
   getFirestoreInstallationStore,
   getRelationshipCadence,
-  readPostgresOwnerEditorViewInputs,
-  withPostgresMemoryBrowseRead,
 } from '@/lib/server';
 import {
   Badge,
@@ -105,12 +101,6 @@ function occasionNoun(kind: string, label: string): string {
 
 async function loadPeopleSelf() {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER !== 'firestore') {
-    return withPostgresMemoryBrowseRead(async (db) => {
-      const ownerId = await assertPostgresInstallationOwner(db);
-      return createPostgresProfilePeopleReadRepository(db, ownerId).getOwnerContact();
-    });
-  }
   const problems = validateAgentPersistenceConfig(config);
   if (problems.length) throw new Error(problems.join('; '));
   const agentId = config.FIRESTORE_AGENT_ID;
@@ -134,10 +124,7 @@ async function loadPersonDossier(
   ownerId: string | null;
 }> {
   const config = loadConfig();
-  const enabled =
-    !config.ASSISTANT_RELEASE_WRITES_PAUSED &&
-    !config.RESTORE_REHEARSAL &&
-    !(config.PERSISTENCE_DRIVER !== 'firestore' && config.POSTGRES_SOURCE_WRITES_FENCED);
+  const enabled = !config.ASSISTANT_RELEASE_WRITES_PAUSED && !config.RESTORE_REHEARSAL;
   const editorInput = (data: PersonDossier) => ({
     contactId: id,
     relationIds: [
@@ -152,40 +139,6 @@ async function loadPersonDossier(
       ),
     ],
   });
-  if (config.PERSISTENCE_DRIVER !== 'firestore')
-    return withPostgresMemoryBrowseRead(async (db) => {
-      const data = await getPersonDossier(db, id, {
-        factLimit: FACT_LIMIT,
-        now,
-        includeEditingSuggestions: false,
-      });
-      let editor: OwnerEditorControlsProps | null = null;
-      let ownerId: string | null = null;
-      if (data && formSessionScope) {
-        // Establish the installation owner before the optional issuance/snapshot
-        // read. If that bounded read fails, same-owner recovery can remain
-        // visible without deriving identity from the dossier or a cached grant.
-        ownerId = await assertPostgresInstallationOwner(db);
-        try {
-          const inputs = await readPostgresOwnerEditorViewInputs(db, editorInput(data));
-          if (inputs) {
-            ownerId = inputs.ownerId;
-          }
-          if (inputs && enabled && config.AUTH_SECRET && inputs.context)
-            editor = buildOwnerEditorView({
-              ...inputs,
-              enabled,
-              formSessionScope,
-              secret: config.AUTH_SECRET,
-              displayedContact: data.profile.contact,
-              displayedRelationships: data.relations,
-            });
-        } catch {
-          /* Bounded editor read failure does not erase a valid dossier. */
-        }
-      }
-      return { data, editor, ownerId };
-    });
   const problems = validateAgentPersistenceConfig(config);
   if (problems.length) throw new Error(problems.join('; '));
   const store = getFirestoreInstallationStore();
@@ -395,16 +348,15 @@ export default async function PersonPage({
     trust: contact.trust,
     revision: contact.identityRevision ?? '',
   };
+  const config = loadConfig();
   const recoveryPartition = personNoteRecoveryPartition({
-    authSecret: loadConfig().AUTH_SECRET,
+    authSecret: config.AUTH_SECRET,
     ownerEmail: session.user.email,
     ownerId,
     formSessionScope: session.formSessionScope,
-    persistenceDriver: loadConfig().PERSISTENCE_DRIVER,
-    workspaceId: loadConfig().ASSISTANT_WORKSPACE_ID,
-    databaseUrl: loadConfig().DATABASE_URL,
-    firestoreProject: loadConfig().GCP_PROJECT,
-    firestoreDatabaseId: loadConfig().FIRESTORE_DATABASE_ID,
+    workspaceId: config.ASSISTANT_WORKSPACE_ID,
+    firestoreProject: config.GCP_PROJECT,
+    firestoreDatabaseId: config.FIRESTORE_DATABASE_ID,
   });
   const recoverySession =
     recoveryPartition && ownerId && session.formSessionScope
@@ -505,7 +457,7 @@ export default async function PersonPage({
             <SectionHeading title="Connections" count={relations.length} />
           </div>
           <p className="mt-2 text-sm text-muted">
-            {editor?.family && loadConfig().PERSISTENCE_DRIVER === 'firestore'
+            {editor?.family
               ? 'Edit a connection below, or review it before removing it. Both people and the saved source note stay saved.'
               : 'Connections supported by saved notes are shown below.'}
           </p>
@@ -547,27 +499,24 @@ export default async function PersonPage({
                             <OwnerEditorContextTrigger
                               entry={{ removal: correction.eligibility.relationId }}
                             />
-                          ) : loadConfig().PERSISTENCE_DRIVER === 'firestore' ? (
-                            requestedConnectionId === correction.eligibility.relationId ? (
-                              <span className="text-xs text-muted">
-                                Removal could not be reviewed. Refresh the saved details to try
-                                again.
-                              </span>
-                            ) : (
-                              <Link
-                                className={btnSm.outline}
-                                href={
-                                  memoryPersonConnectionHref(
-                                    id,
-                                    correction.eligibility.relationId,
-                                    mapReturnTo ?? '',
-                                  ) ?? `/people/${id}`
-                                }
-                              >
-                                Review removal…
-                              </Link>
-                            )
-                          ) : null}
+                          ) : requestedConnectionId === correction.eligibility.relationId ? (
+                            <span className="text-xs text-muted">
+                              Removal could not be reviewed. Refresh the saved details to try again.
+                            </span>
+                          ) : (
+                            <Link
+                              className={btnSm.outline}
+                              href={
+                                memoryPersonConnectionHref(
+                                  id,
+                                  correction.eligibility.relationId,
+                                  mapReturnTo ?? '',
+                                ) ?? `/people/${id}`
+                              }
+                            >
+                              Review removal…
+                            </Link>
+                          )}
                         </div>,
                       ]),
                     )

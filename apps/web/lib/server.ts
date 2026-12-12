@@ -58,7 +58,7 @@ import {
   changeChatModel,
   checkReadiness,
   checkReadinessWithProbe,
-  correctKnowledgeGraphRelation,
+  type correctKnowledgeGraphRelation,
   correctOwnerCommitment,
   correctOwnerKnowledgeGraphFactFromRepository,
   createCardFormAdmissionService,
@@ -634,28 +634,6 @@ export {
   setPostgresCommitmentPerson,
 } from '@assistant/db';
 
-/** Use only the caller's already fenced leased read handle, including pool-max-one installations. */
-export async function readPostgresOwnerEditorViewInputs(
-  db: Db,
-  input: { contactId?: string; relationIds?: readonly string[] },
-) {
-  const { readPostgresOwnerEditorIssuanceContext, postgresOwnerEditorViewSnapshot } = await import(
-    '@assistant/db'
-  );
-  const ownerId = await assertPostgresInstallationOwner(db);
-  const context = await readPostgresOwnerEditorIssuanceContext(db, ownerId);
-  if (!context)
-    return {
-      ownerId,
-      context: null,
-      snapshot: { ownerId, identity: null, people: [], corrections: [] },
-    };
-  if (!input.contactId)
-    return { ownerId, context, snapshot: { ownerId, identity: null, people: [], corrections: [] } };
-  const snapshot = await postgresOwnerEditorViewSnapshot(db, ownerId, input);
-  return { ownerId, context, snapshot: { ...snapshot, ownerId } };
-}
-
 export async function listPostgresWeeklyMissedSignalReports() {
   const db = getDb();
   const ownerId = await assertPostgresInstallationOwner(db).catch(() => null);
@@ -687,21 +665,6 @@ export function getDb(): Db {
     });
   }
   return globalCache.__assistantDb;
-}
-
-/** Bounded browse reads share the installation identity and erasure fence. */
-export async function withPostgresMemoryBrowseRead<T>(read: (db: Db) => Promise<T>): Promise<T> {
-  const db = getDb();
-  const ownerId = await assertPostgresInstallationOwner(db);
-  return withPostgresPrivacyObservationFence(db, ownerId, async (tx) => {
-    // Retained read APIs accept Db; Drizzle's transaction has the same query
-    // surface but omits the pool's $client. Preserve the actual leased handle.
-    const leasedDb = tx as unknown as Db;
-    await assertPostgresInstallationOwner(leasedDb, ownerId);
-    const result = await read(leasedDb);
-    await assertPostgresInstallationOwner(leasedDb, ownerId);
-    return result;
-  });
 }
 
 /** Firestore binds the repository to the configured owner; callers' owner IDs match it. */

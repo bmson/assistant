@@ -2,7 +2,6 @@ import { getMemoryHubOverview } from '@assistant/application/profile';
 import { loadConfig } from '@assistant/config';
 import { createInstallationStore, FirestoreProfileMemoryHubRepository } from '@assistant/firestore';
 import Link from 'next/link';
-import { redirect } from 'next/navigation';
 import { MemoryNavigation } from '@/app/profile/memory-navigation';
 import { requireOwner } from '@/auth';
 import { relativeTime } from '@/lib/format';
@@ -138,23 +137,11 @@ function ReadOnlyMemoryHub({
   );
 }
 
-/** PostgreSQL keeps its legacy deep link; Firestore exposes only this read-only hub. */
-export default async function MemoryHubPage({
-  searchParams,
-}: {
-  searchParams: Promise<Record<string, string | undefined>>;
-}) {
-  const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER !== 'firestore') {
-    const current = await searchParams;
-    const next = new URLSearchParams({ view: 'library' });
-    for (const [key, value] of Object.entries(current)) {
-      if (value) next.set(key, value);
-    }
-    redirect(`/profile/knowledge?${next.toString()}`);
-  }
-
+export default async function MemoryHubPage() {
   const session = await requireOwner();
+  const config = loadConfig();
+  if (config.PERSISTENCE_DRIVER !== 'firestore')
+    throw new Error('The Memory hub requires Firestore persistence');
   const editorAvailability = ownerEditorAvailability({
     formSessionScope: session.formSessionScope,
     editorAvailable: false,
