@@ -368,7 +368,10 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
           expect(JSON.stringify(published)).not.toContain('37.41');
           const inventory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
           if (inventory)
-            writeFileSync(join(inventory, `${driver}-commitment-parts.json`), JSON.stringify(published[0]?.parts));
+            writeFileSync(
+              join(inventory, `${driver}-commitment-parts.json`),
+              JSON.stringify(published[0]?.parts),
+            );
           const pulse = store ? persistence.pulse : postgresPulseRepository(db);
           expect(
             await pulse?.dueCommitments(agentId, {

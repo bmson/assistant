@@ -156,10 +156,19 @@ it.skipIf(!directory).each(['postgres', 'firestore'])(
       expect(report.filter(({ billEmail }) => billEmail)).toHaveLength(4);
       expect(
         report.filter(({ offersNewReason }) => offersNewReason).map(({ kind }) => kind),
-      ).toEqual(['bill-due', 'bill-due', 'bill-due', 'bill-due']);
+      ).toEqual([
+        'practice-change',
+        'calendar-cancelled',
+        'bill-due',
+        'bill-due',
+        'bill-due',
+        'bill-due',
+        'trip-pack',
+        'thanksgiving-pack',
+      ]);
       expect(
         report.filter(({ decision, offersNewReason }) => decision || offersNewReason),
-      ).toHaveLength(12);
+      ).toHaveLength(14);
       writeFileSync(
         join(directory, `${driver}-web-inventory.json`),
         JSON.stringify(report, null, 2),
