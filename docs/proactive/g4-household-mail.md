@@ -31,11 +31,11 @@ The inert [deployment manifest fixture](fixtures/household-school-gmail-addon.js
 
 ## Participant Mail visibility by path
 
-| Entry point | Required permission | Owner sees |
-| --- | --- | --- |
-| Household Mail Settings unread count | A current unread-count grant for the participant's exact logistics label | Unread count only |
-| Gmail card and share action | The participant's current school-review grant and an explicit click for the verified message carrying the exact school label | The Gmail card shows instructions and the share outcome to the participant |
-| Household Mail Settings school deadlines | A signed-in owner and a current school-review grant | Saved form name, due date, and participant-shared attribution |
-| Chat, mobile cards, notifications, briefings and shared summaries | No participant Mail use is configured | No projection from either G4 grant |
+| Entry point                                                       | Required permission                                                                                                          | Owner sees                                                                 |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Household Mail Settings unread count                              | A current unread-count grant for the participant's exact logistics label                                                     | Unread count only                                                          |
+| Gmail card and share action                                       | The participant's current school-review grant and an explicit click for the verified message carrying the exact school label | The Gmail card shows instructions and the share outcome to the participant |
+| Household Mail Settings school deadlines                          | A signed-in owner and a current school-review grant                                                                          | Saved form name, due date, and participant-shared attribution              |
+| Chat, mobile cards, notifications, briefings and shared summaries | No participant Mail use is configured                                                                                        | No projection from either G4 grant                                         |
 
 Count and school views use distinct permission references. Opening or rechecking saved school deadlines performs no Gmail read. Owner and assistant Gmail intake have their own mailbox credentials and canonical evidence, including B9 school notices. They do not receive the participant credential or the G4 deadline projection.
