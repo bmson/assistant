@@ -7,12 +7,14 @@ import {
   profileMemoryCommands,
   reviewFamilyOccasions,
 } from '@assistant/application/profile';
+import { resetConfigForTest } from '@assistant/config';
 import { runBriefing } from '@assistant/core';
 import { listSituationPacks } from '@assistant/core/situations';
 import { maybeFireWakeBrief, runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
   agents,
   assertPostgresInstallationOwner,
+  commitmentDigestMentions,
   contacts,
   createPostgresApplicationChatPersistence,
   createPostgresExecutionPersistence,
@@ -48,6 +50,7 @@ import {
   birthdayGiftReceipt,
   DAILY_BRIEFING,
   giftThankYouPartType,
+  momentReceiptId,
   notificationLeg,
   parseBirthdayGiftReference,
   parseGiftThankYouReference,
@@ -670,6 +673,85 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(withoutThanks).not.toContain('Thank Robin Fixture for the gift');
         expect(withoutThanks).toContain(SCHOOL_LINK);
         await editor.forgetMemory(lateOptOut);
+        const order = await person('Order Fixture', 1, 17);
+        const declined = await person('No Gifts Fixture', 1, 17);
+        const overdue = await person('Past Shipping Fixture', 1, 17);
+        const withdrawnOrder = await person('Withdrawn Order Fixture', 1, 17);
+        const channelOff = await person('Channel Off Fixture', 1, 16);
+        for (const [target, name] of [
+          [order, 'Order Fixture'],
+          [declined, 'No Gifts Fixture'],
+          [overdue, 'Past Shipping Fixture'],
+          [withdrawnOrder, 'Withdrawn Order Fixture'],
+          [channelOff, 'Channel Off Fixture'],
+        ] as const)
+          await note(target.contactId, `${name} likes watercolor painting.`);
+        await note(declined.contactId, 'No Gifts Fixture no gifts.');
+        await setBirthday(overdue.id, { shippingLeadDays: 14 });
+        vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'false');
+        resetConfigForTest();
+        await quiet('2032-01-06');
+        vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
+        resetConfigForTest();
+        const orderTask = await fire('2032-01-07');
+        const beforeOrder = { draft: draft.mock.calls.length, phone: phone.mock.calls.length };
+        const orderOutcome = (
+          await run(orderTask, async () => {
+            await note(withdrawnOrder.contactId, 'Withdrawn Order Fixture no gifts.');
+          })
+        ).outcome;
+        expect(orderOutcome?.kind).toBe('delivered');
+        const orderMessage = store
+          ? await readFirestoreSavedBriefing(store, ownerId, orderTask.id)
+          : await readPostgresSavedBriefing(db, ownerId, orderTask.id);
+        expect(orderOutcome).toMatchObject({ messageId: orderMessage?.messageId });
+        if (!orderMessage) throw new Error('Missing saved gift order briefing');
+        const conversation = await getChatConversationView(chat, orderMessage.conversationId, {
+          now,
+        });
+        const parts = JSON.stringify(
+          conversation?.messages.find(({ id }) => id === orderMessage.messageId)?.parts,
+        );
+        expect(parts).toContain('Order a gift for Order Fixture’s birthday');
+        for (const label of ['No Gifts', 'Past Shipping', 'Withdrawn Order', 'Channel Off'])
+          expect(parts).not.toContain(label);
+        const orderReceipt = async (id: string) => {
+          const key = `occasion-lead:gift-order:${id}:2032-01-17`;
+          return store
+            ? (
+                await store.doc('commitmentDigestMentions', momentReceiptId(ownerId, key)).get()
+              ).get('messageId')
+            : (
+                await db
+                  .select()
+                  .from(commitmentDigestMentions)
+                  .where(
+                    and(
+                      eq(commitmentDigestMentions.agentId, ownerId),
+                      eq(commitmentDigestMentions.momentKey, key),
+                    ),
+                  )
+              )[0]?.messageId;
+        };
+        expect(await orderReceipt(order.id)).toBe(orderMessage.messageId);
+        for (const target of [declined, overdue, withdrawnOrder])
+          expect(await orderReceipt(target.id)).toBeUndefined();
+        expect((await run(orderTask)).outcome).toEqual(orderOutcome);
+        const competingOrder = (
+          await makeRuntime().tasks.createTask({
+            agentId: ownerId,
+            type: 'scheduled',
+            trust: 'assistant',
+            trigger: orderTask.trigger,
+          })
+        ).task;
+        expect((await run(competingOrder)).outcome).toEqual({ kind: 'quiet' });
+        expect(await orderReceipt(order.id)).toBe(orderMessage.messageId);
+        expect(draft.mock.calls).toHaveLength(beforeOrder.draft);
+        expect(phone.mock.calls).toHaveLength(beforeOrder.phone);
+        vi.unstubAllEnvs();
+        resetConfigForTest();
+
         const nextYear = await fire('2032-12-20');
         expect(phone).not.toHaveBeenCalled();
         expect(draft).not.toHaveBeenCalled();
@@ -731,6 +813,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             artSaved,
             birds,
             again,
+            orderMessage,
             optOut: { taskId: optedOutTask.id, publication: withheld, consumed: optedOutReceipt },
             corrections: { omittedAfterEdit: true, omittedAfterForget: true },
             phoneCalls: phone.mock.calls,
@@ -738,6 +821,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
           }),
         );
       } finally {
+        vi.unstubAllEnvs();
+        resetConfigForTest();
         vi.useRealTimers();
         if (store) await disposeStore(store);
         await sql?.close();

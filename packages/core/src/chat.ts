@@ -57,13 +57,14 @@ import type {
 } from '@assistant/persistence';
 import {
   alreadyPublishedEveningFindings,
+  birthdayGiftOrderTarget,
   birthdayGiftPart,
   birthdayGiftPlanProposal,
   birthdayGiftPlanSuggestionPart,
   birthdayGiftReceipt,
   birthdayReminderIsCurrent,
   birthdayReminderReceiptField,
-  birthdayShippingAdvanceMomentKey,
+  birthdayStackLeadMomentKey,
   briefingDeliveryFromSource,
   briefingMessageKey,
   briefingSchoolCareIsCurrent,
@@ -821,7 +822,8 @@ export async function postOwnerNoticeWithDecisionFence(
   const publication = db.transaction(async (tx): Promise<OwnerNoticeDecisionFenceResult> => {
     const gift = input.birthdayGift;
     const thanks = input.giftThankYou;
-    if (gift || thanks) await lockPostgresBirthdayGiftPreferences(tx);
+    if (gift || thanks || input.birthdayReminders?.some(({ stage }) => stage === 'order'))
+      await lockPostgresBirthdayGiftPreferences(tx);
     const currentFence = await lockPostgresPrivacyObservationFence(tx, input.agentId);
     if (currentFence !== input.observationFence)
       throw new Error('Privacy erasure changed during owner notice composition');
@@ -862,7 +864,7 @@ export async function postOwnerNoticeWithDecisionFence(
     }
     const reminders = input.birthdayReminders ?? [];
     const inactiveBirthdayReminderKeys: string[] = [];
-    const shippingAdvanceReceipts: Array<{ momentKey: string }> = [];
+    const birthdayLeadReceipts: Array<{ momentKey: string }> = [];
     let birthdayTimeZone: string | undefined;
     if (reminders.length) {
       const [owner] = await tx
@@ -891,13 +893,20 @@ export async function postOwnerNoticeWithDecisionFence(
         if (
           !owner ||
           !contact ||
-          !birthdayReminderIsCurrent(source, rows, contact.name, input.now, owner.timeZone)
+          !birthdayReminderIsCurrent(source, rows, contact.name, input.now, owner.timeZone) ||
+          (source.stage === 'order' &&
+            !(await readPostgresBirthdayGift(
+              tx,
+              input.agentId,
+              birthdayGiftOrderTarget(source),
+              input.now,
+            )))
         ) {
           inactiveBirthdayReminderKeys.push(source.key);
           continue;
         }
-        if (source.stage === 'ship-ahead') {
-          const momentKey = birthdayShippingAdvanceMomentKey(source);
+        const momentKey = birthdayStackLeadMomentKey(source);
+        if (momentKey) {
           const [previous] = await tx
             .select({ id: commitmentDigestMentions.id })
             .from(commitmentDigestMentions)
@@ -908,7 +917,7 @@ export async function postOwnerNoticeWithDecisionFence(
               ),
             );
           if (previous) inactiveBirthdayReminderKeys.push(source.key);
-          else shippingAdvanceReceipts.push({ momentKey });
+          else birthdayLeadReceipts.push({ momentKey });
         }
       }
     }
@@ -1686,7 +1695,7 @@ export async function postOwnerNoticeWithDecisionFence(
     const digestReceipts = [
       ...(invitations?.items ?? []),
       ...commitmentDigests,
-      ...shippingAdvanceReceipts,
+      ...birthdayLeadReceipts,
     ];
     if (digestReceipts.length) {
       await tx.insert(commitmentDigestMentions).values(
@@ -1700,7 +1709,7 @@ export async function postOwnerNoticeWithDecisionFence(
       );
     }
     for (const source of reminders) {
-      if (source.stage === 'ship-ahead') continue;
+      if (source.stage === 'ship-ahead' || source.stage === 'order') continue;
       await tx
         .update(occasions)
         .set({ [birthdayReminderReceiptField(source.stage)]: source.occurrence })
