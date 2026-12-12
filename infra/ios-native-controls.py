@@ -4,12 +4,63 @@
 The GitHub-hosted job owns the runner; this phase owns only its fixture bundles
 and subprocess groups. It never creates, boots, shuts down or deletes a device.
 """
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
 import sys
 
 modes = {'run', 'cleanup', 'run-calendar', 'cleanup-calendar', 'run-noticing', 'cleanup-noticing',
-         'run-invoice', 'cleanup-invoice'}
+         'attest-invoice', 'run-invoice', 'cleanup-invoice'}
 if len(sys.argv) != 2 or sys.argv[1] not in modes:
     raise SystemExit('Expected one of ' + ', '.join(sorted(modes)))
+
+def fixture_source_pins():
+    paths = sorted(set(Path('apps/ios').rglob('*.swift')) | {
+        Path('apps/ios/Assistant.xcodeproj/project.pbxproj'),
+        Path('infra/ios-native-controls.py'),
+        Path('infra/ios-detect-changes.sh'),
+        Path('infra/ios-detect-changes.test.sh'),
+        Path('.github/workflows/ios.yml'),
+        Path('apps/ios/Assistant.xcodeproj/xcshareddata/xcschemes/AssistantUIFixtures.xcscheme'),
+    })
+    return {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
+
+
+def invoice_source_context():
+    context = {
+        'head': os.environ['PROVEN_SOURCE_SHA'],
+        'composition': os.environ['PR_HEAD'],
+        'iosTree': os.environ['EXPECTED_IOS_TREE'],
+        'runId': os.environ['GITHUB_RUN_ID'],
+        'runAttempt': os.environ['GITHUB_RUN_ATTEMPT'],
+        'workspace': str(Path.cwd().resolve()),
+    }
+    if (context['head'] != os.environ['EXPECTED_HEAD']
+            or any(not re.fullmatch(r'[0-9a-f]{40}', context[key])
+                   for key in ('head', 'composition', 'iosTree'))):
+        raise RuntimeError('Invoice checkout pin mismatch')
+    return context
+
+
+def invoice_attestation_path():
+    return Path(os.environ['RUNNER_TEMP']) / 'invoice-preboot-source.json'
+
+
+if sys.argv[1] == 'attest-invoice':
+    record = invoice_source_context()
+    git = Path(os.environ['CHECKOUT_GIT'])
+    if os.environ['PROVEN_IOS_TREE'] != record['iosTree'] or not git.is_absolute() or not os.access(git, os.X_OK):
+        raise RuntimeError('Invoice checkout tree or Git executable mismatch')
+    record['checkoutGit'] = str(git)
+    record['pins'] = fixture_source_pins()
+    with invoice_attestation_path().open('x') as file:
+        json.dump(record, file, indent=2)
+        file.write('\n')
+    print('Invoice source and file pins attested before simulator boot: ' + record['head'])
+    sys.exit(0)
+
 
 action, _, phase = sys.argv[1].partition('-')
 smoke = bool(phase)
@@ -53,8 +104,7 @@ else:
     build_seconds, test_seconds, allowance = 480, 1020, '900'
 
 if action == 'run':
-    import os, sys, json, re, time, signal, selectors, subprocess, hashlib, plistlib, stat
-    from pathlib import Path
+    import time, signal, selectors, subprocess, plistlib, stat
     root = Path(os.environ['RUNNER_TEMP']) / (evidence_name + '-evidence')
     root.mkdir(mode=0o700, exist_ok=False)
     build = Path(os.environ['RUNNER_TEMP']) / 'Assistant-build'
@@ -198,10 +248,19 @@ if action == 'run':
         return (root/(name+'.log')).read_text(errors='replace')
     try:
         if not smoke and os.environ['GITHUB_RUN_ATTEMPT'] != '1': raise RuntimeError('No rerun authority')
-        head = run('source-head', ['git','rev-parse','HEAD'], 10).strip()
-        if head != os.environ['EXPECTED_HEAD']: raise RuntimeError('Checkout pin mismatch')
-        paths = sorted(set(Path('apps/ios').rglob('*.swift')) | {Path('apps/ios/Assistant.xcodeproj/project.pbxproj'), Path('infra/ios-native-controls.py'), Path('infra/ios-detect-changes.sh'), Path('infra/ios-detect-changes.test.sh'), Path('.github/workflows/ios.yml'), Path('apps/ios/Assistant.xcodeproj/xcshareddata/xcschemes/AssistantUIFixtures.xcscheme')})
-        pins = {str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
+        if phase == 'invoice':
+            attestation = json.loads(invoice_attestation_path().read_text())
+            save('preboot-source-attestation.json', attestation)
+            expected_source = invoice_source_context()
+            if any(attestation.get(key) != value for key, value in expected_source.items()):
+                raise RuntimeError('Invoice pre-boot source attestation mismatch')
+            head = expected_source['head']
+        else:
+            head = run('source-head', ['git','rev-parse','HEAD'], 10).strip()
+            if head != os.environ['EXPECTED_HEAD']: raise RuntimeError('Checkout pin mismatch')
+        pins = fixture_source_pins()
+        if phase == 'invoice' and attestation.get('pins') != pins:
+            raise RuntimeError('Invoice source pins changed after pre-boot attestation')
         save('source.json', {'head':head,'pullRequestHead':os.environ['PR_HEAD'],'pins':pins,'qualificationVersion':3,'scope':scope})
         if os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted': raise RuntimeError('Fixture ownership requires the disposable hosted job')
         udid = os.environ['DESTINATION_UDID']

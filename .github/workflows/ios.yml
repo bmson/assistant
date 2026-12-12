@@ -14,19 +14,33 @@ jobs:
     env:
       COMPOSED_SOURCE: 2941d9ce05aba7288ab00e9900f8ac2fbcf9c1c6
       EXPECTED_IOS_TREE: b5651ab0b6839286fc6c19f2ba5a698df0df9ec5
+      PROOF_PREDECESSOR: d859134d098ce2484442102ffc9027a7bdf047e4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
 
-      - name: Verify composed source and native tree
+      - name: Attest the checked-out source before simulator boot
+        id: source
+        timeout-minutes: 2
         run: |
-          test "$(git rev-parse HEAD^)" = "$COMPOSED_SOURCE"
-          test "$(git rev-parse HEAD:apps/ios)" = "$EXPECTED_IOS_TREE"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git diff --exit-code "$COMPOSED_SOURCE" -- . ':(exclude).github/workflows/ios.yml' ':(exclude)infra/ios-native-controls.py'
-          git grep -n 'func testSavedInvoiceSnoozeReopensAndExpiresInOwnerZone' -- apps/ios/AssistantUITests/MobileControlsUITests.swift
+          set -euo pipefail
+          checkout_git="$(command -v git)"
+          case "$checkout_git" in /*) test -x "$checkout_git" ;; *) exit 1 ;; esac
+          head="$("$checkout_git" rev-parse --verify HEAD)"
+          ios_tree="$("$checkout_git" rev-parse 'HEAD:apps/ios')"
+          test "$("$checkout_git" rev-parse 'HEAD^')" = "$PROOF_PREDECESSOR"
+          test "$("$checkout_git" rev-parse 'HEAD^^')" = "$COMPOSED_SOURCE"
+          test "$ios_tree" = "$EXPECTED_IOS_TREE"
+          test "$head" = "$GITHUB_SHA"
+          "$checkout_git" diff --exit-code HEAD -- .
+          "$checkout_git" diff --exit-code "$COMPOSED_SOURCE" -- . ':(exclude).github/workflows/ios.yml' ':(exclude)infra/ios-native-controls.py'
+          "$checkout_git" grep -n 'func testSavedInvoiceSnoozeReopensAndExpiresInOwnerZone' -- apps/ios/AssistantUITests/MobileControlsUITests.swift
+          PROVEN_SOURCE_SHA="$head" PROVEN_IOS_TREE="$ios_tree" CHECKOUT_GIT="$checkout_git" \
+            EXPECTED_HEAD="$GITHUB_SHA" PR_HEAD="$COMPOSED_SOURCE" \
+            python3 infra/ios-native-controls.py attest-invoice
+          echo "head=$head" >> "$GITHUB_OUTPUT"
 
       - name: Select Xcode and boot the synthetic iPhone
         id: simulator
@@ -54,6 +68,7 @@ jobs:
         env:
           DESTINATION_UDID: ${{ steps.simulator.outputs.udid }}
           EXPECTED_HEAD: ${{ github.sha }}
+          PROVEN_SOURCE_SHA: ${{ steps.source.outputs.head }}
           PR_HEAD: ${{ env.COMPOSED_SOURCE }}
         run: |
           python3 -c 'import os,time,pathlib; pathlib.Path(os.environ["RUNNER_TEMP"],"invoice-snooze-smoke-start").write_text(str(time.time()))'
