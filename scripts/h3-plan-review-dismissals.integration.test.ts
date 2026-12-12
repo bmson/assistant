@@ -190,7 +190,8 @@ async function dismissInChat(input: {
     removedOutage: { messageId: string; key: string; providerCalls: number };
   };
 }) {
-  const savedDeliveryCount = baselineSavedDeliveryCount + (input.storeId ? 1 : 0);
+  const savedDeliveryCount =
+    baselineSavedDeliveryCount + (input.storeId ? 1 : 0) + (input.reminderCosts ? 2 : 0);
   const port = await new Promise<number>((resolvePort, reject) => {
     const server = createServer().once('error', reject);
     server.listen(0, '127.0.0.1', () => {
@@ -338,6 +339,8 @@ async function dismissInChat(input: {
     await deliveries.getByText('Morning calendar cards · 1 delivered').waitFor();
     await deliveries.getByText('School closures · 1 delivered').waitFor();
     await deliveries.getByText('Evening look-ahead · 1 delivered').waitFor();
+    if (input.reminderCosts)
+      await deliveries.getByText('Scheduled reminders · 2 delivered', { exact: true }).waitFor();
     const publicationLabels = ['Monthly renewals', 'Tracked email work closed'];
     await deliveries.getByText('Curiosity questions · 1 delivered', { exact: true }).waitFor();
     await activity.getByText('Mail actions · 0 of 1 dismissed', { exact: true }).waitFor();
@@ -414,13 +417,23 @@ async function dismissInChat(input: {
     for (const label of [...publicationLabels, 'Curiosity questions', 'Mail actions']) {
       const header = cost.getByRole('rowheader', { name: label, exact: true });
       await header.waitFor();
-      expect(await header.locator('..').getByRole('cell').allTextContents()).toEqual([
-        '1',
-        '0',
-        '0',
-        '1',
-        '—',
-      ]);
+      const expected =
+        input.pulseCosts && label === 'Monthly renewals'
+          ? ['1', '1', '0', '0', '$0.000000']
+          : input.pulseCosts && label === 'Mail actions'
+            ? ['1', '0', '1', '0', '—']
+            : ['1', '0', '0', '1', '—'];
+      expect(await header.locator('..').getByRole('cell').allTextContents()).toEqual(expected);
+    }
+    if (input.reminderCosts) {
+      await expect
+        .poll(() =>
+          cost
+            .getByRole('row', { name: 'Scheduled reminders' })
+            .getByRole('cell')
+            .allTextContents(),
+        )
+        .toEqual(['2', '1', '0', '1', '$0.004000']);
     }
     const priorCost = await cost.textContent();
     await input.settleBriefingCost();
