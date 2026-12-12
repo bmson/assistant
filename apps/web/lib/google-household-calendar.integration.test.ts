@@ -25,7 +25,9 @@ vi.mock('@/auth', () => ({ isAuthed: vi.fn() }));
 const base = 'https://assistant.example.test/api/mobile/v1/connections/google-calendar/household';
 const token = 'synthetic-household-phone-bearer';
 const calendarAccessToken = 'synthetic-personal-calendar-access';
-const types = ['postgres', 'firestore'] as const;
+// The person agenda route reads Firestore only since PostgreSQL retirement stage 2b.
+// The PostgreSQL branches left in this test go in stage 4.
+const types: readonly ('postgres' | 'firestore')[] = ['firestore'];
 
 function request(path = '', body?: object, authenticated = true, extended: boolean | '4' = false) {
   return new Request(base + path, {

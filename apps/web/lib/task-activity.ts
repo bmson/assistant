@@ -1,9 +1,4 @@
-import {
-  postgresPulseCardRatingsView,
-  postgresPulsePhoneHoldsView,
-  pulseCardRatingsView,
-  pulsePhoneHoldsView,
-} from '@assistant/application/proactive-health';
+import { pulseCardRatingsView, pulsePhoneHoldsView } from '@assistant/application/proactive-health';
 import {
   type ActivityFilter,
   type ActivityStatus,
@@ -31,7 +26,6 @@ import {
   restoreActivityWithRepository,
   retryActivity,
   retryActivityWithRepository,
-  revisePendingChecklistActivity,
   revisePendingChecklistWithRepository,
   revokeTaskAutonomy,
   revokeTaskAutonomyWithRepository,
@@ -196,16 +190,13 @@ export function raiseTaskActivityBudget(
   return raiseTaskBudget(getDb(), taskId, limit);
 }
 
-/** Persist the Activity-selected private lookup correction through the active driver. */
+/** Persist the Activity-selected private lookup correction for the configured owner. */
 export async function reviseTaskActivityChecklistItem(
   input: PendingChecklistCorrectionInput,
 ): Promise<PendingChecklistCorrectionOutcome> {
   const firestore = firestoreActivityCommands();
-  if (firestore)
-    return revisePendingChecklistWithRepository(firestore.repository, firestore.agentId, input);
-  const db = getDb();
-  const owner = await getAgentIdentity();
-  return revisePendingChecklistActivity(db, owner.id, input);
+  if (!firestore) throw new Error('Firestore mode is not enabled');
+  return revisePendingChecklistWithRepository(firestore.repository, firestore.agentId, input);
 }
 
 export async function discoverTaskActivity(input: TaskDiscoveryInput) {
@@ -285,13 +276,11 @@ export async function getActivityPulsePhoneHolds(asOf: Date) {
   try {
     const { id } = await getAgentIdentity();
     if (!id) return null;
-    return loadConfig().PERSISTENCE_DRIVER === 'firestore'
-      ? pulsePhoneHoldsView(
-          firestorePulsePhoneHoldClaims(getFirestoreInstallationStore()),
-          id,
-          asOf,
-        )
-      : postgresPulsePhoneHoldsView(getDb(), id, asOf);
+    return pulsePhoneHoldsView(
+      firestorePulsePhoneHoldClaims(getFirestoreInstallationStore()),
+      id,
+      asOf,
+    );
   } catch {
     return null;
   }
@@ -301,9 +290,11 @@ export async function getActivityPulseCardRatings(asOf: Date) {
   try {
     const { id } = await getAgentIdentity();
     if (!id) return null;
-    return loadConfig().PERSISTENCE_DRIVER === 'firestore'
-      ? pulseCardRatingsView(firestorePulseCardRatings(getFirestoreInstallationStore()), id, asOf)
-      : postgresPulseCardRatingsView(getDb(), id, asOf);
+    return pulseCardRatingsView(
+      firestorePulseCardRatings(getFirestoreInstallationStore()),
+      id,
+      asOf,
+    );
   } catch {
     return null;
   }

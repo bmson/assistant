@@ -42,12 +42,10 @@ const mocks = vi.hoisted(() => ({
   zone: vi.fn(),
   assertFence: vi.fn(),
   attributionEnabled: true,
-  driver: 'postgres',
 }));
 vi.mock('@assistant/config', async (original) => ({
   ...(await original<typeof import('@assistant/config')>()),
   loadConfig: () => ({
-    PERSISTENCE_DRIVER: mocks.driver,
     GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED: mocks.attributionEnabled,
   }),
 }));
@@ -67,10 +65,6 @@ vi.mock('@/mobile-auth', () => ({
   mobileUnauthorized: () => new Response(null, { status: 401 }),
 }));
 vi.mock('@/lib/server', () => ({
-  getPostgresPersonAgendaPeople: () => ({
-    getContact: mocks.getContact,
-    listOccasions: mocks.listOccasions,
-  }),
   getFirestoreInstallationStore: () => ({}),
   getAgentTimezone: mocks.zone,
   getGoogleHouseholdCalendarService: () => ({ personAgenda: mocks.personAgenda }),
@@ -176,7 +170,6 @@ function read(id = siblingId, args = '') {
 describe('iOS person agenda read', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    mocks.driver = 'postgres';
     mocks.attributionEnabled = true;
     mocks.authenticate.mockResolvedValue({ ownerId });
     mocks.getContact.mockImplementation(async (id: string) => {
@@ -187,63 +180,56 @@ describe('iOS person agenda read', () => {
     mocks.listOccasions.mockResolvedValue([]);
   });
 
-  it.each(['postgres', 'firestore'])(
-    'binds same-name calendars and saved occasions to the requested ID on the %s route',
-    async (driver) => {
-      mocks.driver = driver;
-      const { service, details, busy } = serviceFixture();
-      mocks.personAgenda.mockImplementation(service.personAgenda);
-      mocks.listOccasions.mockResolvedValue([
-        occasion('Birthday'),
-        occasion('Cousin’s date', { contactId: cousinId }),
-        occasion('Quarantined', { quarantined: true }),
-        occasion('Suggested', { originTrust: 'assistant', ownerConfirmed: false }),
-        occasion('Suppressed', { deceased: true }),
-        occasion('After range', { day: 11 }),
-        occasion('Past once', { recurrence: 'once' }),
-        occasion('Last included day', {
-          kind: 'anniversary',
-          day: 10,
-          year: 2026,
-          recurrence: 'once',
-        }),
-      ]);
-      const sibling = await (await read()).json();
-      const cousin = await (await read(cousinId)).json();
-      expect(sibling).toMatchObject({
-        personId: siblingId,
-        name: 'Alex Rivera',
-        relationship: 'sibling',
-        range: {
-          timeZone: zone,
-          timeMin: '2026-10-28T07:00:00.000Z',
-          timeMax: '2026-11-11T08:00:00.000Z',
-          startDay: '2026-10-28',
-          endDay: '2026-11-10',
-        },
-        calendar: { state: 'complete', unresolved: true },
-        openItems: 'unlinked',
-      });
-      expect(sibling.calendar.events.map(({ id }: { id: string }) => id)).toEqual([
-        'sibling',
-        'both',
-      ]);
-      expect(cousin.calendar.events.map(({ id }: { id: string }) => id)).toEqual([
-        'cousin',
-        'both',
-      ]);
-      expect(sibling.occasions.items.map(({ id }: { id: string }) => id)).toEqual([
-        'Birthday',
-        'Last included day',
-      ]);
-      expect(cousin.occasions.items.map(({ id }: { id: string }) => id)).toEqual(['Cousin’s date']);
-      expect(details).toHaveBeenCalledTimes(2);
-      expect(details.mock.calls.every(([source]) => source.id === 'family')).toBe(true);
-      expect(busy).not.toHaveBeenCalled();
-      expect(mocks.listOccasions.mock.calls).toEqual([[siblingId], [cousinId]]);
-      if (driver === 'firestore') expect(mocks.assertFence).toHaveBeenCalledWith({}, ownerId, null);
-    },
-  );
+  it('binds same-name calendars and saved occasions to the requested ID', async () => {
+    const { service, details, busy } = serviceFixture();
+    mocks.personAgenda.mockImplementation(service.personAgenda);
+    mocks.listOccasions.mockResolvedValue([
+      occasion('Birthday'),
+      occasion('Cousin’s date', { contactId: cousinId }),
+      occasion('Quarantined', { quarantined: true }),
+      occasion('Suggested', { originTrust: 'assistant', ownerConfirmed: false }),
+      occasion('Suppressed', { deceased: true }),
+      occasion('After range', { day: 11 }),
+      occasion('Past once', { recurrence: 'once' }),
+      occasion('Last included day', {
+        kind: 'anniversary',
+        day: 10,
+        year: 2026,
+        recurrence: 'once',
+      }),
+    ]);
+    const sibling = await (await read()).json();
+    const cousin = await (await read(cousinId)).json();
+    expect(sibling).toMatchObject({
+      personId: siblingId,
+      name: 'Alex Rivera',
+      relationship: 'sibling',
+      range: {
+        timeZone: zone,
+        timeMin: '2026-10-28T07:00:00.000Z',
+        timeMax: '2026-11-11T08:00:00.000Z',
+        startDay: '2026-10-28',
+        endDay: '2026-11-10',
+      },
+      calendar: { state: 'complete', unresolved: true },
+      openItems: 'unlinked',
+    });
+    expect(sibling.calendar.events.map(({ id }: { id: string }) => id)).toEqual([
+      'sibling',
+      'both',
+    ]);
+    expect(cousin.calendar.events.map(({ id }: { id: string }) => id)).toEqual(['cousin', 'both']);
+    expect(sibling.occasions.items.map(({ id }: { id: string }) => id)).toEqual([
+      'Birthday',
+      'Last included day',
+    ]);
+    expect(cousin.occasions.items.map(({ id }: { id: string }) => id)).toEqual(['Cousin’s date']);
+    expect(details).toHaveBeenCalledTimes(2);
+    expect(details.mock.calls.every(([source]) => source.id === 'family')).toBe(true);
+    expect(busy).not.toHaveBeenCalled();
+    expect(mocks.listOccasions.mock.calls).toEqual([[siblingId], [cousinId]]);
+    expect(mocks.assertFence).toHaveBeenCalledWith({}, ownerId, null);
+  });
 
   it('distinguishes complete empty, a truncated read, unavailable, and a removed person', async () => {
     const { service, details } = serviceFixture();
