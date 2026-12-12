@@ -127,7 +127,7 @@ export async function respondToHouseholdSchoolAddon(
     }
 
     const authHeaders = { Authorization: `Bearer ${userOAuthToken}` };
-    const get = async (url: string, headers: HeadersInit, max: number) => {
+    const get = async (url: string, headers: Record<string, string>, max: number) => {
       const response = await fetcher(url, {
         headers,
         redirect: 'error',
