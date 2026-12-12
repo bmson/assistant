@@ -495,7 +495,9 @@ globalThis.Date = new Proxy(RealDate, {
             const [invoiceCard] = ratings;
             if (!invoiceCard || ratings.length !== 1)
               throw new Error('Expected one saved invoice card');
-            await page.goto(`${url}/chat/${primary.id}`, { waitUntil: 'domcontentloaded' });
+            if (store) {
+              await page.goto(`${url}/chat/${primary.id}`, { waitUntil: 'domcontentloaded' });
+            }
             const billSnoozeCard = page
               .locator(`[id="message-${invoiceCard.messageId}"] [data-response-card]`)
               .filter({ hasText: 'Invoice H3-INVOICE-B' });
@@ -773,8 +775,25 @@ globalThis.Date = new Proxy(RealDate, {
               );
             } else {
               expect((await mobile()).status).toBe(404);
-              await billSnoozeCard.getByRole('link', { name: 'Open bill email' }).waitFor();
-              expect(await snoozeButton.count()).toBe(0);
+              // The web Chat entry point is Firestore-only. Read the original
+              // PostgreSQL message to qualify historical source preservation.
+              const [savedNotice] = await db
+                .select({ parts: messages.parts })
+                .from(messages)
+                .where(eq(messages.id, invoiceCard.messageId));
+              expect(savedNotice?.parts).toEqual(
+                expect.arrayContaining([
+                  expect.objectContaining({
+                    type: 'data-card',
+                    data: expect.objectContaining({
+                      id: invoiceCard.cardId,
+                      billSourceURL: expect.stringMatching(
+                        /^https:\/\/mail\.google\.com\/mail\/u\/0\/#all\/[A-Za-z0-9_-]+$/,
+                      ),
+                    }),
+                  }),
+                ]),
+              );
             }
 
             return;
