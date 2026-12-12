@@ -201,6 +201,7 @@ export interface ExecutorDeps {
   isWakeBriefAuthorized?: WakeBriefAuthorization;
   calendarReader?: BriefingCalendarReader;
   thanksgivingPackSources?: ThanksgivingPackSources;
+  weeklySchoolRuntime?: import('../../proactive/weekly-signal-collection.js').WeeklySignalRuntime;
   weeklyShipmentRuntime?: import('../../proactive/weekly-signal-collection.js').WeeklySignalRuntime;
   weeklyCommitmentRuntime?: import('../../proactive/weekly-signal-collection.js').WeeklySignalRuntime;
   weeklySignalRuntime?: import('../../proactive/weekly-signal-collection.js').WeeklySignalRuntime;

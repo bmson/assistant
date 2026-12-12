@@ -1442,6 +1442,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
     .each([
       'ordinary',
       'wake',
+      'ranked wake',
+      'ranked venue withdrawn at append',
       'forecast dropped',
       'withdrawn',
       'invoice withdrawn',
@@ -1461,9 +1463,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
     async (scenario) => {
       const state = await fixture(driver, () => new Date());
       const evening = new Date('2026-11-20T03:30:00Z');
+      const rankedMorning = scenario.startsWith('ranked ');
+      const morningAppend = scenario === 'ranked venue withdrawn at append';
       const olderReceipt = scenario === 'older D5 receipt after a custom time';
       const eveningChange = scenario.startsWith('evening ');
-      const eveningAppend = scenario.endsWith('at append');
+      const eveningAppend = eveningChange && scenario.endsWith('at append');
       const replacement = scenario === 'built-in replacement' || olderReceipt || eveningChange;
       const morning = new Date('2026-11-20T15:45:00Z');
       const wake = new Date('2026-11-20T14:10:00Z');
@@ -1492,8 +1496,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
         start: { dateTime: new Date(start).toISOString() },
         end: { dateTime: new Date(start + HOUR / 4).toISOString() },
       });
+      const qualifyingEvent = testEvent('qualified', qualifyingTitle, venue, target);
       const events = [
-        testEvent('qualified', qualifyingTitle, venue, target),
+        qualifyingEvent,
         {
           ...testEvent('tentative', 'Outdoor tentative practice', venue, target),
           status: 'tentative',
@@ -1520,6 +1525,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       let venueIdentity: { id: string; revision: string } | undefined;
       let withdraw: (() => Promise<void>) | undefined;
       const weatherCalls: Array<{ phase: string; venue: string | null }> = [];
+      const rankedLeadPrompts: string[] = [];
       const privateKey = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
       const { agentId } = state;
 
@@ -1528,13 +1534,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
       vi.stubEnv('MCP_ENC_KEY', CONNECTION_KEY);
       vi.stubEnv('GOOGLE_OUTDOOR_EVENT_FORECASTS_ENABLED', 'true');
       vi.stubEnv('PROACTIVE_WEATHER_IMPACT_ENABLED', 'true');
+      if (rankedMorning) vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
       resetConfigForTest();
       clearMapsTokenCache();
       try {
         withdraw = await connectCalendar(state, scenario, 24 * HOUR);
-        const invoice = ['ordinary', 'withdrawn', 'invoice withdrawn'].includes(scenario)
-          ? await admitMorningInvoice(state)
-          : null;
+        const invoice =
+          rankedMorning || ['ordinary', 'withdrawn', 'invoice withdrawn'].includes(scenario)
+            ? await admitMorningInvoice(state)
+            : null;
         for (const [label, address] of [
           [venue, ADDRESS],
           [otherVenue, FIELD_ADDRESS],
@@ -1696,6 +1704,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
                   },
                 };
               }
+              if (rankedMorning) {
+                rankedLeadPrompts.push(prompt);
+                return { ok: true, object: { lead: (JSON.parse(prompt) as string[])[0] } };
+              }
               return { ok: true, object: { lead: 'Your synthetic schedule.' } };
             },
           },
@@ -1720,7 +1732,41 @@ for (const driver of ['postgres', 'firestore'] as const) {
             list: async () => ({ complete: false, events: [] }),
             current: async () => null,
           },
-          calendarReader: async () => ({ complete: true, events: [] }),
+          calendarReader: async () => ({
+            complete: true,
+            events: rankedMorning
+              ? [
+                  qualifyingEvent,
+                  ...Array.from({ length: 7 }, (_, index) =>
+                    testEvent(
+                      `independent-${index}`,
+                      index === 0
+                        ? 'Independent appointment'
+                        : `Independent appointment ${index + 1}`,
+                      otherVenue,
+                      target + 2 * HOUR + (index * HOUR) / 2,
+                    ),
+                  ),
+                ].map((event) => ({
+                  calendarId: OWNER_SOURCE,
+                  calendar: 'Synthetic outdoor calendar',
+                  eventId: event.id,
+                  iCalUID: event.iCalUID,
+                  summary: event.summary,
+                  start: event.start.dateTime,
+                  end: event.end.dateTime,
+                  status: 'confirmed',
+                  location: event.location,
+                  attendees: Array.from(
+                    { length: 5 },
+                    (_, index) => `attendee-${index}@example.test`,
+                  ),
+                  allDay: false,
+                  blocksTime: true,
+                  calendarPurpose: 'commitments' as const,
+                }))
+              : [],
+          }),
           notifyOwner: undefined,
           ...(eveningChange &&
             !eveningAppend && {
@@ -2036,7 +2082,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         }
 
         let morningTask: string;
-        if (scenario === 'wake') {
+        if (scenario === 'wake' || scenario === 'ranked wake') {
           vi.setSystemTime(wake);
           expect(
             await maybeFireWakeBrief(repo, { id: agentId, timezone: DISPLAY_ZONE }, wake),
@@ -2070,6 +2116,25 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(morningTask).not.toBe(eveningTask);
         const publications = vi.mocked(postOwnerNoticeWithDecisionFence).mock.results;
         const publicationStart = publications.length;
+        if (morningAppend) {
+          const writer = vi.mocked(postOwnerNoticeWithDecisionFence);
+          const save = writer.getMockImplementation();
+          if (!save) throw new Error('Missing normal notice writer');
+          writer.mockImplementationOnce(async (store, input) => {
+            const weather = input.morningWeather;
+            if (!weather) throw new Error('Missing projected morning weather');
+            expect(weather.evidence).toEqual([
+              expect.objectContaining({ venueId: venueIdentity?.id, eventStartsAt: target }),
+            ]);
+            await removeVenue();
+            const result = await save(store, input);
+            expect(result).toMatchObject({
+              status: 'stale',
+              inactiveWeatherOccurrences: weather.occurrences,
+            });
+            return result;
+          });
+        }
         const morningRun = await executeTask(synthetic, morningTask);
         expect(morningRun, morningRun.detail).toMatchObject({ outcome: 'done' });
         const morningSaved = await state.readFresh(morningTask);
@@ -2093,7 +2158,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const ranked = (
           (morningSaved?.parts ?? []) as Array<{
             type: string;
-            data?: { kind: string; id?: string };
+            data?: { kind: string; id?: string; title?: string };
           }>
         ).flatMap(({ type, data }) =>
           type === 'data-card' && data?.kind === 'proactive-alert' ? [data] : [],
@@ -2140,16 +2205,49 @@ for (const driver of ['postgres', 'firestore'] as const) {
           replacement ||
           scenario === 'ordinary' ||
           scenario === 'wake' ||
-          scenario === 'invoice withdrawn'
+          scenario === 'invoice withdrawn' ||
+          rankedMorning
         ) {
-          expect(morningItems).toHaveLength(1);
-          expect(morningItems[0]).toMatchObject({
-            title: qualifyingTitle,
-            weatherImpact: { phase: 'morning', rainyMembers: 11 },
-          });
-          const evidence = (items: unknown[]) =>
-            (items[0] as { weatherImpact: { occurrence: string } }).weatherImpact;
-          expect(evidence(morningItems).occurrence).toBe(evidence([eveningImpact]).occurrence);
+          const evidence = (item: unknown) =>
+            (item as { weatherImpact: { occurrence: string } }).weatherImpact;
+          if (rankedMorning) {
+            expect(ranked).toHaveLength(7);
+            expect(rankedLeadPrompts.length).toBeGreaterThan(0);
+            for (const prompt of rankedLeadPrompts)
+              expect(prompt).not.toMatch(/chance of rain|Check the organizer/);
+            expect(morningItems).toHaveLength(0);
+            const weatherCards = ranked.filter(({ id }) =>
+              id?.startsWith('weather-impact:morning:'),
+            );
+            if (morningAppend) {
+              expect(weatherCards).toEqual([]);
+              expect(ranked).toContainEqual(expect.objectContaining({ title: qualifyingTitle }));
+            } else {
+              const occurrence = evidence(eveningImpact).occurrence;
+              expect(weatherCards).toEqual([
+                expect.objectContaining({
+                  id: `weather-impact:morning:2026-11-20:${occurrence}`,
+                  title: qualifyingTitle,
+                  weatherImpact: expect.objectContaining({
+                    phase: 'morning',
+                    rainyMembers: 11,
+                    occurrence,
+                  }),
+                }),
+              ]);
+              expect(ranked.filter(({ title }) => title === qualifyingTitle)).toEqual(weatherCards);
+            }
+            expect(ranked).toContainEqual(
+              expect.objectContaining({ title: 'Independent appointment' }),
+            );
+          } else {
+            expect(morningItems).toHaveLength(1);
+            expect(morningItems[0]).toMatchObject({
+              title: qualifyingTitle,
+              weatherImpact: { phase: 'morning', rainyMembers: 11 },
+            });
+            expect(evidence(morningItems[0]).occurrence).toBe(evidence(eveningImpact).occurrence);
+          }
           expect(morningSaved?.messageId).toBeTruthy();
           expect(morningSaved?.messageId).not.toBe(eveningSaved?.messageId);
           expect(impacts(morningSaved, 'Outdoor forecasts · next 36 hours')).toEqual(

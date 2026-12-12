@@ -3,6 +3,7 @@ import {
   createPostgresSettingsPersistence,
   createSettingsFacade,
 } from '@assistant/application/settings';
+import { resetConfigForTest } from '@assistant/config';
 import { type ExecutorDeps, executeTask } from '@assistant/core';
 import {
   agents,
@@ -11,6 +12,7 @@ import {
   conversations,
   createPostgresExecutionPersistence,
   type Db,
+  emailIngest,
   messages,
   notificationPrefs,
   proactivePings,
@@ -19,11 +21,19 @@ import {
   createFirestoreExecutionPersistence,
   createFirestoreSettingsPersistence,
 } from '@assistant/firestore';
-import { notificationLeg, type PulseRepository } from '@assistant/persistence';
+import {
+  billDueMomentKey,
+  type EmailContentProvenanceSnapshot,
+  extractBillEmailEvidence,
+  extractPracticeChangeMail,
+  notificationLeg,
+  type PulseRepository,
+} from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { toSnapshotRow } from '../../../packages/core/src/proactive/calendar-diff.js';
 import { postgresPulseRepository } from '../../../packages/core/src/proactive/pulse.js';
+import { encodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { policyGatedOutOfBand } from './deps.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
@@ -63,9 +73,10 @@ async function fixture(driver: 'postgres' | 'firestore') {
           .insert(commitments)
           .values({ ...commitmentAt(now), agentId, conversationId: conversation.id });
       },
+      seedMail: (row: typeof emailIngest.$inferInsert) => db.insert(emailIngest).values(row),
       readNotices: (taskId: string) =>
         db
-          .select({ id: messages.id, text: messages.text })
+          .select({ id: messages.id, text: messages.text, parts: messages.parts })
           .from(messages)
           .where(eq(messages.taskId, taskId)),
       readPings: () => db.select().from(proactivePings).where(eq(proactivePings.agentId, agentId)),
@@ -115,11 +126,16 @@ async function fixture(driver: 'postgres' | 'firestore') {
         .doc('commitments', row.id)
         .set({ ...row, agentId, conversationId: randomUUID() });
     },
+    seedMail: (row: typeof emailIngest.$inferInsert) => {
+      if (!row.id) throw new Error('Synthetic email ID missing');
+      return store.doc('emailIngest', row.id).set(encodeRecord(row));
+    },
     async readNotices(taskId: string) {
       const docs = await store.collection('messages').where('taskId', '==', taskId).get();
       return docs.docs.map((doc) => ({
         id: doc.get('id') as string,
         text: doc.get('text') as string,
+        parts: doc.get('parts') as unknown,
       }));
     },
     async readPings() {
@@ -390,6 +406,246 @@ for (const driver of ['postgres', 'firestore'] as const) {
             JSON.stringify({ driver, agentId, evidence, observedAdmissions }),
         );
       } finally {
+        await f.close();
+      }
+    },
+  );
+}
+
+for (const driver of ['postgres', 'firestore'] as const) {
+  it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+    `lets enabled mail kinds compete within the scheduled provider budget on ${driver}`,
+    { timeout: 150_000 },
+    async () => {
+      const f = await fixture(driver);
+      const { agentId, pulse } = f;
+      const facade = createSettingsFacade(f.settings);
+      vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
+      resetConfigForTest();
+      try {
+        await facade.updatePulseKindSettings(agentId, { 'mail-action': false });
+        const heads = new Map<string, { latestMessageId: string; latestReceivedAt: Date }>();
+        const seedSources = async (now: Date, day: number) => {
+          const receivedAt = new Date(now.getTime() - 4 * 3600_000);
+          const seed = async (name: string, importance: number, body = '') => {
+            const id = randomUUID();
+            const providerThreadId = `thread-${name}-${day}`;
+            const fromEmail = `${name}@example.test`;
+            const provenance: EmailContentProvenanceSnapshot = {
+              version: 1,
+              mode: 'direct',
+              authenticated: true,
+              sourceLength: body.length,
+              storedLength: body.length,
+              sourceHash: id,
+              bodyHash: id,
+              messageHash: id,
+              prefixLength: 0,
+              hasExternalOrUnknown: false,
+              spans: [{ start: 0, end: body.length, author: 'sender' }],
+              parts: [],
+            };
+            const practice = extractPracticeChangeMail(body, provenance, receivedAt, timezone);
+            const billEvidence = extractBillEmailEvidence({
+              agentId,
+              issuer: fromEmail,
+              body,
+              provenance,
+            });
+            const channelMessageId = `gmail:${id}`;
+            await f.seedMail({
+              id,
+              agentId,
+              channelMessageId,
+              providerThreadId,
+              providerMessageId: id,
+              providerReceivedAt: receivedAt,
+              fromEmail,
+              subject: name,
+              contentTrust: 'known',
+              authenticated: true,
+              ingestMode: 'direct',
+              hasExternalOrUnknown: false,
+              admittedSourceId: id,
+              admittedSourceKind: 'message',
+              pipelineStage: 'message_persisted',
+              scoreStatus: 'prepared',
+              messagePersisted: true,
+              actionable: true,
+              importance,
+              dates: practice ? [practice] : [],
+              billEvidence,
+              obligationStatus: 'unknown',
+              obligationVersion: 0,
+              createdAt: receivedAt,
+              updatedAt: receivedAt,
+            });
+            heads.set(providerThreadId, { latestMessageId: id, latestReceivedAt: receivedAt });
+            return { channelMessageId, providerThreadId, practice, billEvidence };
+          };
+          for (let index = 0; index < 5; index++) await seed(`routine-${index}`, 5);
+          const practice = await seed(
+            'practice',
+            4,
+            'Thursday, November ' +
+              day +
+              ' practice has moved from 4:30 PM at South Field to 5:30 PM at North Field.',
+          );
+          const bill = await seed(
+            'invoice',
+            4,
+            `Invoice ALDER-${day}: USD 24.00 is due on November ${day}, 2026.`,
+          );
+          if (!practice.practice || bill.billEvidence?.kind !== 'invoice')
+            throw new Error('Synthetic practice and bill facts must qualify');
+          return {
+            practiceKey: `mail-action:${practice.channelMessageId}`,
+            practiceThread: practice.providerThreadId,
+            billKey: billDueMomentKey(bill.billEvidence.identity),
+            billThread: bill.providerThreadId,
+          };
+        };
+
+        const admissions: Array<{ kind: string; key: string; status: string }> = [];
+        let optOutKey: string | undefined;
+        let failProvisionalRead = false;
+        const rankingReads: number[] = [];
+        const pulseWithProbe = new Proxy<PulseRepository>(pulse, {
+          get(target, key) {
+            if (key === 'rankingState' && failProvisionalRead) {
+              return async (owner: string, keys: string[]) => {
+                rankingReads.push(keys.length);
+                if (!keys.length && rankingReads.length === 1)
+                  throw new Error('Synthetic provisional preference read failed');
+                return target.rankingState?.(owner, keys);
+              };
+            }
+            if (key === 'admitNotice') {
+              return async (input: Parameters<PulseRepository['admitNotice']>[0]) => {
+                if (input.moment.key === optOutKey) {
+                  await facade.updatePulseKindSettings(agentId, { 'bill-due': false });
+                }
+                const result = await target.admitNotice(input);
+                admissions.push({
+                  kind: input.moment.kind,
+                  key: input.moment.key,
+                  status: result.status,
+                });
+                return result;
+              };
+            }
+            const member: unknown = Reflect.get(target, key);
+            return typeof member === 'function' ? member.bind(target) : member;
+          },
+        });
+        const reader = vi.fn(async ({ threadId }: { threadId: string }) => {
+          const head = heads.get(threadId);
+          return head ? { threadId, ...head } : null;
+        });
+        const notifyOwner = vi.fn(async () => notificationLeg('push', 'delivered'));
+        const run = async (now: Date, expected: string) => {
+          reader.mockClear();
+          const { task } = await f.execution.tasks.createTask({
+            agentId,
+            type: 'scheduled',
+            trust: 'assistant',
+            trigger: { source: 'schedule', payload: { job: 'pulse.check' } },
+          });
+          vi.useFakeTimers({ toFake: ['Date'], now });
+          try {
+            const result = await executeTask(
+              {
+                db: f.db,
+                persistence: { ...f.execution, pulse: pulseWithProbe },
+                router: {} as ExecutorDeps['router'],
+                dispatcher: {} as ExecutorDeps['dispatcher'],
+                emailThreadReader: reader,
+                notifyOwner,
+              },
+              task.id,
+            );
+            expect(result.outcome).toBe('done');
+            expect(result.detail).toContain(expected);
+          } finally {
+            vi.useRealTimers();
+          }
+          const reads = reader.mock.calls.map(([{ threadId }]) => threadId);
+          expect(reads.length).toBeLessThanOrEqual(5);
+          return { taskId: task.id, notices: await f.readNotices(task.id), reads };
+        };
+        const expectSaved = (runResult: Awaited<ReturnType<typeof run>>, key: string) => {
+          expect(runResult.notices).toHaveLength(1);
+          expect(runResult.notices[0]?.parts).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                type: 'data-card',
+                data: expect.objectContaining({ id: key }),
+              }),
+            ]),
+          );
+        };
+
+        const firstDay = new Date('2026-11-19T22:30:00Z');
+        const first = await seedSources(firstDay, 19);
+        const bill = await run(firstDay, 'bill-due');
+        expect(bill.reads).toContain(first.practiceThread);
+        expect(bill.reads).toContain(first.billThread);
+        expectSaved(bill, first.billKey);
+        const practice = await run(new Date('2026-11-19T23:35:00Z'), 'practice-change');
+        expectSaved(practice, first.practiceKey);
+        const repeat = await run(new Date('2026-11-20T00:40:00Z'), 'kind-disabled');
+        expect(repeat.notices).toEqual([]);
+        expect(await f.readNotices(bill.taskId)).toEqual(bill.notices);
+        expect(await f.readNotices(practice.taskId)).toEqual(practice.notices);
+
+        const laterDay = new Date('2026-11-26T22:30:00Z');
+        const later = await seedSources(laterDay, 26);
+        optOutKey = later.billKey;
+        const afterOptOut = await run(laterDay, 'practice-change');
+        expect(afterOptOut.reads).toContain(later.billThread);
+        expect(afterOptOut.reads).toContain(later.practiceThread);
+        expectSaved(afterOptOut, later.practiceKey);
+        expect(admissions).toEqual([
+          { kind: 'bill-due', key: first.billKey, status: 'persisted' },
+          { kind: 'practice-change', key: first.practiceKey, status: 'persisted' },
+          { kind: 'bill-due', key: later.billKey, status: 'kind-disabled' },
+          { kind: 'practice-change', key: later.practiceKey, status: 'persisted' },
+        ]);
+        expect(await pulse.momentKeys(agentId, 'bill-due')).toEqual([first.billKey]);
+        expect((await pulse.momentKeys(agentId, 'practice-change')).sort()).toEqual(
+          [first.practiceKey, later.practiceKey].sort(),
+        );
+        expect(await pulse.momentKeys(agentId, 'mail-action')).toEqual([]);
+
+        vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'false');
+        resetConfigForTest();
+        failProvisionalRead = true;
+        const recoveryAt = new Date('2026-11-26T23:35:00Z');
+        await f.seedCommitment(recoveryAt);
+        const afterReadFailure = await run(recoveryAt, 'commitment-due');
+        expect(rankingReads).toEqual([0]);
+        expect(afterReadFailure.reads).toHaveLength(5);
+        const commitmentKeys = await pulse.momentKeys(agentId, 'commitment-due');
+        expect(commitmentKeys).toHaveLength(1);
+        expectSaved(afterReadFailure, commitmentKeys[0] as string);
+        expect(await pulse.momentKeys(agentId, 'bill-due')).toEqual([first.billKey]);
+        expect(await pulse.momentKeys(agentId, 'mail-action')).toEqual([]);
+        console.info(
+          'D1 Pulse mail budget receipts ' +
+            JSON.stringify({
+              driver,
+              bill,
+              practice,
+              repeat,
+              afterOptOut,
+              admissions,
+              afterReadFailure,
+              rankingReads,
+            }),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+        resetConfigForTest();
         await f.close();
       }
     },

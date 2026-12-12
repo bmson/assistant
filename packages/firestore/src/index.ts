@@ -7,6 +7,7 @@ export { FirestoreApprovalPolicyRepository } from './approval-policies.js';
 export { FirestoreApprovalRepository } from './approvals.js';
 export { FirestoreAssistantHealthRepository } from './assistant-health.js';
 export { FirestoreAuditInvestigationRepository } from './audit-investigation.js';
+export { firestoreBillNotice } from './bill-notice.js';
 export { FirestoreBriefingRepository } from './briefing.js';
 export { readFirestoreBriefingHealth, readFirestoreSavedBriefing } from './briefing-watchdog.js';
 export { FirestoreBudgetCapsRepository } from './budget-caps.js';
@@ -149,6 +150,8 @@ export * from './owner-editor-retention.js';
 export { readOwnerFamilyRejectionReview } from './owner-family-rejection.js';
 export { FirestoreOwnerKnowledgeGraphFactRepository } from './owner-knowledge-graph-fact.js';
 export { FirestoreOwnerNoticeRepository, firestoreOwnerNotices } from './owner-notices.js';
+export { observeOwnerSchoolPhase } from './owner-school-audit-phase.js';
+export { observeOwnerSchoolAuditSource } from './owner-school-audit-source.js';
 export { createFirestorePayrollSourceRepository } from './payroll-source.js';
 export {
   getFirestoreMobilePeopleDirectory,

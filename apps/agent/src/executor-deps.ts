@@ -31,6 +31,8 @@ import {
   FirestoreBriefingRepository,
   FirestoreOwnerAuthRepository,
   FirestoreScheduleRepository,
+  observeOwnerSchoolAuditSource,
+  observeOwnerSchoolPhase,
 } from '@assistant/firestore';
 import { calendarModule, gmailSyncEnabled, googleModule } from '@assistant/modules';
 import {
@@ -42,6 +44,7 @@ import {
   savedNewsSearchOccurrence,
   savedNewsSearchScope,
   WEEKLY_COMMITMENT_SOURCE,
+  WEEKLY_OWNER_SCHOOL_SOURCE,
   WEEKLY_SHIPMENT_SOURCE,
   weeklyPulseAccountKey,
 } from '@assistant/persistence';
@@ -315,8 +318,34 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
           onAssessment,
         )
     : undefined;
+  const schoolStore = weeklyAuditWritesAllowed ? deps.firestoreStore : undefined;
+  const schoolCollection = schoolStore
+    ? createFirestoreWeeklySignalCollection(schoolStore, 'school')
+    : undefined;
   return {
     db: deps.db,
+    ...(schoolStore && schoolCollection
+      ? {
+          weeklySchoolRuntime: {
+            family: 'school' as const,
+            accountKey: WEEKLY_OWNER_SCHOOL_SOURCE,
+            now: clock,
+            pulseSchedule,
+            collection: schoolCollection,
+            async schoolCollect(task) {
+              const grant = await schoolCollection.current(task.agentId);
+              if (!grant || !task.leaseToken) return false;
+              return observeOwnerSchoolAuditSource(
+                schoolStore,
+                { agentId: task.agentId, taskId: task.id, leaseToken: task.leaseToken },
+                grant,
+              );
+            },
+            schoolPhase: (task, phase, verdict, attempt) =>
+              observeOwnerSchoolPhase(schoolStore, task, phase, verdict, attempt),
+          } satisfies NonNullable<ExecutorDeps['weeklySchoolRuntime']>,
+        }
+      : {}),
     ...(weeklyAuditWritesAllowed
       ? {
           weeklyShipmentRuntime: {

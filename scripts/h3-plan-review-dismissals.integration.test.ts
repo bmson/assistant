@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from '@assistant/config';
-import { type ExecutorDeps, executeTask, runBriefing } from '@assistant/core';
+import { type ExecutorDeps, executeTask, runBriefing, runDueSchedules } from '@assistant/core';
 import { getAgent, postOwnerNoticeWithDecisionFence } from '@assistant/core/chat';
 import {
   admitPostgresCuriosityQuestion,
@@ -44,6 +44,7 @@ import {
   FirestoreNotificationOutboxRepository,
   FirestorePulseCardRatingRepository,
   FirestorePulseRepository,
+  FirestoreScheduleRepository,
   FirestoreSuggestionDecisionRepository,
   firestoreBriefingCostPublications,
   firestorePlanReviewDismissals,
@@ -51,6 +52,7 @@ import {
   firestorePulsePhoneHoldClaims,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
+import { firestoreReminderCostPublications } from '@assistant/firestore/reminder-cost-publications';
 import {
   curiosityMessageId,
   eveningNoModelDispatchEvidence,
@@ -87,6 +89,7 @@ import {
 import { decideSuggestion } from '../packages/application/src/suggestions.js';
 import { proactivePublishingCostsView } from '../packages/application/src/tasks/proactive-publishing-costs.js';
 import { savedPulseDeliveriesView } from '../packages/application/src/tasks/pulse-deliveries.js';
+import { runCodeJob } from '../packages/core/src/memory/jobs.js';
 import { runEveningLookAhead } from '../packages/core/src/proactive/evening-look-ahead.js';
 import {
   commitmentMoment,
@@ -137,6 +140,10 @@ async function dismissInChat(input: {
   dismissMail: () => Promise<void>;
   setMailHidden: (hidden: boolean) => Promise<void>;
   setNewPublicationsHidden: (hidden: boolean) => Promise<void>;
+  reminderCosts: {
+    metered: { taskId: string; messageId: string };
+    unknown: { taskId: string; messageId: string };
+  } | null;
   setEveningWitness:
     | ((mode: 'missing' | 'conflicting' | 'observed-call' | 'saved') => Promise<void>)
     | undefined;
@@ -486,6 +493,25 @@ async function dismissInChat(input: {
           cost.getByRole('row', { name: 'School closures' }).getByRole('cell').allTextContents(),
         )
         .toEqual(['1', '0', '1', '0', '—']);
+      if (input.reminderCosts) {
+        const row = cost.getByRole('row', { name: 'Scheduled reminders' });
+        await expect
+          .poll(() => row.getByRole('cell').allTextContents())
+          .toEqual(['2', '1', '0', '1', '$0.004000']);
+        await cost.getByText(/Known scheduled reminder totals.*\$0.004000 estimated/).waitFor();
+        if (evidence)
+          await writeFile(
+            resolve(evidence, 'firestore-reminder-costs.json'),
+            JSON.stringify(
+              {
+                publications: input.reminderCosts,
+                costs: await cost.textContent(),
+              },
+              null,
+              2,
+            ),
+          );
+      }
       if (evidence) {
         await cost.screenshot({ path: resolve(evidence, 'firestore-evening-costs.png') });
         await writeFile(
@@ -1782,6 +1808,90 @@ for (const driver of ['postgres', 'firestore'] as const) {
       expect(await mailRating()).toBeUndefined();
       expect(await read(owner, reportAt(), 'mail-action')).toEqual({ eligible: 0, dismissed: 0 });
       await setMailHidden(false);
+      let reminderCosts: Parameters<typeof dismissInChat>[0]['reminderCosts'] = null;
+      if (store) {
+        const persistence = createFirestoreExecutionPersistence(store, owner, {
+          provider: 'synthetic',
+          model: 'h3-test',
+          dimensions: 1536,
+          revision: '1',
+        });
+        const schedules = new FirestoreScheduleRepository(store);
+        const scheduleRows = await Promise.all(
+          ['Metered reminder', 'Unmetered reminder'].map((title) =>
+            schedules.ensure({
+              agentId: owner,
+              name: `reminder:${randomUUID()}`,
+              cron: '* * * * *',
+              nextRunAt: new Date(Date.now() - 60_000),
+              taskTemplate: {
+                type: 'scheduled',
+                job: 'reminder.notify',
+                reminderKind: 'once',
+                reminderText: title,
+                conversationId: mailNotice.conversationId,
+              },
+            }),
+          ),
+        );
+        const meteredScheduleId = required(scheduleRows[0]).id;
+        const targetIds = new Set(scheduleRows.map(({ id }) => id));
+        const fired = await runDueSchedules(schedules, 'UTC', { now: new Date() });
+        for (const item of fired) {
+          const task = await persistence.executionContext.getTask(owner, item.taskId);
+          const trigger = task?.trigger as { payload?: { scheduleId?: string } } | null;
+          const scheduleId = trigger?.payload?.scheduleId;
+          if (!scheduleId || !targetIds.has(scheduleId)) continue;
+          const lease = required(await persistence.tasks.claim(item.taskId));
+          const run = () =>
+            runCodeJob(
+              {
+                db: db as NonNullable<typeof db>,
+                router: {} as Parameters<typeof runCodeJob>[0]['router'],
+                persistence,
+              },
+              'reminder.notify',
+              lease,
+            );
+          expect((await run()).summary).toBe('reminder: delivered');
+          expect((await run()).summary).toContain('not delivered');
+          if (scheduleId === meteredScheduleId) {
+            const event = {
+              source: 'model' as const,
+              taskId: item.taskId,
+              usd: 0.004,
+              evidence: { basis: 'token_rate' as const },
+              idempotencyKey: `test-reminder:${item.taskId}`,
+            };
+            await persistence.costs.record(event);
+            await persistence.costs.record(event);
+          }
+          expect(await persistence.tasks.completeTask(lease, { status: 'done' })).toBe(true);
+        }
+        const read = () => firestoreReminderCostPublications(store, owner, reportAt());
+        const rows = await read();
+        expect(rows).toHaveLength(2);
+        expect(await firestoreReminderCostPublications(store, foreign, reportAt())).toEqual([]);
+        const metered = required(rows.find(({ events }) => events.length === 1));
+        const unknown = required(rows.find(({ events }) => events.length === 0));
+        expect(proactivePublishingCostsView([], rows).reminders).toMatchObject({
+          saved: 2,
+          known: 1,
+          unknown: 1,
+          estimatedMicros: 4000,
+          provenZero: 0,
+        });
+        await setHidden(metered.messageId, true);
+        try {
+          expect((await read()).map(({ messageId }) => messageId)).toEqual([unknown.messageId]);
+        } finally {
+          await setHidden(metered.messageId, false);
+        }
+        reminderCosts = {
+          metered: { taskId: metered.taskId, messageId: metered.messageId },
+          unknown: { taskId: unknown.taskId, messageId: unknown.messageId },
+        };
+      }
       trace('saved shipment, recovery, outage and transport controls verified');
       if (process.env.H3_PLAN_REVIEW_BROWSER === '1') {
         if (activityOnly) {
@@ -1900,6 +2010,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           setMailHidden,
           setNewPublicationsHidden,
           setEveningWitness,
+          reminderCosts,
           commitment: {
             momentId: published.momentId,
             messageId: published.messageId,

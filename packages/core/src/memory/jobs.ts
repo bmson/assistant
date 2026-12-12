@@ -36,6 +36,7 @@ import {
   SNOOZED_REMINDER_SCHEDULE_PREFIX,
   savedReminderMessageParts,
   WEEKLY_COMMITMENT_AUDIT,
+  WEEKLY_OWNER_SCHOOL_AUDIT,
   WEEKLY_SHIPMENT_AUDIT,
   WEEKLY_SIGNAL_AUDIT,
   WEEKLY_SIGNAL_COLLECTOR,
@@ -373,6 +374,7 @@ export async function runCodeJob(
     calendarReader?: BriefingCalendarReader;
     thanksgivingPackSources?: ThanksgivingPackSources;
     weeklyAuditEvidence?: WeeklyAuditEvidenceReader;
+    weeklySchoolRuntime?: WeeklySignalRuntime;
     weeklyShipmentRuntime?: WeeklySignalRuntime;
     weeklyCommitmentRuntime?: WeeklySignalRuntime;
     weeklySignalRuntime?: WeeklySignalRuntime;
@@ -826,10 +828,12 @@ export async function runCodeJob(
           ? deps.weeklyCommitmentRuntime
           : deps.weeklySignalRuntime;
       const captured =
-        schedule === weeklyCollectorDefinition('shipment').name
-          ? deps.weeklyShipmentRuntime &&
-            (await collectWeeklyShipments(deps.weeklyShipmentRuntime, task))
-          : runtime && (await collectWeeklySignals(runtime, task));
+        schedule === weeklyCollectorDefinition('school').name
+          ? await deps.weeklySchoolRuntime?.schoolCollect?.(task)
+          : schedule === weeklyCollectorDefinition('shipment').name
+            ? deps.weeklyShipmentRuntime &&
+              (await collectWeeklyShipments(deps.weeklyShipmentRuntime, task))
+            : runtime && (await collectWeeklySignals(runtime, task));
       return {
         done: true,
         summary: captured ? 'Weekly audit evidence captured' : 'Weekly audit collection skipped',
@@ -914,11 +918,27 @@ export async function runCodeJob(
     }
     case 'briefing.compose': {
       await deps.heartbeat?.();
+      const schoolAuditAttempt = (deps.weeklySchoolRuntime && task.leaseToken) || undefined;
+      if (schoolAuditAttempt)
+        await deps.weeklySchoolRuntime
+          ?.schoolPhase?.(task, 'morning', 'attempt', schoolAuditAttempt)
+          .catch(() => undefined);
       const shipmentAudit = deps.weeklyShipmentRuntime
         ? await shipmentAuditObserver(deps.weeklyShipmentRuntime, task).catch(() => undefined)
         : undefined;
       const result = await runBriefing(deps, {
         shipmentAudit,
+        schoolAuditAttempt,
+        observeSchoolQuiet: schoolAuditAttempt
+          ? async () => {
+              await deps.weeklySchoolRuntime?.schoolPhase?.(
+                task,
+                'morning',
+                'quiet',
+                schoolAuditAttempt,
+              );
+            }
+          : undefined,
         ...(shipmentAudit ? { now: deps.weeklyShipmentRuntime?.now() } : {}),
         taskId: task.id,
         agentId: task.agentId,
@@ -1043,11 +1063,13 @@ export async function runCodeJob(
       const schedule = (task.trigger as { payload?: { schedule?: string } } | null)?.payload
         ?.schedule;
       const runtime =
-        schedule === WEEKLY_SHIPMENT_AUDIT.name
-          ? deps.weeklyShipmentRuntime
-          : schedule === WEEKLY_COMMITMENT_AUDIT.name
-            ? deps.weeklyCommitmentRuntime
-            : deps.weeklySignalRuntime;
+        schedule === WEEKLY_OWNER_SCHOOL_AUDIT.name
+          ? deps.weeklySchoolRuntime
+          : schedule === WEEKLY_SHIPMENT_AUDIT.name
+            ? deps.weeklyShipmentRuntime
+            : schedule === WEEKLY_COMMITMENT_AUDIT.name
+              ? deps.weeklyCommitmentRuntime
+              : deps.weeklySignalRuntime;
       const filed = await runWeeklySignalAudit(store, task, deps.weeklyAuditEvidence, runtime);
       return { done: true, summary: filed ? 'Weekly audit filed' : 'Weekly audit skipped' };
     }

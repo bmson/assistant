@@ -13,6 +13,7 @@ vi.mock('@/app/approvals/actions', () => ({ resolveApprovalInline: vi.fn() }));
 vi.mock('../actions', () => ({ recordRecallFeedbackAction: vi.fn() }));
 vi.mock('../pulse-rating-actions', () => ({ pulseCardRatingAction: vi.fn() }));
 vi.mock('../news-feedback-actions', () => ({ newsStoryFeedbackAction: vi.fn() }));
+vi.mock('../bill-notice-actions', () => ({ savedBillNoticeAction: vi.fn() }));
 
 import { ChatLog } from './chat-log';
 

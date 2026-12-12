@@ -226,6 +226,7 @@ Horizons: candidates within 6 hours may interrupt; candidates within 14 days go 
 
 - The morning stack has 3–7 cards, each saying what changed, why it matters, and one next step.
 - Card actions (E4): Add to calendar, RSVP, Text spouse (approval), Snooze, Done, Not useful (with a reason). Actions route through existing tools and approvals; nothing outward happens without approval.
+- On Firestore web Chat, an exact saved invoice notice can be snoozed for one day while its admitted source is current. The receipt belongs to that card. The content returns at expiry in the card view without a fresh notification. Superseding mail or matched payment evidence removes the control.
 - Feedback (useful, not useful, snooze) adjusts `ownerPreference(kind)`.
 
 ## 6. iOS device signals

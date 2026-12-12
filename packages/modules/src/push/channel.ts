@@ -189,10 +189,30 @@ function retryAt(now: Date, attempts: number): Date {
   return new Date(now.getTime() + Math.min(60 * 60_000, 15_000 * 2 ** Math.max(0, attempts - 1)));
 }
 
+function sameMinute(first: number, second: number): boolean {
+  return Math.floor(first / 60_000) === Math.floor(second / 60_000);
+}
+
+async function ambientSleepDecisionAtDispatch(
+  admit: NonNullable<PushChannelDeps['admitAmbientSleepWindow']>,
+  agentId: string,
+  startedAt: Date,
+): Promise<PingDecision> {
+  const dispatchTime = () => Math.max(startedAt.getTime(), Date.now());
+  // Sleep preferences use minute precision. An allowed read that crossed into
+  // another minute can describe the previous side of the boundary.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const checkedAt = dispatchTime();
+    const decision = await admit(agentId, new Date(checkedAt));
+    if (!decision.deliver || sameMinute(checkedAt, dispatchTime())) return decision;
+  }
+  throw new Error('Sleep-window policy did not settle within the current minute');
+}
+
 async function sendPushOutboxLeg(
   deps: PushChannelDeps,
   row: NotificationOutboxLeg,
-  now: Date,
+  startedAt: Date,
   knownDevice?: ActiveDeviceToken,
 ): Promise<NotificationOutboxSendResult> {
   if (!deps.apns.configured()) return { status: 'skipped', reason: 'push-provider-unavailable' };
@@ -223,6 +243,7 @@ async function sendPushOutboxLeg(
       candidate.environment === destination.environment,
   );
   if (!device) return { status: 'skipped', reason: 'push-device-no-longer-active' };
+  const now = new Date(Math.max(startedAt.getTime(), Date.now()));
 
   // The outbox hashes the episode identity. Older rows without a purpose
   // can only be recognized by their fixed text and main-chat destination.
@@ -306,24 +327,34 @@ async function sendPushOutboxLeg(
         Object.entries(data ?? {}).filter(([key]) => key !== 'commitmentSnoozeOperationId'),
       )
     : data;
-  const ambient = alert.urgency === 'ambient' || privateNotice || answerReady;
-  if (ambient && !privateNotice && !answerReady) {
+  const hasPurposePolicy = privateNotice || answerReady;
+  const ambient = alert.urgency === 'ambient' || hasPurposePolicy;
+  const attemptsRemain = !answerReady || row.attempts < ANSWER_READY_MAX_ATTEMPTS;
+  const dispatchTime = Math.max(now.getTime(), Date.now());
+  // Keep any prior reservation. Only the sleep window needs a new read when
+  // the purpose-specific admission finished in a different minute.
+  if (ambient && (!hasPurposePolicy || !sameMinute(now.getTime(), dispatchTime))) {
     if (!deps.admitAmbientSleepWindow)
       return { status: 'skipped', reason: 'ambient-sleep-window-policy-unavailable' };
     try {
-      const decision = await deps.admitAmbientSleepWindow(row.agentId, now);
+      const decision = await ambientSleepDecisionAtDispatch(
+        deps.admitAmbientSleepWindow,
+        row.agentId,
+        now,
+      );
       if (!decision.deliver)
         return { status: 'skipped', reason: decision.reason ?? 'sleep-window' };
     } catch {
       return {
         status: 'failed',
-        retryable: true,
-        retryAt: retryAt(now, row.attempts),
+        retryable: attemptsRemain,
+        ...(attemptsRemain
+          ? { retryAt: retryAt(new Date(Math.max(now.getTime(), Date.now())), row.attempts) }
+          : {}),
         reason: 'ambient-sleep-window-policy-read-failed',
       };
     }
   }
-  const attemptsRemain = !answerReady || row.attempts < ANSWER_READY_MAX_ATTEMPTS;
   try {
     const result = await deps.apns.send({
       ...(ambient ? { retryBeforeDispatch: false } : {}),

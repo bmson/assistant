@@ -46,8 +46,8 @@ import {
   householdHandoffNoticePart,
   householdHandoffPublicationCurrent,
   INVITATION_REMINDER_LIMIT,
-  inactiveEveningWeatherEvidence,
   inactiveSchoolDeadlineIds,
+  inactiveWeatherEvidence,
   inMomentHorizon,
   invitationReminderWindowOpen,
   matchesApplicationConfirmationNoticeLineage,
@@ -56,6 +56,7 @@ import {
   morningCommitmentIsCurrent,
   morningCommitmentSourceIds,
   nextCivilDay,
+  type OwnerSchoolAuditFact,
   onCallBindingCurrent,
   ownerLocalDay,
   parseSignal,
@@ -82,6 +83,14 @@ import { readFirestoreGroundedBillNomination } from './grounded-bill.js';
 import { messageRecord } from './messages.js';
 import { readFirestoreNewsClaim } from './news-briefing.js';
 import { FirestoreOwnerAuthRepository } from './owner-auth.js';
+import {
+  appendSchoolRollback,
+  type SchoolAuditPhase,
+  saveSchoolAuditOutcome,
+  schoolAuditOutcome,
+  schoolAuditPhase,
+} from './owner-school-audit-phase.js';
+import { ownerSchoolAuditFact } from './owner-school-audit-source.js';
 import {
   assertPrivacyErasureGenerationInTransaction,
   privacyErasureIsActive,
@@ -521,6 +530,11 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
     if (input.agentId !== this.agentId)
       throw new Error('Owner notice is outside the configured installation');
     const calendarLeadKeys = validateMorningCalendarLeadKeys(input);
+    if (
+      input.morningWeather &&
+      (!input.taskId || !input.deduplicateBriefing || input.eveningWeather)
+    )
+      throw new Error('Invalid morning weather publication');
     const invitations = input.invitationReminders;
     if (
       invitations &&
@@ -549,8 +563,11 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       throw new Error('Invalid owner notice decision fence');
     const fence = await readPrivacyErasureFence(this.store, this.agentId);
     let checkedShipment = false;
+    const attemptedSchool: { value?: { phase: SchoolAuditPhase; facts: OwnerSchoolAuditFact[] } } =
+      {};
     const publication = this.store.db.runTransaction<OwnerNoticeDecisionFenceResult>(async (tx) => {
       checkedShipment = false;
+      attemptedSchool.value = undefined;
       const owner = await this.owner(tx);
       const erasure = await tx.get(this.store.doc('privacyErasureJobs', this.agentId));
       let currentGeneration: string | null = null;
@@ -741,6 +758,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         }
       }
       const weather = input.eveningWeather;
+      const weatherEvidence = weather ?? input.morningWeather;
       const weatherKeys =
         weather?.occurrences.map((id) => eveningWeatherMomentKey(weather.tomorrow, id)) ?? [];
       const weatherClaims = weatherKeys.map((key) => ({
@@ -748,13 +766,13 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         ref: this.store.doc('proactiveMoments', proactiveMomentDocumentId(this.agentId, key)),
       }));
       let inactiveWeatherAt: ((at: Date) => string[]) | undefined;
-      if (weather && weatherClaims.length) {
+      if (weatherEvidence?.occurrences.length) {
         const { base: calendar } = await readFirestoreHouseholdCalendarInTransaction(
           tx,
           this.store,
           this.agentId,
         );
-        const venueIds = [...new Set(weather.evidence.map(({ venueId }) => venueId))];
+        const venueIds = [...new Set(weatherEvidence.evidence.map(({ venueId }) => venueId))];
         const venues = venueIds.length
           ? await tx.getAll(...venueIds.map((id) => this.store.doc('savedPlaces', id)))
           : [];
@@ -771,8 +789,15 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           )
             activeVenues.set(id, revision);
         }
+        const morning = input.morningWeather;
         inactiveWeatherAt = (at) =>
-          inactiveEveningWeatherEvidence(weather, this.agentId, calendar, activeVenues, at);
+          morning &&
+          (owner.timezone !== morning.timeZone ||
+            ownerLocalDay(morning.timeZone, at) !== morning.day)
+            ? [...morning.occurrences]
+            : inactiveWeatherEvidence(weatherEvidence, this.agentId, calendar, activeVenues, at);
+      }
+      if (weather && weatherClaims.length) {
         const checkedAt = this.store.now();
         const range = eveningWeatherTaskRange(weather, checkedAt);
         const priorTasks = await tx.get(
@@ -942,6 +967,20 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       }
       const inactiveDeliveryKeys: string[] = [];
       const deliveryMoments: Records['proactiveMoments'][] = [];
+      // Imported PostgreSQL receipts can retain UUIDs. Query the exact owner/key
+      // identity and keep the canonical point read for concurrent native writes.
+      const morningDeliveryKeys = [...new Set(input.deliveries?.map(({ momentKey }) => momentKey))];
+      const priorDeliveryKeys = new Set<string>();
+      for (let index = 0; index < morningDeliveryKeys.length; index += 30) {
+        const receipts = await tx.get(
+          this.store
+            .collection('proactiveMoments')
+            .where('agentId', '==', this.agentId)
+            .where('momentKey', 'in', morningDeliveryKeys.slice(index, index + 30))
+            .select('momentKey'),
+        );
+        for (const receipt of receipts.docs) priorDeliveryKeys.add(receipt.get('momentKey'));
+      }
       const deliveries = (input.deliveries ?? []).map((delivery) => ({
         delivery,
         isEvening: false,
@@ -956,10 +995,18 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           tx.get(this.store.doc('emailIngest', delivery.ingestId)),
           isEvening ? null : tx.get(this.store.doc('proactiveMoments', id)),
         ]);
+        if (
+          existing?.exists &&
+          (existing.get('agentId') !== this.agentId ||
+            existing.get('momentKey') !== momentKey ||
+            existing.get('kind') !== 'delivery-today')
+        )
+          throw new Error('Shipment receipt identity mismatch');
         const currentSignal = signal.exists ? parseSignal(decodeRecord(signal.data())) : null;
         const ingest = source.exists ? decodeRecord<Records['emailIngest']>(source.data()) : null;
         if (
           existing?.exists ||
+          (!isEvening && priorDeliveryKeys.has(momentKey)) ||
           !currentSignal ||
           !ingest ||
           (isEvening && !eveningDelivery(delivery, input.evening?.tomorrow ?? ''))
@@ -1023,6 +1070,32 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
               tx,
             )
           : null;
+      const auditPhase =
+        input.schoolAuditAttempt && input.taskId && school && eligible
+          ? await schoolAuditPhase(
+              this.store,
+              tx,
+              this.agentId,
+              input.taskId,
+              school.slot === 'evening' ? 'evening' : 'morning',
+              input.schoolAuditAttempt,
+            )
+          : null;
+      const auditFacts =
+        auditPhase?.cutoffDate === school?.cutoffDate
+          ? (school?.items ?? []).flatMap((item) =>
+              item.ownerAuditSource && item.sender === auditPhase?.email
+                ? [
+                    ownerSchoolAuditFact(
+                      this.agentId,
+                      item.ownerAuditSource,
+                      item.messageId,
+                      item.cutoff.iso,
+                    ),
+                  ]
+                : [],
+            )
+          : [];
       const schoolMoments = (school?.items ?? []).map((item) => {
         const momentKey = schoolDeadlineMomentKey(item, school?.slot);
         const id = proactiveMomentDocumentId(this.agentId, momentKey);
@@ -1377,6 +1450,8 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           ? briefingMessageKey(input.taskId)
           : randomUUID());
       checkedShipment = deliveryMoments.length > 0;
+      if (auditPhase && auditFacts.length)
+        attemptedSchool.value = { phase: auditPhase, facts: auditFacts };
       const message = this.appendNoticeInTransaction(tx, destination, {
         id: messageId,
         text: input.text,
@@ -1433,6 +1508,13 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       }
       for (const attention of attentionToAccept)
         tx.update(attention.ref, { deliveryStatus: 'accepted', updatedAt: publicationNow });
+      if (auditPhase && auditFacts.length)
+        saveSchoolAuditOutcome(
+          this.store,
+          tx,
+          auditPhase,
+          schoolAuditOutcome(auditPhase, auditFacts, 'saved', publicationNow, message.id),
+        );
       for (const { ref, id, momentKey } of schoolMoments)
         tx.create(
           ref,
@@ -1503,8 +1585,16 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         ...(createdHandoff ? { householdHandoffPublished: true } : {}),
       };
     });
-    return publication.catch((error: unknown) => {
+    return publication.catch(async (error: unknown) => {
       const code = (error as { code?: unknown } | null)?.code;
+      if (attemptedSchool.value && (code === 3 || code === 9))
+        await Promise.resolve(
+          appendSchoolRollback(
+            this.store,
+            attemptedSchool.value.phase,
+            attemptedSchool.value.facts,
+          ),
+        ).catch(() => undefined);
       if (checkedShipment && (code === 3 || code === 9))
         throw new ShipmentPublicationRolledBack('Atomic shipment publication was rejected', {
           cause: error,
