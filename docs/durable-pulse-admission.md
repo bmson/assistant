@@ -158,6 +158,15 @@ kind counts. A save verifies both production and in-app delivery for this
 cohort. Passive views and candidates suppressed before a durable record have
 no count here. Older standalone evening lanes are outside the combined cohort.
 
+Monthly renewals count one whole digest when its owned Chat message has the
+stable publication ID, the exact admission time and its structured digest
+part. Older PostgreSQL rows with random message IDs remain record-only.
+Tracked email work closed counts the group receipt and its exact saved card,
+once per sent-reply publication. The individual commitment receipts support
+settlement and contribute no extra deliveries. Missing, hidden or inaccessible
+messages leave their claims unresolved. Neither producer has an attributable
+model cost in this report.
+
 A phone policy receipt can coexist with in-app delivery. Linked occurrences
 are deduplicated and grouped by quiet hours, sleep window and daily cap.
 Watchdog records link through the opaque outbox key and owner-local policy

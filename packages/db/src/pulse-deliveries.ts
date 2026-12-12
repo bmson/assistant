@@ -1,5 +1,9 @@
 import {
+  commitmentClosedKind,
+  hasRenewalDigestNotice,
   isTextOnlyProactiveNotice,
+  matchesCommitmentClosedReceipt,
+  publishedPulseNoticeId,
   pulseDeliveryReadLimit,
   pulseDeliveryWindowStart,
   pulseNoticeMessageId,
@@ -8,7 +12,7 @@ import {
 } from '@assistant/persistence';
 import { and, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
-import { conversations, messages, proactiveMoments } from './schema.js';
+import { commitmentDigestMentions, conversations, messages, proactiveMoments } from './schema.js';
 
 export function postgresSavedPulseDeliveryClaims(db: Db): ReadSavedPulseDeliveryClaims {
   return (agentId, asOf) =>
@@ -21,7 +25,7 @@ export function postgresSavedPulseDeliveryClaims(db: Db): ReadSavedPulseDelivery
             kind: proactiveMoments.kind,
             deliveredAt: proactiveMoments.deliveredAt,
             hasSavedNotice: sql<boolean>`case
-              when ${proactiveMoments.kind} in (${shipmentDeliveryKind}, 'sweep-recovery', 'watchdog-outage') then false
+              when ${proactiveMoments.kind} in (${shipmentDeliveryKind}, 'sweep-recovery', 'watchdog-outage', 'renewal') then false
               else exists (
                 select 1
                 from ${conversations} as owner_chat
@@ -49,29 +53,49 @@ export function postgresSavedPulseDeliveryClaims(db: Db): ReadSavedPulseDelivery
         if (claims.length > pulseDeliveryReadLimit)
           throw new Error('Proactive delivery read exceeded its bound');
 
-        const textIds = claims
-          .filter(
-            ({ kind, momentKey }) =>
-              isTextOnlyProactiveNotice(kind) && momentKey.startsWith(`${kind}:`),
+        const closed = await tx
+          .select()
+          .from(commitmentDigestMentions)
+          .where(
+            and(
+              eq(commitmentDigestMentions.agentId, agentId),
+              gte(commitmentDigestMentions.deliveredAt, start),
+              lt(commitmentDigestMentions.deliveredAt, asOf),
+              sql`${commitmentDigestMentions.momentKey} ~ '^commitment-closed:[a-f0-9]{64}$'`,
+            ),
           )
-          .map(({ momentKey }) => pulseNoticeMessageId(agentId, momentKey));
-        const savedTexts = textIds.length
+          .limit(pulseDeliveryReadLimit + 1);
+        if (closed.length > pulseDeliveryReadLimit)
+          throw new Error('Commitment closure receipt read exceeded its bound');
+
+        const messageIdFor = ({ kind, momentKey }: (typeof claims)[number]) =>
+          publishedPulseNoticeId(agentId, kind, momentKey);
+        const noticeIds = [
+          ...claims.flatMap((claim) => {
+            const id = messageIdFor(claim);
+            return id ? [id] : [];
+          }),
+          ...closed.flatMap(({ momentKey, messageId }) =>
+            messageId === pulseNoticeMessageId(agentId, momentKey) ? [messageId] : [],
+          ),
+        ];
+        const notices = noticeIds.length
           ? await tx
-              .select({ id: messages.id, createdAt: messages.createdAt })
+              .select({ id: messages.id, createdAt: messages.createdAt, parts: messages.parts })
               .from(messages)
               .innerJoin(conversations, eq(conversations.id, messages.conversationId))
               .where(
                 and(
-                  inArray(messages.id, textIds),
+                  inArray(messages.id, noticeIds),
                   eq(conversations.agentId, agentId),
+                  eq(conversations.channel, 'chat'),
                   eq(messages.role, 'assistant'),
                   eq(messages.origin, 'assistant'),
                   isNull(messages.hiddenAt),
                 ),
               )
           : [];
-        const textTimes = new Map(savedTexts.map(({ id, createdAt }) => [id, createdAt.getTime()]));
-
+        const byNoticeId = new Map(notices.map((notice) => [notice.id, notice]));
         // Briefing can stamp its claim and saved message with different clocks.
         const shipments = await tx
           .selectDistinct({ momentKey: proactiveMoments.momentKey, kind: proactiveMoments.kind })
@@ -111,14 +135,25 @@ export function postgresSavedPulseDeliveryClaims(db: Db): ReadSavedPulseDelivery
               ({ kind, momentKey }) =>
                 kind !== shipmentDeliveryKind || !shipmentKeys.has(momentKey),
             )
-            .map(({ deliveredAt, ...claim }) => ({
-              ...claim,
-              hasSavedNotice: isTextOnlyProactiveNotice(claim.kind)
-                ? claim.momentKey.startsWith(`${claim.kind}:`) &&
-                  textTimes.get(pulseNoticeMessageId(agentId, claim.momentKey)) ===
-                    deliveredAt.getTime()
-                : claim.hasSavedNotice,
-            })),
+            .map((row) => {
+              const { deliveredAt, ...claim } = row;
+              if (!isTextOnlyProactiveNotice(claim.kind) && claim.kind !== 'renewal') return claim;
+              const notice = byNoticeId.get(messageIdFor(row) ?? '');
+              return {
+                ...claim,
+                hasSavedNotice:
+                  notice?.createdAt.getTime() === deliveredAt.getTime() &&
+                  (claim.kind !== 'renewal' || hasRenewalDigestNotice(notice.parts)),
+              };
+            }),
+          ...closed.map((receipt) => {
+            const notice = byNoticeId.get(receipt.messageId);
+            return {
+              momentKey: receipt.momentKey,
+              kind: commitmentClosedKind,
+              hasSavedNotice: !!notice && matchesCommitmentClosedReceipt(receipt, notice),
+            };
+          }),
           ...shipments.map((shipment) => ({ ...shipment, hasSavedNotice: true })),
         ];
       },

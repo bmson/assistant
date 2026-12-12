@@ -21,6 +21,7 @@ const labels = {
   'practice-change': 'Practice changes',
   'bill-due': 'Bills due',
   'commitment-due': 'Commitments due',
+  'commitment-closed': 'Tracked email work closed',
   'situation-change': 'Plan needs review',
   'thanksgiving-pack': 'Thanksgiving plans',
   'trip-pack': 'Trip plans',
