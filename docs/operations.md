@@ -36,6 +36,32 @@ migrate, roll out, verify. Two sanctioned shortcuts exist for iteration:
 - `SKIP_BACKUP=true bash infra/gcp/release.sh` runs a full release without the pre-migration
   backup — for code-only changes when a same-day loop feels the extra minute.
 
+### Spending approvals after a release
+
+Request-specific spending approval (`ESTIMATED_COST_APPROVAL_ENABLED`) is tied to the build it was
+turned on for: `ESTIMATED_COST_PROVIDER_SOURCE_JSON` names the release commit and the OpenRouter
+key version, and a service refuses to start when they don't match its own build. So every release,
+`release-fast.sh` included, starts the new build with approvals off, and says so when they were on.
+To turn them back on, run this once the release is live:
+
+```sh
+GCP_PROJECT=<project> pnpm cost-approvals:enable          # checks only
+GCP_PROJECT=<project> pnpm cost-approvals:enable --apply  # makes the change
+```
+
+It uses your gcloud sign-in. It changes nothing unless, for both `assistant-agent` and
+`assistant-web`:
+
+- one revision takes all traffic, with no newer revision staged and no tag on an older one;
+- the installation has a spending baseline from its first activation;
+- the previous version has had time to finish its requests: the revision's request timeout plus
+  10 seconds, at least 10 minutes, after the service last changed.
+
+The agent's timeout is an hour, so expect to wait about that long after a full release. When it is
+too early, the command says when to run it again. It then pins the OpenRouter key to its current
+numbered version, starts a revision with approvals on, and moves traffic to it once that revision
+is ready. Running it again is safe: services that are already on are left alone.
+
 ## Live verification scripts
 
 Two scripts prove end-to-end behavior against a real database with real model calls (they cost
