@@ -81,6 +81,7 @@ struct AssistantNotificationDestination: Equatable, Sendable {
 
     let savedCardID: String?
     let activityTaskID: String?
+    let reviewApprovalID: String?
     let callCheckin: CallCheckinNotificationTarget?
     let mailResolutionVersion: Int?
     let snoozeMail: Bool
@@ -102,6 +103,15 @@ struct AssistantNotificationDestination: Equatable, Sendable {
             agentID = nil
         }
         conversationID = Self.uuid(userInfo["conversationId"])
+        if let value = userInfo["reviewApprovalId"] {
+            guard route == .approvals, agentID != nil,
+                  userInfo["approvalId"] == nil, userInfo["conversationId"] == nil,
+                  userInfo["messageId"] == nil, userInfo["messageKind"] == nil,
+                  let id = Self.uuid(value) else { return nil }
+            reviewApprovalID = id
+        } else {
+            reviewApprovalID = nil
+        }
         if let reminderDecision {
             let key = reminderDecision == .snooze ? "reminderSnoozeOperationId" : "reminderDoneOperationId"
             guard route == .chat, Self.uuid(userInfo["agentId"]) != nil,
@@ -480,6 +490,7 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     nonisolated static func responseDestination(
         _ actionIdentifier: String, category: String, userInfo: [AnyHashable: Any]
     ) -> AssistantNotificationDestination? {
+        guard userInfo["reviewApprovalId"] == nil || category == approvalReviewCategory else { return nil }
         switch actionIdentifier {
         case shipmentSnoozeAction, shipmentDoneAction:
             guard category == shipmentCategory,

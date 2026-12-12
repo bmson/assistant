@@ -154,6 +154,7 @@ enum AssistantDestination: Hashable {
     case phoneCalendars
     case person(id: String)
     case estimatedCostApproval(operationID: String)
+    case approvalReview(id: String)
 }
 
 enum PhoneCalendarManualSyncResult {
@@ -1195,6 +1196,21 @@ final class AppModel {
                 } catch {
                     guard isCurrent(), !isRequestCancellation(error) else { continue }
                     errorMessage = "This notification’s card is no longer available."
+                    errorSource = .notification
+                }
+                continue
+            }
+            if let approvalID = destination.reviewApprovalID {
+                let connection = connectionVersion
+                let refreshed = await refreshOverview(reportFailure: false)
+                guard version == notificationNavigationVersion,
+                      connectionIsCurrent(client, version: connection),
+                      self.bootstrap?.identity.id == bootstrap.identity.id else { continue }
+                if refreshed {
+                    navigationPath = [.route(.approvals), .approvalReview(id: approvalID)]
+                    clearRecoveredError(from: .notification)
+                } else {
+                    errorMessage = "Couldn’t check this approval request."
                     errorSource = .notification
                 }
                 continue

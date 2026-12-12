@@ -1,7 +1,12 @@
 import { classifyDailyBudgetHolds, getCostsDashboard } from '@assistant/application/costs';
 import { billingCoverageProjection } from '@assistant/application/provider-billing';
+import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
-import { createInstallationStore, getFirestoreMobileCosts } from '@assistant/firestore';
+import {
+  createInstallationStore,
+  firestoreBriefingCostPublications,
+  getFirestoreMobileCosts,
+} from '@assistant/firestore';
 import { COST_BASIS_LABELS, costBasis } from '@assistant/persistence';
 import Link from 'next/link';
 import { AutoRefresh } from '@/app/auto-refresh';
@@ -9,6 +14,7 @@ import { BudgetCapsForm } from '@/app/costs/budget-caps-form';
 import { PendingSpendingOverview } from '@/app/costs/pending-spending-overview';
 import { BillingCoverageSummary, ProviderBillingCards } from '@/app/costs/provider-billing-cards';
 import { DispatchingCostAttempts, UnknownCostAttempts } from '@/app/costs/unknown-cost-attempts';
+import { ProactivePublishingCosts } from '@/app/tasks/proactive-publications';
 import { requireOwner } from '@/auth';
 import { getOwnerEstimatedCostOverview } from '@/lib/estimated-cost-overview';
 import { formatDateTime, formatUsd, truncate } from '@/lib/format';
@@ -38,6 +44,7 @@ export default async function CostsPage() {
   const config = loadConfig();
   const firestore = config.PERSISTENCE_DRIVER === 'firestore';
   let dashboard: Awaited<ReturnType<typeof getCostsDashboard>>;
+  let publishingCosts: ReturnType<typeof proactivePublishingCostsView> | null = null;
   if (firestore) {
     const problems = validateAgentPersistenceConfig(config);
     if (problems.length) throw new Error(problems.join('; '));
@@ -48,6 +55,12 @@ export default async function CostsPage() {
     });
     try {
       dashboard = await getFirestoreMobileCosts(store, config.FIRESTORE_AGENT_ID);
+      publishingCosts = await firestoreBriefingCostPublications(store)(
+        config.FIRESTORE_AGENT_ID,
+        new Date(),
+      )
+        .then((rows) => proactivePublishingCostsView([], rows))
+        .catch(() => null);
     } finally {
       await store.db.terminate();
     }
@@ -147,6 +160,8 @@ export default async function CostsPage() {
       </section>
 
       <PendingSpendingOverview overview={estimatedCostOverview} />
+
+      {firestore ? <ProactivePublishingCosts publishingCosts={publishingCosts} /> : null}
 
       {/* Cap editing */}
       <section className="mt-6">

@@ -2,6 +2,7 @@ import {
   briefingCostMessageReadLimit,
   briefingCostPublication,
   briefingCostReadLimit,
+  eveningNoModelDispatchEvidence,
   pulseDeliveryWindowStart,
   type ReadBriefingCostPublications,
   type Records,
@@ -72,7 +73,11 @@ export function firestoreBriefingCostPublications(
             const publication =
               task.id === message.taskId ? briefingCostPublication(message, task, agentId) : null;
             if (!publication) return null;
-            const [events, attempts] = await Promise.all([
+            const eveningEvidence =
+              publication.kind === 'evening-look-ahead'
+                ? eveningNoModelDispatchEvidence(message.parts, task.id, task.externalEventId)
+                : 'missing';
+            const [events, attempts, calls] = await Promise.all([
               tx.get(
                 store
                   .collection('costEvents')
@@ -85,6 +90,15 @@ export function firestoreBriefingCostPublications(
                   .where('taskId', '==', task.id)
                   .limit(briefingCostReadLimit + 1),
               ),
+              eveningEvidence === 'verified'
+                ? tx.get(
+                    store
+                      .collection('modelCalls')
+                      .where('taskId', '==', task.id)
+                      .select('id')
+                      .limit(1),
+                  )
+                : undefined,
             ]);
             const unavailable = {
               ...publication,
@@ -92,11 +106,17 @@ export function firestoreBriefingCostPublications(
               events: [],
               attempts: [],
             };
-            if (events.size > briefingCostReadLimit || attempts.size > briefingCostReadLimit)
+            if (
+              eveningEvidence === 'conflicting' ||
+              events.size > briefingCostReadLimit ||
+              attempts.size > briefingCostReadLimit
+            )
               return unavailable;
             try {
               return {
                 ...publication,
+                noModelDispatch: publication.noModelDispatch || eveningEvidence === 'verified',
+                ...(calls && !calls.empty ? { modelCallObserved: true as const } : {}),
                 events: events.docs.flatMap((doc) => {
                   const row = decodeRecord<Records['costEvents']>(doc.data());
                   if (
