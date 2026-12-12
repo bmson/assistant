@@ -2192,6 +2192,200 @@ describe('frozen proactive replay', () => {
           );
           expect(shipmentPushes).toHaveLength(beforeOverflow + 1);
 
+          // Test receipt histories outside the frozen S08 score, through the ordinary task
+          // and owner-chat readback. The Firestore fixture uses the UUID shape preserved by import.
+          {
+            const day = '2026-12-27';
+            const previousDay = '2026-12-26';
+            const shipment = (
+              reference: string,
+              minute: string,
+              date = day,
+              body = `Store delivery ${reference} is scheduled for ${date}.`,
+            ) =>
+              admitDeliveryMail(
+                {
+                  ...deliveryMail.original,
+                  date,
+                  receivedAt: `${previousDay}T18:${minute}:00.000Z`,
+                  body,
+                },
+                reference,
+              );
+            const priorImported = await shipment('SYN-PRIOR-IMPORT', '00');
+            const priorNative = await shipment('SYN-PRIOR-NATIVE', '01');
+            const racing = await shipment('SYN-RACING-RECEIPT', '02');
+            const withdrawn = await shipment('SYN-WITHDRAWN-AUTHORITY', '03');
+            const oldDate = await shipment('SYN-REVISED-DATE', '04', previousDay);
+            const revised = await shipment(
+              'SYN-REVISED-DATE',
+              '05',
+              day,
+              `Store delivery SYN-REVISED-DATE was moved from ${previousDay}. The current delivery date is ${day}.`,
+            );
+            const key = ({ channelMessageId }: { channelMessageId: string }) =>
+              `delivery-today:${channelMessageId}`;
+            const seedReceipt = async (
+              momentKey: string,
+              imported: boolean,
+              deliveredAt = clock,
+            ) => {
+              const id =
+                store && !imported ? proactiveMomentDocumentId(agentId, momentKey) : randomUUID();
+              const row = {
+                id,
+                agentId,
+                momentKey,
+                kind: 'delivery-today',
+                deliveredAt,
+                summary: 'Delivery expected today',
+                pinged: false,
+              };
+              if (store) await store.doc('proactiveMoments', id).create(encodeRecord(row));
+              else await db.insert(proactiveMoments).values(row);
+              return id;
+            };
+            await seedReceipt(key(oldDate), true, new Date(`${previousDay}T19:00:00.000Z`));
+            clock = new Date(`${day}T15:44:00.000Z`);
+            const importedId = await seedReceipt(key(priorImported), true);
+            const nativeId = await seedReceipt(key(priorNative), false);
+            expect(key(oldDate)).not.toBe(key(revised));
+            if (store) {
+              expect(importedId).not.toBe(proactiveMomentDocumentId(agentId, key(priorImported)));
+              expect(nativeId).toBe(proactiveMomentDocumentId(agentId, key(priorNative)));
+            }
+
+            clock = new Date(`${day}T15:45:00.000Z`);
+            const occurrences = await runScheduleBatch(scheduler, owner.timezone, { now: clock });
+            const tasks = await Promise.all(
+              occurrences
+                .filter(({ schedule }) => schedule === DAILY_BRIEFING)
+                .map(({ taskId }) => persistence.tasks.getTask(taskId)),
+            );
+            const task = tasks.find((candidate) => candidate?.agentId === agentId);
+            if (!task) throw new Error('Missing mixed morning task');
+
+            const appointment = 'Fictional civic center appointment';
+            const draft = vi.fn(async (_role: string, { prompt }: { prompt: string }) => {
+              // A receipt imported after discovery must still stop publication of that
+              // shipment. Withdraw the admitted authority on an unrelated candidate.
+              await seedReceipt(key(racing), true);
+              if (store)
+                await store.doc('emailIngest', withdrawn.id).update({ authenticated: false });
+              else
+                await db
+                  .update(emailIngest)
+                  .set({ authenticated: false })
+                  .where(eq(emailIngest.id, withdrawn.id));
+              const choices = JSON.parse(prompt) as string[];
+              return {
+                ok: true,
+                object: { lead: choices.find((choice) => choice.includes('SYN-RACING-RECEIPT')) },
+              };
+            });
+            const publish = () =>
+              runBriefing(
+                {
+                  db,
+                  persistence,
+                  router: { object: draft } as unknown as Parameters<
+                    typeof runBriefing
+                  >[0]['router'],
+                  notifyOwner: notifyBriefing,
+                  calendarReader: async () => ({
+                    complete: true,
+                    events: [
+                      {
+                        calendar: 'Fictional calendar',
+                        calendarId: 'fictional-calendar',
+                        eventId: 'shipment-ledger-independent-calendar',
+                        summary: appointment,
+                        status: 'confirmed',
+                        location: 'Fictional civic center',
+                        organizer: 'appointments@fictional-venue.example',
+                        start: new Date(+clock + 2 * 3600_000).toISOString(),
+                        end: new Date(+clock + 3 * 3600_000).toISOString(),
+                        allDay: false,
+                        blocksTime: true,
+                        calendarPurpose: 'commitments',
+                      },
+                    ],
+                  }),
+                },
+                { agentId, now: clock, taskId: task.id, trigger: task.trigger },
+              );
+            const pushesBefore = shipmentPushes.length;
+            const noticesBefore = await countOwnerNotices();
+            const result = await publish();
+            const prompt = draft.mock.calls[0]?.[1].prompt;
+            expect(prompt).toContain(appointment);
+            expect(prompt).toContain('SYN-REVISED-DATE');
+            expect(prompt).toContain('SYN-RACING-RECEIPT');
+            expect(prompt).toContain('SYN-WITHDRAWN-AUTHORITY');
+            expect(prompt).not.toMatch(/SYN-PRIOR-(IMPORT|NATIVE)/);
+            expect(result).toMatchObject({
+              outcome: { kind: 'delivered' },
+              morningStackCount: 2,
+              pinged: true,
+            });
+            if (result.outcome?.kind !== 'delivered') throw new Error('Missing mixed briefing');
+            const { messageId } = result.outcome;
+            const conversationId = store
+              ? (await store.doc('messages', messageId).get()).get('conversationId')
+              : (await db.select().from(messages).where(eq(messages.id, messageId)))[0]
+                  ?.conversationId;
+            if (typeof conversationId !== 'string') throw new Error('Missing saved conversation');
+            const reopen = async () =>
+              (await getChatConversationView(chat, conversationId, { now: clock }))?.messages.find(
+                ({ id }) => id === messageId,
+              );
+            const saved = await reopen();
+            if (!saved) throw new Error('Missing owner-chat readback');
+            expect(saved.parts).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({
+                  data: expect.objectContaining({
+                    kind: 'briefing',
+                    lead: appointment,
+                    morningStackCount: 2,
+                  }),
+                }),
+                expect.objectContaining({
+                  data: expect.objectContaining({ kind: 'proactive-alert', title: appointment }),
+                }),
+                expect.objectContaining({
+                  data: expect.objectContaining({
+                    kind: 'proactive-alert',
+                    id: key(revised),
+                    details: expect.arrayContaining([{ label: 'Delivery date', value: day }]),
+                  }),
+                }),
+              ]),
+            );
+            expect(JSON.stringify(saved)).not.toMatch(
+              /SYN-PRIOR-(IMPORT|NATIVE)|SYN-RACING-RECEIPT|SYN-WITHDRAWN-AUTHORITY/,
+            );
+            const rows = await deliveryMoments();
+            for (const seen of [priorImported, priorNative, racing, oldDate, revised])
+              expect(rows.filter(({ momentKey }) => momentKey === key(seen))).toHaveLength(1);
+            expect(rows.some(({ momentKey }) => momentKey === key(withdrawn))).toBe(false);
+            expect(shipmentPushes).toHaveLength(pushesBefore + 1);
+            expect(notifyOwner).toHaveBeenLastCalledWith(
+              expect.objectContaining({
+                shipmentTarget: { agentId, messageId, cardId: key(revised) },
+              }),
+            );
+            expect(await publish()).toMatchObject({
+              outcome: { kind: 'delivered', messageId },
+              morningStackCount: 2,
+              pinged: false,
+            });
+            expect(await reopen()).toEqual(saved);
+            expect(await countOwnerNotices()).toBe(noticesBefore + 1);
+            expect(shipmentPushes).toHaveLength(pushesBefore + 1);
+            expect(draft).toHaveBeenCalledOnce();
+          }
+
           const scored = scores();
           expect(scored.filter(({ passed, id }) => !passed && id !== billLeadCase)).toEqual([]);
           expect(scoreReplayKinds(scored.filter(({ id }) => id === cancellationId))).toMatchObject([

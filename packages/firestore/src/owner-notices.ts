@@ -942,6 +942,20 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       }
       const inactiveDeliveryKeys: string[] = [];
       const deliveryMoments: Records['proactiveMoments'][] = [];
+      // Imported PostgreSQL receipts can retain UUIDs. Query the exact owner/key
+      // identity and keep the canonical point read for concurrent native writes.
+      const morningDeliveryKeys = [...new Set(input.deliveries?.map(({ momentKey }) => momentKey))];
+      const priorDeliveryKeys = new Set<string>();
+      for (let index = 0; index < morningDeliveryKeys.length; index += 30) {
+        const receipts = await tx.get(
+          this.store
+            .collection('proactiveMoments')
+            .where('agentId', '==', this.agentId)
+            .where('momentKey', 'in', morningDeliveryKeys.slice(index, index + 30))
+            .select('momentKey'),
+        );
+        for (const receipt of receipts.docs) priorDeliveryKeys.add(receipt.get('momentKey'));
+      }
       const deliveries = (input.deliveries ?? []).map((delivery) => ({
         delivery,
         isEvening: false,
@@ -956,10 +970,18 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           tx.get(this.store.doc('emailIngest', delivery.ingestId)),
           isEvening ? null : tx.get(this.store.doc('proactiveMoments', id)),
         ]);
+        if (
+          existing?.exists &&
+          (existing.get('agentId') !== this.agentId ||
+            existing.get('momentKey') !== momentKey ||
+            existing.get('kind') !== 'delivery-today')
+        )
+          throw new Error('Shipment receipt identity mismatch');
         const currentSignal = signal.exists ? parseSignal(decodeRecord(signal.data())) : null;
         const ingest = source.exists ? decodeRecord<Records['emailIngest']>(source.data()) : null;
         if (
           existing?.exists ||
+          (!isEvening && priorDeliveryKeys.has(momentKey)) ||
           !currentSignal ||
           !ingest ||
           (isEvening && !eveningDelivery(delivery, input.evening?.tomorrow ?? ''))
