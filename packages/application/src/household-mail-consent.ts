@@ -31,6 +31,8 @@ const flowSchema = z.object({
   expires: z.number(),
 });
 const reference = boundSession.extend({ revision: z.uuid() });
+export const householdSchoolMessageId = z.string().regex(/^[A-Za-z0-9_:-]{1,256}$/u);
+const schoolAction = reference.extend({ messageId: householdSchoolMessageId });
 const opaque = () => randomBytes(32).toString('base64url');
 type Participant = NonNullable<HouseholdMailConsent['participant']>;
 type Identity = { sub?: string; email?: string; email_verified?: boolean; nonce?: unknown };
@@ -217,6 +219,63 @@ export function createHouseholdMailConsentService({
     return session(updated);
   }
 
+  function matchingSchoolGrant(
+    participant: Participant,
+    account: OpenHouseholdSchoolMessage['account'],
+  ) {
+    return account.subject === participant.subject &&
+      email.safeParse(account.email).data === participant.email
+      ? schoolGrant(participant)
+      : null;
+  }
+
+  async function admitSchoolForm(
+    record: HouseholdMailConsent,
+    participant: Participant,
+    message: OpenHouseholdSchoolMessage,
+  ) {
+    const grant = matchingSchoolGrant(participant, message.account);
+    if (!grant || !householdSchoolMessageId.safeParse(message.id).success) return false;
+
+    const onSelectedLabel = async () => {
+      await current(record);
+      const labels = await message.readLabelIds();
+      return (
+        labels.includes(grant.labelId) && !labels.includes('SPAM') && !labels.includes('TRASH')
+      );
+    };
+    if (!(await onSelectedLabel())) return false;
+    await current(record);
+    const lines = await message.readSenderLines();
+    const evidence = z.array(z.string().max(2000)).max(200).safeParse(lines);
+    const deadline = evidence.success ? extractSchoolFormDeadline(evidence.data) : null;
+    if (!deadline || !(await onSelectedLabel())) return false;
+
+    const source = createHmac('sha256', secret)
+      .update(JSON.stringify([boundary, participant.generation, grant.labelId, message.id]))
+      .digest('hex');
+    const prior = grant.forms.find((form) => form.source === source);
+    if (prior) {
+      await current(record);
+      return prior.formName === deadline.formName && prior.cutoffDate === deadline.iso;
+    }
+    if (grant.forms.length >= 50) return false;
+    await save(record, {
+      ...record,
+      participant: {
+        ...participant,
+        schoolSharing: {
+          ...grant,
+          forms: [
+            ...grant.forms,
+            { source, formName: deadline.formName, cutoffDate: deadline.iso },
+          ],
+        },
+      },
+    });
+    return true;
+  }
+
   return {
     origin,
     async invite(value: unknown) {
@@ -336,6 +395,7 @@ export function createHouseholdMailConsentService({
         sharing: !!canUse(participant),
         canChoose: !!participant.credential,
         selectedLabel: participant.grant?.labelId ?? null,
+        schoolLabel: schoolGrant(participant)?.labelId ?? null,
         labels: labels
           .flatMap((item) => {
             const parsed = label.safeParse(item);
@@ -388,53 +448,34 @@ export function createHouseholdMailConsentService({
     },
     async admitSchoolForm(cookie: string, revision: string, message: OpenHouseholdSchoolMessage) {
       const { record, participant } = await readSession(cookie);
-      const grant = schoolGrant(participant);
+      return revision === record.revision && admitSchoolForm(record, participant, message);
+    },
+    async prepareSchoolMessage(account: OpenHouseholdSchoolMessage['account'], messageId: string) {
+      const record = await read();
+      const participant = record?.participant;
+      if (!record || !participant || !matchingSchoolGrant(participant, account)) return null;
+      const id = householdSchoolMessageId.parse(messageId);
+      return seal('school-action', {
+        generation: participant.generation,
+        revision: record.revision,
+        messageId: id,
+        expires: now() + 5 * 60_000,
+      });
+    },
+    async admitOpenedSchoolMessage(token: string, message: OpenHouseholdSchoolMessage) {
+      const action = open('school-action', token, schoolAction);
+      const record = await read();
+      const participant = record?.participant;
       if (
-        revision !== record.revision ||
-        !grant ||
-        message.account.subject !== participant.subject ||
-        email.safeParse(message.account.email).data !== participant.email ||
-        !/^[A-Za-z0-9_-]{1,256}$/u.test(message.id)
+        !record ||
+        !participant ||
+        action.expires <= now() ||
+        action.revision !== record.revision ||
+        action.generation !== participant.generation ||
+        action.messageId !== message.id
       )
         return false;
-
-      const onSelectedLabel = async () => {
-        await current(record);
-        const labels = await message.readLabelIds();
-        return (
-          labels.includes(grant.labelId) && !labels.includes('SPAM') && !labels.includes('TRASH')
-        );
-      };
-      if (!(await onSelectedLabel())) return false;
-      await current(record);
-      const lines = await message.readSenderLines();
-      const evidence = z.array(z.string().max(2000)).max(200).safeParse(lines);
-      const deadline = evidence.success ? extractSchoolFormDeadline(evidence.data) : null;
-      if (!deadline || !(await onSelectedLabel())) return false;
-
-      const source = createHmac('sha256', secret)
-        .update(JSON.stringify([boundary, participant.generation, grant.labelId, message.id]))
-        .digest('hex');
-      const prior = grant.forms.find((form) => form.source === source);
-      if (prior) {
-        await current(record);
-        return prior.formName === deadline.formName && prior.cutoffDate === deadline.iso;
-      }
-      if (grant.forms.length >= 50) return false;
-      await save(record, {
-        ...record,
-        participant: {
-          ...participant,
-          schoolSharing: {
-            ...grant,
-            forms: [
-              ...grant.forms,
-              { source, formName: deadline.formName, cutoffDate: deadline.iso },
-            ],
-          },
-        },
-      });
-      return true;
+      return admitSchoolForm(record, participant, message);
     },
     async schoolForms() {
       const record = await read();
