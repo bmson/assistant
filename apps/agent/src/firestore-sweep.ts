@@ -24,6 +24,7 @@ import {
   FirestoreBudgetCapsRepository,
   FirestoreOutbox,
   FirestoreScheduleRepository,
+  firestoreWeeklyRenewalSettings,
 } from '@assistant/firestore';
 import {
   ASSISTANT_HEALTH_MONITOR_SCHEDULE,
@@ -36,6 +37,7 @@ import {
   ensureRenewalDigestSchedule,
   ensureWeatherImpactSchedule,
   ensureWeeklyReconnectSchedule,
+  ensureWeeklyRenewalLeadSchedule,
   ensureWeeklyReviewSchedule,
 } from './awareness-schedule.js';
 import {
@@ -187,6 +189,11 @@ export async function runFirestoreSweep(
       );
       await step('ensureWeeklyReviewSchedule', () =>
         ensureWeeklyReviewSchedule(store, deps.config.FIRESTORE_AGENT_ID, startedAt),
+      );
+      await step('ensureWeeklyRenewalLeadSchedule', async () =>
+        (await firestoreWeeklyRenewalSettings(store, deps.config.FIRESTORE_AGENT_ID).read())
+          ? ensureWeeklyRenewalLeadSchedule(store, deps.config.FIRESTORE_AGENT_ID, startedAt)
+          : 0,
       );
       if (deps.config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED)
         await step('ensureCareLeadSchedule', () =>
