@@ -18,6 +18,7 @@ import {
   createPostgresSignalRepository,
   emailBookingOccurrences,
   messages,
+  postgresSavedPulseDeliveryClaims,
   readPostgresGiftArrivalSource,
 } from '@assistant/db';
 import { exportWorkspaceSnapshot } from '@assistant/db/workspace-migration';
@@ -25,6 +26,7 @@ import {
   createFirestoreExecutionPersistence,
   createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
+  firestoreSavedPulseDeliveryClaims,
   getFirestoreClosedCommitmentOverview,
   getFirestoreCommitmentOverview,
   readFirestoreGiftArrivalSource,
@@ -334,6 +336,12 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
         ),
       open: () =>
         db ? listCommitmentOverview(db) : getFirestoreCommitmentOverview(store!, owner.id, now()),
+      async closureActivity(asOf: Date) {
+        const read = db
+          ? postgresSavedPulseDeliveryClaims(db)
+          : firestoreSavedPulseDeliveryClaims(store!);
+        return (await read(owner.id, asOf)).filter(({ kind }) => kind === 'commitment-closed');
+      },
       async closureNotices() {
         const receipts = db
           ? await db
@@ -510,6 +518,9 @@ describe('C3 through the scheduled Gmail intake handler', () => {
             /^commitment-closed:[a-f0-9]{64}$/.test(row.momentKey),
           );
           if (!group) throw new Error('Missing grouped closure receipt');
+          expect(await worker.closureActivity(new Date(+group.deliveredAt + 1))).toEqual([
+            { kind: 'commitment-closed', momentKey: group.momentKey, hasSavedNotice: true },
+          ]);
           expect(notices.receipts.map((row) => row.momentKey).sort()).toEqual(
             [
               group.momentKey,

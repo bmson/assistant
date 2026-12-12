@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { momentReceiptId } from './moment-framework.js';
+import type { Records } from './records.js';
+import { RENEWAL_DIGEST_MESSAGE_PART } from './renewal-schedule.js';
 
 export const pulseDeliveryReadLimit = 500;
 
@@ -41,6 +44,44 @@ export function pulseNoticeMessageId(agentId: string, momentKey: string): string
 
 export function isTextOnlyProactiveNotice(kind: string): boolean {
   return kind === 'sweep-recovery' || kind === 'watchdog-outage';
+}
+
+export function hasRenewalDigestNotice(parts: unknown): boolean {
+  if (!Array.isArray(parts)) return false;
+  const digests = parts.filter((part) => part?.type === RENEWAL_DIGEST_MESSAGE_PART);
+  const items: unknown = digests[0]?.data?.items;
+  return digests.length === 1 && Array.isArray(items) && items.length > 0;
+}
+
+export function publishedPulseNoticeId(
+  agentId: string,
+  kind: string,
+  momentKey: string,
+): string | undefined {
+  if (
+    (isTextOnlyProactiveNotice(kind) && momentKey.startsWith(`${kind}:`)) ||
+    (kind === 'renewal' && /^renewal:digest:[0-9]{4}-(?:0[1-9]|1[0-2])$/.test(momentKey))
+  )
+    return pulseNoticeMessageId(agentId, momentKey);
+}
+
+export const commitmentClosedKind = 'commitment-closed';
+
+export function isCommitmentClosedGroup(key: string): boolean {
+  return /^commitment-closed:[a-f0-9]{64}$/.test(key);
+}
+
+export function matchesCommitmentClosedReceipt(
+  receipt: Records['commitmentDigestMentions'],
+  notice: Pick<Records['messages'], 'id' | 'createdAt' | 'parts'>,
+): boolean {
+  return (
+    receipt.id === momentReceiptId(receipt.agentId, receipt.momentKey) &&
+    receipt.messageId === pulseNoticeMessageId(receipt.agentId, receipt.momentKey) &&
+    notice.id === receipt.messageId &&
+    notice.createdAt.getTime() === receipt.deliveredAt.getTime() &&
+    hasPulseNoticeCard(notice.parts, receipt.momentKey)
+  );
 }
 
 export const shipmentDeliveryKind = 'delivery-today';

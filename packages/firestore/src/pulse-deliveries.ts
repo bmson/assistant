@@ -1,6 +1,12 @@
 import {
+  commitmentClosedKind,
   hasPulseNoticeCard,
+  hasRenewalDigestNotice,
+  isCommitmentClosedGroup,
   isTextOnlyProactiveNotice,
+  matchesCommitmentClosedReceipt,
+  type PulseDeliveryClaim,
+  publishedPulseNoticeId,
   pulseDeliveryReadLimit,
   pulseDeliveryWindowStart,
   pulseNoticeMessageId,
@@ -69,15 +75,14 @@ async function savedShipmentKeys(
   return keys;
 }
 
-async function hasSavedTextNotice(
+async function savedOwnedChatNotice(
   tx: Transaction,
   store: InstallationStore,
-  moment: Records['proactiveMoments'],
+  id: string,
+  agentId: string,
 ) {
-  if (!moment.momentKey.startsWith(`${moment.kind}:`)) return false;
-  const id = pulseNoticeMessageId(moment.agentId, moment.momentKey);
   const notice = await tx.get(store.doc('messages', id));
-  if (!notice.exists) return false;
+  if (!notice.exists) return null;
   const row = decodeRecord<Records['messages']>(notice.data());
   if (
     row.id !== id ||
@@ -85,13 +90,58 @@ async function hasSavedTextNotice(
     row.origin !== 'assistant' ||
     row.hiddenAt ||
     !row.conversationId ||
-    !(row.createdAt instanceof Date) ||
-    row.createdAt.getTime() !== moment.deliveredAt.getTime()
+    !(row.createdAt instanceof Date)
   )
-    return false;
+    return null;
 
   const chat = await tx.get(store.doc('conversations', row.conversationId));
-  return chat.get('id') === row.conversationId && chat.get('agentId') === moment.agentId;
+  return chat.get('id') === row.conversationId &&
+    chat.get('agentId') === agentId &&
+    chat.get('channel') === 'chat'
+    ? row
+    : null;
+}
+
+async function readCommitmentClosureClaims(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  start: Date,
+  asOf: Date,
+): Promise<PulseDeliveryClaim[]> {
+  // An installation-scoped timestamp query uses the existing single-field index.
+  const receipts = await tx.get(
+    store
+      .collection('commitmentDigestMentions')
+      .where('deliveredAt', '>=', start)
+      .where('deliveredAt', '<', asOf)
+      .limit(shipmentMessageReadLimit + 1),
+  );
+  if (receipts.size > shipmentMessageReadLimit)
+    throw new Error('Commitment closure receipt read exceeded its bound');
+
+  const groups = receipts.docs.flatMap((doc) => {
+    const row = decodeRecord<Records['commitmentDigestMentions']>(doc.data());
+    return row.agentId === agentId && isCommitmentClosedGroup(row.momentKey)
+      ? [{ row, storedId: doc.id }]
+      : [];
+  });
+  return Promise.all(
+    groups.map(async ({ row, storedId }) => {
+      const notice =
+        typeof row.id === 'string' &&
+        storedId === documentKey(row.id) &&
+        row.messageId === pulseNoticeMessageId(agentId, row.momentKey) &&
+        row.deliveredAt instanceof Date
+          ? await savedOwnedChatNotice(tx, store, row.messageId, agentId)
+          : null;
+      return {
+        momentKey: row.momentKey,
+        kind: commitmentClosedKind,
+        hasSavedNotice: !!notice && matchesCommitmentClosedReceipt(row, notice),
+      };
+    }),
+  );
 }
 
 export function firestoreSavedPulseDeliveryClaims(
@@ -133,11 +183,15 @@ export function firestoreSavedPulseDeliveryClaims(
               shipmentClaims.add(momentKey);
               return { momentKey, kind, hasSavedNotice: shipments.has(momentKey) };
             }
-            if (isTextOnlyProactiveNotice(kind)) {
+            if (isTextOnlyProactiveNotice(kind) || kind === 'renewal') {
+              const id = publishedPulseNoticeId(agentId, kind, momentKey);
+              const notice = id ? await savedOwnedChatNotice(tx, store, id, agentId) : null;
               return {
                 momentKey,
                 kind,
-                hasSavedNotice: await hasSavedTextNotice(tx, store, moment),
+                hasSavedNotice:
+                  notice?.createdAt.getTime() === moment.deliveredAt.getTime() &&
+                  (kind !== 'renewal' || hasRenewalDigestNotice(notice.parts)),
               };
             }
 
@@ -209,7 +263,7 @@ export function firestoreSavedPulseDeliveryClaims(
           )
             claims.push({ momentKey, kind: shipmentDeliveryKind, hasSavedNotice: true });
         }
-        return claims;
+        return [...claims, ...(await readCommitmentClosureClaims(tx, store, agentId, start, asOf))];
       },
       { readOnly: true },
     );
