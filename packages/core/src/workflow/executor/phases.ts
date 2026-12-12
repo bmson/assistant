@@ -446,6 +446,8 @@ export async function runCodeJobPhase(
       ? deps.persistence?.schedules
       : createPostgresScheduleRepository(db);
     const useBuiltInJob = deps.builtInEveningLookAhead === true;
+    const schoolAuditAttempt =
+      (useBuiltInJob && deps.weeklySchoolRuntime && task.leaseToken) || undefined;
     // Stamp only the Firestore path that returns before the planner on its first clean
     // execution. A resumed task may have taken the legacy model path before this run.
     const noDispatchWitness =
@@ -472,6 +474,10 @@ export async function runCodeJobPhase(
         : undefined);
     let summary = 'evening: unavailable (owner notice storage)';
     if ((!firestore || notices?.observationFence) && (!useBuiltInJob || scheduleReader)) {
+      if (schoolAuditAttempt)
+        await deps.weeklySchoolRuntime
+          ?.schoolPhase?.(task, 'evening', 'attempt', schoolAuditAttempt)
+          .catch(() => undefined);
       summary = await runEveningLookAhead(
         {
           calendarReader: deps.eveningCalendarReader,
@@ -491,7 +497,13 @@ export async function runCodeJobPhase(
                     const preference = firestore
                       ? await briefing?.schoolDeadlinePreference?.(task.agentId)
                       : await readPostgresSchoolDeadlinePreference(db, task.agentId);
-                    if (!preference?.scheduleEnabled) return null;
+                    if (!preference?.scheduleEnabled) {
+                      if (schoolAuditAttempt)
+                        await deps.weeklySchoolRuntime
+                          ?.schoolPhase?.(task, 'evening', 'quiet', schoolAuditAttempt)
+                          .catch(() => undefined);
+                      return null;
+                    }
                     const evidence = firestore
                       ? await briefing?.schoolDeadlines?.(task.agentId, tomorrow, now)
                       : await readPostgresSchoolDeadlines(db, task.agentId, tomorrow, now);
@@ -520,12 +532,13 @@ export async function runCodeJobPhase(
             notices?.observationFence?.bind(notices) ??
             ((agentId) => postgresPrivacyObservationFence(db, agentId)),
           publish: (input) =>
-            postOwnerNoticeWithDecisionFence(
-              notices ?? db,
-              noDispatchWitness && input.evening?.combined && input.extraParts?.length
-                ? { ...input, extraParts: [...input.extraParts, noDispatchWitness] }
-                : input,
-            ),
+            postOwnerNoticeWithDecisionFence(notices ?? db, {
+              ...input,
+              schoolAuditAttempt,
+              ...(noDispatchWitness && input.evening?.combined && input.extraParts?.length
+                ? { extraParts: [...input.extraParts, noDispatchWitness] }
+                : {}),
+            }),
         },
         task,
       ).catch(() => 'evening: unavailable (publication unverified)');
@@ -565,6 +578,7 @@ export async function runCodeJobPhase(
         importJobRepository: deps.importJobRepository,
         calendarReader: deps.calendarReader,
         thanksgivingPackSources: deps.thanksgivingPackSources,
+        weeklySchoolRuntime: deps.weeklySchoolRuntime,
         weeklyShipmentRuntime: deps.weeklyShipmentRuntime,
         weeklyCommitmentRuntime: deps.weeklyCommitmentRuntime,
         weeklySignalRuntime: deps.weeklySignalRuntime,

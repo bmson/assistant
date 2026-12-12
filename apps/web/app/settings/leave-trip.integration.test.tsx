@@ -3,8 +3,9 @@ import { resetConfigForTest } from '@assistant/config';
 import {
   createFirestoreGoogleCalendarConnectionRepository,
   createInstallationStore,
+  FirestorePulseRepository,
 } from '@assistant/firestore';
-import { GOOGLE_CALENDAR_READ_SCOPE } from '@assistant/persistence';
+import { GOOGLE_CALENDAR_READ_SCOPE, notificationLeg } from '@assistant/persistence';
 import { Children, isValidElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
@@ -257,6 +258,32 @@ it.skipIf(!emulator)(
       expect(opened).toContain('Leave times');
       expect(opened).toContain('Lantern Workshop');
       expect(opened).toContain('Withdraw route permission');
+
+      const { leaveTripSettingsPorts } = await import('@/lib/server');
+      const { runLeaveTripWake } = await import('@assistant/core/proactive/leave-trip');
+      const { trips, places, calendar } = await leaveTripSettingsPorts();
+      const leaveBy = new Date(+start - 32 * 60_000);
+      expect(
+        await runLeaveTripWake(
+          {
+            trips,
+            places,
+            calendar: calendar.read,
+            pulse: new FirestorePulseRepository(store),
+            route: async ({ beforeDisclosure, clock }) => {
+              await beforeDisclosure();
+              return { durationSeconds: 22 * 60, sampledAt: clock() };
+            },
+            notify: async () => notificationLeg('push', 'skipped', 'sleep-window'),
+          },
+          agentId,
+          () => leaveBy,
+        ),
+      ).toBe('published');
+      const held = await renderTripSettings();
+      expect(held).toContain('Leave notice saved in your assistant chat.');
+      expect(held).toContain('Phone alert held by your notification settings.');
+      expect(held).toContain('Withdraw route permission');
 
       session.cookie = undefined;
       await expect(removeLeaveTripPermission(saved.trip.grantId)).rejects.toThrow('NEXT_REDIRECT');

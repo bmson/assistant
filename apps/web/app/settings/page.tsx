@@ -22,6 +22,7 @@ import {
   savedPlacesSettingsPorts,
   weeklyAuditSettings,
   weeklyCommitmentAuditSettings,
+  weeklySchoolAuditSettings,
   weeklyShipmentAuditSettings,
 } from '@/lib/server';
 import { projectStandingApprovalPolicy } from '@/lib/standing-approval-view';
@@ -47,6 +48,7 @@ import { StandingApprovals } from './standing-approvals';
 import {
   WeeklyAuditControls,
   WeeklyCommitmentAuditControls,
+  WeeklySchoolAuditControls,
   WeeklyShipmentAuditControls,
 } from './weekly-audit-controls';
 
@@ -72,6 +74,7 @@ export default async function SettingsPage() {
     audit,
     commitmentAudit,
     shipmentAudit,
+    schoolAudit,
     schoolDeadlines,
     weeklyRenewals,
     newsSearch,
@@ -95,6 +98,7 @@ export default async function SettingsPage() {
     weeklyAuditSettings().catch(() => null),
     weeklyCommitmentAuditSettings().catch(() => null),
     weeklyShipmentAuditSettings().catch(() => null),
+    weeklySchoolAuditSettings().catch(() => null),
     getSchoolDeadlineSetting().catch(() => undefined),
     getWeeklyRenewalSetting().catch(() => undefined),
     savedNewsSearchSettings()
@@ -161,6 +165,7 @@ export default async function SettingsPage() {
         {audit && <WeeklyAuditControls {...audit} />}
         {commitmentAudit && <WeeklyCommitmentAuditControls {...commitmentAudit} />}
         {shipmentAudit && <WeeklyShipmentAuditControls {...shipmentAudit} />}
+        {schoolAudit && <WeeklySchoolAuditControls {...schoolAudit} />}
       </section>
       <section id="connected-tools" className="grid gap-4">
         <SectionHeading title="Connected tools" />

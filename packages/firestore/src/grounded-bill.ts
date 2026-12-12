@@ -1,5 +1,7 @@
 import {
   type GroundedBillWindow,
+  groundedBillDueDay,
+  groundedBillDueDayKey,
   groundedBillFromSource,
   groundedBillNoteId,
   type Records,
@@ -53,7 +55,21 @@ export async function readFirestoreGroundedBill(
       'due'
   )
     return null;
-  return bill;
+  // Imported delivery rows may have historical document IDs.
+  const priorQuery = store
+    .collection('proactiveMoments')
+    .where('agentId', '==', agentId)
+    .where('momentKey', 'in', [bill.momentKey, groundedBillDueDayKey(bill, window)])
+    .select('momentKey', 'deliveredAt')
+    .limit(2);
+  const prior = await (tx ? tx.get(priorQuery) : priorQuery.get());
+  return groundedBillDueDay(
+    bill,
+    window,
+    prior.docs.map((doc) =>
+      decodeRecord<Pick<Records['proactiveMoments'], 'momentKey' | 'deliveredAt'>>(doc.data()),
+    ),
+  );
 }
 
 export async function readFirestoreGroundedBillNomination(

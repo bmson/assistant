@@ -17,6 +17,7 @@ import { nextRun } from '../workflow/schedule-time.js';
 import { isPhysicalLocation } from './calendar-salience.js';
 import { isFlightLikeCalendarEvent } from './flight-calendar.js';
 import { eventLeadMoments } from './pulse.js';
+import { reduceOwnerSchoolWeek } from './weekly-owner-school-audit.js';
 import { reduceShipmentWeek } from './weekly-shipment-audit.js';
 import {
   reduceCollectedWeeklySignals,
@@ -237,7 +238,9 @@ export async function runWeeklySignalAudit(
   if (runtime) {
     if (
       authority.grant.accountId !== runtime.accountKey ||
-      (!authority.grant.pulseCadence && runtime.family !== 'shipment') ||
+      (!authority.grant.pulseCadence &&
+        runtime.family !== 'shipment' &&
+        runtime.family !== 'school') ||
       payload.weeklyAuditGrantRevision !== authority.grant.revision
     )
       return false;
@@ -252,6 +255,7 @@ export async function runWeeklySignalAudit(
     );
     if (runtime.family === 'shipment')
       await reduceShipmentWeek(store, task.agentId, report, window, evidence);
+    else if (runtime.family === 'school') reduceOwnerSchoolWeek(report, window, evidence);
     else
       await reduceCollectedWeeklySignals(
         store,

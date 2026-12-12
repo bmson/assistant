@@ -209,9 +209,22 @@ for (const { name, setup, skip } of cases) {
           .mockResolvedValueOnce({ ok: false, status: 503 })
           .mockResolvedValueOnce({ ok: false, status: 503 })
           .mockResolvedValue({ ok: true, apnsId: 'synthetic-acceptance' });
+        const evening = new Date('2026-08-25T21:59:40Z');
+        const start = new Date('2026-08-25T22:00:00Z');
+        let crossesBedtimeDuringLookup = false;
         const push: PushChannelDeps = {
           apns: { configured: () => true, send } as unknown as ApnsClient,
-          devices,
+          devices: {
+            async listActive(id) {
+              const active = await devices.listActive(id);
+              if (crossesBedtimeDuringLookup) {
+                crossesBedtimeDuringLookup = false;
+                vi.setSystemTime(start);
+              }
+              return active;
+            },
+            invalidate: (token) => devices.invalidate(token),
+          },
           notificationOutbox: outbox,
           owner: async () => owner,
           admitAmbientSleepWindow: (id, now) =>
@@ -240,8 +253,6 @@ for (const { name, setup, skip } of cases) {
           text: 'Synthetic library hours changed',
           deliveryKey: 'd12:retry',
         };
-        const evening = new Date('2026-08-25T21:59:50Z');
-        const start = new Date('2026-08-25T22:00:00Z');
         vi.useFakeTimers({ toFake: ['Date'], now: evening });
         const watch = await watchDeps.watches.create(watchInput);
         const conversationId = watch.conversationId;
@@ -283,7 +294,8 @@ for (const { name, setup, skip } of cases) {
         expect(send.mock.calls[0]?.[0]).toMatchObject({
           data: { agentId, conversationId, messageId, messageKind: 'topic-watch' },
         });
-        // Before the upgrade, ordinary push intents did not encode urgency.
+        // The unclassified control becomes due after the ambient retry.
+        vi.setSystemTime(new Date('2026-08-25T21:59:46Z'));
         const legacy = { text: 'Synthetic unclassified notice', deliveryKey: 'd12:legacy' };
         await expect(notifyOwnerByPush(push, legacy)).resolves.toMatchObject({
           legs: [{ status: 'failed' }],
@@ -293,7 +305,18 @@ for (const { name, setup, skip } of cases) {
         expect(legacyLeg?.payload).not.toHaveProperty('urgency');
         expect(send).toHaveBeenCalledTimes(2);
 
-        vi.setSystemTime(start);
+        vi.setSystemTime(new Date(start.getTime() - 1_000));
+        crossesBedtimeDuringLookup = true;
+        expect(await drainPushNotificationOutbox(push)).toBe(1);
+        expect(crossesBedtimeDuringLookup).toBe(false);
+        await expect(readLeg(outboxKey)).resolves.toMatchObject({
+          status: 'skipped',
+          attempts: 2,
+          result: { reason: 'sleep-window' },
+        });
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(await readCard()).toBe(messageId);
+
         await expect(
           phone.notifyOwner({
             ...pending,
@@ -304,13 +327,7 @@ for (const { name, setup, skip } of cases) {
           legs: [{ channel: 'out-of-band', status: 'held', reason: 'sleep-window' }],
         });
         vi.setSystemTime(new Date('2026-08-25T22:00:06Z'));
-        expect(await drainPushNotificationOutbox(push)).toBe(2);
-        await expect(readLeg(outboxKey)).resolves.toMatchObject({
-          status: 'skipped',
-          attempts: 2,
-          result: { reason: 'sleep-window' },
-        });
-        expect(await readCard()).toBe(messageId);
+        expect(await drainPushNotificationOutbox(push)).toBe(1);
         await expect(readLeg(legacyKey)).resolves.toMatchObject({
           status: 'delivered',
           attempts: 2,

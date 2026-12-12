@@ -874,7 +874,7 @@ describe('normal household handoff on Firestore', () => {
         } else {
           expect(await pendingHandoffs()).toBe(beforePending + 1);
           expect(suggestion).toMatchObject({
-            actionLabel: 'Text Sam',
+            actionLabel: 'Review text to Sam',
             contextCard: { title: 'Household driving' },
           });
         }
@@ -933,7 +933,7 @@ describe('normal household handoff on Firestore', () => {
           });
         }
         expect(suggested).toMatchObject({
-          actionLabel: 'Text Sam',
+          actionLabel: 'Review text to Sam',
           summary: expect.stringMatching(/2:30.*4:00/),
           contextCard: {
             details: expect.arrayContaining([

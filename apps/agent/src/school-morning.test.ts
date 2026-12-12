@@ -1,4 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import {
+  getChatConversationView,
+  recordOwnerForegroundWithRepository,
+} from '@assistant/application';
+import { resetConfigForTest } from '@assistant/config';
 import { type ModelRouter, runBriefing, runDueSchedules } from '@assistant/core';
 import { maybeFireWakeBrief } from '@assistant/core/workflow/schedules';
 import {
@@ -18,11 +23,14 @@ import {
 import {
   createFirestoreExecutionPersistence,
   createFirestoreSchoolRhythmRepository,
+  createFirestoreWeeklyCarePlanRepository,
+  FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
   readFirestoreSavedBriefing,
 } from '@assistant/firestore';
 import {
   type BriefingSchoolPickup,
+  commitmentDueMomentKey,
   DAILY_BRIEFING,
   isContactIdentityRevision,
   type SchoolRhythmRecord,
@@ -129,12 +137,17 @@ it('uses the current single-day revision and withholds cancellations, incomplete
   }
 });
 
-for (const driver of ['postgres', 'firestore'] as const) {
-  it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+for (const driver of ['postgres', 'firestore', 'firestore-ranked'] as const) {
+  it.skipIf(driver !== 'postgres' && !process.env.FIRESTORE_EMULATOR_HOST)(
     `saves one pickup across concurrent wakes and keeps unrelated news after withdrawal on ${driver}`,
     async () => {
       let now = wakeAt;
-      const store = driver === 'firestore' ? emulatorStore(() => now) : null;
+      const ranked = driver === 'firestore-ranked';
+      const store = driver !== 'postgres' ? emulatorStore(() => now) : null;
+      if (ranked) {
+        vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
+        resetConfigForTest();
+      }
       const sql = store ? null : await createIsolatedTestDatabase();
       const db = sql?.db ?? ({} as Db);
       vi.useFakeTimers({ toFake: ['Date'] });
@@ -266,7 +279,123 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expiresAt: new Date(+now + 60_000),
           source: { calendarId, eventId: 'occurrence', revision: '"v2"' },
         });
-        const fakeWording = vi.fn(async () => ({ ok: true, object: { lead: 'News for today.' } }));
+        const weekStart = schoolDate;
+        const careRecord = {
+          ownerId,
+          childId,
+          weekStart,
+          schoolRevision: school.revision,
+          revision: randomUUID(),
+          expiresAt: '2026-11-30T05:00:00.000Z',
+          days: ['2026-11-23', '2026-11-24'].map((date) => ({
+            date,
+            kind: 'confirmed' as const,
+            camp: null,
+            ownerCare: null,
+            ownerOutOfOffice: { start: '12:00', end: '17:00' },
+          })),
+        };
+        if (ranked && store)
+          expect(
+            await createFirestoreWeeklyCarePlanRepository(store).change(null, careRecord),
+          ).toBe(true);
+        const promiseTitle = 'Return the borrowed library kit';
+        const dueAt = new Date(+wakeAt + 30 * 60_000);
+        const promiseId = randomUUID();
+        if (ranked && store) {
+          const conversationId = randomUUID();
+          const sourceMessageId = randomUUID();
+          await store.doc('conversations', conversationId).set({
+            id: conversationId,
+            agentId: ownerId,
+            channel: 'chat',
+            trust: 'owner',
+            createdAt: now,
+            updatedAt: now,
+          });
+          await store.doc('messages', sourceMessageId).set({
+            id: sourceMessageId,
+            conversationId,
+            role: 'user',
+            origin: 'owner',
+            text: 'I will return the borrowed library kit today.',
+            parts: [],
+            hiddenAt: null,
+            createdAt: now,
+          });
+          await store.doc('commitments', promiseId).set({
+            id: promiseId,
+            agentId: ownerId,
+            conversationId,
+            sourceMessageId,
+            sourceOccurrenceKey: `v1:${ownerId}:${conversationId}:promise:${sourceMessageId}`,
+            title: promiseTitle,
+            kind: 'promise',
+            status: 'open',
+            nextAction: 'Bring the kit to the library.',
+            confidence: 1,
+            contentHash: 'synthetic-school-morning',
+            dueAt,
+            resolvedAt: null,
+            snoozedUntil: null,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+        const readCare: NonNullable<Parameters<typeof runBriefing>[0]['readCare']> = async (
+          request,
+          recordWitness,
+        ) => {
+          if (request.weekStart !== weekStart) return { status: 'unverified' };
+          const date = now.toISOString().slice(0, 10);
+          const { days: _days, ...plan } = careRecord;
+          const interval = { start: `${date}T18:00:00Z`, end: `${date}T21:00:00Z` };
+          recordWitness?.({
+            revision: plan.revision,
+            expiresAt: new Date(+now + 60_000),
+            isCurrent: async () => true,
+            carePlanFences: [plan],
+          });
+          const day = {
+            date,
+            childId,
+            childLabel: contact.name,
+            timeZone: schoolZone,
+            school: 'early-dismissal' as const,
+            requiredCare: interval,
+            holidays: [],
+            camp: 'none' as const,
+            coverage: 'uncovered' as const,
+            gaps: [interval],
+            extendedCare: { ownerOutOfOffice: interval },
+          };
+          return { status: 'assessed', days: [day, day] };
+        };
+        const calendarReader = async () => ({
+          complete: true,
+          events: Array.from({ length: 7 }, (_, index) => ({
+            calendar: 'Independent calendar',
+            calendarId: 'independent-calendar',
+            eventId: `independent-${index}`,
+            summary: `Independent appointment ${index + 1}`,
+            location: 'Example studio',
+            organizer: 'studio@example.test',
+            attendees: Array.from(
+              { length: 5 },
+              (_, attendee) => `attendee-${attendee}@example.test`,
+            ),
+            allDay: false,
+            blocksTime: true,
+            status: 'confirmed',
+            calendarPurpose: 'commitments' as const,
+            start: new Date(+now + (90 + index * 30) * 60_000).toISOString(),
+            end: new Date(+now + (105 + index * 30) * 60_000).toISOString(),
+          })),
+        });
+        const fakeWording = vi.fn(async (_role: string, { prompt }: { prompt: string }) => ({
+          ok: true,
+          object: { lead: (JSON.parse(prompt) as string[]).at(-1) },
+        }));
         const notifyOwner = vi.fn(async () => undefined);
         const briefing = persistence.briefing;
         const deps = {
@@ -274,18 +403,21 @@ for (const driver of ['postgres', 'firestore'] as const) {
           router: { object: fakeWording } as unknown as ModelRouter,
           persistence,
           notifyOwner,
-          schoolPickupReader: vi.fn(async () => [source(schoolDate)]),
+          schoolPickupReader: vi.fn(async () =>
+            ranked ? [source(schoolDate), source(schoolDate)] : [source(schoolDate)],
+          ),
+          ...(ranked ? { calendarReader, readCare } : {}),
         };
         if (store && !briefing) throw new Error('Missing Firestore briefing reads');
         // Cron and wake claim the same row. Two simultaneous wakes produce one task.
-        const results = await Promise.all([
-          maybeFireWakeBrief(repo, { id: ownerId, timezone: ownerZone }, now),
-          maybeFireWakeBrief(repo, { id: ownerId, timezone: ownerZone }, now),
-        ]);
+        const agent = { id: ownerId, timezone: ownerZone };
+        const firstOpen = async () =>
+          ranked
+            ? (await recordOwnerForegroundWithRepository(repo, agent, now)).wakeBriefFired
+            : maybeFireWakeBrief(repo, agent, now);
+        const results = await Promise.all([firstOpen(), firstOpen()]);
         expect(results.filter(Boolean)).toHaveLength(1);
-        expect(await maybeFireWakeBrief(repo, { id: ownerId, timezone: ownerZone }, now)).toBe(
-          false,
-        );
+        expect(await firstOpen()).toBe(false);
         const wakeId = `schedule:${daily.id}:wake:${schoolDate}`;
         const lookup = store
           ? (await store.collection('tasks').where('externalEventId', '==', wakeId).get()).docs.map(
@@ -320,14 +452,68 @@ for (const driver of ['postgres', 'firestore'] as const) {
         ]);
         expect(published.message?.text).toContain('1:00 PM EST');
         expect(published.message?.text).not.toContain(calendarId);
+        const rankedParts = (parts: unknown) =>
+          (parts as Array<{ data?: { kind: string; id?: string; title?: string } }>).flatMap(
+            ({ data }) => (data?.kind === 'proactive-alert' ? [data] : []),
+          );
+        const readOwnerMessage = async (saved: Awaited<ReturnType<typeof readSaved>>) =>
+          store
+            ? (
+                await getChatConversationView(
+                  new FirestoreApplicationChatPersistence(store, ownerId),
+                  saved.conversationId,
+                  {},
+                )
+              )?.messages.find(({ id }) => id === saved.messageId)
+            : undefined;
+        const reopened = ranked ? await readOwnerMessage(published) : undefined;
+        if (ranked) {
+          expect(published.morningStackCount).toBe(7);
+          expect(reopened).toBeDefined();
+          const cards = rankedParts(reopened?.parts);
+          expect(cards.map(({ title }) => title)).toEqual([
+            'Early dismissal · pickup at 1:00 PM EST',
+            'Fixture child · Care coverage needed',
+            promiseTitle,
+            ...Array.from({ length: 4 }, (_, index) => `Independent appointment ${index + 1}`),
+          ]);
+          expect(cards[0]).toMatchObject({
+            schoolOccurrence: { calendarId, eventId: 'occurrence', revision: '"v2"' },
+            pickupAt: `${schoolDate}T18:00:00.000Z`,
+          });
+          expect(cards[1]).toMatchObject({
+            id: expect.stringMatching(/^morning-school-care:/),
+            schoolCareOccurrence: {
+              date: schoolDate,
+              revision: careRecord.revision,
+              endsAt: `${schoolDate}T21:00:00Z`,
+            },
+          });
+          const cardJson = JSON.stringify(reopened?.parts);
+          expect(cardJson).not.toMatch(
+            /"title":"(?:School (?:pickup|care)|Commitments to follow through)"/,
+          );
+          expect(cardJson).toContain('"title":"Independent appointment 7"');
+          expect(cardJson).toContain('"lead":"Independent appointment 4.');
+          const promiseReceipts = await store
+            ?.collection('proactiveMoments')
+            .where('agentId', '==', ownerId)
+            .where('momentKey', '==', commitmentDueMomentKey(promiseId, dueAt))
+            .get();
+          expect(promiseReceipts?.size).toBe(1);
+          for (const [, { prompt }] of fakeWording.mock.calls) {
+            expect(prompt).not.toMatch(/Fixture child|pickup|care coverage|appointment [5-7]/i);
+          }
+        }
         const reads = deps.schoolPickupReader.mock.calls.length;
         expect((await runBriefing(deps, opts)).outcome).toEqual({
           kind: 'delivered',
           messageId: published.messageId,
         });
         expect(deps.schoolPickupReader).toHaveBeenCalledTimes(reads);
-        expect(fakeWording).not.toHaveBeenCalled();
-        expect(notifyOwner).not.toHaveBeenCalled();
+        if (ranked) expect(await readOwnerMessage(published)).toEqual(reopened);
+        else expect(fakeWording).not.toHaveBeenCalled();
+        expect(notifyOwner).toHaveBeenCalledTimes(ranked ? 1 : 0);
         now = new Date('2026-11-23T15:45:00Z');
         vi.setSystemTime(now);
         expect(
@@ -397,10 +583,31 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(withdrawal.outcome).toEqual({ kind: 'delivered', messageId: remaining.messageId });
         expect(remaining.message?.text).toContain('Unrelated news');
         expect(remaining.message?.text).not.toContain('pickup');
-        // A watch hit remains eligible for delivery without a ranked model lead.
-        expect(fakeWording).not.toHaveBeenCalled();
-        expect(notifyOwner).toHaveBeenCalledTimes(1);
+        if (ranked) {
+          const current = await readOwnerMessage(remaining);
+          expect(remaining.morningStackCount).toBe(7);
+          expect(rankedParts(current?.parts).map(({ title }) => title)).toEqual(
+            Array.from({ length: 7 }, (_, index) => `Independent appointment ${index + 1}`),
+          );
+          expect(JSON.stringify(current)).not.toMatch(/Fixture child|Care coverage needed/);
+          expect(JSON.stringify(current?.parts)).toContain('"lead":"Independent appointment 1"');
+          expect(
+            await runBriefing(deps, { agentId: ownerId, taskId: next.id, trigger: next.trigger }),
+          ).toMatchObject({
+            outcome: { kind: 'delivered', messageId: remaining.messageId },
+            pinged: false,
+          });
+          expect(await readOwnerMessage(remaining)).toEqual(current);
+        } else {
+          // A watch hit remains eligible for delivery without a ranked model lead.
+          expect(fakeWording).not.toHaveBeenCalled();
+        }
+        expect(notifyOwner).toHaveBeenCalledTimes(ranked ? 2 : 1);
       } finally {
+        if (ranked) {
+          vi.unstubAllEnvs();
+          resetConfigForTest();
+        }
         vi.useRealTimers();
         if (store) await disposeStore(store);
         await sql?.close();
