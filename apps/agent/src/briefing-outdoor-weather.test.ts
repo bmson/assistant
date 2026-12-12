@@ -1449,6 +1449,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
       'older D5 receipt after a custom time',
       'evening event moved before publication',
       'evening venue withdrawn before publication',
+      'evening venue withdrawn at append',
+      'evening Calendar revoked at append',
+      'evening forecast expired at append',
       'venue removed',
       'rescheduled',
       'cancelled',
@@ -1460,6 +1463,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const evening = new Date('2026-11-20T03:30:00Z');
       const olderReceipt = scenario === 'older D5 receipt after a custom time';
       const eveningChange = scenario.startsWith('evening ');
+      const eveningAppend = scenario.endsWith('at append');
       const replacement = scenario === 'built-in replacement' || olderReceipt || eveningChange;
       const morning = new Date('2026-11-20T15:45:00Z');
       const wake = new Date('2026-11-20T14:10:00Z');
@@ -1697,6 +1701,18 @@ for (const driver of ['postgres', 'firestore'] as const) {
           },
           dispatcher: { toolDefs: () => [] },
         } as unknown as AgentDeps);
+        const removeVenue = async () => {
+          if (!venueIdentity) throw new Error('Missing saved forecast venue');
+          expect(
+            await updateSavedPlace(state.places, agentId, {
+              id: venueIdentity.id,
+              expectedRevision: venueIdentity.revision,
+              revision: randomUUID(),
+              generation: null,
+              details: null,
+            }),
+          ).toHaveProperty('snapshot');
+        };
         const synthetic = {
           ...deps,
           builtInEveningLookAhead: replacement,
@@ -1706,25 +1722,16 @@ for (const driver of ['postgres', 'firestore'] as const) {
           },
           calendarReader: async () => ({ complete: true, events: [] }),
           notifyOwner: undefined,
-          ...(eveningChange && {
-            householdCalendarLink: async () => {
-              expect(weatherCalls).toContainEqual({ phase: 'evening', venue: '22.57' });
-              if (mutated) return null;
-              mutated = true;
-              if (scenario === 'evening venue withdrawn before publication' && venueIdentity) {
-                expect(
-                  await updateSavedPlace(state.places, agentId, {
-                    id: venueIdentity.id,
-                    expectedRevision: venueIdentity.revision,
-                    revision: randomUUID(),
-                    generation: null,
-                    details: null,
-                  }),
-                ).toHaveProperty('snapshot');
-              }
-              return null;
-            },
-          }),
+          ...(eveningChange &&
+            !eveningAppend && {
+              householdCalendarLink: async () => {
+                expect(weatherCalls).toContainEqual({ phase: 'evening', venue: '22.57' });
+                if (mutated) return null;
+                mutated = true;
+                if (scenario === 'evening venue withdrawn before publication') await removeVenue();
+                return null;
+              },
+            }),
         };
 
         const repo = state.store
@@ -1878,6 +1885,39 @@ for (const driver of ['postgres', 'firestore'] as const) {
           : undefined;
         const publicationsBeforeEvening = vi.mocked(postOwnerNoticeWithDecisionFence).mock.results
           .length;
+        if (eveningAppend) {
+          const writer = vi.mocked(postOwnerNoticeWithDecisionFence);
+          const save = writer.getMockImplementation();
+          if (!save) throw new Error('Missing normal notice writer');
+          writer.mockImplementationOnce(async (store, input) => {
+            const weather = input.eveningWeather;
+            if (!weather) throw new Error('Missing projected evening weather');
+            expect(weather.evidence).toHaveLength(2);
+            mutated = true;
+            if (scenario === 'evening venue withdrawn at append') await removeVenue();
+            if (scenario === 'evening Calendar revoked at append') await withdraw?.();
+            const result = await save(
+              store,
+              scenario === 'evening forecast expired at append'
+                ? {
+                    ...input,
+                    eveningWeather: {
+                      ...weather,
+                      evidence: weather.evidence.map((item) => ({
+                        ...item,
+                        forecastExpiresAt: +evening - 1,
+                      })),
+                    },
+                  }
+                : input,
+            );
+            expect(result).toMatchObject({
+              status: 'stale',
+              inactiveWeatherOccurrences: weather.occurrences,
+            });
+            return result;
+          });
+        }
         const [eveningRun, dedicatedRun] = await Promise.all([
           executeTask(synthetic, eveningTask),
           replacement ? executeTask(synthetic, dedicatedTask) : null,

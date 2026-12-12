@@ -39,6 +39,7 @@ import {
   readPostgresSavedBriefing,
   readPostgresSchoolDeadlinePreference,
   readPostgresSchoolDeadlines,
+  savedPlaces,
   schedules,
   securityIncidentAttention,
   securityIncidents,
@@ -90,6 +91,7 @@ import {
   householdHandoffNoticePart,
   householdHandoffPublicationCurrent,
   INVITATION_REMINDER_LIMIT,
+  inactiveEveningWeatherEvidence,
   inactiveSchoolDeadlineIds,
   inMomentHorizon,
   invitationReminderWindowOpen,
@@ -1016,7 +1018,29 @@ export async function postOwnerNoticeWithDecisionFence(
     const weather = input.eveningWeather;
     const weatherKeys =
       weather?.occurrences.map((id) => eveningWeatherMomentKey(weather.tomorrow, id)) ?? [];
+    let inactiveWeatherAt: ((at: Date) => string[]) | undefined;
     if (weather && weatherKeys.length) {
+      const { base: calendar } = await readLockedPostgresHouseholdCalendar(
+        tx as unknown as Db,
+        input.agentId,
+      );
+      const venueIds = [...new Set(weather.evidence.map(({ venueId }) => venueId))];
+      const venues = venueIds.length
+        ? await tx
+            .select({ id: savedPlaces.id, revision: savedPlaces.revision })
+            .from(savedPlaces)
+            .where(
+              and(
+                eq(savedPlaces.agentId, input.agentId),
+                inArray(savedPlaces.id, venueIds),
+                isNotNull(savedPlaces.details),
+              ),
+            )
+            .for('share')
+        : [];
+      const activeVenues = new Map(venues.map(({ id, revision }) => [id, revision]));
+      inactiveWeatherAt = (at) =>
+        inactiveEveningWeatherEvidence(weather, input.agentId, calendar, activeVenues, at);
       const [owner] = await tx
         .select({ timezone: agents.timezone })
         .from(agents)
@@ -1579,6 +1603,7 @@ export async function postOwnerNoticeWithDecisionFence(
       : [];
     // Source reads and suggestion inserts may have waited. Recheck the publication windows.
     const writeAt = new Date();
+    const expiredWeather = inactiveWeatherAt?.(writeAt) ?? [];
     const expiredPreparations = birthdayTimeZone
       ? expiredBirthdayPreparations(reminders, writeAt, birthdayTimeZone)
       : [];
@@ -1623,12 +1648,14 @@ export async function postOwnerNoticeWithDecisionFence(
       expiredEveningDelivery ||
       expiredSchoolIds.length ||
       expiredSchoolCareIds.length ||
-      expiredPreparations.length
+      expiredPreparations.length ||
+      expiredWeather.length
     )
       throw new BriefingPublicationExpired({
         status: 'stale',
         inactiveSuggestionSourceRefs: [],
         inactiveSecurityIncidents: [],
+        ...(expiredWeather.length ? { inactiveWeatherOccurrences: expiredWeather } : {}),
         ...(expiredCommitmentDigests.length
           ? { inactiveMorningCommitmentIds: expiredCommitmentDigests }
           : {}),
@@ -1787,6 +1814,14 @@ export async function postOwnerNoticeWithDecisionFence(
           deliveredAt: publicationNow,
         })),
       );
+      const inactiveWeatherOccurrences = inactiveWeatherAt?.(new Date()) ?? [];
+      if (inactiveWeatherOccurrences.length)
+        throw new BriefingPublicationExpired({
+          status: 'stale',
+          inactiveSuggestionSourceRefs: [],
+          inactiveSecurityIncidents: [],
+          inactiveWeatherOccurrences,
+        });
     }
     // The locked task and profile cannot change while appending. Check the
     // server clock again after any writes that could have waited on a lock.
