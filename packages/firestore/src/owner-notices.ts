@@ -67,6 +67,7 @@ import {
   savedEveningWeatherOccurrences,
   schoolDeadlineMomentKey,
   securityIncidentId,
+  validateMorningCalendarLeadKeys,
 } from '@assistant/persistence';
 import { type DocumentSnapshot, Timestamp, type Transaction } from '@google-cloud/firestore';
 import { readFirestoreBirthdayGift } from './birthday-gift-idea.js';
@@ -517,6 +518,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
   ): Promise<OwnerNoticeDecisionFenceResult> {
     if (input.agentId !== this.agentId)
       throw new Error('Owner notice is outside the configured installation');
+    const calendarLeadKeys = validateMorningCalendarLeadKeys(input);
     const invitations = input.invitationReminders;
     if (
       invitations &&
@@ -574,6 +576,26 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         );
         if (saved) return { status: 'posted', ...saved, replayed: true };
       }
+      // Point reads include absent receipts. A concurrent Pulse admission
+      // writes these same documents, so the briefing cannot commit a stale read.
+      const calendarLeadReceipts = calendarLeadKeys.length
+        ? await tx.getAll(
+            ...calendarLeadKeys.map((key) =>
+              this.store.doc('proactiveMoments', proactiveMomentDocumentId(this.agentId, key)),
+            ),
+          )
+        : [];
+      const inactiveMorningCalendarLeadKeys = calendarLeadKeys.filter((key, index) => {
+        const receipt = calendarLeadReceipts[index];
+        if (!receipt?.exists) return false;
+        if (
+          receipt.get('agentId') !== this.agentId ||
+          receipt.get('momentKey') !== key ||
+          receipt.get('kind') !== 'event-lead'
+        )
+          throw new Error('Calendar lead receipt identity mismatch');
+        return true;
+      });
       const early = input.privateEarlyBriefing;
       if (early) {
         const health = await tx.get(this.store.doc('derivedHealth', this.agentId));
@@ -1248,6 +1270,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         inactiveDeliveryKeys.length ||
         inactiveBirthdayReminderKeys.length ||
         inactiveMorningCommitmentIds.length ||
+        inactiveMorningCalendarLeadKeys.length ||
         inactiveSchool.length ||
         inactiveSchoolChildIds.length ||
         inactiveSchoolCareChildIds.length ||
@@ -1263,6 +1286,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
           ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
           ...(inactiveMorningCommitmentIds.length ? { inactiveMorningCommitmentIds } : {}),
+          ...(inactiveMorningCalendarLeadKeys.length ? { inactiveMorningCalendarLeadKeys } : {}),
           status: 'stale',
           ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
           ...(inactiveInvitationReminderKeys.size

@@ -18,6 +18,7 @@ import {
   leaveTripMomentPrefix,
   leaveTripSupersedesFixedLead,
   mergeCalendarRecovery,
+  momentReceiptId,
   PULSE_BILL_DISCOVERY_LIMIT,
   PULSE_TRIP_BOOKING_SCAN_LIMIT,
   PULSE_TRIP_PROPOSAL_HISTORY_LIMIT,
@@ -165,9 +166,18 @@ export class FirestorePulseRepository implements PulseRepository {
     return result.data().count;
   }
 
-  async rankingState(agentId: string, keys: string[]) {
+  async rankingState(agentId: string, keys: string[], digestKeys: string[] = []) {
     const settings = new FirestoreSettingsRepository(this.store, agentId);
-    const disabledKinds = await settings.getDisabledPulseKinds(agentId);
+    const [disabledKinds, previousDigests] = await Promise.all([
+      settings.getDisabledPulseKinds(agentId),
+      digestKeys.length
+        ? this.store.db.getAll(
+            ...digestKeys.map((key) =>
+              this.store.doc('commitmentDigestMentions', momentReceiptId(agentId, key)),
+            ),
+          )
+        : [],
+    ]);
     const saidKeys: string[] = [];
     for (let i = 0; i < keys.length; i += 30) {
       const existing = await this.store
@@ -177,6 +187,10 @@ export class FirestorePulseRepository implements PulseRepository {
         .select('momentKey')
         .get();
       for (const row of existing.docs) saidKeys.push(row.get('momentKey'));
+    }
+    for (const [index, row] of previousDigests.entries()) {
+      const key = digestKeys[index];
+      if (key && row.get('agentId') === agentId && row.get('momentKey') === key) saidKeys.push(key);
     }
     return { disabledKinds, saidKeys };
   }

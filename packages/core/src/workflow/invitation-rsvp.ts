@@ -23,10 +23,15 @@ export async function invitationRsvpTarget(
   const anchor = await sync?.readInvitationRsvpDelivery?.(agentId, scope);
   if (!sync || !anchor) return null;
   const current = await sync.currentInvitation?.(agentId, anchor.threadId);
+  if (!current || current.providerMessageId !== anchor.providerMessageId) return null;
+  const { invitationIdentity, rsvpDeadline } = current.invitation;
   if (
-    !current ||
-    current.providerMessageId !== anchor.providerMessageId ||
-    anchor.momentKey !== `rsvp-pending:first:${current.invitation.invitationIdentity}`
+    anchor.momentKey !== `rsvp-pending:first:${invitationIdentity}` &&
+    !(
+      anchor.channel === 'provider' &&
+      rsvpDeadline &&
+      anchor.momentKey === `rsvp-pending:deadline:${invitationIdentity}:${rsvpDeadline}`
+    )
   )
     return null;
   return { anchor, current, sync };
