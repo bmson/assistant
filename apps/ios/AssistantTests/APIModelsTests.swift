@@ -3165,6 +3165,26 @@ final class APIModelsTests: XCTestCase {
         XCTAssertFalse(normalizedRange.contains("6:00 AM–2:00 AM"), range)
     }
 
+    func testSavedSnoozeReceiptUsesOwnerDateAndNumericOffset() {
+        let locale = Locale(identifier: "en_US")
+        func label(_ value: String?, zone: String? = "America/Los_Angeles") -> String {
+            SavedSnoozeReceiptPresentation.label("Snoozed", until: value, ownerTimeZoneID: zone, locale: locale)
+        }
+        let midnight = label("2026-11-26T07:45:00Z")
+        XCTAssertTrue(midnight.contains("Nov 25"), midnight)
+        XCTAssertTrue(midnight.contains("11:45"), midnight)
+        XCTAssertTrue(midnight.contains("GMT-8"), midnight)
+        let first = label("2026-11-01T08:30:00Z")
+        let second = label("2026-11-01T01:30:00-08:00")
+        XCTAssertTrue(first.contains("GMT-7"), first)
+        XCTAssertTrue(second.contains("GMT-8"), second)
+        XCTAssertTrue(first.contains("1:30"), first)
+        XCTAssertTrue(second.contains("1:30"), second)
+        XCTAssertEqual(label("2026-11-01T08:30:00"), "Snoozed")
+        XCTAssertEqual(label("2026-11-01T08:30:00Z", zone: nil), "Snoozed")
+        XCTAssertEqual(label("2026-11-01T08:30:00Z", zone: "Invalid/Zone"), "Snoozed")
+    }
+
     func testSavedCalendarAlertAndSnoozeKeepTheOwnerBoundaryAndOffsets() throws {
         let zone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
         let locale = Locale(identifier: "en_US")

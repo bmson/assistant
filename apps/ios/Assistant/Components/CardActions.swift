@@ -158,6 +158,17 @@ extension GeneratedCardValue {
     }
 }
 
+enum SavedSnoozeReceiptPresentation {
+    static func label(
+        _ status: String, until: String?, ownerTimeZoneID: String?, locale: Locale = .autoupdatingCurrent
+    ) -> String {
+        guard let until,
+              let clock = GeneratedCardValue.displayInstant(until, ownerTimeZoneID: ownerTimeZoneID, locale: locale)
+        else { return status }
+        return "\(status) until \(clock)"
+    }
+}
+
 struct PulseMailCardContext {
     let cardId: String
     let messageId: String
@@ -166,7 +177,7 @@ struct PulseMailCardContext {
 
 struct PulseMailCardActions: View {
     let context: PulseMailCardContext
-    let timeZone: TimeZone
+    let ownerTimeZone: TimeZone?
     @Environment(\.scenePhase) private var scenePhase
     @State private var state: PulseMailCardReadback.State?
     @State private var unavailable = false
@@ -196,9 +207,9 @@ struct PulseMailCardActions: View {
                 Text("Marked done")
                 button("Reopen", decision: .reopen)
             case .snoozed:
-                if let wake {
-                    Text("Snoozed until \(wake.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: timeZone)))")
-                }
+                Text(SavedSnoozeReceiptPresentation.label(
+                    "Snoozed", until: state?.snoozedUntil, ownerTimeZoneID: ownerTimeZone?.identifier
+                ))
             case nil:
                 if unavailable { Text("This email no longer has an available action.") }
             }
@@ -402,10 +413,9 @@ struct DeliveryNoticeCard<Content: View>: View {
 
     private func receipt(_ state: DeliveryNoticeState) -> String {
         if state.status == .done { return "Done" }
-        guard let deadline = state.deadline, let timeZone = TimeZone(identifier: state.timeZone) else { return "Snoozed" }
-        var format = Date.FormatStyle(date: .omitted, time: .shortened)
-        format.timeZone = timeZone
-        return "Snoozed until \(deadline.formatted(format))"
+        return SavedSnoozeReceiptPresentation.label(
+            "Snoozed", until: state.snoozedUntil, ownerTimeZoneID: state.timeZone
+        )
     }
 
     private func refresh() async {
@@ -446,7 +456,7 @@ struct DeliveryNoticeCard<Content: View>: View {
 }
 
 struct SavedCommitmentCardAction: View {
-    let timeZone: TimeZone
+    let ownerTimeZone: TimeZone?
     let load: (CommitmentReminderDecision.Action?) async throws -> SavedCommitmentCardState?
     @State private var state: SavedCommitmentCardState?
     @State private var pending = false
@@ -456,11 +466,10 @@ struct SavedCommitmentCardAction: View {
         VStack(alignment: .leading, spacing: 6) {
             if state?.status == .done {
                 Label("Done", systemImage: "checkmark").font(.caption)
-            } else if state?.status == .snoozed,
-                      let value = state?.receipt?.snoozedUntil,
-                      let date = ISO8601DateFormatter.assistant.date(from: value) {
-                Label("Reminder snoozed until \(date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: timeZone)))",
-                      systemImage: "clock").font(.caption)
+            } else if state?.status == .snoozed {
+                Label(SavedSnoozeReceiptPresentation.label(
+                    "Reminder snoozed", until: state?.receipt?.snoozedUntil, ownerTimeZoneID: ownerTimeZone?.identifier
+                ), systemImage: "clock").font(.caption)
             } else if state?.status == .active {
                 AssistantFlowLayout(spacing: 8) {
                     if state?.canSnooze == true {

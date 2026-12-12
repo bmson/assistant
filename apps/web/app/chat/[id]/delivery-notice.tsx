@@ -2,6 +2,7 @@
 
 import type { DeliveryNoticeChoice, DeliveryNoticeState } from '@assistant/persistence';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { savedSnoozeTimeLabel } from '@/lib/saved-card-time';
 
 const actionClass =
   'rounded-lg border border-edge bg-raised px-3 py-2 text-sm font-medium text-strong hover:bg-surface disabled:opacity-50';
@@ -91,7 +92,8 @@ export function DeliveryNotice({
   }, [endpoint, deadline]);
 
   const retryDecision = unconfirmed.current?.decision;
-  const compact = state?.status === 'done' || deadline;
+  const compact = state?.status === 'done' || state?.status === 'snoozed';
+  const resumeLabel = savedSnoozeTimeLabel(deadline, state?.timeZone);
   return (
     <div>
       {compact ? (
@@ -101,9 +103,11 @@ export function DeliveryNotice({
         >
           <p className="text-sm font-medium text-strong">{title}</p>
           <p className="text-sm text-muted">
-            {deadline && state
-              ? `Snoozed until ${new Intl.DateTimeFormat(undefined, { timeStyle: 'short', timeZone: state.timeZone }).format(new Date(deadline))}`
-              : 'Done'}
+            {state?.status === 'done'
+              ? 'Done'
+              : resumeLabel
+                ? `Snoozed until ${resumeLabel}`
+                : 'Snoozed'}
           </p>
         </div>
       ) : (
