@@ -339,7 +339,8 @@ struct MessageBubble: View {
                     savedMessageId: message.isDurableLogRow ? message.id : nil,
                     invitationRsvpOpenApprovals: openApprovals,
                     proactiveSourceURLs: proactiveSourceURLs,
-                    securityReviewCardIds: securityReviewCardIds
+                    securityReviewCardIds: securityReviewCardIds,
+                    pulseRatingCardIDs: pulseRatingCardIDs
                 )
             }
 
@@ -358,6 +359,16 @@ struct MessageBubble: View {
                   data["securityReview"]?.objectValue != nil,
                   let id = data["id"]?.string, id.hasPrefix("security-incident:") else { return nil }
             return id
+        })
+    }
+
+    private var pulseRatingCardIDs: Set<String> {
+        guard message.isDurableLogRow else { return [] }
+        return Set(message.parts.compactMap { part in
+            guard part.type == "data-card", let data = part.data?.objectValue,
+                  data["pulseRatingAvailable"]?.boolValue == true,
+                  data["pulseMailSource"]?.string == nil else { return nil }
+            return data["id"]?.string
         })
     }
 
@@ -2876,6 +2887,7 @@ struct RichResponseCards: View {
     let invitationRsvpOpenApprovals: (() -> Void)?
     let proactiveSourceURLs: [String: URL]
     let securityReviewCardIds: Set<String>
+    let pulseRatingCardIDs: Set<String>
 
     init(cards: [MessageResponseCard], onSend: ((String) -> Void)? = nil,
          onRefresh: ((String, String?) async -> String?)? = nil,
@@ -2885,7 +2897,8 @@ struct RichResponseCards: View {
          deliveryNotice: DeliveryNoticeContext? = nil,
          savedMessageId: String? = nil,
          invitationRsvpOpenApprovals: (() -> Void)? = nil,
-         proactiveSourceURLs: [String: URL] = [:], securityReviewCardIds: Set<String> = []) {
+         proactiveSourceURLs: [String: URL] = [:], securityReviewCardIds: Set<String> = [],
+         pulseRatingCardIDs: Set<String> = []) {
         self.cards = cards
         self.onSend = onSend
         self.onRefresh = onRefresh
@@ -2897,6 +2910,7 @@ struct RichResponseCards: View {
         self.invitationRsvpOpenApprovals = invitationRsvpOpenApprovals
         self.proactiveSourceURLs = proactiveSourceURLs
         self.securityReviewCardIds = securityReviewCardIds
+        self.pulseRatingCardIDs = pulseRatingCardIDs
     }
 
     @Environment(\.shipmentNotificationScroll) private var shipmentNotificationScroll
@@ -4263,6 +4277,12 @@ struct RichResponseCards: View {
             if let context = pulseMailContext, context.cardId == id {
                 PulseMailCardActions(context: context, timeZone: timeZone ?? .current)
                     .id(context.messageId)
+            }
+            if pulseRatingCardIDs.contains(id), let messageId = savedMessageId, let model {
+                SavedPulseRatingAction { choice in
+                    try await model.pulseCardRating(messageId: messageId, cardId: id, choice: choice)
+                }
+                .id("\(messageId)/\(id)")
             }
         }
             }
