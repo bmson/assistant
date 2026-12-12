@@ -9,6 +9,7 @@ import {
   conversations,
   createPostgresExecutionPersistence,
   createPostgresScheduleRepository,
+  createPostgresSettingsRepository,
   type Db,
   messages,
   proactiveMoments,
@@ -17,6 +18,7 @@ import {
 import {
   createFirestoreExecutionPersistence,
   FirestoreScheduleRepository,
+  FirestoreSettingsRepository,
 } from '@assistant/firestore';
 import {
   awarenessTaskSchedule,
@@ -109,7 +111,7 @@ describe('D1 moment framework', () => {
           };
           if (store) await store.doc('conversations', conversation.id).set(conversation);
           else await db.insert(conversations).values(conversation);
-          const seed = async (title: string, dueAt: Date) => {
+          const seed = async (title: string, dueAt: Date, confidence = '0.9') => {
             const source = {
               id: randomUUID(),
               conversationId: conversation.id,
@@ -131,7 +133,7 @@ describe('D1 moment framework', () => {
               details: '',
               status: 'open',
               dueAt,
-              confidence: '0.9',
+              confidence,
               contentHash: randomUUID(),
               createdAt: now,
               updatedAt: now,
@@ -335,6 +337,55 @@ describe('D1 moment framework', () => {
               ).map((row) => row.id);
           expect(secondRead).toEqual([notice[0]?.id]);
           expect((await runPulse({ db, persistence }, { agentId, now })).delivered).toBeNull();
+          setClock(+now + 24 * HOUR);
+          const nearer = await seed(
+            'Check a tentative fictional delivery',
+            new Date(+now + HOUR),
+            '0.2',
+          );
+          const verified = await seed(
+            'Return a confirmed fictional delivery',
+            new Date(+now + 2 * HOUR),
+            '0.9',
+          );
+          const settings = store
+            ? new FirestoreSettingsRepository(store, agentId)
+            : createPostgresSettingsRepository(db);
+          await settings.patchPulseKindPreferences(agentId, { 'commitment-due': false });
+          const muted = await pulse();
+          expect(muted.result).toMatchObject({ delivered: null, heldBy: 'kind-disabled' });
+          const noticesFor = async (taskId: string) =>
+            store
+              ? (await store.collection('messages').where('taskId', '==', taskId).get()).docs.map(
+                  (doc) => decodeRecord<Records['messages']>(doc.data()),
+                )
+              : db.select().from(messages).where(eq(messages.taskId, taskId));
+          expect(await noticesFor(muted.task.id)).toEqual([]);
+          await settings.patchPulseKindPreferences(agentId, { 'commitment-due': true });
+          setClock(+now + 20 * 60_000);
+          const ranked = await pulse();
+          expect(ranked.result.delivered).toBe('commitment-due');
+          const [savedRanked] = await noticesFor(ranked.task.id);
+          const rankedKey = commitmentDueMomentKey(verified.id, verified.dueAt);
+          const nearerKey = commitmentDueMomentKey(nearer.id, nearer.dueAt);
+          expect(JSON.stringify(savedRanked?.parts)).toContain(rankedKey);
+          expect(JSON.stringify(savedRanked?.parts)).not.toContain(nearerKey);
+          const rankedLedger = async () =>
+            store
+              ? (
+                  await store
+                    .collection('proactiveMoments')
+                    .where('momentKey', '==', rankedKey)
+                    .get()
+                ).docs
+              : db.select().from(proactiveMoments).where(eq(proactiveMoments.momentKey, rankedKey));
+          expect(await rankedLedger()).toHaveLength(1);
+          expect(
+            (await runPulse({ db, persistence }, { agentId, now, taskId: ranked.task.id }))
+              .delivered,
+          ).toBeNull();
+          expect((await noticesFor(ranked.task.id)).map(({ id }) => id)).toEqual([savedRanked?.id]);
+          expect(await rankedLedger()).toHaveLength(1);
           expect(
             codeJobName({
               ...reviewTask,
