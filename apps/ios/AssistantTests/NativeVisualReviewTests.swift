@@ -2116,17 +2116,21 @@ final class NativeVisualReviewTests: XCTestCase {
         let model = AppModel(apiClient: client, defaults: defaults)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let start = Date.now.addingTimeInterval(5 * 60)
-        var richCards: [MessageResponseCard] = (0..<6).map { index in
-            .event(id: "rhythm-rich-\(index)", start: start.addingTimeInterval(Double(index) * 86400).ISO8601Format(),
-                   time: index == 5 ? "09:00" : "11:45 AM – 12:55 PM Pacific Time", title: "A deliberately long planning meeting title for the full family travel itinerary \(index)",
-                   location: "North waterfront conference room, beyond the old station and the harbor entrance",
-                   attendees: ["Robin — accepted"], calendars: ["Family planning calendar"],
-                   calendarLinkURL: "https://calendar.google.com/event/rhythm-\(index)",
-                   meetingLinkURL: "https://meet.google.com/rhythm-\(index)")
+        let fixtureZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = fixtureZone
+        var richCards: [MessageResponseCard] = try (0..<6).map { index in
+            let day = try XCTUnwrap(calendar.date(byAdding: .day, value: index, to: start))
+            return .event(id: "rhythm-rich-\(index)", start: day.ISO8601Format(),
+                          time: index == 5 ? "09:00" : "11:45 AM – 12:55 PM Pacific Time", title: "A deliberately long planning meeting title for the full family travel itinerary \(index)",
+                          location: "North waterfront conference room, beyond the old station and the harbor entrance",
+                          attendees: ["Robin — accepted"], calendars: ["Family planning calendar"],
+                          calendarLinkURL: "https://calendar.google.com/event/rhythm-\(index)",
+                          meetingLinkURL: "https://meet.google.com/rhythm-\(index)", timeZone: fixtureZone)
         }
         richCards.insert(.event(id: "rhythm-rich-same-day", start: start.ISO8601Format(), time: "All afternoon",
                                 title: "Second event on the first day", location: "", attendees: [], calendars: ["Work"],
-                                calendarLinkURL: nil, meetingLinkURL: nil), at: 1)
+                                calendarLinkURL: nil, meetingLinkURL: nil, timeZone: fixtureZone), at: 1)
         // Production composes all day groups before non-event cards. An input
         // interleaving does not create a rendered day/non-day/day sequence.
         richCards.insert(try XCTUnwrap(MessageResponseCard(part: .init(type: "data-card", data: RichMessageFixture.alert))), at: 2)
@@ -3138,6 +3142,13 @@ final class NativeVisualReviewTests: XCTestCase {
         XCTAssertEqual(model.mcpConnections.map(\.id), [connection.id])
 
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        // Capture the full compact Skills page before mounting all the row-only cases.
+        // Keep the shared capture budget and Retired's normal collapsed state.
+        try await captureBounded(
+            Page("skills-compact-accessibility", WorkspaceView(area: .skills)),
+            scheme: .light, size: .accessibility3, scene: scene, model: model, viewportWidth: 320
+        )
+
         let productionScreen = try XCTUnwrap(MoreView.visualReviewScreen("connected-tools", workspace: workspace))
         try await captureBounded(
             Page("connected-tools-production-get-fixture", productionScreen),
@@ -3385,13 +3396,6 @@ final class NativeVisualReviewTests: XCTestCase {
             XCTAssertEqual(armedSurface.height, resting393[id]!.height, accuracy: 1,
                            "Arming Remove must not grow the \(id) surface height.")
         }
-
-        // Actual Skills composition shares the same four-case screenshot budget.
-        // Retired remains in its real default state: no private expansion injection.
-        try await captureBounded(
-            Page("skills-compact-accessibility", WorkspaceView(area: .skills)),
-            scheme: .light, size: .accessibility3, scene: scene, model: model, viewportWidth: 320
-        )
         XCTAssertTrue(NativeReviewProtocol.externalRequests.isEmpty)
         XCTAssertTrue(NativeReviewProtocol.mutations.isEmpty, "No write request may be sent by a visual review fixture.")
     }

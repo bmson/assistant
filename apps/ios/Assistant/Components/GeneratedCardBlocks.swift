@@ -356,7 +356,7 @@ struct GeneratedCardBlockView: View {
         if fact.sensitive {
             SensitiveCardValue(fact: fact)
         } else {
-            Text(fact.value)
+            Text(GeneratedCardValue.displayInstant(fact.value, ownerTimeZoneID: ownerTimeZoneID) ?? fact.value)
                 .font(font)
                 .foregroundStyle(ink)
                 .fixedSize(horizontal: false, vertical: true)
@@ -956,6 +956,12 @@ enum GeneratedCardValue {
         return formatter
     }()
 
+    static func literalDate(_ value: String) -> Date? {
+        guard value.count == 10, let date = calendarDay.date(from: value),
+              calendarDay.string(from: date) == value else { return nil }
+        return date
+    }
+
     static func number(_ value: String) -> Double? {
         guard let match = value.trimmingCharacters(in: .whitespacesAndNewlines).wholeMatch(of: figure),
               let captured = match.output[1].substring else { return nil }
@@ -996,7 +1002,7 @@ enum GeneratedCardValue {
         }
         let day = String(local.prefix(10))
         guard local.range(of: localDateTime, options: .regularExpression) != nil,
-              let parsedDay = calendarDay.date(from: day), calendarDay.string(from: parsedDay) == day,
+              literalDate(day) != nil,
               let date = ISO8601DateFormatter.flexible(String(local) + (local.count == 16 ? ":00" : "") + suffix)
         else { return nil }
         return (date, zone)

@@ -117,6 +117,8 @@ export interface ToolContextLike {
   taskLeaseToken?: string | null;
   /** Server-derived creation key for one accepted, saved birthday proposal. */
   acceptedBirthdayGiftPlan?: string;
+  /** Server-verified accepted booking, limited to an owner-only Calendar review. */
+  acceptedBookingCalendarProposal?: { title: string; start: string; end?: string; allDay: boolean };
   agentId: string;
   conversationId?: string;
   /** Text from the persisted admission of a direct owner dashboard chat turn. */

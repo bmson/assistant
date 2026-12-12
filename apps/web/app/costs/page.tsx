@@ -143,7 +143,7 @@ export default async function CostsPage() {
       ) : null}
 
       <BillingCoverageSummary coverage={billingCoverage} />
-      <ProviderBillingCards reports={billing} />
+      <ProviderBillingCards reports={billing} ownerTimeZone={tz} />
 
       {/* Burn vs caps */}
       <section className="mt-8 grid gap-4 sm:grid-cols-2">

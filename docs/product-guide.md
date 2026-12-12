@@ -270,9 +270,9 @@ Sources: [Situation Packs contract](situation-packs.md), [pack use cases](../pac
 
 ## People
 
-**Retained web implementation (currently redirected):** `/people`, `/people/[id]`. **iOS:** People and person detail/connections.
+**Web:** `/people`, `/people/[id]`. **iOS:** People and person detail/connections.
 
-People is a person-centered view of contacts, remembered facts, relationships, recent interactions, and important dates. It overlaps the graph by design but adds communication identity and contact management. Search and grouping help find a person; upcoming occasions provide timely context.
+People is a person-centered view of contacts, remembered facts, relationships, recent interactions, and important dates. It overlaps the graph by design but adds communication identity and contact management. Search and grouping help find a person. Upcoming occasions provide timely context. Signed-in web People shows a private **You** entry for the saved owner. It opens that owner’s read-only People entry.
 
 A person detail shows identity, relationship to the owner, saved facts, direct and related connections, events, and occasions. Applicable controls edit contact details or relationship, manage known status, merge duplicates, and add or review birthdays and anniversaries. The legacy `/profile/people/[id]` route redirects here.
 

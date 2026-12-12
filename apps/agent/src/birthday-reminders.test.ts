@@ -20,6 +20,7 @@ import {
   createFirestoreExecutionPersistence,
   FirestoreProfileOccasionCommandRepository,
   FirestoreScheduleRepository,
+  firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
   DAILY_BRIEFING,
@@ -291,6 +292,19 @@ for (const driver of ['postgres', 'firestore'] as const) {
           messageId: advanceNotice.id,
           deliveredAt: now,
         });
+        if (store) {
+          const readClaims = async () =>
+            (await firestoreSavedPulseDeliveryClaims(store)(agentId, new Date(+now + 1))).filter(
+              (claim) => claim.momentKey === momentKey,
+            );
+          const delivered = { kind: 'gift-ship-by', momentKey, hasSavedNotice: true };
+          expect(await readClaims()).toEqual([delivered]);
+          const receiptRef = store.doc('commitmentDigestMentions', receiptId);
+          await receiptRef.update({ messageId: randomUUID() });
+          expect(await readClaims()).toEqual([{ ...delivered, hasSavedNotice: false }]);
+          await receiptRef.update({ messageId: advanceNotice.id });
+          expect(await readClaims()).toEqual([delivered]);
+        }
         expect((await brief(advance)).outcome).toEqual({
           kind: 'delivered',
           messageId: advanceNotice.id,

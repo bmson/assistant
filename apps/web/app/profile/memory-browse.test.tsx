@@ -15,6 +15,11 @@ const mocks = vi.hoisted(() => ({
   map: vi.fn(),
   graph: vi.fn(),
   pgRead: vi.fn(),
+  pgOwner: vi.fn(),
+  pgTransaction: vi.fn(),
+  pgSelfRepository: vi.fn(),
+  pgSelf: vi.fn(),
+  pgFinalFence: vi.fn(),
   getStore: vi.fn(),
   fsPeople: vi.fn(),
   fsPerson: vi.fn(),
@@ -27,6 +32,8 @@ const mocks = vi.hoisted(() => ({
   fsPrivacyRead: vi.fn(),
   fsPrivacyAssert: vi.fn(),
 }));
+const pgSavepoint = Object.freeze({ fixture: 'self-read savepoint' });
+const pgLease = Object.freeze({ transaction: mocks.pgTransaction });
 const firestoreStore = Object.freeze({ db: Object.freeze({ terminate: mocks.terminate }) });
 mocks.getStore.mockReturnValue(firestoreStore);
 vi.mock('@/auth', () => ({ requireOwner: mocks.owner }));
@@ -64,6 +71,8 @@ vi.mock('@assistant/application', async (original) => ({
 }));
 vi.mock('@/lib/server', () => ({
   withPostgresMemoryBrowseRead: mocks.pgRead,
+  assertPostgresInstallationOwner: mocks.pgOwner,
+  createPostgresProfilePeopleReadRepository: mocks.pgSelfRepository,
   getFirestoreInstallationStore: mocks.getStore,
 }));
 vi.mock('@assistant/firestore', async (original) => ({
@@ -95,6 +104,7 @@ import SavedNotePage from './knowledge/notes/[id]/page';
 import Knowledge from './knowledge/page';
 import Hub from './page';
 
+const ownerId = '00000000-0000-4000-8000-000000000002';
 const personId = '00000000-0000-4000-8000-000000000001';
 const emptyMap = {
   nodes: [],
@@ -112,7 +122,16 @@ beforeEach(() => {
   mocks.fsPrivacyRead.mockResolvedValue(null);
   mocks.fsPrivacyAssert.mockResolvedValue(undefined);
   mocks.owner.mockResolvedValue({ user: { email: 'owner@example.test' } });
-  mocks.pgRead.mockImplementation(async (read) => read({}));
+  mocks.pgRead.mockImplementation(async (read) => {
+    const result = await read(pgLease);
+    await mocks.pgFinalFence();
+    return result;
+  });
+  mocks.pgOwner.mockResolvedValue(ownerId);
+  mocks.pgTransaction.mockImplementation(async (read) => read(pgSavepoint));
+  mocks.pgSelfRepository.mockReturnValue({ getOwnerContact: mocks.pgSelf });
+  mocks.pgSelf.mockResolvedValue(null);
+  mocks.pgFinalFence.mockResolvedValue(undefined);
   mocks.people.mockResolvedValue([]);
   mocks.fsPeople.mockResolvedValue([]);
   mocks.person.mockResolvedValue(null);
@@ -390,9 +409,28 @@ describe('Memory browse server composition', () => {
         expect(mocks.getStore).toHaveBeenCalledOnce();
         expect(mocks.getStore.mock.results[0]?.value).toBe(firestoreStore);
         expect(mocks.terminate).not.toHaveBeenCalled();
+      } else {
+        expect(mocks.pgOwner).toHaveBeenCalledExactlyOnceWith(pgLease);
+        expect(mocks.pgSelfRepository).toHaveBeenCalledExactlyOnceWith(pgSavepoint, ownerId);
+        expect(mocks.pgSelf).toHaveBeenCalledOnce();
+        expect(mocks.pgFinalFence).toHaveBeenCalledOnce();
+        expect(html).not.toContain('?self=1');
       }
     },
   );
+  it('withholds PostgreSQL directory results when the final lease fence fails', async () => {
+    const { people } = createProductVisualData(false);
+    const person = people[0];
+    if (!person) throw new Error('Expected a synthetic directory row');
+    mocks.people.mockResolvedValue(people);
+    mocks.pgFinalFence.mockRejectedValueOnce(new Error('Privacy fence changed'));
+    const html = renderToStaticMarkup(await People({ searchParams: Promise.resolve({}) }));
+    expect(mocks.pgSelf).toHaveBeenCalledOnce();
+    expect(mocks.pgFinalFence).toHaveBeenCalledOnce();
+    expect(html).toContain('Could not load this view');
+    expect(html).not.toContain(person.name);
+    expect(html).not.toContain(`/people/${person.id}`);
+  });
   it.each(['wrong-owner', 'erasure', 'unavailable'])(
     'never turns PG %s failure into empty directory',
     async (reason) => {

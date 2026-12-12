@@ -11,6 +11,7 @@ import {
   createPostgresScheduleRepository,
   type Db,
   maintenanceCursors,
+  readPostgresSavedBriefing,
   schedules,
   tasks,
 } from '@assistant/db';
@@ -28,9 +29,11 @@ import {
 } from '@assistant/persistence';
 import { and, eq } from 'drizzle-orm';
 import { expect, vi } from 'vitest';
+import { FirestoreNudgePolicyRepository } from '../../../packages/firestore/src/nudge-policy.js';
 import { encodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { ensureWeeklyReviewSchedule } from './awareness-schedule.js';
+import { policyGatedOutOfBand } from './deps.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 import type { ReplayDriver, ReplayTick } from './proactive-replay-score.js';
 import { weeklyReviewJob } from './weekly-review-job.js';
@@ -90,6 +93,11 @@ export async function ambientFixture(driver: ReplayDriver) {
   const phone = vi.fn(async (_input: Parameters<NonNullable<ExecutorDeps['notifyOwner']>>[0]) =>
     notificationLeg('out-of-band', 'skipped', 'synthetic benchmark sink'),
   );
+  const phoneWithPolicy = policyGatedOutOfBand(
+    store ? new FirestoreNudgePolicyRepository(store, ownerId) : db,
+    async () => owner,
+    { notifyOwner: phone, notifyApprovals: async () => {} },
+  ).notifyOwner;
   const dispatch = vi.fn(async () => {
     throw new Error('No external dispatch in replay');
   });
@@ -187,8 +195,9 @@ export async function ambientFixture(driver: ReplayDriver) {
       ? await readCursor(briefingCursorName(ownerId, payload.scheduleId))
       : null;
     const checkpoint = readBriefingWatchdogRecord(rawCursor);
-    const publication =
-      (await persistence.ownerNotices?.readBriefingPublication?.(ownerId, task.id)) ?? null;
+    const publication = store
+      ? ((await persistence.ownerNotices?.readBriefingPublication?.(ownerId, task.id)) ?? null)
+      : await readPostgresSavedBriefing(db, ownerId, task.id);
     const messages = await noticeTaskMessages(task.id);
     const saved = publication
       ? messages.find((message) => message.id === publication.messageId)
@@ -247,6 +256,7 @@ export async function ambientFixture(driver: ReplayDriver) {
     enroll,
     fire,
     findOccurrence,
+    phoneWithPolicy,
     observe,
     repeat,
     weekly,

@@ -1715,6 +1715,33 @@ export class ToolDispatcher {
     const directOwnerChat = input.task.type === 'chat_turn' && input.ctx.trust === 'owner';
     const enforceFullIntentScopes =
       input.ctx.tainted && (input.ctx.trust === 'owner' || input.ctx.trust === 'assistant');
+    const bookingReview =
+      input.toolName === 'calendar.create_event' && input.ctx.trust === 'owner'
+        ? input.ctx.acceptedBookingCalendarProposal
+        : undefined;
+    if (bookingReview) {
+      if (
+        !Array.isArray(args.attendees) ||
+        args.attendees.length !== 0 ||
+        args.description !== '' ||
+        args.location !== '' ||
+        args.summary !== bookingReview.title ||
+        args.allDay !== bookingReview.allDay ||
+        typeof args.start !== 'string' ||
+        (bookingReview.allDay
+          ? args.start !== bookingReview.start || args.end !== bookingReview.end
+          : Date.parse(args.start) !== Date.parse(bookingReview.start))
+      ) {
+        return {
+          kind: 'rejected',
+          reason: 'Calendar details do not match the saved owner-only booking proposal.',
+        };
+      }
+      // The saved action names the owner's calendar. Resolve its stable ID
+      // before approval, independently of any destination suggested by a model.
+      args.account = 'personal';
+      args.calendarId = 'primary';
+    }
     if (directOwnerChat || enforceFullIntentScopes) {
       const requiredScopes = requiredOwnerIntentScopes(
         input.toolName,
@@ -1732,6 +1759,8 @@ export class ToolDispatcher {
           : requiredScopes;
       const authorizedScopes = new Set(input.ctx.ownerIntent?.authorizedScopes ?? []);
       if (savedNewsRead) authorizedScopes.add('external_read');
+      // The scope is local to this call, which still takes personal Calendar approval.
+      if (bookingReview) authorizedScopes.add('external_send');
       if (
         input.ctx.trust === 'owner' &&
         input.toolName === 'situations.change' &&

@@ -5,7 +5,6 @@ import { UploadPanel } from '@/app/upload-panel';
 import { requireOwner } from '@/auth';
 import { getFirestoreDocumentsOverview } from '@/lib/firestore-documents';
 import { relativeTime } from '@/lib/format';
-import { getApplication } from '@/lib/server';
 import { btn, cardGridClass, EmptyState, PageHeader, PageShell, SectionHeading } from '@/lib/ui';
 import { DocumentCard, type DocumentCardView } from './document-card';
 
@@ -24,13 +23,7 @@ export default async function DocumentsPage() {
   const config = loadConfig();
   if (!isModuleEnabled(config, 'documents')) notFound();
   const now = new Date();
-  const {
-    documents: docs,
-    stats,
-    primaryConversationId,
-  } = config.PERSISTENCE_DRIVER === 'firestore'
-    ? await getFirestoreDocumentsOverview()
-    : await getApplication().getDocuments();
+  const { documents: docs, stats, primaryConversationId } = await getFirestoreDocumentsOverview();
   const chatHref = primaryConversationId ? `/chat/${primaryConversationId}` : '/chat';
 
   const views: DocumentCardView[] = docs.map((d) => ({
