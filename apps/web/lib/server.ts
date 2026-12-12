@@ -9,7 +9,6 @@ import { leaveTripsEnabled } from '@assistant/config';
 import { isModuleEnabled } from '@assistant/config/modules';
 import { getTaskQueue } from '@assistant/core/queue';
 import {
-  createPostgresLeaveTripRepository,
   previousPostgresNews,
   readPostgresNewsClaim,
   readPostgresSavedBriefing,
@@ -151,11 +150,7 @@ import {
 } from '@assistant/application/profile';
 import { getProviderBilling } from '@assistant/application/provider-billing';
 import { createSchoolRhythmService } from '@assistant/application/school-rhythm';
-import {
-  createPostgresSettingsPersistence,
-  createSettingsFacade,
-  type SleepWindowInput,
-} from '@assistant/application/settings';
+import { createSettingsFacade, type SleepWindowInput } from '@assistant/application/settings';
 import type { todayWindow } from '@assistant/application/today';
 import { createWeeklyCarePlanService } from '@assistant/application/weekly-care-plan';
 import {
@@ -209,18 +204,15 @@ import {
   createPostgresApplicationChatPersistence,
   createPostgresAuditInvestigationRepository,
   createPostgresCardFormAdmissionRepository,
-  createPostgresCostRepository,
   createPostgresEstimatedCostApprovalRepository,
   createPostgresEstimatedCostQuotePreparer,
   createPostgresEstimatedCostTurnParking,
-  createPostgresHomeWeatherRepository,
   createPostgresMcpOAuthRepository,
   createPostgresModelConnectionRepository,
   createPostgresModelRoutingRepository,
   createPostgresNewsProfileRepository,
   createPostgresOccasionToolReadRepository,
   createPostgresOwnerContextRepository,
-  createPostgresProactiveCanaryRepository,
   createPostgresProfilePeopleReadRepository,
   createPostgresPulseCardRatingRepository,
   createPostgresPulseMailFeedbackRepository,
@@ -233,16 +225,12 @@ import {
   createPostgresToolExecutionRepository,
   createPostgresWeeklyCarePlanRepository,
   createPostgresWeeklySignalAudit,
-  createPostgresWeeklySignalCollection,
   type Db,
   documents,
   files,
   improvementProposals,
   mcpConnections,
   type PostgresAgentResolutionStageObserver,
-  readPostgresBriefingHealth,
-  readPostgresSchoolDeadlinePreference,
-  setPostgresSchoolDeadlinePreference,
   skills,
   withPostgresPrivacyObservationFence,
 } from '@assistant/db';
@@ -827,18 +815,11 @@ export const getAgentIdentity = cache(
 /** Compose the private Home preference against the configured owner. */
 export async function homeWeatherSettingsPorts() {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    return {
-      agentId: config.FIRESTORE_AGENT_ID,
-      repository: new FirestoreOwnerContextRepository(getFirestoreInstallationStore()),
-    };
-  }
-  const db = getDb();
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
   return {
-    agentId: await assertPostgresInstallationOwner(db),
-    repository: createPostgresHomeWeatherRepository(db),
+    agentId: config.FIRESTORE_AGENT_ID,
+    repository: new FirestoreOwnerContextRepository(getFirestoreInstallationStore()),
   };
 }
 
@@ -1132,40 +1113,25 @@ export async function readScheduledNews(
 /** Compose the school reminder setting against the configured installation owner. */
 export async function schoolDeadlineSettingsPorts() {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const store = getFirestoreInstallationStore();
-    const ownerId = config.FIRESTORE_AGENT_ID;
-    await assertFirestoreInstallationOwner(store, ownerId);
-    return {
-      read: () => readFirestoreSchoolDeadlinePreference(store, ownerId),
-      set: (enabled: boolean) => setFirestoreSchoolDeadlinePreference(store, ownerId, enabled),
-    };
-  }
-  const db = getDb();
-  const ownerId = await assertPostgresInstallationOwner(db);
+  const store = getFirestoreInstallationStore();
+  const ownerId = config.FIRESTORE_AGENT_ID;
+  await assertFirestoreInstallationOwner(store, ownerId);
   return {
-    read: () => readPostgresSchoolDeadlinePreference(db, ownerId),
-    set: (enabled: boolean) => setPostgresSchoolDeadlinePreference(db, ownerId, enabled),
+    read: () => readFirestoreSchoolDeadlinePreference(store, ownerId),
+    set: (enabled: boolean) => setFirestoreSchoolDeadlinePreference(store, ownerId, enabled),
   };
 }
 
 /** Compose the private address book against the configured owner. */
 export async function savedPlacesSettingsPorts() {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    const store = getFirestoreInstallationStore();
-    await assertFirestoreInstallationOwner(store, config.FIRESTORE_AGENT_ID);
-    return {
-      agentId: config.FIRESTORE_AGENT_ID,
-      repository: createFirestoreSavedPlacesRepository(store),
-    };
-  }
-  const db = getDb();
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  const store = getFirestoreInstallationStore();
+  await assertFirestoreInstallationOwner(store, config.FIRESTORE_AGENT_ID);
   return {
-    agentId: await assertPostgresInstallationOwner(db),
-    repository: createPostgresSavedPlacesRepository(db),
+    agentId: config.FIRESTORE_AGENT_ID,
+    repository: createFirestoreSavedPlacesRepository(store),
   };
 }
 
@@ -1204,10 +1170,7 @@ export function getWorkspace(): WorkspaceStore {
 
 export async function saveOwnerSleepWindow(input: SleepWindowInput) {
   const config = loadConfig();
-  const ownerId =
-    config.PERSISTENCE_DRIVER === 'firestore'
-      ? config.FIRESTORE_AGENT_ID
-      : (await getAgent(getDb())).id;
+  const ownerId = config.FIRESTORE_AGENT_ID;
   return withMobileNotificationSettings(ownerId, (settings) =>
     settings.updateSleepWindow(ownerId, input),
   );
@@ -1217,25 +1180,15 @@ async function withMobileNotificationSettings<T>(
   ownerId: string,
   run: (settings: ReturnType<typeof createSettingsFacade>) => Promise<T>,
 ): Promise<T> {
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    const store = getFirestoreInstallationStore();
-    await assertFirestoreInstallationOwner(store, ownerId);
-    const fence = await readPrivacyErasureFence(store, ownerId);
-    const result = await run(
-      createSettingsFacade(createFirestoreSettingsPersistence(store, ownerId)),
-    );
-    await assertFirestoreInstallationOwner(store, ownerId);
-    await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
-    return result;
-  }
-
-  return withPostgresPrivacyObservationFence(getDb(), ownerId, async (tx) => {
-    const db = tx as unknown as Db;
-    await assertPostgresInstallationOwner(db, ownerId);
-    const result = await run(createSettingsFacade(createPostgresSettingsPersistence(db)));
-    await assertPostgresInstallationOwner(db, ownerId);
-    return result;
-  });
+  const store = getFirestoreInstallationStore();
+  await assertFirestoreInstallationOwner(store, ownerId);
+  const fence = await readPrivacyErasureFence(store, ownerId);
+  const result = await run(
+    createSettingsFacade(createFirestoreSettingsPersistence(store, ownerId)),
+  );
+  await assertFirestoreInstallationOwner(store, ownerId);
+  await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
+  return result;
 }
 
 export async function mobileQuietHours(ownerId: string, window?: QuietHoursWindow) {
@@ -1263,47 +1216,28 @@ export async function mobilePulseKindSettings(ownerId: string, changes?: PulseKi
 export async function getMobileNoticingHealth(ownerId: string) {
   const now = new Date();
   const since = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    const store = getFirestoreInstallationStore();
-    await assertFirestoreInstallationOwner(store, ownerId);
-    const fence = await readPrivacyErasureFence(store, ownerId);
-    const [health, briefing, diagnostics, held] = await Promise.all([
-      proactiveHealthView(new FirestoreProactiveHealthRepository(store), ownerId, () =>
-        new FirestoreCostRepository(store).totals(),
-      ),
-      readFirestoreBriefingHealth(store, ownerId, now),
-      proactiveCanaryView(createFirestoreProactiveCanaryRepository(store), ownerId, now),
-      createFirestoreSettingsPersistence(store, ownerId).settings.countHeldPings(ownerId, since),
-    ]);
-    await assertFirestoreInstallationOwner(store, ownerId);
-    await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
-    return {
-      ...health,
-      quietHoursHeld24h: held.quietHours,
-      dailyCapHeld24h: held.dailyCap,
-      healthy: health.healthy && briefing.ok && !diagnostics.warnings.length,
-      briefing,
-      canaries: diagnostics.canaries,
-      warnings: [...health.warnings, ...diagnostics.warnings],
-    };
-  }
-  return withPostgresMemoryBrowseRead(async (db) => {
-    const [health, briefing, diagnostics, held] = await Promise.all([
-      proactiveHealthView(db, ownerId, () => createPostgresCostRepository(db).totals()),
-      readPostgresBriefingHealth(db, now, ownerId),
-      proactiveCanaryView(createPostgresProactiveCanaryRepository(db), ownerId, now),
-      createPostgresSettingsPersistence(db).settings.countHeldPings(ownerId, since),
-    ]);
-    return {
-      ...health,
-      quietHoursHeld24h: held.quietHours,
-      dailyCapHeld24h: held.dailyCap,
-      healthy: health.healthy && briefing.ok && !diagnostics.warnings.length,
-      briefing,
-      canaries: diagnostics.canaries,
-      warnings: [...health.warnings, ...diagnostics.warnings],
-    };
-  });
+  const store = getFirestoreInstallationStore();
+  await assertFirestoreInstallationOwner(store, ownerId);
+  const fence = await readPrivacyErasureFence(store, ownerId);
+  const [health, briefing, diagnostics, held] = await Promise.all([
+    proactiveHealthView(new FirestoreProactiveHealthRepository(store), ownerId, () =>
+      new FirestoreCostRepository(store).totals(),
+    ),
+    readFirestoreBriefingHealth(store, ownerId, now),
+    proactiveCanaryView(createFirestoreProactiveCanaryRepository(store), ownerId, now),
+    createFirestoreSettingsPersistence(store, ownerId).settings.countHeldPings(ownerId, since),
+  ]);
+  await assertFirestoreInstallationOwner(store, ownerId);
+  await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
+  return {
+    ...health,
+    quietHoursHeld24h: held.quietHours,
+    dailyCapHeld24h: held.dailyCap,
+    healthy: health.healthy && briefing.ok && !diagnostics.warnings.length,
+    briefing,
+    canaries: diagnostics.canaries,
+    warnings: [...health.warnings, ...diagnostics.warnings],
+  };
 }
 
 /** Owner-scoped import history read used by initial pages and web continuations. */
@@ -3323,10 +3257,7 @@ export async function getPostgresResearchAssignments() {
 export async function leaveTripSettingsPorts() {
   const config = loadConfig();
   const { agentId, repository: places } = await savedPlacesSettingsPorts();
-  const trips =
-    config.PERSISTENCE_DRIVER === 'firestore'
-      ? createFirestoreLeaveTripRepository(getFirestoreInstallationStore())
-      : createPostgresLeaveTripRepository(getDb());
+  const trips = createFirestoreLeaveTripRepository(getFirestoreInstallationStore());
   const { repository } = googleCalendarConnectionRuntime();
   const calendar = leaveTripCalendar(config, { googleCalendarConnection: repository });
   const enabled = leaveTripsEnabled(config);
@@ -3339,14 +3270,10 @@ export async function leaveTripSettingsPorts() {
 
 async function weeklyAuditSettingsPorts(family?: WeeklyAuditFamily) {
   const config = loadConfig();
-  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
-  if (firestore && validateAgentPersistenceConfig(config).length)
+  if (validateAgentPersistenceConfig(config).length)
     throw new Error('Weekly audit owner is unavailable');
-  const db = firestore ? null : getDb();
-  const agentId = db ? await assertPostgresInstallationOwner(db) : config.FIRESTORE_AGENT_ID;
-  const repository = db
-    ? createPostgresWeeklySignalCollection(db, family)
-    : createFirestoreWeeklySignalCollection(getFirestoreInstallationStore(), family);
+  const agentId = config.FIRESTORE_AGENT_ID;
+  const repository = createFirestoreWeeklySignalCollection(getFirestoreInstallationStore(), family);
   const accountKey =
     (isModuleEnabled(config, 'google') || isModuleEnabled(config, 'calendar')) &&
     config.GOOGLE_OAUTH_CLIENT_SECRET &&
@@ -3355,9 +3282,7 @@ async function weeklyAuditSettingsPorts(family?: WeeklyAuditFamily) {
       config.GOOGLE_OAUTH_CLIENT_ID,
       config.BOT_GOOGLE_REFRESH_TOKEN,
     );
-  const scheduleRepository = db
-    ? createPostgresScheduleRepository(db)
-    : new FirestoreScheduleRepository(getFirestoreInstallationStore());
+  const scheduleRepository = new FirestoreScheduleRepository(getFirestoreInstallationStore());
   return {
     agentId,
     repository,
@@ -3521,27 +3446,19 @@ export async function householdHandoffSettingsPorts() {
   const config = loadConfig();
   const { repository: googleCalendarConnection, oauth } = googleCalendarConnectionRuntime();
   if (!oauth) return null;
-  const [{ createHouseholdHandoffSettings }, { householdHandoffCalendar }, pg, fs] =
-    await Promise.all([
-      import('@assistant/application/household-handoff'),
-      import('@assistant/tools/modules/google'),
-      import('@assistant/db'),
-      import('@assistant/firestore'),
-    ]);
-  const store = config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
-  const agentId = store
-    ? config.FIRESTORE_AGENT_ID
-    : await assertPostgresInstallationOwner(getDb());
-  const repository = store
-    ? fs.createFirestoreHouseholdHandoffRepository(store)
-    : pg.createPostgresHouseholdHandoffRepository(getDb());
+  const [{ createHouseholdHandoffSettings }, { householdHandoffCalendar }, fs] = await Promise.all([
+    import('@assistant/application/household-handoff'),
+    import('@assistant/tools/modules/google'),
+    import('@assistant/firestore'),
+  ]);
+  const store = getFirestoreInstallationStore();
+  const agentId = config.FIRESTORE_AGENT_ID;
+  const repository = fs.createFirestoreHouseholdHandoffRepository(store);
   const readCalendar = householdHandoffCalendar(config, {
     googleCalendarConnection,
     listHouseholdCalendarContacts: (ownerId) => {
       if (ownerId !== agentId) return Promise.resolve([]);
-      return store
-        ? new fs.FirestoreProfilePeopleReadRepository(store, agentId).listContacts()
-        : pg.createPostgresProfilePeopleReadRepository(getDb(), agentId).listContacts();
+      return new fs.FirestoreProfilePeopleReadRepository(store, agentId).listContacts();
     },
   });
   return {
