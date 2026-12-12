@@ -157,7 +157,7 @@ globalThis.Date = new Proxy(RealDate, {
             PATH: process.env.PATH,
             HOME: workspace,
             NODE_ENV: 'development',
-            NODE_OPTIONS: `--require=${clockPath} --import=${resolve('scripts/deny-test-egress.mjs')}`,
+            NODE_OPTIONS: `${feedbackAcceptance ? '' : `--require=${clockPath} `}--import=${resolve('scripts/deny-test-egress.mjs')}`,
             ASSISTANT_TEST_NO_EXTERNAL_CREDENTIALS: '1',
             NEXT_TELEMETRY_DISABLED: '1',
             METADATA_SERVER_DETECTION: 'none',
@@ -405,15 +405,17 @@ globalThis.Date = new Proxy(RealDate, {
               Authorization: `Bearer ${mobileToken}`,
               'Content-Type': 'application/json',
             };
+            const phoneRequest = (target: URL | string, options?: RequestInit) =>
+              fetch(target, { signal: AbortSignal.timeout(90_000), ...options });
             const read = async () => {
-              const response = await fetch(phoneURL, { headers });
+              const response = await phoneRequest(phoneURL, { headers });
               expect(response.status).toBe(200);
               return (await response.json()) as PulseCardRatingResult;
             };
-            expect((await fetch(phoneURL)).status).toBe(401);
+            expect((await phoneRequest(phoneURL)).status).toBe(401);
             const wrongCard = new URL(phoneURL);
             wrongCard.searchParams.set('cardId', 'event-lead:unrelated');
-            expect((await fetch(wrongCard, { headers })).status).toBe(404);
+            expect((await phoneRequest(wrongCard, { headers })).status).toBe(404);
             const before = await read();
             expect(before).toEqual({ receipt: { revision: 0, verdict: null }, conflict: false });
             await page.goto(`${url}/chat/${primary.id}`, { waitUntil: 'domcontentloaded' });
@@ -432,7 +434,7 @@ globalThis.Date = new Proxy(RealDate, {
               feedback: { reason: 'wrong_or_outdated', operationId: expect.any(String) },
             });
             if (!saved.feedback) throw new Error('Missing canonical feedback receipt');
-            const repeated = await fetch(phoneURL, {
+            const repeated = await phoneRequest(phoneURL, {
               method: 'POST',
               headers,
               body: JSON.stringify({
