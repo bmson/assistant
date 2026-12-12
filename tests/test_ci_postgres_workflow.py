@@ -17,7 +17,7 @@ def job_block(name: str) -> str:
     return match.group(1)
 
 
-for name in ("verify", "firestore-shard", "build-smoke"):
+for name in ("verify", "firestore-shard"):
     block = job_block(name)
     assert "services:" not in block, f"{name} still uses a pre-checkout service"
     checkout = block.index("actions/checkout@")
@@ -53,7 +53,11 @@ assert "needs: firestore-shard" in firestore_check
 assert "if: ${{ always() }}" in firestore_check
 assert 'test "$SHARD_RESULT" = success' in firestore_check
 build = job_block("build-smoke")
-assert "postgres://assistant:assistant@localhost:5432/assistant" in build
+# Production runs on Firestore; the build and both smokes run without PostgreSQL.
+for absent in ("postgres://", "install-postgres17.sh", "postgres-service.sh", "db:migrate", "pnpm seed"):
+    assert absent not in build, f"build-smoke must not use PostgreSQL: {absent}"
+assert "pnpm smoke:agent" in build and "pnpm smoke:mobile" in build
+assert build.index("pnpm smoke:agent") < build.index("pnpm smoke:mobile")
 
 base = job_block("base-images")
 assert "timeout-minutes: 5" in base
@@ -82,9 +86,9 @@ for expected in (
 ):
     assert expected in service, f"owned PostgreSQL lifecycle lost required behavior: {expected}"
 
-assert workflow.count("bash infra/ci/install-postgres17.sh") == 3
-assert workflow.count("bash infra/ci/postgres-service.sh start") == 3
-assert workflow.count("bash infra/ci/postgres-service.sh cleanup") == 3
+assert workflow.count("bash infra/ci/install-postgres17.sh") == 2
+assert workflow.count("bash infra/ci/postgres-service.sh start") == 2
+assert workflow.count("bash infra/ci/postgres-service.sh cleanup") == 2
 assert "bash infra/ci/install-postgres17.test.sh" in workflow
 assert "bash infra/ci/postgres-service.test.sh" in workflow
 assert "configure-docker-cache" not in workflow

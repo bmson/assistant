@@ -293,21 +293,13 @@ jobs:
           SHARD_RESULT: ${{ needs['firestore-shard'].result }}
         run: test "$SHARD_RESULT" = success
 
+  # Production runs on Firestore, so this job builds and smokes on the Firestore
+  # emulator only. No PostgreSQL runs here: a path that still reaches SQL fails.
   build-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      DATABASE_URL: postgres://assistant:assistant@localhost:5432/assistant
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install PostgreSQL 17 and pgvector
-        run: bash infra/ci/install-postgres17.sh
-      - name: Start PostgreSQL service
-        env:
-          POSTGRES_USER: assistant
-          POSTGRES_PASSWORD: assistant
-          POSTGRES_DB: assistant
-        run: bash infra/ci/postgres-service.sh start
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v5
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -332,32 +324,7 @@ jobs:
           restore-keys: |
             build-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
       - run: pnpm build
-      - run: pnpm db:migrate
-      - run: pnpm seed
-      - name: Smoke the bundled agent process
-        env:
-          ASSISTANT_MODULES: minimal
-          PERSISTENCE_DRIVER: postgres
-          OPENROUTER_API_KEY: ci-smoke-only
-          PORT: "8787"
-        run: |
-          node apps/agent/dist/index.mjs > "$RUNNER_TEMP/assistant-agent.log" 2>&1 &
-          assistant_agent_pid=$!
-          trap 'kill "$assistant_agent_pid" 2>/dev/null || true' EXIT
-          assistant_agent_ready=false
-          for assistant_attempt in {1..30}; do
-            if curl --fail --silent --output /dev/null http://127.0.0.1:8787/ready; then
-              assistant_agent_ready=true
-              break
-            fi
-            if ! kill -0 "$assistant_agent_pid" 2>/dev/null; then break; fi
-            sleep 1
-          done
-          if [ "$assistant_agent_ready" != true ]; then
-            cat "$RUNNER_TEMP/assistant-agent.log"
-            exit 1
-          fi
-      - name: Exercise mobile administration in a real browser on Firestore
+      - name: Smoke the bundled agent and mobile administration on Firestore
         shell: bash
         env:
           SMOKE_BROWSER_CHANNEL: chrome
@@ -379,7 +346,5 @@ jobs:
             cat "$RUNNER_TEMP/firestore.log"
             exit 1
           fi
+          pnpm smoke:agent
           pnpm smoke:mobile
-      - name: Remove owned PostgreSQL service
-        if: always()
-        run: bash infra/ci/postgres-service.sh cleanup
