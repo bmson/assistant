@@ -9,6 +9,8 @@ const labels = {
   'morning-briefing': 'Morning Briefing',
   'evening-look-ahead': 'Evening look-ahead',
   'morning-calendar': 'Morning calendar cards',
+  'morning-school-pickup': 'Morning school pickup changes',
+  'morning-school-care': 'Morning school care plans',
   'evening-calendar': 'Evening calendar changes',
   'evening-calendar-conflict': 'Evening calendar conflicts',
   'evening-care': 'Evening care reminders',
