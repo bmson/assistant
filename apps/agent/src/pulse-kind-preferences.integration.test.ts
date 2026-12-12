@@ -508,8 +508,18 @@ for (const driver of ['postgres', 'firestore'] as const) {
 
         const admissions: Array<{ kind: string; key: string; status: string }> = [];
         let optOutKey: string | undefined;
+        let failProvisionalRead = false;
+        const rankingReads: number[] = [];
         const pulseWithProbe = new Proxy<PulseRepository>(pulse, {
           get(target, key) {
+            if (key === 'rankingState' && failProvisionalRead) {
+              return async (owner: string, keys: string[]) => {
+                rankingReads.push(keys.length);
+                if (!keys.length && rankingReads.length === 1)
+                  throw new Error('Synthetic provisional preference read failed');
+                return target.rankingState?.(owner, keys);
+              };
+            }
             if (key === 'admitNotice') {
               return async (input: Parameters<PulseRepository['admitNotice']>[0]) => {
                 if (input.moment.key === optOutKey) {
@@ -606,9 +616,32 @@ for (const driver of ['postgres', 'firestore'] as const) {
           [first.practiceKey, later.practiceKey].sort(),
         );
         expect(await pulse.momentKeys(agentId, 'mail-action')).toEqual([]);
+
+        vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'false');
+        resetConfigForTest();
+        failProvisionalRead = true;
+        const recoveryAt = new Date('2026-11-26T23:35:00Z');
+        await f.seedCommitment(recoveryAt);
+        const afterReadFailure = await run(recoveryAt, 'commitment-due');
+        expect(rankingReads).toEqual([0]);
+        expect(afterReadFailure.reads).toHaveLength(5);
+        const commitmentKeys = await pulse.momentKeys(agentId, 'commitment-due');
+        expect(commitmentKeys).toHaveLength(1);
+        expectSaved(afterReadFailure, commitmentKeys[0] as string);
+        expect(await pulse.momentKeys(agentId, 'bill-due')).toEqual([first.billKey]);
+        expect(await pulse.momentKeys(agentId, 'mail-action')).toEqual([]);
         console.info(
           'D1 Pulse mail budget receipts ' +
-            JSON.stringify({ driver, bill, practice, repeat, afterOptOut, admissions }),
+            JSON.stringify({
+              driver,
+              bill,
+              practice,
+              repeat,
+              afterOptOut,
+              admissions,
+              afterReadFailure,
+              rankingReads,
+            }),
         );
       } finally {
         vi.unstubAllEnvs();

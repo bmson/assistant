@@ -1831,7 +1831,14 @@ export async function runPulse(
     const observed = [...observedMail, ...observedBills];
     let refreshOrder = observed;
     if (deps.emailThreadReader && observed.length > MAIL_REFRESH_LIMIT) {
-      const mailPreferences = await store.rankingState?.(agent.id, []);
+      let disabledMailKinds: string[] | undefined;
+      try {
+        disabledMailKinds = (await store.rankingState?.(agent.id, []))?.disabledKinds;
+      } catch {
+        // This read only helps assign the provider budget. Final ranking and
+        // admission still check the current preference.
+        console.error('pulse: mail refresh preferences unavailable');
+      }
       // Reserve provider reads for enabled contenders first. Spare slots can
       // still refresh a retained row in case the owner re-enables it. This
       // order is provisional until freshness and live admission are checked.
@@ -1839,11 +1846,7 @@ export async function runPulse(
         .map((row) => {
           const moment = mailMoment(row, agent.timezone, now);
           const security = !!moment.securityIncident;
-          const disabled = isPulseKindDisabled(
-            moment.kind,
-            security,
-            mailPreferences?.disabledKinds,
-          );
+          const disabled = isPulseKindDisabled(moment.kind, security, disabledMailKinds);
           return {
             row,
             disabled,
