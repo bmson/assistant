@@ -12,15 +12,9 @@ import {
 } from '@assistant/firestore';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
 import {
-  createPostgresOwnerContextRepository,
-  createPostgresProfilePeopleReadRepository,
-  getApplication,
   getCommitmentReminderService,
-  getDb,
   getFirestoreInstallationStore,
   getRelationshipCadence,
-  postgresPrivacyObservationFence,
-  setPostgresCommitmentPerson,
 } from '@/lib/server';
 import {
   authenticateMobileBearer,
@@ -66,19 +60,11 @@ async function readPersonItems(request: Request, personId: string): Promise<Resp
   if (!UUID.test(personId)) return mobileJson({ error: 'invalid person id' }, { status: 400 });
   const { ownerId } = owner;
   try {
-    const store =
-      loadConfig().PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
-    const fence = store ? await readPrivacyErasureFence(store, ownerId) : null;
-    const postgresFence = store ? null : await postgresPrivacyObservationFence(getDb(), ownerId);
-    if (store) await assertFirestoreInstallationOwner(store, ownerId);
-    const people = store
-      ? new FirestoreProfilePeopleReadRepository(store, ownerId)
-      : createPostgresProfilePeopleReadRepository(getDb(), ownerId, undefined, {
-          browseOnly: true,
-        });
-    const commitments = store
-      ? new FirestoreOwnerContextRepository(store)
-      : createPostgresOwnerContextRepository(getDb());
+    const store = getFirestoreInstallationStore();
+    const fence = await readPrivacyErasureFence(store, ownerId);
+    await assertFirestoreInstallationOwner(store, ownerId);
+    const people = new FirestoreProfilePeopleReadRepository(store, ownerId);
+    const commitments = new FirestoreOwnerContextRepository(store);
     const person = await people.getContact(personId);
     if (
       !person ||
@@ -100,12 +86,8 @@ async function readPersonItems(request: Request, personId: string): Promise<Resp
     const current = await people.getContact(personId);
     if (!current || current.identityRevision !== person.identityRevision)
       throw new Error('Person changed during the read');
-    if (store) {
-      await assertFirestoreInstallationOwner(store, ownerId);
-      await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
-    } else if ((await postgresPrivacyObservationFence(getDb(), ownerId)) !== postgresFence) {
-      throw new Error('Privacy erasure changed during the read');
-    }
+    await assertFirestoreInstallationOwner(store, ownerId);
+    await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
     return mobileJson({
       personId,
       name: person.name,
@@ -167,23 +149,13 @@ export async function GET(request: Request): Promise<Response> {
       searchParams.get('action') === 'snooze-reminder' ? 'snooze-reminder' : 'resolve-reminder',
     );
   const config = loadConfig();
-  const { commitments, closedCommitments } = await (async () => {
-    if (config.PERSISTENCE_DRIVER !== 'firestore') {
-      const application = getApplication();
-      return {
-        commitments: await application.listCommitments(),
-        closedCommitments: await application.listClosedCommitments(),
-      };
-    }
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    const store = getFirestoreInstallationStore();
-    const [open, closed] = await Promise.all([
-      getFirestoreCommitmentOverview(store, config.FIRESTORE_AGENT_ID, new Date()),
-      getFirestoreClosedCommitmentOverview(store, config.FIRESTORE_AGENT_ID),
-    ]);
-    return { commitments: open, closedCommitments: closed };
-  })();
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  const store = getFirestoreInstallationStore();
+  const [commitments, closedCommitments] = await Promise.all([
+    getFirestoreCommitmentOverview(store, config.FIRESTORE_AGENT_ID, new Date()),
+    getFirestoreClosedCommitmentOverview(store, config.FIRESTORE_AGENT_ID),
+  ]);
   return mobileJson({
     commitments: commitments.map((row) => ({
       ...row,
@@ -243,49 +215,18 @@ export async function POST(request: Request): Promise<Response> {
       ? mobileJson({ ok: true })
       : mobileJson({ error: 'That loop is no longer open.' }, { status: 409 });
 
-  let firestoreMutations: FirestoreCommitmentMutationRepository | null = null;
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) return mobileJson({ error: problems.join('; ') }, { status: 503 });
-    firestoreMutations = new FirestoreCommitmentMutationRepository(
-      getFirestoreInstallationStore(),
-      config.FIRESTORE_AGENT_ID,
-    );
-  }
-  const firestore = firestoreMutations;
-  const operations = firestore
-    ? {
-        resolve: (commitmentId: string, resolution: string) =>
-          firestore.resolve(commitmentId, resolution),
-        snooze: (commitmentId: string, until: Date) => firestore.snooze(commitmentId, until),
-        dismiss: (commitmentId: string) => firestore.dismiss(commitmentId),
-        correct: (
-          commitmentId: string,
-          patch: { title: string; details: string; nextAction: string },
-        ) => firestore.correct(commitmentId, patch),
-        reopen: (commitmentId: string, expectedUpdatedAt: Date, operationId: string) =>
-          firestore.reopen(commitmentId, expectedUpdatedAt, operationId),
-      }
-    : {
-        resolve: (commitmentId: string, resolution: string) =>
-          getApplication().resolveCommitment(commitmentId, resolution),
-        snooze: (commitmentId: string, until: Date) =>
-          getApplication().snoozeCommitment(commitmentId, until),
-        dismiss: (commitmentId: string) => getApplication().dismissCommitment(commitmentId),
-        correct: (
-          commitmentId: string,
-          patch: { title: string; details: string; nextAction: string },
-        ) => getApplication().correctCommitment(commitmentId, patch),
-        reopen: (commitmentId: string, expectedUpdatedAt: Date, operationId: string) =>
-          getApplication().reopenCommitment(commitmentId, expectedUpdatedAt, operationId),
-      };
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) return mobileJson({ error: problems.join('; ') }, { status: 503 });
+  const mutations = new FirestoreCommitmentMutationRepository(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+  );
 
   try {
     switch (body?.action) {
       case 'link-person':
       case 'unlink-person': {
-        const owner = await authenticateMobileOwner(request);
-        if (!owner) return mobileUnauthorized();
+        if (!(await authenticateMobileOwner(request))) return mobileUnauthorized();
         const personId = body.action === 'link-person' ? body.personId : null;
         const expected = body.expectedPersonId ?? null;
         if (
@@ -298,26 +239,23 @@ export async function POST(request: Request): Promise<Response> {
           return mobileJson({ error: 'invalid commitment or person id' }, { status: 400 });
         const target = typeof personId === 'string' ? personId : null;
         const previous = typeof expected === 'string' ? expected : null;
-        const changed = firestore
-          ? await firestore.setPerson(id, target, previous)
-          : await setPostgresCommitmentPerson(getDb(), owner.ownerId, id, target, previous);
-        return changed
+        return (await mutations.setPerson(id, target, previous))
           ? mobileJson({ ok: true })
           : mobileJson({ error: 'The person or open item changed.' }, { status: 409 });
       }
       case 'resolve':
-        return settled(await operations.resolve(id, 'Owner confirmed this loop is resolved.'));
+        return settled(await mutations.resolve(id, 'Owner confirmed this loop is resolved.'));
       case 'snooze':
-        return settled(await operations.snooze(id, new Date(Date.now() + SNOOZE_MS)));
+        return settled(await mutations.snooze(id, new Date(Date.now() + SNOOZE_MS)));
       case 'dismiss':
-        return settled(await operations.dismiss(id));
+        return settled(await mutations.dismiss(id));
       case 'correct': {
         // The web form requires a title; an empty one would blank the loop's
         // only identifying text rather than correct it.
         const title = text(body.title).trim();
         if (!title) return mobileJson({ error: 'title is required' }, { status: 400 });
         return settled(
-          await operations.correct(id, {
+          await mutations.correct(id, {
             title,
             details: text(body.details),
             nextAction: text(body.nextAction),
@@ -336,7 +274,7 @@ export async function POST(request: Request): Promise<Response> {
           )
         )
           return mobileJson({ error: 'operationId must be a UUID' }, { status: 400 });
-        const reopened = await operations.reopen(id, expectedUpdatedAt, operationId);
+        const reopened = await mutations.reopen(id, expectedUpdatedAt, operationId);
         return reopened
           ? mobileJson({ ok: true, commitmentId: reopened.commitmentId, replay: reopened.replay })
           : mobileJson(

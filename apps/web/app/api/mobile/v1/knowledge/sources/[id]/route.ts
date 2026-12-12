@@ -1,18 +1,13 @@
-import { getKnowledgeSourceImpact } from '@assistant/application';
-import { loadConfig } from '@assistant/config';
 import { getFirestoreKnowledgeWorkspace } from '@/lib/firestore-knowledge';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
-import { getDb, getOwnerMemoryCommands } from '@/lib/server';
+import { getOwnerMemoryCommands } from '@/lib/server';
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-/**
- * These ids reach a `uuid` column, where a malformed one is a Postgres cast
- * error rather than a miss — a 500 for what is really "no such source".
- */
+/** A malformed id is "no such source", not a server error. */
 function sourceId(id: string): string | null {
   return UUID_RE.test(id) ? id : null;
 }
@@ -26,10 +21,7 @@ export async function GET(
   if (!(await isMobileAuthed(request))) return mobileUnauthorized();
   const id = sourceId((await params).id);
   if (!id) return notFound();
-  const impact =
-    loadConfig().PERSISTENCE_DRIVER === 'firestore'
-      ? await getFirestoreKnowledgeWorkspace().sourceImpact(id)
-      : await getKnowledgeSourceImpact(getDb(), id);
+  const impact = await getFirestoreKnowledgeWorkspace().sourceImpact(id);
   return impact ? mobileJson(impact) : notFound();
 }
 

@@ -8,11 +8,11 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('@/auth', () => ({ isAuthed: mocks.authed }));
 vi.mock('@assistant/config', () => ({
-  loadConfig: () => ({ PERSISTENCE_DRIVER: 'postgres' }),
+  loadConfig: () => ({ PERSISTENCE_DRIVER: 'firestore' }),
   isModuleEnabled: () => true,
 }));
+vi.mock('@assistant/application/documents', () => ({ uploadDocument: mocks.document }));
 vi.mock('@/lib/server', () => ({
-  getApplication: () => ({ uploadDocument: mocks.document }),
   getImportCommands: () => ({ uploadImport: mocks.archive }),
   getWorkspace: vi.fn(),
 }));

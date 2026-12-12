@@ -17,15 +17,22 @@ vi.mock('@/lib/server', () => ({
     decide: (action: string, input: unknown, apply: boolean) =>
       (action === 'snooze-reminder' ? mocks.reminderSnooze : mocks.reminder)(owner, input, apply),
   }),
-  getApplication: () => ({
-    listCommitments: mocks.list,
-    listClosedCommitments: mocks.listClosed,
-    resolveCommitment: mocks.resolve,
-    snoozeCommitment: mocks.snooze,
-    dismissCommitment: mocks.dismiss,
-    correctCommitment: mocks.correct,
-    reopenCommitment: mocks.reopen,
-  }),
+  getFirestoreInstallationStore: () => ({}),
+}));
+vi.mock('@assistant/config', () => ({
+  loadConfig: () => ({ PERSISTENCE_DRIVER: 'firestore', FIRESTORE_AGENT_ID: 'fixture-owner' }),
+  validateAgentPersistenceConfig: () => [],
+}));
+vi.mock('@assistant/firestore', () => ({
+  getFirestoreCommitmentOverview: () => mocks.list(),
+  getFirestoreClosedCommitmentOverview: () => mocks.listClosed(),
+  FirestoreCommitmentMutationRepository: class {
+    resolve = mocks.resolve;
+    snooze = mocks.snooze;
+    dismiss = mocks.dismiss;
+    correct = mocks.correct;
+    reopen = mocks.reopen;
+  },
 }));
 vi.mock('@/mobile-auth', () => ({
   isMobileAuthed: mocks.auth,

@@ -1,16 +1,11 @@
-import {
-  listMemoryLibrary,
-  listMemoryLibraryFilters,
-  type MemoryFilter,
-  type MemoryState,
-} from '@assistant/application/profile';
+import type { MemoryFilter, MemoryState } from '@assistant/application/profile';
 import { loadConfig } from '@assistant/config';
 import { loadFirestoreMemoryLibrary } from '@/lib/firestore-knowledge';
 import {
   createMemoryLibraryDiagnosticContext,
   withMemoryLibraryPhase,
 } from '@/lib/memory-library-diagnostics';
-import { getDb } from '@/lib/server';
+
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
@@ -50,15 +45,8 @@ export async function GET(request: Request): Promise<Response> {
       ageDays: Number.isFinite(ageDays) && ageDays > 0 ? ageDays : undefined,
       connectivity: pick(params.get('connectivity'), CONNECTIVITY, 'all'),
     };
-    const config = await withMemoryLibraryPhase(diagnostics, 'config', () => loadConfig());
-    const [library, filters] = await (async () => {
-      if (config.PERSISTENCE_DRIVER !== 'firestore')
-        return Promise.all([
-          withMemoryLibraryPhase(diagnostics, 'list', () => listMemoryLibrary(getDb(), input)),
-          withMemoryLibraryPhase(diagnostics, 'filters', () => listMemoryLibraryFilters(getDb())),
-        ]);
-      return loadFirestoreMemoryLibrary(input, diagnostics);
-    })();
+    await withMemoryLibraryPhase(diagnostics, 'config', () => loadConfig());
+    const [library, filters] = await loadFirestoreMemoryLibrary(input, diagnostics);
 
     // The same rule the web library applies: a row with no joined contact is the
     // owner's, and so is one whose subject is the owner's own contact. The label

@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { resetConfigForTest } from '@assistant/config';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET } from '@/app/api/mobile/v1/today/route';
-import { createIsolatedTestDatabase } from '../../../scripts/isolated-test-database.fixture.js';
 import { getFirestoreInstallationStore, getPhoneCalendarPorts } from './server';
 
 const calendar = vi.hoisted(() => ({ read: vi.fn() }));
@@ -23,11 +22,10 @@ const start = '2026-03-08T08:00:00.000Z';
 const end = '2026-03-09T07:00:00.000Z';
 const token = 'synthetic-today-bearer';
 
-describe.each(['postgres', 'firestore'] as const)('signed-in Today on %s', (driver) => {
-  const enabled =
-    driver === 'postgres'
-      ? !!process.env.ASSISTANT_TEST_TARGET_TOKEN
-      : /^(?:127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? '');
+describe('signed-in Today on Firestore', () => {
+  const enabled = /^(?:127\.0\.0\.1|localhost):\d+$/.test(
+    process.env.FIRESTORE_EMULATOR_HOST ?? '',
+  );
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
@@ -41,7 +39,7 @@ describe.each(['postgres', 'firestore'] as const)('signed-in Today on %s', (driv
       const fixtureOwner = randomUUID();
       for (const [key, value] of Object.entries({
         MOBILE_API_TOKEN: token,
-        PERSISTENCE_DRIVER: driver,
+        PERSISTENCE_DRIVER: 'firestore',
         FIRESTORE_AGENT_ID: fixtureOwner,
         GCP_PROJECT: 'demo-assistant-test',
         ASSISTANT_WORKSPACE_ID: `e7-today-${fixtureOwner}`,
@@ -55,20 +53,8 @@ describe.each(['postgres', 'firestore'] as const)('signed-in Today on %s', (driv
         vi.stubEnv(key, value);
       resetConfigForTest();
 
-      const {
-        agents,
-        assertPostgresInstallationOwner,
-        commitments,
-        contacts,
-        conversations,
-        occasions,
-      } = await import('@assistant/db');
-      const { eq } = await import('drizzle-orm');
-      const isolated = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
-      const db = isolated?.db ?? null;
-      if (db) vi.stubGlobal('__assistantDb', db);
-      const store = driver === 'firestore' ? getFirestoreInstallationStore() : null;
-      const ownerId = db ? await assertPostgresInstallationOwner(db) : fixtureOwner;
+      const store = getFirestoreInstallationStore();
+      const ownerId = fixtureOwner;
       const person = { id: randomUUID(), name: 'Alex Rivera', trust: 'known' };
       const hidden = { id: randomUUID(), name: 'Synthetic contact', trust: 'known' };
       const conversation = { id: randomUUID(), agentId: ownerId, channel: 'chat', metadata: {} };
@@ -129,33 +115,23 @@ describe.each(['postgres', 'firestore'] as const)('signed-in Today on %s', (driv
           }),
         );
       try {
-        if (db) {
-          await db.update(agents).set({ timezone: zone }).where(eq(agents.id, ownerId));
-          await db.insert(contacts).values(person);
-          await db.insert(conversations).values(conversation);
-          await db.insert(commitments).values(itms);
-          await db.insert(contacts).values(hidden);
-          await db.insert(occasions).values(saved);
-        }
-        if (store) {
-          await store.doc('agents', ownerId).set({
-            id: ownerId,
-            name: 'Synthetic owner',
-            timezone: zone,
-            locale: 'en',
-            signature: '',
-            email: 'owner@example.test',
-            createdAt: new Date(0),
-            updatedAt: new Date(0),
-          });
-          await store.doc('contacts', person.id).set(person);
-          await store.doc('contacts', hidden.id).set(hidden);
-          await store.doc('conversations', conversation.id).set(conversation);
-          const batch = store.db.batch();
-          for (const item of itms) batch.set(store.doc('commitments', item.id), item);
-          for (const item of saved) batch.set(store.doc('occasions', item.id), item);
-          await batch.commit();
-        }
+        await store.doc('agents', ownerId).set({
+          id: ownerId,
+          name: 'Synthetic owner',
+          timezone: zone,
+          locale: 'en',
+          signature: '',
+          email: 'owner@example.test',
+          createdAt: new Date(0),
+          updatedAt: new Date(0),
+        });
+        await store.doc('contacts', person.id).set(person);
+        await store.doc('contacts', hidden.id).set(hidden);
+        await store.doc('conversations', conversation.id).set(conversation);
+        const batch = store.db.batch();
+        for (const item of itms) batch.set(store.doc('commitments', item.id), item);
+        for (const item of saved) batch.set(store.doc('occasions', item.id), item);
+        await batch.commit();
         calendar.read.mockReset().mockImplementation(async (_id, window: { day: string }) =>
           window.day === '2026-03-08'
             ? {
@@ -330,11 +306,8 @@ describe.each(['postgres', 'firestore'] as const)('signed-in Today on %s', (driv
         }
       } finally {
         vi.useRealTimers();
-        await isolated?.close();
-        if (store) {
-          await store.db.recursiveDelete(store.root);
-          await store.db.terminate();
-        }
+        await store.db.recursiveDelete(store.root);
+        await store.db.terminate();
       }
     },
     45_000,

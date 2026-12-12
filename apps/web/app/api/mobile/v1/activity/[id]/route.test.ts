@@ -842,7 +842,7 @@ describe.skipIf(!localEmulator)(
       expect((await post(retryId, 'retry')).status).toBe(401);
       expect((await post(cancelId, 'cancel')).status).toBe(401);
       auth.allowed.mockResolvedValue(true);
-      expect((await post(doneId, 'archive-old')).status).toBe(503);
+      expect((await post(doneId, 'archive-old')).status).toBe(400);
       expect((await store.doc('tasks', doneId).get()).get('archivedAt')).toBeNull();
     });
 

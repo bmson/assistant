@@ -1,9 +1,4 @@
-import {
-  GRAPH_EXTRACTION_VERSION,
-  getKnowledgeGraphRelation,
-  presentKnowledgeGraphRelation,
-  reviewKnowledgeGraphRelation,
-} from '@assistant/application';
+import { GRAPH_EXTRACTION_VERSION, presentKnowledgeGraphRelation } from '@assistant/application';
 import {
   loadConfig,
   parseFirestoreEmbeddingSpace,
@@ -16,7 +11,6 @@ import {
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
 import {
   correctOwnerKnowledgeGraphFactForCurrentPersistence,
-  getDb,
   getFirestoreInstallationStore,
 } from '@/lib/server';
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
@@ -27,15 +21,12 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-
 
 async function reviewRelation(id: string, status: 'confirmed' | 'rejected') {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    return new FirestoreKnowledgeGraphRelationMutationRepository(
-      getFirestoreInstallationStore(),
-      config.FIRESTORE_AGENT_ID,
-    ).review(id, status);
-  }
-  return reviewKnowledgeGraphRelation(getDb(), id, status);
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  return new FirestoreKnowledgeGraphRelationMutationRepository(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+  ).review(id, status);
 }
 
 export async function GET(
@@ -46,31 +37,25 @@ export async function GET(
   const { id } = await params;
   if (!UUID_RE.test(id)) return mobileJson({ error: 'invalid relationship id' }, { status: 400 });
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) return mobileJson({ error: problems.join('; ') }, { status: 503 });
-    const relation = await getFirestoreKnowledgeGraphRelation(
-      getFirestoreInstallationStore(),
-      config.FIRESTORE_AGENT_ID,
-      GRAPH_EXTRACTION_VERSION,
-      id,
-      undefined,
-      parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
-    );
-    return relation
-      ? mobileJson({
-          ...relation,
-          presentation: presentKnowledgeGraphRelation({
-            subjectLabel: relation.subject.label,
-            predicate: relation.predicate,
-            objectLabel: relation.object.label,
-          }),
-        })
-      : mobileJson({ error: 'relationship not found' }, { status: 404 });
-  }
-  const relation = await getKnowledgeGraphRelation(getDb(), id);
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) return mobileJson({ error: problems.join('; ') }, { status: 503 });
+  const relation = await getFirestoreKnowledgeGraphRelation(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+    GRAPH_EXTRACTION_VERSION,
+    id,
+    undefined,
+    parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
+  );
   return relation
-    ? mobileJson(relation)
+    ? mobileJson({
+        ...relation,
+        presentation: presentKnowledgeGraphRelation({
+          subjectLabel: relation.subject.label,
+          predicate: relation.predicate,
+          objectLabel: relation.object.label,
+        }),
+      })
     : mobileJson({ error: 'relationship not found' }, { status: 404 });
 }
 

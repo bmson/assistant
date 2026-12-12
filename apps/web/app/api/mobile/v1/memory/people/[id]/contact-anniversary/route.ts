@@ -12,13 +12,7 @@ import {
 } from '@assistant/firestore';
 import { isContactIdentityRevision } from '@assistant/persistence';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
-import {
-  assertPostgresInstallationOwner,
-  createPostgresFamilyOccasionWriter,
-  createPostgresProfilePeopleReadRepository,
-  getDb,
-  getFirestoreInstallationStore,
-} from '@/lib/server';
+import { getFirestoreInstallationStore } from '@/lib/server';
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
@@ -30,37 +24,22 @@ async function execute(input: ContactAnniversaryImport) {
   const config = loadConfig();
   const problems = validateAgentPersistenceConfig(config);
   if (problems.length) throw new Error(problems.join('; '));
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const store = getFirestoreInstallationStore();
-    const ownerId = config.FIRESTORE_AGENT_ID;
-    const fence = await readPrivacyErasureFence(store, ownerId);
-    const result = await importSelectedContactAnniversary(
-      new FirestoreProfilePeopleReadRepository(store, ownerId),
-      new FirestoreProfileOccasionCommandRepository(store, ownerId),
-      input,
-    );
-    await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
-    return mobileJson(result);
-  }
-  const db = getDb();
-  const ownerId = await assertPostgresInstallationOwner(db);
-  return mobileJson(
-    await importSelectedContactAnniversary(
-      createPostgresProfilePeopleReadRepository(db, ownerId),
-      createPostgresFamilyOccasionWriter(db, ownerId),
-      input,
-    ),
+  const store = getFirestoreInstallationStore();
+  const ownerId = config.FIRESTORE_AGENT_ID;
+  const fence = await readPrivacyErasureFence(store, ownerId);
+  const result = await importSelectedContactAnniversary(
+    new FirestoreProfilePeopleReadRepository(store, ownerId),
+    new FirestoreProfileOccasionCommandRepository(store, ownerId),
+    input,
   );
+  await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
+  return mobileJson(result);
 }
 
 export async function POST(request: Request, { params }: Context): Promise<Response> {
   if (!(await isMobileAuthed(request))) return mobileUnauthorized();
   const config = loadConfig();
-  if (
-    config.ASSISTANT_RELEASE_WRITES_PAUSED ||
-    config.RESTORE_REHEARSAL ||
-    (config.PERSISTENCE_DRIVER !== 'firestore' && config.POSTGRES_SOURCE_WRITES_FENCED)
-  )
+  if (config.ASSISTANT_RELEASE_WRITES_PAUSED || config.RESTORE_REHEARSAL)
     return mobileJson({ outcome: 'unavailable' }, { status: 503 });
   const { id: contactId } = await params;
   const body = await readMobileMutationBody(request, [

@@ -2,7 +2,6 @@ import {
   getVoiceOverview,
   purgeProfileVoiceSamples,
   recompileProfileCard,
-  updateVoiceProfile,
 } from '@assistant/application/profile';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import {
@@ -16,12 +15,7 @@ import {
 } from '@assistant/firestore';
 import { forgetOwnerLongTermMemory } from '@/lib/memory-erasure';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
-import {
-  getDb,
-  getFirestoreInstallationStore,
-  getWorkspace,
-  organizeOwnerMemoryNow,
-} from '@/lib/server';
+import { getFirestoreInstallationStore, getWorkspace, organizeOwnerMemoryNow } from '@/lib/server';
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
@@ -32,36 +26,32 @@ const ACTIONS = 'organize, recompile, purge-voice, voice-profile, or forget-all'
 export async function GET(request: Request): Promise<Response> {
   if (!(await isMobileAuthed(request))) return mobileUnauthorized();
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const store = createInstallationStore({
-      projectId: config.GCP_PROJECT,
-      installationId: config.ASSISTANT_WORKSPACE_ID,
-      databaseId: config.FIRESTORE_DATABASE_ID,
-    });
-    try {
-      const assertConfiguredOwner = async () => {
-        const agents = await store.collection('agents').limit(2).get();
-        if (
-          agents.size !== 1 ||
-          agents.docs[0]?.id !== store.doc('agents', config.FIRESTORE_AGENT_ID).id ||
-          agents.docs[0]?.get('id') !== config.FIRESTORE_AGENT_ID
-        )
-          throw new Error('Voice overview requires one matching configured owner');
-      };
-      await assertConfiguredOwner();
-      const fence = await readPrivacyErasureFence(store, config.FIRESTORE_AGENT_ID);
-      const { voiceStats, voiceProfile } = await getVoiceOverview(
-        new FirestoreProfileVoiceOverviewRepository(store, config.FIRESTORE_AGENT_ID),
-      );
-      await assertConfiguredOwner();
-      await assertPrivacyErasureFenceUnchanged(store, config.FIRESTORE_AGENT_ID, fence);
-      return mobileJson({ voiceStats, voiceProfile });
-    } finally {
-      await store.db.terminate();
-    }
+  const store = createInstallationStore({
+    projectId: config.GCP_PROJECT,
+    installationId: config.ASSISTANT_WORKSPACE_ID,
+    databaseId: config.FIRESTORE_DATABASE_ID,
+  });
+  try {
+    const assertConfiguredOwner = async () => {
+      const agents = await store.collection('agents').limit(2).get();
+      if (
+        agents.size !== 1 ||
+        agents.docs[0]?.id !== store.doc('agents', config.FIRESTORE_AGENT_ID).id ||
+        agents.docs[0]?.get('id') !== config.FIRESTORE_AGENT_ID
+      )
+        throw new Error('Voice overview requires one matching configured owner');
+    };
+    await assertConfiguredOwner();
+    const fence = await readPrivacyErasureFence(store, config.FIRESTORE_AGENT_ID);
+    const { voiceStats, voiceProfile } = await getVoiceOverview(
+      new FirestoreProfileVoiceOverviewRepository(store, config.FIRESTORE_AGENT_ID),
+    );
+    await assertConfiguredOwner();
+    await assertPrivacyErasureFenceUnchanged(store, config.FIRESTORE_AGENT_ID, fence);
+    return mobileJson({ voiceStats, voiceProfile });
+  } finally {
+    await store.db.terminate();
   }
-  const { voiceStats, voiceProfile } = await getVoiceOverview(getDb());
-  return mobileJson({ voiceStats, voiceProfile });
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -94,53 +84,49 @@ export async function POST(request: Request): Promise<Response> {
   const lines = (value: unknown) =>
     Array.isArray(value) ? value.map(text).join('\n') : text(value);
   const config = loadConfig();
-  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
   try {
     switch (body?.action) {
       case 'organize':
         return mobileJson({ ok: true, ...(await organizeOwnerMemoryNow()) });
-      case 'recompile':
-        if (firestore) {
-          const problems = validateAgentPersistenceConfig(config);
-          if (problems.length) throw new Error(problems.join('; '));
-          const store = createInstallationStore({
-            projectId: config.GCP_PROJECT,
-            installationId: config.ASSISTANT_WORKSPACE_ID,
-            databaseId: config.FIRESTORE_DATABASE_ID,
-          });
-          try {
-            const assertConfiguredOwner = async () => {
-              const owners = await store.collection('agents').limit(2).get();
-              if (
-                owners.size !== 1 ||
-                owners.docs[0]?.id !== store.doc('agents', config.FIRESTORE_AGENT_ID).id ||
-                owners.docs[0]?.get('id') !== config.FIRESTORE_AGENT_ID
-              )
-                throw new Error('Profile recompilation requires one matching configured owner');
-            };
-            await assertConfiguredOwner();
-            const fence = await readPrivacyErasureFence(store, config.FIRESTORE_AGENT_ID);
-            await recompileProfileCard(
-              new FirestoreOwnerCardCompilationRepository(store),
-              config.FIRESTORE_AGENT_ID,
-            );
-            await assertConfiguredOwner();
-            await assertPrivacyErasureFenceUnchanged(store, config.FIRESTORE_AGENT_ID, fence);
-          } finally {
-            await store.db.terminate();
-          }
-        } else await recompileProfileCard(getDb());
+      case 'recompile': {
+        const problems = validateAgentPersistenceConfig(config);
+        if (problems.length) throw new Error(problems.join('; '));
+        const store = createInstallationStore({
+          projectId: config.GCP_PROJECT,
+          installationId: config.ASSISTANT_WORKSPACE_ID,
+          databaseId: config.FIRESTORE_DATABASE_ID,
+        });
+        try {
+          const assertConfiguredOwner = async () => {
+            const owners = await store.collection('agents').limit(2).get();
+            if (
+              owners.size !== 1 ||
+              owners.docs[0]?.id !== store.doc('agents', config.FIRESTORE_AGENT_ID).id ||
+              owners.docs[0]?.get('id') !== config.FIRESTORE_AGENT_ID
+            )
+              throw new Error('Profile recompilation requires one matching configured owner');
+          };
+          await assertConfiguredOwner();
+          const fence = await readPrivacyErasureFence(store, config.FIRESTORE_AGENT_ID);
+          await recompileProfileCard(
+            new FirestoreOwnerCardCompilationRepository(store),
+            config.FIRESTORE_AGENT_ID,
+          );
+          await assertConfiguredOwner();
+          await assertPrivacyErasureFenceUnchanged(store, config.FIRESTORE_AGENT_ID, fence);
+        } finally {
+          await store.db.terminate();
+        }
         return mobileJson({ ok: true });
+      }
       case 'purge-voice':
         return mobileJson({
           ok: true,
           ...(await purgeProfileVoiceSamples(
-            firestore
-              ? new FirestoreVoiceSamplePurgeRepository(
-                  getFirestoreInstallationStore(),
-                  config.FIRESTORE_AGENT_ID,
-                )
-              : getDb(),
+            new FirestoreVoiceSamplePurgeRepository(
+              getFirestoreInstallationStore(),
+              config.FIRESTORE_AGENT_ID,
+            ),
             getWorkspace(),
           )),
         });
@@ -151,24 +137,22 @@ export async function POST(request: Request): Promise<Response> {
           donts: lines(body.donts),
           signature: text(body.signature),
         };
+        const problems = validateAgentPersistenceConfig(config);
+        if (problems.length) throw new Error(problems.join('; '));
+        const store = createInstallationStore({
+          projectId: config.GCP_PROJECT,
+          installationId: config.ASSISTANT_WORKSPACE_ID,
+          databaseId: config.FIRESTORE_DATABASE_ID,
+        });
         let result: { error?: string };
-        if (firestore) {
-          const problems = validateAgentPersistenceConfig(config);
-          if (problems.length) throw new Error(problems.join('; '));
-          const store = createInstallationStore({
-            projectId: config.GCP_PROJECT,
-            installationId: config.ASSISTANT_WORKSPACE_ID,
-            databaseId: config.FIRESTORE_DATABASE_ID,
-          });
-          try {
-            result = await new FirestoreVoiceProfileRepository(store).update(
-              config.FIRESTORE_AGENT_ID,
-              input,
-            );
-          } finally {
-            await store.db.terminate();
-          }
-        } else result = await updateVoiceProfile(getDb(), input);
+        try {
+          result = await new FirestoreVoiceProfileRepository(store).update(
+            config.FIRESTORE_AGENT_ID,
+            input,
+          );
+        } finally {
+          await store.db.terminate();
+        }
         if (result.error) return mobileJson({ error: result.error }, { status: 400 });
         return mobileJson({ ok: true });
       }
