@@ -54,6 +54,7 @@ import {
   ownerCard,
   payrollSources,
   pulseCardRatings,
+  pulseMailFeedback,
   recallSurfaces,
   savedPlaces,
   schoolRhythms,
@@ -804,6 +805,7 @@ export function createPostgresPrivacyErasureRepository(db: Db): PrivacyErasureRe
         await tx.delete(selfRepairIssues).where(eq(selfRepairIssues.agentId, agentId));
         await tx.delete(recallSurfaces).where(eq(recallSurfaces.agentId, agentId));
         await tx.delete(pulseCardRatings).where(eq(pulseCardRatings.agentId, agentId));
+        await tx.delete(pulseMailFeedback).where(eq(pulseMailFeedback.agentId, agentId));
         await tx
           .delete(commitmentSnoozeReceipts)
           .where(

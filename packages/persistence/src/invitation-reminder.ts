@@ -68,11 +68,7 @@ export function withInvitationResponseChannel(
   source: Records['emailIngest'],
   text: string,
 ): InvitationReminder {
-  if (
-    source.admittedSourceKind !== 'message' ||
-    !reminder.momentKey.startsWith('rsvp-pending:first:')
-  )
-    return reminder;
+  if (source.admittedSourceKind !== 'message') return reminder;
   const anchor = {
     signalId: reminder.signalId,
     momentKey: reminder.momentKey,
@@ -80,7 +76,9 @@ export function withInvitationResponseChannel(
     threadId: signal.threadId,
   };
   if (invitationExplicitlyRequestsEmailReply(text, source.emailContentProvenance))
-    return { ...reminder, emailReply: anchor };
+    return reminder.momentKey.startsWith('rsvp-pending:first:')
+      ? { ...reminder, emailReply: anchor }
+      : reminder;
   const providerRsvpURL = invitationProviderRsvpURL(text, source.emailContentProvenance);
   if (providerRsvpURL) return { ...reminder, providerRsvp: { ...anchor, providerRsvpURL } };
   return reminder;

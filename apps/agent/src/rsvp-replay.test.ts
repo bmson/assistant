@@ -712,6 +712,44 @@ for (const driver of ['postgres', 'firestore'] as const) {
           ).toEqual(readback);
           expect(afterApproval.pending).toEqual(beforeApproval.pending);
           expect(outbound).not.toHaveBeenCalled();
+
+          // Advance the normal scheduler to the three-day deadline reminder.
+          const deadlineSlot = new Date('2026-11-28T15:45:00.000Z');
+          let deadlineTaskId: string | undefined;
+          for (let slot = +dueAt + 86_400_000; slot <= +deadlineSlot; slot += 86_400_000) {
+            setClock(new Date(slot));
+            const [occurrence] = await runDueSchedules(repo, zone, { now });
+            deadlineTaskId = occurrence?.taskId;
+          }
+          if (!deadlineTaskId) throw new Error('Missing scheduled deadline briefing');
+          expect(
+            await executeTask(
+              executorDeps(runDeps(restarted), () => now),
+              deadlineTaskId,
+            ),
+          ).toMatchObject({ outcome: 'done' });
+          const deadline = sql
+            ? await readPostgresSavedBriefing(sql.db, ownerId, deadlineTaskId)
+            : store && (await readFirestoreSavedBriefing(store, ownerId, deadlineTaskId));
+          if (!deadline || deadline.messageId === scope.messageId)
+            throw new Error('Missing distinct saved deadline briefing');
+          const deadlineScope = { ...scope, messageId: deadline.messageId };
+          expect(await readInvitationRsvp(restarted, ownerId, deadlineScope, false)).toEqual(
+            readback,
+          );
+          expect(
+            await requestInvitationRsvp(
+              restarted,
+              ownerId,
+              { scope: deadlineScope, choice: 'declined' },
+              now,
+            ),
+          ).toEqual(readback);
+          expect((await restarted.approvals.listInbox(ownerId, { now })).pending).toEqual(
+            beforeApproval.pending,
+          );
+          expect(outbound).not.toHaveBeenCalled();
+
           const changedText = pending.body.replace('synthetic-event-18', 'synthetic-event-19');
           if (sql) {
             await sql.db
@@ -722,6 +760,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
             await store?.doc('messages', source.message.id).update({ text: changedText });
           }
           expect(await readInvitationRsvp(restarted, ownerId, scope)).toMatchObject({
+            status: 'unavailable',
+          });
+          expect(await readInvitationRsvp(restarted, ownerId, deadlineScope)).toMatchObject({
             status: 'unavailable',
           });
           return;

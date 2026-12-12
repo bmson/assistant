@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { leaveTripsEnabled } from '@assistant/config';
 import {
   calendarEventSnapshots,
+  commitmentDigestMentions,
   commitments,
   createPostgresExecutionContextRepository,
   createPostgresPulseAdmissionRepository,
@@ -1206,8 +1207,8 @@ export function postgresPulseRepository(db: Db): PulseRepository {
         );
       return Number(row?.value ?? 0);
     },
-    async rankingState(agentId, keys) {
-      const [disabledKinds, previous] = await Promise.all([
+    async rankingState(agentId, keys, digestKeys = []) {
+      const [disabledKinds, previous, previousDigests] = await Promise.all([
         createPostgresSettingsRepository(db).getDisabledPulseKinds(agentId),
         keys.length
           ? db
@@ -1220,8 +1221,19 @@ export function postgresPulseRepository(db: Db): PulseRepository {
                 ),
               )
           : [],
+        digestKeys.length
+          ? db
+              .select({ key: commitmentDigestMentions.momentKey })
+              .from(commitmentDigestMentions)
+              .where(
+                and(
+                  eq(commitmentDigestMentions.agentId, agentId),
+                  inArray(commitmentDigestMentions.momentKey, digestKeys),
+                ),
+              )
+          : [],
       ]);
-      return { disabledKinds, saidKeys: previous.map((row) => row.key) };
+      return { disabledKinds, saidKeys: [...previous, ...previousDigests].map((row) => row.key) };
     },
     async eventLeadDisabled(agentId) {
       return (await createPostgresSettingsRepository(db).getDisabledPulseKinds(agentId)).includes(
