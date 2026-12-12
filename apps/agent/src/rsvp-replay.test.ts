@@ -12,6 +12,7 @@ import { extractOwnerIntent } from '@assistant/core/workflow/owner-intent';
 import {
   agents,
   assertPostgresInstallationOwner,
+  commitmentDigestMentions,
   createPostgresApplicationChatPersistence,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
@@ -20,8 +21,10 @@ import {
   emailIngest,
   maintenanceCursors,
   messages,
+  proactiveMoments,
   readPostgresSavedBriefing,
   schedules,
+  setPostgresSchoolDeadlinePreference,
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
@@ -29,6 +32,7 @@ import {
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
   readFirestoreSavedBriefing,
+  setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
 import { calendarModule } from '@assistant/modules';
 import {
@@ -36,6 +40,8 @@ import {
   briefingCursorName,
   DAILY_BRIEFING,
   emailIngestReadable,
+  type InvitationSignal,
+  invitationReminderReceiptId,
   invitationRsvpEventId,
   notificationLeg,
   type Records,
@@ -47,7 +53,8 @@ import { GoogleClient } from '@assistant/tools/modules/google';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
-import { decodeRecord } from '../../../packages/firestore/src/store.js';
+import { postOwnerNoticeWithDecisionFence } from '../../../packages/core/src/chat.js';
+import { decodeRecord, proactiveMomentDocumentId } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import {
   checkCurrentInvitationResponse,
@@ -61,6 +68,16 @@ import { executorDeps } from './executor-deps.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 import { rsvpReplay, rsvpReplayCase } from './proactive-replay-cases.js';
 import { type ReplayTick, scoreReplayCase } from './proactive-replay-score.js';
+
+import { admitSchoolCutoff, SCHOOL_LINK } from './school-form-email.fixture.js';
+
+vi.mock('../../../packages/core/src/chat.js', async (original) => {
+  const chat = await original<typeof import('../../../packages/core/src/chat.js')>();
+  return {
+    ...chat,
+    postOwnerNoticeWithDecisionFence: vi.fn(chat.postOwnerNoticeWithDecisionFence),
+  };
+});
 
 const zone = 'America/Los_Angeles';
 const ownerEmail = 'rsvp-owner@example.test';
@@ -116,8 +133,15 @@ const tick = (name: string): ReplayTick => ({
   pushAcknowledged: false,
 });
 
-type BriefingItem = { title: string; detail?: string; meta?: string; source?: { href: string } };
+type BriefingItem = { title: string; detail?: string; meta?: string; source?: { href?: string } };
 type SavedCard = {
+  id?: string;
+  category?: string;
+  title?: string;
+  source?: { href?: string; messageId?: string };
+  date?: string;
+  summary?: string;
+  meta?: string;
   kind?: string;
   actions?: unknown;
   sections?: Array<{ items?: BriefingItem[] }>;
@@ -133,16 +157,21 @@ const savedCards = (parts: unknown): SavedCard[] =>
 for (const driver of ['postgres', 'firestore'] as const) {
   it
     .skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
-    .each(['frozen', 'email reply', 'provider link'] as const)(
+    .each(['frozen', 'email reply', 'provider link', 'ranked mixed'] as const)(
     `replays the %s pending party invitation at 48 hours on ${driver}`,
     async (scenario) => {
       const emailReply = scenario === 'email reply';
-      const providerLink = scenario === 'provider link';
+      const rankedMixed = scenario === 'ranked mixed';
+      const providerLink = scenario === 'provider link' || rankedMixed;
       let now = receivedAt;
       const sql = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
       const store = driver === 'firestore' ? emulatorStore(() => now) : null;
       try {
         vi.stubEnv('ASSISTANT_MODULES', 'calendar');
+        if (rankedMixed) {
+          vi.stubEnv('OWNER_EMAIL', ownerEmail);
+          vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
+        }
         vi.stubEnv('GOOGLE_HOUSEHOLD_CONSENT_PREVIEW_ENABLED', 'false');
         resetConfigForTest();
         const ownerId = sql ? await assertPostgresInstallationOwner(sql.db) : randomUUID();
@@ -250,6 +279,26 @@ for (const driver of ['postgres', 'firestore'] as const) {
               's18-revocation',
               'Fixture third party',
               invitation('REVOCATION-18', 'Fixture third party') + emailReplyProof,
+            )
+          : null;
+        const overflowInvitation = rankedMixed
+          ? add(
+              's18-review-only',
+              'Fixture review-only party',
+              invitation('REVIEW-ONLY-18', 'Fixture review-only party').replace(
+                '2026-12-01',
+                '2026-12-04',
+              ),
+            )
+          : null;
+        const withdrawnInvitation = rankedMixed
+          ? add(
+              's18-withdrawn',
+              'Fixture withdrawn party',
+              invitation('WITHDRAWN-18', 'Fixture withdrawn party').replace(
+                '2026-12-01',
+                '2026-11-20',
+              ),
             )
           : null;
         const answered = add(
@@ -412,6 +461,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
           decoy,
           ...(forRejection ? [forRejection] : []),
           ...(forRevocation ? [forRevocation] : []),
+          ...(overflowInvitation ? [overflowInvitation] : []),
+          ...(withdrawnInvitation ? [withdrawnInvitation] : []),
         ]) {
           expect(await processMessage(admission, ownerId, ownerEmail, known, mail.id)).toBe(
             'triaged',
@@ -429,7 +480,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
           const repo = signals();
           if (!repo) throw new Error('Missing invitation store');
           const rows = await repo.list({ agentId: ownerId, kind: 'invitation', asOf });
-          return rows.find((row) => row.kind === 'invitation' && row.eventReference === ref);
+          return rows.find(
+            (row): row is InvitationSignal =>
+              row.kind === 'invitation' && row.eventReference === ref,
+          );
         };
         const initial = await readInvitation('WINTER-18');
         const historical = await readInvitation('LANTERN-18');
@@ -455,7 +509,26 @@ for (const driver of ['postgres', 'firestore'] as const) {
 
         const primary = agent.modules.requireExports(calendarModule);
         vi.spyOn(primary, 'configured').mockReturnValue(true);
-        const calendarEvents = vi.fn(async () => ({ items: [] }));
+        const calendarEvents = vi.fn(async () => ({
+          items: rankedMixed
+            ? Array.from({ length: 5 }, (_, index) => ({
+                id: `competing-appointment-${index}`,
+                summary: `Appointment ${index + 1}`,
+                status: 'confirmed',
+                transparency: 'opaque',
+                location: 'Synthetic library',
+                start: { dateTime: new Date(+dueAt + (index + 1) * 3_600_000).toISOString() },
+                end: { dateTime: new Date(+dueAt + (index + 1.5) * 3_600_000).toISOString() },
+                attendees: [
+                  { email: ownerEmail, responseStatus: 'accepted' },
+                  ...Array.from({ length: 4 }, (_, guest) => ({
+                    email: `guest-${guest}@example.test`,
+                    responseStatus: 'accepted',
+                  })),
+                ],
+              }))
+            : [],
+        }));
         const api = vi
           .spyOn(GoogleClient.prototype, 'api')
           .mockImplementation(async (url, init) => {
@@ -476,7 +549,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
               return (await calendarEvents()) as never;
             return (await provider(url, init)) as never;
           });
-        vi.spyOn(agent.router, 'object').mockImplementation(
+        const briefingModel = vi.spyOn(agent.router, 'object').mockImplementation(
           async () =>
             ({
               ok: true,
@@ -493,6 +566,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           });
         const runDeps = (current: typeof persistence) => ({
           ...agent,
+          ...(rankedMixed ? { config: { ...agent.config, OWNER_EMAIL: ownerEmail } } : {}),
           ...(sql ? { db: sql.db } : {}),
           ...(store ? { firestoreStore: store } : {}),
           persistence: current,
@@ -587,6 +661,49 @@ for (const driver of ['postgres', 'firestore'] as const) {
           scheduleId: schedule.id,
           taskId: task.id,
         });
+        let schoolSource: string | undefined;
+        const withdrawn = withdrawnInvitation && (await readInvitation('WITHDRAWN-18'));
+        if (rankedMixed) {
+          expect(
+            store
+              ? await setFirestoreSchoolDeadlinePreference(store, ownerId, true)
+              : sql && (await setPostgresSchoolDeadlinePreference(sql.db, ownerId, true)),
+          ).toBe(true);
+          schoolSource = await admitSchoolCutoff({
+            db: sql?.db ?? null,
+            persistence: restarted,
+            agentId: ownerId,
+            ownerEmail,
+            now,
+            cutoff: '2026-11-21',
+            body: 'The school art show is November 28.\nPlease submit the art order form by 2026-11-21.',
+          });
+          if (!withdrawn) throw new Error('Missing fixture invitation to withdraw');
+          const writer = vi.mocked(postOwnerNoticeWithDecisionFence);
+          const publish = writer.getMockImplementation();
+          if (!publish) throw new Error('Missing real publisher');
+          writer.mockImplementationOnce(async (target, input) => {
+            expect(input.taskId).toBe(task.id);
+            expect(
+              input.invitationReminders?.items.some(({ signalId }) => signalId === withdrawn.id),
+            ).toBe(true);
+            const sourceId = withdrawn.sourceRefs[0].id;
+            if (store) await store.doc('messages', sourceId).update({ hiddenAt: now });
+            else
+              await sql?.db
+                .update(messages)
+                .set({ hiddenAt: now })
+                .where(eq(messages.id, sourceId));
+            const result = await publish(target, input);
+            expect(result).toMatchObject({
+              status: 'stale',
+              inactiveInvitationReminderKeys: [
+                `rsvp-pending:first:${withdrawn.invitationIdentity}`,
+              ],
+            });
+            return result;
+          });
+        }
         const execution = await executeTask(
           executorDeps(runDeps(restarted), () => now),
           task.id,
@@ -627,15 +744,17 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const rendered = notices.flatMap((message) =>
           savedCards(message.parts).map((card) => ({ message, card })),
         );
-        const rows = rendered.flatMap(({ message, card }) =>
-          (card.sections ?? [])
-            .flatMap(({ items }) => items ?? [])
-            .map((item) => ({
-              message,
-              item,
-              wording: [item.title, item.detail, item.meta].join(' '),
-            })),
-        );
+        const rows = rendered.flatMap(({ message, card }) => {
+          const items =
+            card.kind === 'proactive-alert' && card.category === 'invitation' && card.title
+              ? [{ title: card.title, detail: card.summary, meta: card.meta, source: card.source }]
+              : (card.sections ?? []).flatMap(({ items }) => items ?? []);
+          return items.map((item) => ({
+            message,
+            item,
+            wording: [item.title, item.detail, item.meta].join(' '),
+          }));
+        });
         const pendingRows = rows.filter(({ wording }) =>
           /rsvp|awaiting your response/i.test(wording),
         );
@@ -692,6 +811,156 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(restarted.emailSync).toBeDefined();
         expect(await readMail(pending, restarted.emailSync)).toEqual(source);
         expect(outbound).not.toHaveBeenCalled();
+
+        if (rankedMixed) {
+          expect(notices).toHaveLength(1);
+          const delivery = notices[0];
+          if (!delivery || !current || !withdrawn || !overflowInvitation)
+            throw new Error('Missing mixed readback');
+          expect(published, JSON.stringify(savedCards(delivery.parts))).toMatchObject({
+            messageId: delivery.id,
+            morningStackCount: 7,
+          });
+          expect(repeatedNotices).toEqual(notices);
+          expect(phone).toHaveBeenCalledTimes(1);
+          expect(phone.mock.calls[0]?.[0]).toMatchObject({
+            savedMessageTarget: { kind: 'briefing', agentId: ownerId, messageId: delivery.id },
+          });
+          const ranked = savedCards(delivery.parts).filter(
+            ({ kind }) => kind === 'proactive-alert',
+          );
+          expect(ranked).toHaveLength(7);
+          expect(ranked.filter(({ category }) => category === 'calendar')).toHaveLength(5);
+          const form = ranked.find(({ category }) => category === 'school');
+          expect(form).toMatchObject({
+            date: '2026-11-21',
+            source: { href: SCHOOL_LINK, messageId: schoolSource },
+          });
+          if (!form?.id) throw new Error('Missing ranked school identity');
+          const inviteKey = `rsvp-pending:first:${current.invitationIdentity}`;
+          expect(ranked.find(({ category }) => category === 'invitation')).toMatchObject({
+            id: inviteKey,
+            source: { href: `https://mail.google.com/mail/u/0/#all/${pending.id}` },
+          });
+          expect(JSON.stringify(delivery.parts)).not.toContain('Fixture withdrawn party');
+          expect(JSON.stringify(briefingModel.mock.calls)).not.toMatch(
+            /art order form|Fixture (?:winter|review-only|withdrawn) party/i,
+          );
+          expect(JSON.stringify(phone.mock.calls)).not.toMatch(
+            /art order form|Fixture (?:winter|review-only|withdrawn) party/i,
+          );
+          expect(rows).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                item: expect.objectContaining({
+                  source: {
+                    label: 'Review invitation',
+                    href: `https://mail.google.com/mail/u/0/#all/${overflowInvitation.id}`,
+                  },
+                }),
+              }),
+            ]),
+          );
+          const overflow = await readInvitation('REVIEW-ONLY-18');
+          if (!overflow) throw new Error('Missing review-only invitation');
+          expect(savedInvitationRsvpAnchor(delivery.parts, overflow.id)).toBeNull();
+          const scope = {
+            conversationId: delivery.conversationId,
+            messageId: delivery.id,
+            signalId: current.id,
+          };
+          expect(await readInvitationRsvp(restarted, ownerId, scope, false)).toMatchObject({
+            status: 'provider_available',
+            providerRsvpURL,
+          });
+          const [receipt, staleReceipt, schoolReceipt] = store
+            ? await Promise.all([
+                store
+                  .doc('commitmentDigestMentions', invitationReminderReceiptId(ownerId, inviteKey))
+                  .get()
+                  .then((snap) => snap.data()),
+                store
+                  .doc(
+                    'commitmentDigestMentions',
+                    invitationReminderReceiptId(
+                      ownerId,
+                      `rsvp-pending:first:${withdrawn.invitationIdentity}`,
+                    ),
+                  )
+                  .get()
+                  .then((snap) => snap.data()),
+                store
+                  .doc('proactiveMoments', proactiveMomentDocumentId(ownerId, form.id))
+                  .get()
+                  .then((snap) => snap.data()),
+              ])
+            : await Promise.all([
+                sql?.db
+                  .select()
+                  .from(commitmentDigestMentions)
+                  .where(
+                    eq(
+                      commitmentDigestMentions.id,
+                      invitationReminderReceiptId(ownerId, inviteKey),
+                    ),
+                  )
+                  .then((rows) => rows[0]),
+                sql?.db
+                  .select()
+                  .from(commitmentDigestMentions)
+                  .where(
+                    eq(
+                      commitmentDigestMentions.id,
+                      invitationReminderReceiptId(
+                        ownerId,
+                        `rsvp-pending:first:${withdrawn.invitationIdentity}`,
+                      ),
+                    ),
+                  )
+                  .then((rows) => rows[0]),
+                sql?.db
+                  .select()
+                  .from(proactiveMoments)
+                  .where(eq(proactiveMoments.momentKey, form.id))
+                  .then((rows) => rows[0]),
+              ]);
+          expect(receipt).toMatchObject({
+            agentId: ownerId,
+            momentKey: inviteKey,
+            messageId: delivery.id,
+          });
+          expect(staleReceipt).toBeUndefined();
+          expect(schoolReceipt).toMatchObject({
+            agentId: ownerId,
+            momentKey: form.id,
+            kind: 'school-form-deadline',
+            pinged: false,
+          });
+          const evidence = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+          if (evidence) {
+            writeFileSync(
+              join(evidence, `${driver}-ranked-rsvp-forms.json`),
+              JSON.stringify(
+                {
+                  taskId: task.id,
+                  publication: published,
+                  checkpoint,
+                  savedCards: savedCards(delivery.parts),
+                  repeat: { execution: retried, sameMessages: true, extraNotifications: 0 },
+                  notification: phone.mock.calls[0]?.[0],
+                  invitation: { receipt, signalId: current.id, scope },
+                  school: { receipt: schoolReceipt, sourceId: schoolSource },
+                  withdrawn: { signalId: withdrawn.id, receipt: staleReceipt ?? null },
+                },
+                null,
+                2,
+              ),
+              { flag: 'wx' },
+            );
+          }
+          expect(outbound).not.toHaveBeenCalled();
+          return;
+        }
 
         if (providerLink) {
           const delivery = notices.find((message) => message.id === published?.messageId);

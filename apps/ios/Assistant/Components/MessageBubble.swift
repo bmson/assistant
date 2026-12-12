@@ -338,7 +338,7 @@ struct MessageBubble: View {
                     deliveryNotice: deliveryNoticeContext(for: responseCards),
                     savedMessageId: message.isDurableLogRow ? message.id : nil,
                     invitationRsvpOpenApprovals: openApprovals,
-                    proactiveSourceURLs: proactiveSourceURLs,
+                    proactiveMailSources: proactiveMailSources,
                     securityReviewCardIds: securityReviewCardIds,
                     pulseRatingCardIDs: pulseRatingCardIDs
                 )
@@ -372,30 +372,47 @@ struct MessageBubble: View {
         })
     }
 
-    private var proactiveSourceURLs: [String: URL] {
+    private var proactiveMailSources: [String: ProactiveMailSource] {
         guard message.isDurableLogRow else { return [:] }
-        return Dictionary(partsForProactiveSource(), uniquingKeysWith: { first, _ in first })
-    }
-
-    private func partsForProactiveSource() -> [(String, URL)] {
-        message.parts.compactMap { part in
+        let sources: [(String, ProactiveMailSource)] = message.parts.compactMap { part in
             guard part.type == "data-card",
                   let data = part.data?.objectValue,
                   let id = data["id"]?.string else { return nil }
-            let sourceField: String
+            let category = data["category"]?.string
+            let source = data["source"]?.objectValue
+            let href: String?
+            let label: String
+            let signalId: String?
             if id.hasPrefix("bill-due:") {
-                sourceField = "billSourceURL"
-            } else if id.hasPrefix("mail-action:"), data["category"]?.string == "event" {
-                sourceField = "practiceSourceURL"
+                href = data["billSourceURL"]?.string
+                label = "Open bill email"
+                signalId = nil
+            } else if id.hasPrefix("mail-action:"), category == "event" {
+                href = data["practiceSourceURL"]?.string
+                label = "Open practice change email"
+                signalId = nil
+            } else if data["kind"]?.string == "proactive-alert", id.hasPrefix("rsvp-pending:"), category == "invitation" {
+                href = source?["href"]?.string
+                label = "Review invitation"
+                let anchor = data["invitationEmailReply"] ?? data["invitationProviderRsvp"]
+                signalId = anchor?.objectValue?["signalId"]?.string
+            } else if data["kind"]?.string == "proactive-alert", id.hasPrefix("school-form-deadline:"), category == "school" {
+                href = source?["href"]?.string
+                label = "Open source message"
+                signalId = nil
             } else {
                 return nil
             }
-            guard let href = data[sourceField]?.string,
-                  href.range(of: #"^https://mail\.google\.com/mail/u/0/#all/[A-Za-z0-9_-]+$"#,
-                      options: .regularExpression) != nil,
+            let sourcePattern = category == "invitation" || category == "school"
+                ? #"^https://mail\.google\.com/mail/u/0/#all/[\w%-]+$"#
+                : #"^https://mail\.google\.com/mail/u/0/#all/[A-Za-z0-9_-]+$"#
+            guard let href, href.range(of: sourcePattern, options: .regularExpression) != nil,
                   let url = URL(string: href) else { return nil }
-            return (id, url)
+            let rsvpSignalId = signalId?.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil
+                ? signalId : nil
+            return (id, ProactiveMailSource(url: url, label: label, invitationRsvpSignalId: rsvpSignalId))
         }
+        return Dictionary(sources, uniquingKeysWith: { first, _ in first })
     }
 
     private var pulseMailCardContext: PulseMailCardContext? {
@@ -2845,6 +2862,12 @@ enum CalendarEventProjection {
     }
 }
 
+struct ProactiveMailSource {
+    let url: URL
+    let label: String
+    let invitationRsvpSignalId: String?
+}
+
 struct RichResponseCards: View {
     @ScaledMetric(relativeTo: .subheadline) private var weatherWeekdayFontSize: CGFloat = 14
     @State private var copiedAction: String?
@@ -2890,7 +2913,7 @@ struct RichResponseCards: View {
     let pulseMailContext: PulseMailCardContext?
     let savedMessageId: String?
     let invitationRsvpOpenApprovals: (() -> Void)?
-    let proactiveSourceURLs: [String: URL]
+    let proactiveMailSources: [String: ProactiveMailSource]
     let securityReviewCardIds: Set<String>
     let pulseRatingCardIDs: Set<String>
 
@@ -2902,7 +2925,7 @@ struct RichResponseCards: View {
          deliveryNotice: DeliveryNoticeContext? = nil,
          savedMessageId: String? = nil,
          invitationRsvpOpenApprovals: (() -> Void)? = nil,
-         proactiveSourceURLs: [String: URL] = [:], securityReviewCardIds: Set<String> = [],
+         proactiveMailSources: [String: ProactiveMailSource] = [:], securityReviewCardIds: Set<String> = [],
          pulseRatingCardIDs: Set<String> = []) {
         self.cards = cards
         self.onSend = onSend
@@ -2913,7 +2936,7 @@ struct RichResponseCards: View {
         self.deliveryNotice = deliveryNotice
         self.savedMessageId = savedMessageId
         self.invitationRsvpOpenApprovals = invitationRsvpOpenApprovals
-        self.proactiveSourceURLs = proactiveSourceURLs
+        self.proactiveMailSources = proactiveMailSources
         self.securityReviewCardIds = securityReviewCardIds
         self.pulseRatingCardIDs = pulseRatingCardIDs
     }
@@ -4258,13 +4281,17 @@ struct RichResponseCards: View {
             } else {
         VStack(alignment: .leading, spacing: 10) {
             alert
-            if let source = proactiveSourceURLs[id] {
-                Link(destination: source) {
-                    Text(id.hasPrefix("bill-due:") ? "Open bill email" : "Open practice change email")
+            if let source = proactiveMailSources[id] {
+                Link(destination: source.url) {
+                    Text(source.label)
                         .font(.subheadline)
                         .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())
                 }
+            }
+            if let messageId = savedMessageId, let signalId = proactiveMailSources[id]?.invitationRsvpSignalId {
+                InvitationRsvpRow(messageId: messageId, signalId: signalId, openApprovals: invitationRsvpOpenApprovals)
+                    .id("\(messageId)/\(signalId)")
             }
             if let messageId = savedMessageId, let model,
                id.hasPrefix("evening-commitment:") || id.hasPrefix("commitment-due:") {
