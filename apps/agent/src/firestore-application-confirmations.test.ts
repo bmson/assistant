@@ -47,6 +47,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
     let dispatcher: ToolDispatcher;
     let api: ReturnType<typeof vi.fn>;
     let notices: string[];
+    let ownerNotices: Array<{ text: string; taskId?: string; purpose?: string }>;
     const db = new Proxy({} as Db, {
       get: (_target, property) => {
         throw new Error(`PostgreSQL access in Firestore test: ${String(property)}`);
@@ -56,6 +57,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
     beforeEach(async () => {
       store = emulatorStore();
       notices = [];
+      ownerNotices = [];
       persistence = createFirestoreExecutionPersistence(store, agentId, SPACE);
       api = vi.fn(async (url: string) =>
         url.includes('docs.googleapis.com') && !url.endsWith(':batchUpdate')
@@ -246,8 +248,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         {
           ...emailDeps,
           ownerNotifier: {
-            notifyOwner: async (input: { text: string }) => {
+            notifyOwner: async (input: { text: string; taskId?: string; purpose?: string }) => {
               notices.push(input.text);
+              ownerNotices.push(input);
               return { legs: [] };
             },
             notifyApprovals: async () => {},
@@ -452,6 +455,12 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       expect(task?.get('status')).toBe('needs_attention');
       expect(api).not.toHaveBeenCalled();
       expect(notices).toEqual([expect.stringContaining('matched 2 application watches')]);
+      expect(ownerNotices).toEqual([
+        expect.objectContaining({
+          purpose: 'application-confirmation-review',
+          taskId: task?.get('id'),
+        }),
+      ]);
     });
 
     it('cancels a waiting watch and reaps an expired one with a notice', async () => {

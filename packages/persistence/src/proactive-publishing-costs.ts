@@ -8,18 +8,46 @@ export const briefingCostReadLimit = 100;
 export const briefingCostMessageReadLimit = 2_000;
 export const briefingModelNotDispatched = 'briefing-model-not-dispatched-v1';
 
-export interface BriefingCostPublication {
-  kind: 'morning-briefing' | 'evening-look-ahead';
+const eveningNoModelDispatchPart = 'data-evening-no-model-dispatch';
+
+export function eveningNoModelDispatchWitness(taskId: string, occurrenceId: string) {
+  return { type: eveningNoModelDispatchPart, data: { taskId, occurrenceId } };
+}
+
+export function eveningNoModelDispatchEvidence(
+  parts: unknown,
+  taskId: string,
+  occurrenceId: string | null,
+): 'verified' | 'missing' | 'conflicting' {
+  if (!Array.isArray(parts)) return 'missing';
+  const witnesses = parts.filter((part) => part?.type === eveningNoModelDispatchPart);
+  if (witnesses.length === 0) return 'missing';
+  return witnesses.length === 1 &&
+    occurrenceId &&
+    witnesses[0].data?.taskId === taskId &&
+    witnesses[0].data?.occurrenceId === occurrenceId
+    ? 'verified'
+    : 'conflicting';
+}
+
+export interface ProactiveCostPublication {
+  kind: 'morning-briefing' | 'evening-look-ahead' | 'scheduled-reminder';
   publicationKey: string;
   messageId: string;
   taskId: string;
   cardKeys: string[];
   noModelDispatch: boolean;
+  modelCallObserved?: true;
   canonicalPublication: boolean;
   taskDone: boolean;
+  costEvidenceUnavailable?: true;
   events: { id: string; reservationId: string | null; usd: string; evidence: CostEvidence }[];
   attempts: { id: string; status: string; attemptStartedAt: Date | null }[];
 }
+
+export type BriefingCostPublication = ProactiveCostPublication & {
+  kind: 'morning-briefing' | 'evening-look-ahead';
+};
 
 export type ReadBriefingCostPublications = (
   agentId: string,
@@ -118,10 +146,10 @@ const publicationOnlyCardKinds = {
 } as const;
 
 export function savedScheduledCardClaims(
-  publications: readonly BriefingCostPublication[],
+  publications: readonly ProactiveCostPublication[],
 ): PulseDeliveryClaim[] {
   return publications.flatMap(({ kind, cardKeys, canonicalPublication }) =>
-    canonicalPublication
+    canonicalPublication && kind !== 'scheduled-reminder'
       ? cardKeys.flatMap((momentKey) => {
           const separator = momentKey.indexOf(':');
           if (separator < 0 || separator === momentKey.length - 1) return [];
@@ -135,7 +163,7 @@ export function savedScheduledCardClaims(
 }
 
 export function savedScheduledPublicationClaims(
-  publications: readonly BriefingCostPublication[],
+  publications: readonly ProactiveCostPublication[],
 ): PulseDeliveryClaim[] {
   return [
     ...publications.flatMap(({ kind, publicationKey, canonicalPublication }) =>

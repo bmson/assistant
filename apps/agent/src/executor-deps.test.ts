@@ -256,7 +256,7 @@ describe('executorDeps channel composition', () => {
     calls.length = 0;
     const deps = depsWith([channel('email')]);
     await executorDeps(deps).notifyApproval?.(task, [
-      { taskId: 't1', shortCode: 'A7', summary: 's' },
+      { taskId: 't1', approvalId: 'a1', shortCode: 'A7', summary: 's' },
     ]);
     expect(calls).toEqual(['ping:approvals', 'notice:email']);
   });

@@ -422,8 +422,13 @@ export async function notifyOwnerByPush(
     (!uuid(input.conversationId) || !input.deliveryKey?.startsWith('leave-by-push:'))
   )
     return notificationLeg('push', 'skipped', 'leave-trip-destination-invalid');
+  const applicationReview = input.purpose === 'application-confirmation-review';
+  if (applicationReview && !uuid(input.taskId))
+    return notificationLeg('push', 'skipped', 'application-review-destination-invalid');
   const attentionTaskId =
-    input.purpose === 'task-attention' && uuid(input.taskId) ? input.taskId : undefined;
+    (input.purpose === 'task-attention' || applicationReview) && uuid(input.taskId)
+      ? input.taskId
+      : undefined;
   if (answerReady && (!uuid(input.conversationId) || !input.deliveryKey))
     return notificationLeg('push', 'skipped', 'answer-ready-destination-invalid');
   const agent = await deps.owner();
@@ -638,6 +643,7 @@ export async function notifyApprovalsByPush(
   deps: PushChannelDeps,
   approvals: ReadonlyArray<{
     taskId: string;
+    approvalId?: string;
     shortCode: string;
     summary: string;
     deliveryKey?: string;
@@ -647,7 +653,8 @@ export async function notifyApprovalsByPush(
   if (!deps.apns?.configured()) return notificationLeg('push', 'skipped', 'not-configured');
   const agent = await deps.owner();
   const single = approvals.length === 1 ? approvals[0] : undefined;
-  // The notice identifies an approval queue rather than a specific decision.
+  // A batch opens the queue. A single known request can open its existing review.
+  const approvalId = single?.approvalId;
   const deliveryKey =
     approvals.length === 1 && approvals[0]?.deliveryKey
       ? approvals[0].deliveryKey
@@ -662,7 +669,11 @@ export async function notifyApprovalsByPush(
         ? `Needs your approval: ${plain(single.summary, 160)}`
         : `${approvals.length} things need your approval`,
     category: APPROVAL_REVIEW_CATEGORY,
-    data: { route: 'approvals', agentId: agent.id },
+    data: {
+      route: 'approvals',
+      agentId: agent.id,
+      ...(approvalId && uuid(approvalId) ? { reviewApprovalId: approvalId } : {}),
+    },
   });
 }
 

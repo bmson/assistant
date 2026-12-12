@@ -4,7 +4,7 @@ Engineering companion to the proactive-assistant plan. It gives a coding agent w
 
 The product plan itself (goals, priorities, decisions, the owner's real-data benchmark) is kept privately by the owner. **This repository is public: nothing in these documents, in fixtures, or in commit messages may contain the owner's personal data.** Use the synthetic household in [golden-signals.md](golden-signals.md).
 
-Local vehicle review uses `PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED`. It records authenticated direct dealer mail and displays one booking link for a currently due service or an explicitly missed appointment. The owner opens the link.
+Local vehicle review uses `PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED`. It records authenticated direct dealer mail and displays one booking link for a currently due service or an explicitly missed appointment. A missed notice that omits a link can retain the latest verified due reminder's link for the same service cycle when the intervening appointment and link evidence agree. The owner opens the link.
 
 ## Documents
 
@@ -80,17 +80,21 @@ E7’s Open items view shows commitments explicitly linked by the owner from Ope
 
 ## Status board
 
+E4 invoice Snooze is in review for Firestore web Chat. The [saved-card action](target-design.md) defers a current invoice notice without changing payment state.
+
 The D7 signed transaction import requires an owner-authorized source for one account. The morning briefing saves private notices for posted payroll from the selected originator and for settled purchases above an optional owner-set threshold. The local OFX gateway accepts qualifying exports directly from the institution. [Source setup and receipt contract](payroll-source.md)
 
 The D7 monthly renewal schedule starts disabled. After owner opt-in it runs at 09:00 local time on the first of each month and saves one digest of eligible source-linked items in Notifications.
 
 The monthly digest includes standalone price changes supported by a readable, authenticated renewal email that states both prices. It displays the stated effective date when available and links to the exact admitted source.
 
-On Firestore, the owner can separately turn on **Weekly renewal reminders** in Settings. Weekly Review adds a reminder only when that execution occurs three owner-local days before a confirmed renewal. Its Sunday slot and Monday recovery can cover some renewal dates. Other dates need a separate scheduling decision. Each reminder links to the admitted Gmail message and has its own saved-message receipt.
+On Firestore, the owner can separately turn on **Weekly renewal reminders** in Settings. Weekly Review can then save a reminder exactly three owner-local days before a confirmed renewal. Sunday uses the usual review at 18:00. Monday through Saturday have a renewal-only slot at 18:00. Monday recovery and Monday evening share the same receipt. The supplemental slot stays quiet when the grant or source is unavailable and never changes the Sunday review decision. The reminder links to the admitted Gmail message, and the monthly digest retains its separate opt-in.
 
 Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 2–4 days, L 1–2 weeks.
 
 A13 saved iPhone briefing fallback is in review. Both agenda layouts use the authenticated owner zone when a saved card has no valid zone.
+
+A13 notification confirmations use the authenticated owner zone for saved mail snoozes and commitment decisions. The offset distinguishes the two repeated-hour times.
 
 The person card opens confirmed occasions. Today uses the saved owner time zone and reports unavailable sources separately.
 
@@ -128,33 +132,33 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | anniversary reader bridge and operator admission in review                   |
 | C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (typed mail notices, gift arrivals and Security intake)            |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | in progress (appointment and bounded sent-reply closure)                     |
-| C4  | People cleanup                                                         | 1     | M    | —          | in review (namesake identity and family claim review)                        |
+| C4  | People cleanup                                                         | 1     | M    | —          | in review (legacy relationship labels; owner cohort evidence open)           |
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)                    |
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | Selected household school sources and attribution in Settings                |
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | Sunday and morning care reconcile time away, rota and caregiver coverage     |
 | C8  | Relationship cadence                                                   | 4     | M    | C4         | in review (mail, confirmed meetings, owner-reported texts)                   |
-| D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1, C2     | Typed awareness landed; three-day shipping lead in review (#1215)            |
+| D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1, C2     | Partial. Gift order and weekday renewal landed. Pulse mail ranking in review |
 | D2  | 14-day change detection and change digest                              | 3     | M    | D1         | [operator opt-in](d2-calendar-change-digest.md)                              |
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | Household conflict review, timed trip estimates and approved handoffs        |
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | [installed worker, synthetic qualification](d4-leave-times.md)               |
-| D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | Forecasts for outdoor events in morning and evening briefs                   |
+| D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | Outdoor forecasts in both briefs; evening source checks at append in review  |
 | D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | in review (birthday logistics, gift idea and thank-you merged)               |
 | D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | synthetic delivery (paycheck, charges, bills, renewals)                      |
 | D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C2, C6, C7 | Explicit Sunday and daily pickup, school forms and care gaps                 |
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | rescheduled delivery and local Sunday maintenance review                     |
 | D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | in review (weekly delivery and saved owner decisions)                        |
 | D11 | Personal news digest                                                   | 4     | M    | B7         | scheduled section in review, story feedback separate                         |
-| D12 | Sleep-aware delivery                                                   | 4     | M    | B8 / G2    | in review (overnight options and private wake briefing)                      |
+| D12 | Sleep-aware delivery                                                   | 4     | M    | B8 / G2    | in review (configured overnight holds, private wake briefing, sleep options) |
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (birthday pack and trip reschedule)                                |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | in review (shared invoice and owner-promise admission)                       |
-| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Prior Calendar leads checked in v2. [Private wake](g2-derived-health.md)     |
+| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Shipment and Calendar receipt checks. [Private wake](g2-derived-health.md)   |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics, monthly digest; weekly renewal lead in review              |
 | E4  | Card actions                                                           | 3     | M    | —          | in review (saved actions and reasons on rated Pulse cards)                   |
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | iPhone quiet hours and daily alert limit, with routine Pulse kinds in review |
 | E6  | Internal notices out of the owner's chats                              | 3     | S    | A4         | in progress (Activity diagnostics and Calendar owner notices)                |
 | E7  | Per-person and per-day views                                           | 4     | M    | C6         | Person agenda, confirmed occasions and iPhone Today view                     |
-| E8  | Actionable push notifications                                          | 4     | M    | E4         | in review (exact saved targets, review routes and owner-scoped actions)      |
+| E8  | Actionable push notifications                                          | 4     | M    | E4         | in review (exact targets, single approval Open and owner-scoped actions)     |
 | E9  | More shows only meaningful automations                                 | 3     | S    | A10        | in review (native Automations list)                                          |
 | F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | in review (owner-confirmed People and saved-note corrections)                |
 | F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in review (watch, digest, reminder and named goal/mission routing)           |
@@ -169,5 +173,5 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar sharing](g4-household-consent.md); confirmed care in review        |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | local settings and weekly audit verified, actual week open                   |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Activity visibility landed. Renewal and sent-reply counts in review.   |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Activity landed. Briefings, holds and linked feedback in review.       |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |

@@ -5,6 +5,7 @@ import {
 } from '@assistant/persistence';
 
 const labels = {
+  curiosity: 'Curiosity questions',
   'morning-briefing': 'Morning Briefing',
   'evening-look-ahead': 'Evening look-ahead',
   'morning-calendar': 'Morning calendar cards',

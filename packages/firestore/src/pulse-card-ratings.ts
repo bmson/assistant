@@ -11,7 +11,7 @@ import {
   type Records,
 } from '@assistant/persistence';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
-import { decodeRecord, encodeRecord, type InstallationStore } from './store.js';
+import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
 
 export class FirestorePulseCardRatingRepository implements PulseCardRatingRepository {
   constructor(readonly store: InstallationStore) {}
@@ -99,26 +99,66 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             .where('deliveredAt', '<', until)
             .limit(limit),
         );
-        const ratings = snapshot.docs.map((doc) => decodeRecord<PulseCardRating>(doc.data()));
+        if (snapshot.size >= limit) throw new Error('Pulse rating read exceeded its bound');
+        const ratings = snapshot.docs.flatMap((doc) => {
+          const rating = decodeRecord<PulseCardRating>(doc.data());
+          return rating.agentId === agentId &&
+            typeof rating.messageId === 'string' &&
+            doc.id === documentKey(rating.messageId) &&
+            typeof rating.momentId === 'string' &&
+            rating.momentId &&
+            rating.deliveredAt instanceof Date
+            ? [rating]
+            : [];
+        });
         if (ratings.length === 0) return [];
+
         const momentIds = new Set(ratings.map(({ momentId }) => momentId));
         if (momentIds.size !== ratings.length) throw new Error('Duplicate Pulse rating delivery');
         const docs = await tx.getAll(
-          ...Array.from(momentIds, (id) => store.doc('proactiveMoments', id)),
+          ...ratings.map(({ momentId }) => store.doc('proactiveMoments', momentId)),
+          ...ratings.map(({ messageId }) => store.doc('messages', messageId)),
         );
-        return ratings.flatMap((rating, i) => {
-          const doc = docs[i];
-          const moment = doc?.exists ? decodeRecord<Records['proactiveMoments']>(doc.data()) : null;
+        const deliveries = ratings.flatMap((rating, i) => {
+          const momentDoc = docs[i];
+          const messageDoc = docs[i + ratings.length];
+          const moment = momentDoc?.exists
+            ? decodeRecord<Records['proactiveMoments']>(momentDoc.data())
+            : null;
+          const message = messageDoc?.exists
+            ? decodeRecord<Records['messages']>(messageDoc.data())
+            : null;
           if (
             !moment ||
             moment.id !== rating.momentId ||
-            moment.agentId !== agentId ||
-            moment.momentKey !== rating.cardId ||
-            moment.deliveredAt.getTime() !== rating.deliveredAt.getTime()
+            !(moment.deliveredAt instanceof Date) ||
+            !message ||
+            message.id !== rating.messageId ||
+            !(message.createdAt instanceof Date) ||
+            message.createdAt.getTime() !== rating.deliveredAt.getTime() ||
+            typeof message.conversationId !== 'string' ||
+            !message.conversationId ||
+            !matchesPulseRatingDelivery(rating, moment, message)
           )
             return [];
-          return [{ kind: moment.kind, verdict: rating.verdict }];
+          return [{ kind: moment.kind, verdict: rating.verdict, chatId: message.conversationId }];
         });
+        if (deliveries.length === 0) return [];
+        const chatIds = [...new Set(deliveries.map(({ chatId }) => chatId))];
+        const chats = await tx.getAll(...chatIds.map((id) => store.doc('conversations', id)));
+        const owned = new Set(
+          chatIds.filter((id, i) => {
+            const chat = chats[i];
+            return (
+              chat?.get('id') === id &&
+              chat.get('agentId') === agentId &&
+              chat.get('channel') === 'chat'
+            );
+          }),
+        );
+        return deliveries.flatMap(({ chatId, kind, verdict }) =>
+          owned.has(chatId) ? [{ kind, verdict }] : [],
+        );
       },
       { readOnly: true },
     );

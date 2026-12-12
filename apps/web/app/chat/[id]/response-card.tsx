@@ -73,6 +73,7 @@ import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import { ConfirmCalendarEncounter } from '@/app/people/reconnect-encounter';
 import { chip, focusRing, microLabelClass } from '@/lib/ui';
+import { BillNoticeSnooze } from './bill-notice-snooze';
 import {
   CalendarHouseholdComparison,
   CalendarHouseholdEventDetails,
@@ -1506,9 +1507,8 @@ function ProactiveAlertCard({
   const startsAt = str(data.startsAt);
   const dueAt = str(data.dueAt);
   const temporal = startsAt || dueAt;
-  return (
-    <CardShell icon={Icon} label={str(data.urgencyLabel) || 'Worth your attention'}>
-      <p className="text-base font-semibold leading-6 text-strong">{str(data.title)}</p>
+  const body = (
+    <>
       {str(data.summary) ? (
         <p className="mt-1 text-sm leading-6 text-muted">{str(data.summary)}</p>
       ) : null}
@@ -1560,6 +1560,25 @@ function ProactiveAlertCard({
           cardId={str(data.id)}
         />
       ) : null}
+    </>
+  );
+  const cardId = str(data.id);
+  return (
+    <CardShell icon={Icon} label={str(data.urgencyLabel) || 'Worth your attention'}>
+      <p className="text-base font-semibold leading-6 text-strong">{str(data.title)}</p>
+      {conversationId && messageId && cardId.startsWith('bill-due:') && data.billSourceURL ? (
+        <BillNoticeSnooze
+          key={JSON.stringify([conversationId, messageId, cardId])}
+          conversationId={conversationId}
+          messageId={messageId}
+          cardId={cardId}
+          timeZone={timeZone}
+        >
+          {body}
+        </BillNoticeSnooze>
+      ) : (
+        body
+      )}
     </CardShell>
   );
 }

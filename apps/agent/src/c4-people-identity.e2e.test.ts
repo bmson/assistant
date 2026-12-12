@@ -3,7 +3,9 @@ import { handleChatTurn } from '@assistant/application';
 import { GRAPH_EXTRACTION_VERSION } from '@assistant/application/knowledge-graph';
 import { getPersonDossier } from '@assistant/application/people';
 import { projectPersonGraph } from '@assistant/application/people-graph-projection';
+import { personRelationshipLabel } from '@assistant/application/people-presentation';
 import { groupPersonRelationships } from '@assistant/application/people-relationship-review';
+import { updatePersonIdentity } from '@assistant/application/profile';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { executeTask, type ModelRouter } from '@assistant/core';
 import {
@@ -19,6 +21,7 @@ import {
   createPostgresApplicationChatPersistence,
   createPostgresExecutionPersistence,
   createPostgresMemoryToolRepository,
+  createPostgresProfilePeopleReadRepository,
   createPostgresSignalRepository,
   type Db,
   emailIngest,
@@ -38,6 +41,8 @@ import {
   createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
   FirestoreOwnerKnowledgeGraphFactRepository,
+  FirestoreProfilePeopleCommandRepository,
+  FirestoreProfilePeopleReadRepository,
   getFirestorePersonGraph,
 } from '@assistant/firestore';
 import {
@@ -511,7 +516,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           emails: [],
           identityAuthority: 'owner' as const,
           trust: 'owner',
-          relationship: 'self',
+          relationship: 'owner',
         },
         {
           id: daughterId,
@@ -586,7 +591,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             id: teodoraId,
             name: 'Teodora Iliev',
             email: 'teodora@example.test',
-            relationship: 'sister',
+            relationship: ' OWNER ',
           },
         ].map(({ id, name, email, relationship }) => ({
           id,
@@ -899,6 +904,39 @@ for (const driver of ['postgres', 'firestore'] as const) {
           }
         }
 
+        const peopleReader = () =>
+          store
+            ? new FirestoreProfilePeopleReadRepository(store, agentId)
+            : createPostgresProfilePeopleReadRepository(db, agentId);
+        const legacy = await peopleReader().getContact(teodoraId);
+        if (!legacy?.identityRevision) throw new Error('Missing contact review revision');
+        expect(legacy).toMatchObject({ relationship: ' OWNER ', trust: 'known' });
+        expect(personRelationshipLabel(legacy)).toBe('Needs review');
+        const verifiedOwner = await peopleReader().getContact(ownerId);
+        if (!verifiedOwner) throw new Error('Missing verified owner contact');
+        expect(verifiedOwner.trust).toBe('owner');
+        expect(personRelationshipLabel(verifiedOwner)).toBe('owner');
+        const custom = await peopleReader().getContact(lookalikeId);
+        if (!custom) throw new Error('Missing distinct coworker');
+        expect(personRelationshipLabel(custom)).toBe('coworker');
+        expect(
+          await updatePersonIdentity(
+            store ? new FirestoreProfilePeopleCommandRepository(store, agentId) : db,
+            teodoraId,
+            legacy.name,
+            legacy.aliases.join(', '),
+            legacy.identityRevision,
+            'sister',
+          ),
+        ).toEqual({});
+        await reopen();
+        const corrected = await peopleReader().getContact(teodoraId);
+        if (!corrected) throw new Error('Missing reopened contact');
+        expect(corrected).toMatchObject({ id: teodoraId, relationship: 'sister', trust: 'known' });
+        expect(personRelationshipLabel(corrected)).toBe('sister');
+        expect(await peopleReader().getContact(ownerId)).toEqual(verifiedOwner);
+        expect(await peopleReader().getContact(lookalikeId)).toEqual(custom);
+
         const before = await readback();
         expect(before.confirmed).toMatchObject({
           subjectContactId: daughterId,
@@ -1131,6 +1169,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
           replay,
           afterReplay,
           relationshipReview: family,
+          legacyRelationshipReview: {
+            id: corrected.id,
+            storedBefore: legacy.relationship,
+            displayedBefore: personRelationshipLabel(legacy),
+            storedAfter: corrected.relationship,
+            displayedAfter: personRelationshipLabel(corrected),
+          },
           recall,
           reopenedAnswer: persisted.messages.find((row) => row.role === 'assistant')?.text,
         };

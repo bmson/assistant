@@ -13,6 +13,7 @@ export * from './assistant-health.js';
 export * from './audit-investigation.js';
 export * from './autonomy-grant.js';
 export * from './bill-email-evidence.js';
+export * from './bill-notice.js';
 export * from './birthday-age.js';
 export * from './birthday-gift-idea.js';
 export * from './briefing.js';
@@ -62,6 +63,8 @@ export {
   curiosityMessageId,
   curiosityNudgeChannel,
   curiosityNudgePingId,
+  curiosityPublication,
+  curiosityPublicationKind,
   notificationOutboxLegId,
   pushDeviceKey,
 } from './curiosity-identity.js';

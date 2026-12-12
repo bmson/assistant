@@ -1,6 +1,8 @@
 import {
   countPlanReviewDismissals,
+  mailActionKeyPrefix,
   matchesPlanReviewSuggestion,
+  planningSuggestionCategory,
   planningSuggestionOrigin,
   planReviewDeliveryStart,
   planReviewMomentKind,
@@ -13,6 +15,12 @@ import { conversations, messages, proactiveMoments, suggestions } from './schema
 
 export function postgresPlanReviewDismissals(db: Db): ReadPlanReviewDismissals {
   return async (agentId, asOf, kind = planReviewMomentKind) => {
+    const sourceRef =
+      kind === 'mail-action'
+        ? sql`case when starts_with(${proactiveMoments.momentKey}, ${mailActionKeyPrefix})
+                  then 'pulse:' || substr(${proactiveMoments.momentKey}, ${mailActionKeyPrefix.length + 1})
+             end`
+        : proactiveMoments.momentKey;
     const rows = await db
       .select({
         moment: {
@@ -45,14 +53,18 @@ export function postgresPlanReviewDismissals(db: Db): ReadPlanReviewDismissals {
         suggestions,
         and(
           eq(suggestions.agentId, proactiveMoments.agentId),
-          eq(suggestions.sourceRef, proactiveMoments.momentKey),
+          eq(suggestions.sourceRef, sourceRef),
           eq(suggestions.origin, planningSuggestionOrigin(kind)),
           eq(suggestions.createdAt, proactiveMoments.deliveredAt),
         ),
       )
       .innerJoin(
         conversations,
-        and(eq(conversations.id, suggestions.conversationId), eq(conversations.agentId, agentId)),
+        and(
+          eq(conversations.id, suggestions.conversationId),
+          eq(conversations.agentId, agentId),
+          eq(conversations.channel, 'chat'),
+        ),
       )
       .innerJoin(
         messages,
@@ -66,7 +78,7 @@ export function postgresPlanReviewDismissals(db: Db): ReadPlanReviewDismissals {
             jsonb_build_object('type', 'suggestion', 'suggestionId', ${suggestions.id}),
             jsonb_build_object('type', 'data-card', 'data',
               jsonb_build_object('id', ${proactiveMoments.momentKey}, 'kind', 'proactive-alert',
-                'category', 'commitment'))
+                'category', ${planningSuggestionCategory(kind)}::text))
           )`,
         ),
       )

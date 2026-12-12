@@ -1,6 +1,8 @@
 import type {
   ActiveSavedPlace,
   BriefingInputs,
+  EveningWeatherEvidence,
+  OutdoorCalendarAuthority,
   SavedPlacesRepository,
 } from '@assistant/persistence';
 import { appleGeocodeVenue, type MapKitCredentials, type Point } from '../maps/apple.js';
@@ -56,6 +58,7 @@ export function hasVerifiedEventStart(event: BriefingCalendarEvent): boolean {
 
 export interface OutdoorCalendarEvent extends BriefingCalendarEvent {
   isAuthorized(): Promise<boolean>;
+  calendarAuthority?: OutdoorCalendarAuthority;
 }
 
 export type OutdoorCalendarReader = (window: {
@@ -299,6 +302,7 @@ export async function outdoorForecastNotes(
       event: BriefingCalendarEvent;
       note: string;
       rain?: VenueRainEstimate;
+      rainEvidence?: Omit<EveningWeatherEvidence, 'occurrence'>;
       source: OutdoorCalendarEvent;
     }> = [];
     let revoked = false;
@@ -328,7 +332,19 @@ export async function outdoorForecastNotes(
       visible.push({
         source: event,
         ...(rain && Date.now() - rain.at <= RAIN_OBSERVATION_MAX_AGE_MS
-          ? { rain: rain.estimate }
+          ? {
+              rain: rain.estimate,
+              ...(currentPlace &&
+                event.calendarAuthority && {
+                  rainEvidence: {
+                    calendar: event.calendarAuthority,
+                    venueId: currentPlace.id,
+                    venueRevision: currentPlace.revision,
+                    forecastExpiresAt: rain.at + RAIN_OBSERVATION_MAX_AGE_MS,
+                    eventStartsAt: Date.parse(event.start),
+                  },
+                }),
+            }
           : {}),
         event: {
           summary: privateAddress ? 'Outdoor event' : event.summary,

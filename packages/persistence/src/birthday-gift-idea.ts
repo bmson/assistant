@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import type { BirthdayReminder } from './occasion-reminders.js';
 import type { Records } from './records.js';
 
 export const birthdayGiftPartType = 'data-birthday-gift-idea';
@@ -38,6 +39,7 @@ export interface BirthdayGiftTarget {
   occasionId: string;
   birthday: string;
   due: string;
+  stage?: 'order';
 }
 
 export interface BirthdayGiftReference extends BirthdayGiftTarget {
@@ -83,6 +85,7 @@ export function birthdayGiftTarget(
     | 'deceased'
   >[],
   due: string,
+  stage?: BirthdayGiftTarget['stage'],
 ): BirthdayGiftTarget | null {
   const active = rows.filter((row) => row.kind === 'birthday' && !row.quarantined);
   const [row] = active;
@@ -94,15 +97,27 @@ export function birthdayGiftTarget(
     row.deceased
   )
     return null;
-  const birthday = civilDate(new Date(Date.parse(`${due}T00:00:00Z`) + 21 * dayMs));
+  const birthday = civilDate(
+    new Date(Date.parse(`${due}T00:00:00Z`) + (stage === 'order' ? 10 : 21) * dayMs),
+  );
   return birthday.slice(5) ===
     `${String(row.month).padStart(2, '0')}-${String(row.day).padStart(2, '0')}`
-    ? { contactId: row.contactId, occasionId: row.id, birthday, due }
+    ? { contactId: row.contactId, occasionId: row.id, birthday, due, ...(stage && { stage }) }
     : null;
 }
 
+export function birthdayGiftOrderTarget(source: BirthdayReminder): BirthdayGiftTarget {
+  return {
+    contactId: source.contactId,
+    occasionId: source.occasionId,
+    birthday: source.occurrence,
+    due: source.due,
+    stage: 'order',
+  };
+}
+
 export const birthdayGiftReceipt = (agentId: string, target: BirthdayGiftTarget) =>
-  `birthday-gift:${agentId}:${createHash('sha256')
+  `birthday-gift${target.stage === 'order' ? '-order' : ''}:${agentId}:${createHash('sha256')
     .update(JSON.stringify([target.contactId, target.birthday.slice(0, 4)]))
     .digest('hex')}`;
 
@@ -192,7 +207,8 @@ export function sameBirthdayGiftTarget(
       a.contactId === b.contactId &&
       a.occasionId === b.occasionId &&
       a.birthday === b.birthday &&
-      a.due === b.due,
+      a.due === b.due &&
+      a.stage === b.stage,
   );
 }
 
@@ -218,6 +234,7 @@ export function parseBirthdayGiftReference(value: unknown): BirthdayGiftReferenc
     ![row.birthday, row.due].every(
       (day) => typeof day === 'string' && date.test(day) && Number.isFinite(Date.parse(day)),
     ) ||
+    (row.stage !== undefined && row.stage !== 'order') ||
     typeof row.contentHash !== 'string' ||
     !/^[0-9a-f]{64}$/u.test(row.contentHash)
   )
