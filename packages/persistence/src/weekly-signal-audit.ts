@@ -10,7 +10,7 @@ export const WEEKLY_SIGNAL_AUDIT = {
   titlePrefix: 'Weekly missed signals · ',
 } as const;
 
-export type WeeklyAuditFamily = 'calendar' | 'commitment' | 'shipment';
+export type WeeklyAuditFamily = 'calendar' | 'commitment' | 'shipment' | 'school';
 export const WEEKLY_COMMITMENT_SOURCE = 'owner-commitments';
 export const WEEKLY_COMMITMENT_AUDIT = {
   ...WEEKLY_SIGNAL_AUDIT,
@@ -25,7 +25,15 @@ export const WEEKLY_SHIPMENT_AUDIT = {
   titlePrefix: WEEKLY_SIGNAL_AUDIT.titlePrefix + 'Shipments · ',
 } as const;
 
+export const WEEKLY_OWNER_SCHOOL_SOURCE = 'owner-authored-school-forms';
+const WEEKLY_OWNER_SCHOOL_AUDIT = {
+  ...WEEKLY_SIGNAL_AUDIT,
+  name: 'weekly-missed-owner-school-forms',
+  titlePrefix: WEEKLY_SIGNAL_AUDIT.titlePrefix + 'Owner school forms · ',
+} as const;
+
 export function weeklyAuditDefinition(family?: WeeklyAuditFamily) {
+  if (family === 'school') return WEEKLY_OWNER_SCHOOL_AUDIT;
   if (family === 'shipment') return WEEKLY_SHIPMENT_AUDIT;
   return family === 'commitment' ? WEEKLY_COMMITMENT_AUDIT : WEEKLY_SIGNAL_AUDIT;
 }
@@ -33,7 +41,7 @@ export function weeklyAuditDefinition(family?: WeeklyAuditFamily) {
 const instant = z.string().datetime({ offset: true });
 const opaque = z.string().regex(/^[a-f0-9]{64}$/);
 const grantSchema = z.object({
-  family: z.enum(['commitment', 'shipment']).optional(),
+  family: z.enum(['commitment', 'shipment', 'school']).optional(),
   revision: z.string().uuid(),
   accountId: z.string().min(1).max(256),
   calendarId: z.string().min(1).max(256),
@@ -92,6 +100,14 @@ export function weeklyAuditAuthority(schedule: AuditSchedule | undefined, agentI
     grant.data.family === 'shipment' &&
     (grant.data.accountId !== WEEKLY_SHIPMENT_SOURCE ||
       grant.data.calendarId !== WEEKLY_SHIPMENT_SOURCE ||
+      !grant.data.briefingScheduleId ||
+      grant.data.pulseScheduleId)
+  )
+    return null;
+  if (
+    grant.data.family === 'school' &&
+    (grant.data.accountId !== WEEKLY_OWNER_SCHOOL_SOURCE ||
+      grant.data.calendarId !== WEEKLY_OWNER_SCHOOL_SOURCE ||
       !grant.data.briefingScheduleId ||
       grant.data.pulseScheduleId)
   )
@@ -280,6 +296,8 @@ export const WEEKLY_SIGNAL_COLLECTOR = {
 } as const;
 
 export function weeklyCollectorDefinition(family?: WeeklyAuditFamily) {
+  if (family === 'school')
+    return { ...WEEKLY_SIGNAL_COLLECTOR, name: 'weekly-missed-owner-school-collector' };
   if (family === 'shipment')
     return { ...WEEKLY_SIGNAL_COLLECTOR, name: 'weekly-missed-shipment-collector' };
   return family === 'commitment'
@@ -316,6 +334,12 @@ export interface WeeklyShipmentFact {
 }
 
 export type WeeklySignalEvidence =
+  | {
+      kind: 'owner-school-source';
+      at: number;
+      cutoffDate: string;
+      facts: Array<{ key: string; revision: string; sourceRef: string }>;
+    }
   | { kind: 'shipment-source'; at: number; facts: WeeklyShipmentFact[] }
   | {
       kind: 'shipment-decision';
@@ -448,6 +472,8 @@ export function supportedWeeklyAuditPulse(schedule: AuditSchedule | null | undef
 export function isWeeklySignalSchedule(name: string) {
   return [
     WEEKLY_SIGNAL_AUDIT.name,
+    WEEKLY_OWNER_SCHOOL_AUDIT.name,
+    weeklyCollectorDefinition('school').name,
     WEEKLY_SIGNAL_COLLECTOR.name,
     WEEKLY_COMMITMENT_AUDIT.name,
     weeklyCollectorDefinition('commitment').name,

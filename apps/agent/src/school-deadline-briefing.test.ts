@@ -28,6 +28,7 @@ import {
 import {
   createFirestoreExecutionPersistence,
   createFirestoreSignalRepository,
+  createFirestoreWeeklySignalCollection,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
   InstallationStore,
@@ -48,13 +49,18 @@ import {
   type Records,
   readBriefingWatchdogRecord,
   SCHOOL_DEADLINE_DAY_LIMIT,
+  schoolDeadlineMomentKey,
   schoolDeadlineReconciliationKey,
   schoolDeadlineSignalFromCandidate,
+  WEEKLY_OWNER_SCHOOL_SOURCE,
+  weeklyAuditHash,
+  weeklyCollectorDefinition,
 } from '@assistant/persistence';
 import { Firestore } from '@google-cloud/firestore';
 import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
-import { decodeRecord } from '../../../packages/firestore/src/store.js';
+import { observeOwnerSchoolAuditSource } from '../../../packages/firestore/src/owner-school-audit-source.js';
+import { decodeRecord, proactiveMomentDocumentId } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import {
   type EmailSyncDeps,
@@ -104,6 +110,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
     .each([
       '120-hours',
       'school-only',
+      ...(driver === 'firestore' ? (['owner-audit-source'] as const) : []),
       'default-off',
       'opt-out',
       'older-than-14-days',
@@ -127,6 +134,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
     ] as const)(
     `reads the ordinary briefing on ${driver} for %s`,
     async (scenario) => {
+      const ownerAudit = scenario === 'owner-audit-source';
+      const schoolOnly = ownerAudit || scenario === 'school-only';
       const withRenewal =
         scenario === 'school-and-renewal' || scenario === 'renewal-with-withdrawn-school';
       const withdrawalNotice =
@@ -134,7 +143,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const receivedAt =
         scenario === '120-hours'
           ? '2026-12-03T15:45:00.000Z'
-          : scenario === 'legacy-recent'
+          : scenario === 'legacy-recent' || ownerAudit
             ? schoolArtReplay.receivedAt
             : '2026-11-01T15:45:00.000Z';
       let now = new Date(receivedAt);
@@ -215,7 +224,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           id: `form-${randomUUID()}`,
           thread: `school-${randomUUID()}`,
           receivedAt,
-          from: sender,
+          from: ownerAudit ? ownerEmail : sender,
           subject: 'December school arts newsletter',
           body: [
             schoolArtReplay.announcement,
@@ -281,7 +290,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             });
           }
         }
-        if (scenario !== 'school-only') newsletter.push(urgent);
+        if (!schoolOnly) newsletter.push(urgent);
         if (scenario.startsWith('legacy-reconciled'))
           newsletter.push({
             ...urgent,
@@ -329,6 +338,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             GMAIL_SYNC_ENABLED: 'true',
             ASSISTANT_MODULES: ['google'],
             SCHOOL_FORM_ISSUERS: legacy ? [] : [sender],
+            OWNER_EMAIL: ownerEmail,
           },
           persistence,
           googleClient: { configured: () => true, api: inbound },
@@ -355,7 +365,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
             },
           },
         } as unknown as EmailSyncDeps;
-        const known = new Map(newsletter.map(({ from }) => [from, 'known' as const]));
+        const known = new Map(
+          newsletter.map(({ from }) => [
+            from,
+            from === ownerEmail ? ('owner' as const) : ('known' as const),
+          ]),
+        );
         const sync = persistence.emailSync;
         // Only legacy fixtures stand in for rows admitted by the previous producer.
         // New-source fixtures use the C2 Gmail-to-admission path without injected dates.
@@ -401,7 +416,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
           now = new Date(source.receivedAt);
           vi.setSystemTime(now);
           expect(
-            await processMessage(admission, ownerId, ownerEmail, known, source.id),
+            await processMessage(
+              admission,
+              ownerId,
+              admission.config.ASSISTANT_EMAIL,
+              known,
+              source.id,
+            ),
             source.subject,
           ).toBe('triaged');
           if (sql) {
@@ -449,6 +470,71 @@ for (const driver of ['postgres', 'firestore'] as const) {
           validFrom: receivedAt,
         });
         if (!marker) throw new Error('Missing admitted signal');
+        let sourceStage: { at: number; recorded: boolean; withdrawalDenied: boolean } | undefined;
+        if (store && schoolOnly) {
+          const audit = createFirestoreWeeklySignalCollection(store, 'school');
+          expect(await audit.current(ownerId)).toBeNull();
+          const auditAt = new Date('2026-12-07T22:00:00Z');
+          now = auditAt;
+          vi.setSystemTime(now);
+          expect(
+            await audit.change(
+              ownerId,
+              null,
+              {
+                family: 'school',
+                revision: randomUUID(),
+                accountId: WEEKLY_OWNER_SCHOOL_SOURCE,
+                calendarId: WEEKLY_OWNER_SCHOOL_SOURCE,
+                briefingScheduleId: schedule.id,
+                timeZone: zone,
+                enrolledAt: auditAt.toISOString(),
+              },
+              auditAt,
+            ),
+          ).toBe(true);
+          const authority = await audit.current(ownerId);
+          if (!authority) throw new Error('No scoped synthetic school grant');
+          await runDueSchedules(repo, zone, { now });
+          now = new Date('2026-12-07T22:20:00Z');
+          vi.setSystemTime(now);
+          const queued = (await runDueSchedules(repo, zone, { now })).find(
+            ({ schedule: name }) => name === weeklyCollectorDefinition('school').name,
+          );
+          if (!queued) throw new Error('School audit observation slot was not scheduled');
+          const claimed = await persistence.tasks.claim(queued.taskId);
+          if (!claimed?.leaseToken) throw new Error('Missing school audit task lease');
+          const lease = { agentId: ownerId, taskId: queued.taskId, leaseToken: claimed.leaseToken };
+          const providerReads = inbound.mock.calls.length;
+          expect(await observeOwnerSchoolAuditSource(store, lease, authority)).toBe(ownerAudit);
+          const evidence = await audit.read(ownerId, authority, auditAt, now, now);
+          if (ownerAudit) {
+            if (marker.kind !== 'school-form-deadline')
+              throw new Error('Missing C2 school revision');
+            expect(evidence).toEqual([
+              {
+                kind: 'owner-school-source',
+                cutoffDate: '2026-12-10',
+                at: +now,
+                facts: [
+                  {
+                    key: weeklyAuditHash(ownerId, marker.formIdentity, marker.cutoffDate),
+                    revision: weeklyAuditHash(marker.id, active.canonical.id, marker.validFrom),
+                    sourceRef: weeklyAuditHash(ownerId, active.canonical.id),
+                  },
+                ],
+              },
+            ]);
+            expect(await observeOwnerSchoolAuditSource(store, lease, authority)).toBe(false);
+          } else {
+            expect(evidence).toEqual([]);
+          }
+          expect(inbound).toHaveBeenCalledTimes(providerReads);
+          expect(await audit.change(ownerId, authority.grant.revision, null, now)).toBe(true);
+          expect(await observeOwnerSchoolAuditSource(store, lease, authority)).toBe(false);
+          expect(await audit.read(ownerId, authority, auditAt, now, now)).toEqual([]);
+          sourceStage = { at: +now, recorded: ownerAudit, withdrawalDenied: true };
+        }
         if (withdrawalNotice)
           expect(markers).toContainEqual(
             expect.objectContaining({
@@ -667,8 +753,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
             : (await store?.doc('maintenanceCursors', key).get())?.get('cursor');
           return readBriefingWatchdogRecord(cursor);
         };
-        expect(model).toHaveBeenCalledTimes(scenario === 'school-only' ? 0 : 1);
-        expect(phone).toHaveBeenCalledTimes(scenario === 'school-only' ? 0 : 1);
+        expect(model).toHaveBeenCalledTimes(schoolOnly ? 0 : 1);
+        expect(phone).toHaveBeenCalledTimes(schoolOnly ? 0 : 1);
         const checkpoint = await readCheckpoint();
 
         // Reopen the same database and installation with fresh clients and repositories.
@@ -718,7 +804,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         });
         const items = briefingItems(saved.parts);
         expect(items.filter((item) => item.detail === 'Urgent water shutoff')).toHaveLength(
-          scenario === 'school-only' ? 0 : 1,
+          schoolOnly ? 0 : 1,
         );
         expect(JSON.stringify(saved.parts)).not.toContain(form.subject);
         expect(saved.text).not.toContain('December 15');
@@ -726,6 +812,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const expectedForm = [
           '120-hours',
           'school-only',
+          'owner-audit-source',
           'school-and-renewal',
           'older-than-14-days',
           'corrected-source',
@@ -769,6 +856,40 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 .get()
             )?.size;
         expect(schoolMoments).toBe(expectedForm ? 1 : 0);
+        if (store && sourceStage && marker.kind === 'school-form-deadline') {
+          const [candidate] = collectSchoolDeadlineEvidence(
+            [{ row: active.row, message: active.canonical }],
+            ownerId,
+            new Map([[active.row.id, marker]]),
+          ).candidates;
+          if (!candidate) throw new Error('Missing exact source revision for producer receipt');
+          const key = schoolDeadlineMomentKey(candidate);
+          const moment = await store
+            .doc('proactiveMoments', proactiveMomentDocumentId(ownerId, key))
+            .get();
+          expect(moment.get('agentId')).toBe(ownerId);
+          expect(moment.get('momentKey')).toBe(key);
+          expect(moment.get('deliveredAt')?.toMillis()).toBe(Date.parse(scheduledAt));
+          const out = process.env.H2_OWNER_SCHOOL_EVIDENCE;
+          if (out)
+            writeFileSync(
+              join(out, `${scenario}.json`),
+              JSON.stringify(
+                {
+                  sourceStage,
+                  exactNormalMorningOutcome: true,
+                  ownerAuthored: marker.authority === 'owner',
+                  cutoffDate: marker.cutoffDate,
+                  scheduledAt,
+                  momentKey: key,
+                  providerReadsAfterIntake: inbound.mock.calls.length - admissionReads,
+                  ranking: 'unresolved until the disposition stage is recorded',
+                },
+                null,
+                2,
+              ),
+            );
+        }
         const latestTask = await restarted.persistence.executionContext.getTask(ownerId, task.id);
         expect(latestTask?.status).toBe('done');
         const restartedRuntime = { ...restarted, persistence: restarted.persistence };
@@ -777,7 +898,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(retried.outcome).toBe('not_claimable');
         expect(repeatedNotice).toEqual(notice);
         expect(await readCheckpoint()).toEqual(checkpoint);
-        expect(phone).toHaveBeenCalledTimes(scenario === 'school-only' ? 0 : 1);
+        expect(phone).toHaveBeenCalledTimes(schoolOnly ? 0 : 1);
         const followup: { taskId: string; scheduledAt: Date; saved: boolean }[] = [];
         if (scenario === 'older-than-14-days') {
           for (let day = 9; day <= 15; day++) {
@@ -794,7 +915,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             followup.push({ taskId: run.taskId, scheduledAt: now, saved: Boolean(after) });
           }
         }
-        expect(phone).toHaveBeenCalledTimes(scenario === 'school-only' ? 0 : 1);
+        expect(phone).toHaveBeenCalledTimes(schoolOnly ? 0 : 1);
         expect(inbound).toHaveBeenCalledTimes(admissionReads);
         let renewalReadback: unknown;
         if (withRenewal) {
