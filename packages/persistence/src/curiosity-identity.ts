@@ -40,3 +40,21 @@ export function notificationOutboxLegId(
 export function pushDeviceKey(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
+
+export const curiosityPublicationKind = 'curiosity';
+
+export function curiosityPublication(
+  agentId: string,
+  key: string,
+  message: { id: string; parts: unknown },
+) {
+  if (!key || message.id !== curiosityMessageId(agentId, key) || !Array.isArray(message.parts))
+    return null;
+  const markers = message.parts.filter((part) => part?.type === 'data-curiosity-notice');
+  if (markers.length !== 1 || markers[0].data?.id !== message.id) return null;
+  return {
+    momentKey: `curiosity:${message.id}`,
+    kind: curiosityPublicationKind,
+    policyId: curiosityNudgePingId(agentId, curiosityNudgeChannel(curiosityDeliveryKey(key))),
+  };
+}

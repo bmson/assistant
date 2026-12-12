@@ -17,6 +17,7 @@ import {
 } from '@assistant/persistence';
 import { and, count, eq, gte, lt, lte, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
+import { postgresCuriosityPublications } from './pulse-deliveries.js';
 import { notificationPrefs, proactiveMoments, proactivePings } from './schema.js';
 
 /** The nudge-policy evaluation core has always issued, behind the port. */
@@ -178,28 +179,48 @@ export function createPostgresNudgePolicyRepository(db: Db): NudgePolicyReposito
 
 export function postgresPulsePhoneHoldClaims(db: Db): ReadPulsePhoneHoldClaims {
   return ({ agentId, since, until, limit }) =>
-    db
-      .select({
-        id: proactivePings.id,
-        createdAt: proactivePings.createdAt,
-        reason: proactivePings.reason,
-        moment: { momentKey: proactiveMoments.momentKey, kind: proactiveMoments.kind },
-      })
-      .from(proactivePings)
-      .leftJoin(
-        proactiveMoments,
-        and(
-          eq(proactiveMoments.id, proactivePings.pulseMomentId),
-          eq(proactiveMoments.agentId, proactivePings.agentId),
-        ),
-      )
-      .where(
-        and(
-          eq(proactivePings.agentId, agentId),
-          eq(proactivePings.delivered, false),
-          gte(proactivePings.createdAt, since),
-          lt(proactivePings.createdAt, until),
-        ),
-      )
-      .limit(limit);
+    db.transaction(
+      async (tx) => {
+        const rows = await tx
+          .select({
+            id: proactivePings.id,
+            channel: proactivePings.channel,
+            createdAt: proactivePings.createdAt,
+            reason: proactivePings.reason,
+            moment: { momentKey: proactiveMoments.momentKey, kind: proactiveMoments.kind },
+          })
+          .from(proactivePings)
+          .leftJoin(
+            proactiveMoments,
+            and(
+              eq(proactiveMoments.id, proactivePings.pulseMomentId),
+              eq(proactiveMoments.agentId, proactivePings.agentId),
+            ),
+          )
+          .where(
+            and(
+              eq(proactivePings.agentId, agentId),
+              eq(proactivePings.delivered, false),
+              gte(proactivePings.createdAt, since),
+              lt(proactivePings.createdAt, until),
+            ),
+          )
+          .limit(limit);
+        const curiosity =
+          rows.length < limit && rows.some(({ channel }) => channel.startsWith('curiosity-nudge:'))
+            ? await postgresCuriosityPublications(tx, agentId, since, until)
+            : [];
+        const byPolicy = new Map(curiosity.map(({ policyId, ...moment }) => [policyId, moment]));
+        return rows.map(({ channel, ...row }) => ({
+          ...row,
+          moment:
+            row.moment ??
+            (channel.startsWith('curiosity-nudge:') &&
+            curiosityNudgePingId(agentId, channel) === row.id
+              ? (byPolicy.get(row.id) ?? null)
+              : null),
+        }));
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
 }

@@ -5,6 +5,7 @@ import {
   type GroundedBill,
   horizonUrgency,
   inMomentHorizon,
+  MAX_MORNING_STACK_CARDS,
   morningPromiseRevision,
   ownerLocalDay,
   type Records,
@@ -21,7 +22,6 @@ import {
 import { hasVerifiedEventStart } from './outdoor-event-weather.js';
 
 export const MORNING_STACK_TARGET = 3;
-const MAX_CARDS = 7;
 const text = (value: string) => truncateAtBoundary(collapseWhitespace(value), 180);
 
 function moment(
@@ -33,10 +33,12 @@ function moment(
   nextStep: string,
   timeZone: string,
   score: number,
+  calendarLeadKey?: string,
 ) {
   return {
     due,
     score,
+    calendarLeadKey,
     part: {
       type: 'data-card' as const,
       data: {
@@ -71,6 +73,8 @@ export function selectMorningStack(input: {
   promiseNomination?: string | null;
   commitments: readonly Records['commitments'][];
   calendar: readonly EventSalience[];
+  calendarLeadKeys: ReadonlyMap<BriefingCalendarEvent, string>;
+  alreadyLedCalendar: ReadonlySet<string>;
   displayEvent: (event: BriefingCalendarEvent) => BriefingCalendarEvent;
 }) {
   const { now, timeZone } = input;
@@ -153,38 +157,40 @@ export function selectMorningStack(input: {
   const sharedSubject = input.rankingV2
     ? corroboratedSubjectOverlaps(calendar.map(({ event }) => event))
     : new Set();
-  const calendarMoments = canonicalOccurrenceGroups(calendar.map(({ event }) => event)).flatMap(
-    (group) => {
-      const event = group.sort((a, b) =>
-        `${a.calendarId}|${a.eventId}`.localeCompare(`${b.calendarId}|${b.eventId}`),
-      )[0];
-      if (!event) return [];
-      const score = calendar.find((candidate) => candidate.event === event);
-      if (!score) return [];
-      const display = input.displayEvent(event);
-      const key = createHash('sha256')
-        .update(JSON.stringify([event.calendarId, event.eventId, event.start]))
-        .digest('hex');
-      return [
-        moment(
-          `morning-calendar:${key}`,
-          'calendar',
-          Date.parse(event.start),
-          text(display.summary),
-          `${ownerDateTime(event.start, timeZone, now)} · ${text(score.reasons.join(', '))}`,
-          'Review the event in Calendar.',
-          timeZone,
-          scoreEligibleMoment('event-lead', {
-            consequence: sharedSubject.has(event) ? 3 : 2,
-            urgency: horizonUrgency(new Date(event.start), now, 'digest'),
-            confidence: 1,
-            novelty: 1,
-            preference: 1,
-          }),
-        ),
-      ];
-    },
+  const unsaidEvents = calendar.flatMap(({ event }) =>
+    input.alreadyLedCalendar.has(input.calendarLeadKeys.get(event) ?? '') ? [] : [event],
   );
+  const calendarMoments = canonicalOccurrenceGroups(unsaidEvents).flatMap((group) => {
+    const event = group.sort((a, b) =>
+      `${a.calendarId}|${a.eventId}`.localeCompare(`${b.calendarId}|${b.eventId}`),
+    )[0];
+    if (!event) return [];
+    const score = calendar.find((candidate) => candidate.event === event);
+    if (!score) return [];
+    const display = input.displayEvent(event);
+    const key = createHash('sha256')
+      .update(JSON.stringify([event.calendarId, event.eventId, event.start]))
+      .digest('hex');
+    return [
+      moment(
+        `morning-calendar:${key}`,
+        'calendar',
+        Date.parse(event.start),
+        text(display.summary),
+        `${ownerDateTime(event.start, timeZone, now)} · ${text(score.reasons.join(', '))}`,
+        'Review the event in Calendar.',
+        timeZone,
+        scoreEligibleMoment('event-lead', {
+          consequence: sharedSubject.has(event) ? 3 : 2,
+          urgency: horizonUrgency(new Date(event.start), now, 'digest'),
+          confidence: 1,
+          novelty: 1,
+          preference: 1,
+        }),
+        input.calendarLeadKeys.get(event),
+      ),
+    ];
+  });
 
   const ranked = [...invoice, ...shipments, ...commitments, ...calendarMoments].sort((a, b) => {
     // A verified invoice due this morning and an explicit current Dream nomination
@@ -197,11 +203,17 @@ export function selectMorningStack(input: {
       a.part.data.id.localeCompare(b.part.data.id)
     );
   });
-  return [
+  const selected = [
     ...new Map(
       ranked
         .filter((candidate) => !input.rankingV2 || candidate.score > 0)
-        .map(({ part }) => [part.data.id, part]),
+        .map((candidate) => [candidate.part.data.id, candidate]),
     ).values(),
-  ].slice(0, MAX_CARDS);
+  ].slice(0, MAX_MORNING_STACK_CARDS);
+  return {
+    cards: selected.map(({ part }) => part),
+    calendarLeadKeys: selected.flatMap(({ calendarLeadKey }) =>
+      calendarLeadKey ? [calendarLeadKey] : [],
+    ),
+  };
 }

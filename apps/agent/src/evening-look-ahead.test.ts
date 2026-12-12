@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { recordOwnerForegroundWithRepository } from '@assistant/application';
 import { type ExecutorDeps, executeTask, runBriefing, runDueSchedules } from '@assistant/core';
 import {
@@ -364,6 +366,12 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
             ]),
           });
           expect(JSON.stringify(published)).not.toContain('37.41');
+          const inventory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+          if (inventory)
+            writeFileSync(
+              join(inventory, `${driver}-commitment-parts.json`),
+              JSON.stringify(published[0]?.parts),
+            );
           const pulse = store ? persistence.pulse : postgresPulseRepository(db);
           expect(
             await pulse?.dueCommitments(agentId, {

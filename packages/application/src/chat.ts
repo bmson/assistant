@@ -30,6 +30,7 @@ import {
   hasEmailBodyBinding,
   isEmailApprovalTool,
   isPulseCardVerdict,
+  isPulseMailFeedbackReason,
   isPulseReviewNotificationCard,
   isSavedNotificationMessageId,
   isSavedNotificationMessageKind,
@@ -315,6 +316,8 @@ export async function pulseCardRating(
     (choice !== undefined &&
       (!choice ||
         !isPulseCardVerdict(choice.verdict) ||
+        (choice.reason !== undefined &&
+          (choice.verdict !== 'not_useful' || !isPulseMailFeedbackReason(choice.reason))) ||
         !Number.isInteger(choice.expectedRevision) ||
         choice.expectedRevision < 0 ||
         choice.expectedRevision >= 2_147_483_647 ||
@@ -334,6 +337,7 @@ export async function pulseCardRating(
       verdict: choice.verdict,
       expectedRevision: choice.expectedRevision,
       operationId: choice.operationId.toLowerCase(),
+      ...(choice.reason ? { reason: choice.reason } : {}),
     },
   );
 }

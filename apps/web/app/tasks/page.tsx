@@ -199,9 +199,9 @@ export default async function TasksPage({
                 </p>
               ) : null}
               <p className="mt-1 text-sm text-muted">
-                These per-kind counts show verified production and in-app delivery. Whole
-                publications and their individual cards have separate kinds. A record without a
-                matching notice has unverified delivery.
+                A saved Chat publication verifies both production and in-app delivery. Whole
+                briefings and individual cards have separate kinds. Record-only claims lack a
+                verified Chat notice.
               </p>
               {pulseDeliveries.byKind.length > 0 ? (
                 <ul className="mt-3 grid gap-1 text-sm text-strong sm:grid-cols-2">
@@ -289,6 +289,7 @@ export default async function TasksPage({
                       <th scope="col">Eligible</th>
                       <th scope="col">Rated</th>
                       <th scope="col">Useful</th>
+                      <th scope="col">Not useful</th>
                       <th scope="col">Useful rate</th>
                     </tr>
                   </thead>
@@ -301,6 +302,7 @@ export default async function TasksPage({
                         <td>{eligible}</td>
                         <td>{rated}</td>
                         <td>{useful}</td>
+                        <td>{rated - useful}</td>
                         <td>{eligible > 0 ? `${Math.round((useful / eligible) * 100)}%` : '—'}</td>
                       </tr>
                     ))}

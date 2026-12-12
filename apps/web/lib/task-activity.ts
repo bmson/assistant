@@ -1,4 +1,9 @@
-import { pulseCardRatingsView, pulsePhoneHoldsView } from '@assistant/application/proactive-health';
+import {
+  postgresPulseCardRatingsView,
+  postgresPulsePhoneHoldsView,
+  pulseCardRatingsView,
+  pulsePhoneHoldsView,
+} from '@assistant/application/proactive-health';
 import {
   type ActivityFilter,
   type ActivityStatus,
@@ -274,6 +279,8 @@ export async function getActivityProactivePublications(asOf: Date) {
 
 export async function getActivityPulsePhoneHolds(asOf: Date) {
   try {
+    if (loadConfig().PERSISTENCE_DRIVER === 'postgres')
+      return await postgresPulsePhoneHoldsView(getDb(), asOf);
     const { id } = await getAgentIdentity();
     if (!id) return null;
     return pulsePhoneHoldsView(
@@ -288,6 +295,8 @@ export async function getActivityPulsePhoneHolds(asOf: Date) {
 
 export async function getActivityPulseCardRatings(asOf: Date) {
   try {
+    if (loadConfig().PERSISTENCE_DRIVER === 'postgres')
+      return await postgresPulseCardRatingsView(getDb(), asOf);
     const { id } = await getAgentIdentity();
     if (!id) return null;
     return pulseCardRatingsView(

@@ -1,5 +1,6 @@
 import {
   commitmentClosedKind,
+  curiosityPublication,
   hasRenewalDigestNotice,
   isTextOnlyProactiveNotice,
   matchesCommitmentClosedReceipt,
@@ -13,6 +14,39 @@ import {
 import { and, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { commitmentDigestMentions, conversations, messages, proactiveMoments } from './schema.js';
+
+/** The Postgres curiosity publisher puts the source key on the visible message. */
+export async function postgresCuriosityPublications(
+  db: Pick<Db, 'select'>,
+  agentId: string,
+  start: Date,
+  asOf: Date,
+) {
+  const prefix = `curiosity:${agentId}:`;
+  const rows = await db
+    .select({ id: messages.id, parts: messages.parts, key: messages.channelMessageId })
+    .from(messages)
+    .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+    .where(
+      and(
+        eq(conversations.agentId, agentId),
+        eq(conversations.channel, 'chat'),
+        eq(messages.role, 'assistant'),
+        eq(messages.origin, 'assistant'),
+        isNull(messages.hiddenAt),
+        gte(messages.createdAt, start),
+        lt(messages.createdAt, asOf),
+        sql`starts_with(${messages.channelMessageId}, ${prefix})`,
+      ),
+    )
+    .limit(pulseDeliveryReadLimit + 1);
+  if (rows.length > pulseDeliveryReadLimit)
+    throw new Error('Curiosity publication read exceeded its bound');
+  return rows.flatMap((row) => {
+    const publication = curiosityPublication(agentId, row.key?.slice(prefix.length) ?? '', row);
+    return publication ? [publication] : [];
+  });
+}
 
 export function postgresSavedPulseDeliveryClaims(db: Db): ReadSavedPulseDeliveryClaims {
   return (agentId, asOf) =>
@@ -128,6 +162,7 @@ export function postgresSavedPulseDeliveryClaims(db: Db): ReadSavedPulseDelivery
             ),
           )
           .limit(pulseDeliveryReadLimit + 1);
+        const curiosity = await postgresCuriosityPublications(tx, agentId, start, asOf);
         const shipmentKeys = new Set(shipments.map(({ momentKey }) => momentKey));
         return [
           ...claims
@@ -154,6 +189,7 @@ export function postgresSavedPulseDeliveryClaims(db: Db): ReadSavedPulseDelivery
               hasSavedNotice: !!notice && matchesCommitmentClosedReceipt(receipt, notice),
             };
           }),
+          ...curiosity.map(({ momentKey, kind }) => ({ momentKey, kind, hasSavedNotice: true })),
           ...shipments.map((shipment) => ({ ...shipment, hasSavedNotice: true })),
         ];
       },
