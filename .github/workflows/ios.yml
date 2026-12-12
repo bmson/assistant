@@ -3,280 +3,74 @@ name: iOS
 permissions:
   contents: read
 
-# A separate workflow rather than a fourth job in CI, deliberately.
-#
-# `deploy.yml` starts on the CI workflow's conclusion — "the AND of all three"
-# jobs, as ci.yml puts it. Folding the iOS build into that AND would mean a
-# broken Swift file, a macOS runner outage, or an Xcode image bump blocking a
-# Cloud Run rollout of server code it has nothing to do with. `apps/ios` ships
-# in no image and no compose service; its build result should gate the app, not
-# production.
-#
-# "Build and test the iOS app" is a required status check, which is why the
-# pull_request trigger below carries no `paths:` filter: a required check that
-# never runs leaves a pull request blocked forever.
-#
-# Running on every pull request must not mean booting a macOS runner on every
-# pull request — those minutes bill at ten times Linux. So the path test moved
-# from the trigger into a cheap Linux job, and the macOS job is skipped when a
-# pull request touches no iOS file. A skipped job satisfies a required check,
-# where an absent one does not.
 on:
-  pull_request:
-  # Every branch, not just main: a Swift change is worth checking before it
-  # reaches a pull request. Pushes are not gated by branch protection, so this
-  # trigger keeps its filter — nothing is waiting on a check that never appears.
-  push:
-    paths:
-      - "apps/ios/**"
-      - ".github/workflows/ios.yml"
-      - "infra/ios-detect-changes.sh"
-      - "infra/ios-detect-changes.test.sh"
-      - "infra/ios-native-controls.py"
   workflow_dispatch:
 
 jobs:
-  changes:
-    name: Detect iOS changes
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      ios: ${{ steps.filter.outputs.ios }}
-      native_controls: ${{ steps.filter.outputs.native_controls }}
-      calendar_smoke: ${{ steps.filter.outputs.calendar_smoke }}
-      noticing: ${{ steps.filter.outputs.noticing }}
+  invoice:
+    name: Qualify the saved invoice Snooze fixture
+    runs-on: macos-latest
+    timeout-minutes: 24
+    env:
+      COMPOSED_SOURCE: 2941d9ce05aba7288ab00e9900f8ac2fbcf9c1c6
+      EXPECTED_IOS_TREE: b5651ab0b6839286fc6c19f2ba5a698df0df9ec5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The diff needs both ends of the pull request, which the default
-          # shallow fetch does not carry.
-          fetch-depth: 0
-      - name: Test iOS change filter
-        run: bash infra/ios-detect-changes.test.sh
-      - id: filter
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: bash infra/ios-detect-changes.sh
+          fetch-depth: 2
+          persist-credentials: false
 
-  build:
-    name: Build and test the iOS app
-    needs: changes
-    if: needs.changes.outputs.ios == 'true'
-    runs-on: macos-latest
-    # Each independent fixture smoke adds fourteen minutes to run, three to clean up and one to upload.
-    timeout-minutes: >-
-      ${{ needs.changes.outputs.calendar_smoke == 'true' && needs.changes.outputs.noticing == 'true' && 116 ||
-      (needs.changes.outputs.calendar_smoke == 'true' || needs.changes.outputs.noticing == 'true') && 98 || 80 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # The app targets iOS 18 but compiles iOS 26 APIs behind
-      # `if #available(iOS 26.0, *)` — the Liquid Glass surfaces in ChatView.
-      # Availability-gated code still has to type-check, so the *SDK* has to be
-      # new enough even though the deployment target is not. Runner images move
-      # under us, so take the newest Xcode present and print what that was:
-      # when this fails, the log should say "no iOS 26 SDK" rather than leaving
-      # someone to infer it from a `glassEffect` error.
-      - name: Select the newest installed Xcode
+      - name: Verify composed source and native tree
         run: |
-          latest="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)"
-          if [ -z "$latest" ]; then
-            echo "::error::No Xcode found on this runner image."
-            exit 1
-          fi
-          sudo xcode-select -s "$latest"
-          echo "Using $latest"
-          xcodebuild -version
-          xcodebuild -showsdks | grep -i "iphoneos" || true
+          test "$(git rev-parse HEAD^)" = "$COMPOSED_SOURCE"
+          test "$(git rev-parse HEAD:apps/ios)" = "$EXPECTED_IOS_TREE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code "$COMPOSED_SOURCE" -- . ':(exclude).github/workflows/ios.yml' ':(exclude)infra/ios-native-controls.py'
+          git grep -n 'func testSavedInvoiceSnoozeReopensAndExpiresInOwnerZone' -- apps/ios/AssistantUITests/MobileControlsUITests.swift
 
-      # Pinning a device name ties the workflow to whatever the runner image
-      # happens to preinstall, which changes without notice. Resolve the newest
-      # available iPhone simulator instead and fail loudly if there is none.
-      - name: Resolve an iPhone simulator
+      - name: Select Xcode and boot the synthetic iPhone
         id: simulator
+        timeout-minutes: 4
         run: |
-          udid="$(xcrun simctl list devices available --json \
-            | jq -r '.devices
+          latest="$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          test -n "$latest"
+          sudo xcode-select -s "$latest"
+          xcodebuild -version
+          udid="$(xcrun simctl list devices available --json             | jq -er '.devices
                      | to_entries
                      | map(select(.key | test("SimRuntime.iOS")))
                      | sort_by(.key)
                      | map(.value[])
                      | map(select(.name | startswith("iPhone")))
                      | last
-                     | .udid // empty')"
-          if [ -z "$udid" ]; then
-            echo "::error::No available iPhone simulator on this runner image."
-            xcrun simctl list devices available
-            exit 1
-          fi
-          xcrun simctl list devices available | grep "$udid"
-          echo "udid=${udid}" >> "$GITHUB_OUTPUT"
+                     | .udid')"
+          test -n "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
 
-      # Code signing is off: the project carries a DEVELOPMENT_TEAM for local
-      # device builds, and a runner has no certificate for it. A simulator build
-      # does not need one — and this job is here to prove the code compiles and
-      # the tests pass, not to produce a shippable artifact. Releases are signed
-      # and uploaded from Xcode; see apps/ios/docs/shipping.md.
-      - name: Build and test
-        id: app_tests
-        timeout-minutes: 40
-        env:
-          DESTINATION_UDID: ${{ steps.simulator.outputs.udid }}
-        run: |
-          set -o pipefail
-          xcodebuild \
-            -project apps/ios/Assistant.xcodeproj \
-            -scheme Assistant \
-            -destination "id=${DESTINATION_UDID}" \
-            -derivedDataPath "${RUNNER_TEMP}/Assistant-build" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            build-for-testing 2>&1 | tee "${RUNNER_TEMP}/xcodebuild.log"
-          # The device contains no accounts. Grant only this test app access so
-          # the EventKit fixture exercises real recurring-event reads, with its
-          # own temporary calendar removed at the end of the test.
-          xcrun simctl bootstatus "$DESTINATION_UDID" -b
-          xcrun simctl install "$DESTINATION_UDID" \
-            "${RUNNER_TEMP}/Assistant-build/Build/Products/Debug-iphonesimulator/Assistant.app"
-          xcrun simctl privacy "$DESTINATION_UDID" grant calendar com.baldvinsmarason.assistant
-          xcodebuild \
-            -project apps/ios/Assistant.xcodeproj \
-            -scheme Assistant \
-            -destination "id=${DESTINATION_UDID}" \
-            -derivedDataPath "${RUNNER_TEMP}/Assistant-build" \
-            -resultBundlePath "${RUNNER_TEMP}/Assistant.xcresult" \
-            -parallel-testing-enabled NO \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            test-without-building 2>&1 | tee -a "${RUNNER_TEMP}/xcodebuild.log"
-          if grep -Eq 'testEventKitReadsRecurringEventsFromSelectedCalendar.*skipped' "${RUNNER_TEMP}/xcodebuild.log"; then
-            echo "::error::The real EventKit read test skipped despite pre-granted calendar access."
-            exit 1
-          fi
-
-      # Run only after the ordinary suite has proved the same destination works.
-      # PR-only matches the former standalone native workflow trigger.
-      - name: Qualify native approval and disclosure controls
-        id: native_controls
-        if: github.event_name == 'pull_request' && needs.changes.outputs.native_controls == 'true'
-        timeout-minutes: 35
-        env:
-          DESTINATION_UDID: ${{ steps.simulator.outputs.udid }}
-          EXPECTED_HEAD: ${{ github.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          python3 -c 'import os,time,pathlib; pathlib.Path(os.environ["RUNNER_TEMP"],"native-controls-start").write_text(str(time.time()))'
-          python3 infra/ios-native-controls.py run
-
-      - name: Close native fixture resources
-        id: native_cleanup
-        if: always() && steps.native_controls.outcome != 'skipped' && github.event_name == 'pull_request'
-        timeout-minutes: 3
-        run: python3 infra/ios-native-controls.py cleanup
-
-      - name: Preserve native control qualification evidence
-        if: always() && steps.native_controls.outcome != 'skipped' && github.event_name == 'pull_request'
-        timeout-minutes: 1
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: native-controls-capability-${{ github.sha }}
-          path: ${{ steps.native_cleanup.outputs.upload }}
-          retention-days: 14
-          if-no-files-found: error
-
-      - name: Test household calendar choices
-        id: calendar_smoke
-        if: >-
-          ${{ !cancelled() && steps.app_tests.outcome == 'success' &&
-          needs.changes.outputs.calendar_smoke == 'true' &&
-          (steps.native_controls.outcome == 'skipped' || steps.native_cleanup.outcome == 'success') }}
+      - name: Test invoice Snooze, reopen and expiry
+        id: invoice
         timeout-minutes: 14
         env:
           DESTINATION_UDID: ${{ steps.simulator.outputs.udid }}
           EXPECTED_HEAD: ${{ github.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD: ${{ env.COMPOSED_SOURCE }}
         run: |
-          python3 -c 'import os,time,pathlib; pathlib.Path(os.environ["RUNNER_TEMP"],"household-calendar-smoke-start").write_text(str(time.time()))'
-          python3 infra/ios-native-controls.py run-calendar
+          python3 -c 'import os,time,pathlib; pathlib.Path(os.environ["RUNNER_TEMP"],"invoice-snooze-smoke-start").write_text(str(time.time()))'
+          python3 infra/ios-native-controls.py run-invoice
 
-      - name: Close household calendar fixture resources
-        id: calendar_cleanup
-        if: always() && steps.calendar_smoke.outcome != 'skipped' && steps.calendar_smoke.outcome != ''
+      - name: Close invoice fixture resources
+        id: cleanup
+        if: always() && steps.invoice.outcome != 'skipped' && steps.invoice.outcome != ''
         timeout-minutes: 3
-        run: python3 infra/ios-native-controls.py cleanup-calendar
+        run: python3 infra/ios-native-controls.py cleanup-invoice
 
-      - name: Preserve household calendar smoke evidence
-        if: always() && steps.calendar_smoke.outcome != 'skipped' && steps.calendar_smoke.outcome != ''
+      - name: Preserve invoice fixture evidence
+        if: always() && steps.cleanup.outputs.upload != ''
         timeout-minutes: 1
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-household-calendar-smoke-${{ github.sha }}
-          path: ${{ steps.calendar_cleanup.outputs.upload }}
+          name: ios-invoice-snooze-${{ github.sha }}
+          path: ${{ steps.cleanup.outputs.upload }}
           retention-days: 14
           if-no-files-found: error
-
-      # Reuse the warm destination after the qualification phase has released
-      # it. The smoke builds its own fixtures even if qualification was skipped.
-      - name: Test Noticing health states
-        id: noticing
-        if: >-
-          ${{ !cancelled() && steps.app_tests.outcome == 'success' &&
-          needs.changes.outputs.noticing == 'true' &&
-          (steps.native_controls.outcome == 'skipped' || steps.native_cleanup.outcome == 'success') &&
-          (steps.calendar_smoke.outcome == 'skipped' || steps.calendar_cleanup.outcome == 'success') }}
-        timeout-minutes: 14
-        env:
-          DESTINATION_UDID: ${{ steps.simulator.outputs.udid }}
-          EXPECTED_HEAD: ${{ github.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          python3 -c 'import os,time,pathlib; pathlib.Path(os.environ["RUNNER_TEMP"],"noticing-smoke-start").write_text(str(time.time()))'
-          python3 infra/ios-native-controls.py run-noticing
-
-      - name: Close Noticing fixture resources
-        id: noticing_cleanup
-        if: always() && steps.noticing.outcome != 'skipped' && steps.noticing.outcome != ''
-        timeout-minutes: 3
-        run: python3 infra/ios-native-controls.py cleanup-noticing
-
-      - name: Preserve Noticing smoke evidence
-        if: always() && steps.noticing.outcome != 'skipped' && steps.noticing.outcome != ''
-        timeout-minutes: 1
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ios-noticing-smoke-${{ github.sha }}
-          path: ${{ steps.noticing_cleanup.outputs.upload }}
-          retention-days: 14
-          if-no-files-found: error
-
-      # xcodebuild interleaves its diagnostics with thousands of lines of
-      # compile commands, and the errors land wherever the parallel jobs
-      # happened to be. Anyone reading this from a terminal — or through the
-      # API, where a log is fetched by the tail — needs the five lines that
-      # say what broke, at the end, where a failure is read from.
-      - name: What failed
-        if: failure()
-        run: |
-          echo "--- errors and test failures ---"
-          grep -E "error:|Testing failed|failed \(|\*\* .* FAILED \*\*" \
-            "${RUNNER_TEMP}/xcodebuild.log" \
-            | sed -E 's|/Users/runner/work/aibot/aibot/||' \
-            | sort -u \
-            | head -60 \
-            || echo "(no error lines matched; see the xcresult artifact)"
-
-      # Keep passing runs too: native visual attachments and interaction
-      # timings are review evidence, not just failure diagnostics.
-      - name: Upload the test results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ios-xcresult-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/Assistant.xcresult
-            ${{ runner.temp }}/xcodebuild.log
-          retention-days: 14

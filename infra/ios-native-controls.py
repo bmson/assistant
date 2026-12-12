@@ -6,7 +6,8 @@ and subprocess groups. It never creates, boots, shuts down or deletes a device.
 """
 import sys
 
-modes = {'run', 'cleanup', 'run-calendar', 'cleanup-calendar', 'run-noticing', 'cleanup-noticing'}
+modes = {'run', 'cleanup', 'run-calendar', 'cleanup-calendar', 'run-noticing', 'cleanup-noticing',
+         'run-invoice', 'cleanup-invoice'}
 if len(sys.argv) != 2 or sys.argv[1] not in modes:
     raise SystemExit('Expected one of ' + ', '.join(sorted(modes)))
 
@@ -32,6 +33,13 @@ elif phase == 'noticing':
     scope = 'synthetic Noticing status and daily alert limit controls'
     qualification = 'synthetic Noticing status and daily alert limit smoke; no physical-device or live push acceptance'
     build_seconds, test_seconds, allowance = 480, 150, '120'
+elif phase == 'invoice':
+    evidence_name = 'invoice-snooze-smoke'
+    expected_methods = ['MobileControlsUITests/testSavedInvoiceSnoozeReopensAndExpiresInOwnerZone']
+    result_name = 'InvoiceSnooze.xcresult'
+    scope = 'synthetic saved invoice Snooze tap, reopen and expiry'
+    qualification = 'signed-in synthetic invoice Snooze with the saved receipt and restored action'
+    build_seconds, test_seconds, allowance = 480, 300, '240'
 else:
     evidence_name = 'native-controls'
     expected_methods = [
