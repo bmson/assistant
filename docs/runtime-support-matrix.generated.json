@@ -2,7 +2,7 @@
   "format": 1,
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
-    "packages/config/src/index.ts": "f8d8b2a49e17369c24de782e27eeae2c931b6256dd16647aab030ceec717c524",
+    "packages/config/src/index.ts": "b11c59c79d5737d982666d36f84000e4eef67b8801e98b3ef32ef580beca7b6c",
     "apps/agent/src/deps.ts": "7381bc7411e4afc491057ab0c61ac1503698fc0be77686e27f73d920006f34ae",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
     "apps/web/lib/server.ts": "6292688c5a13a194d508b5e51117192ace441d3774685d0bc49d36446bc224d8",
@@ -135,7 +135,7 @@
     },
     "apps/web/app/api/household-mail-sharing/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "4db8c3a59aaf64ad863d00a47bb453514510235b18e7e317dde4dcc2d1160579"
+      "sha256": "ac474b7126b497d8f4e338f437857d2aa789ebbc00e7f6fc6d8caa7709757227"
     },
     "apps/web/app/api/import/upload/route.ts": {
       "methods": ["POST"],

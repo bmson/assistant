@@ -65,7 +65,8 @@ export async function readFirestoreBirthdayGift(
     )
   )
     return null;
-  if (!sameBirthdayGiftTarget(birthdayGiftTarget(birthdays, target.due), target)) return null;
+  if (!sameBirthdayGiftTarget(birthdayGiftTarget(birthdays, target.due, target.stage), target))
+    return null;
   const notes = await tx.get(
     store
       .collection('memories')

@@ -17,6 +17,7 @@ export interface BriefingCostPublication {
   noModelDispatch: boolean;
   canonicalPublication: boolean;
   taskDone: boolean;
+  costEvidenceUnavailable?: true;
   events: { id: string; reservationId: string | null; usd: string; evidence: CostEvidence }[];
   attempts: { id: string; status: string; attemptStartedAt: Date | null }[];
 }

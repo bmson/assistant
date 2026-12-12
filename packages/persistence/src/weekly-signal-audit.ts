@@ -461,6 +461,6 @@ export function rankWeeklyAuditMisses(reports: readonly WeeklyAuditReport[]) {
     .flatMap((report) =>
       report.top.map((miss) => ({ ...miss, family: report.family ?? ('calendar' as const) })),
     )
-    .sort((a, b) => a.deadline.localeCompare(b.deadline) || a.key.localeCompare(b.key))
+    .sort((a, b) => Date.parse(a.deadline) - Date.parse(b.deadline) || a.key.localeCompare(b.key))
     .slice(0, 5);
 }

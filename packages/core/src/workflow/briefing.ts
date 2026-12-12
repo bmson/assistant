@@ -39,6 +39,7 @@ import {
   type BirthdayGiftReference,
   type BriefingInputs,
   type BriefingRunOutcome,
+  birthdayGiftOrderTarget,
   birthdayGiftPlanOrigin,
   birthdayGiftTarget,
   birthdayReminders,
@@ -1808,10 +1809,25 @@ async function composeBriefing(
         mailConfig.PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED,
       ),
     );
+    const orderReminders = (
+      await Promise.all(
+        dueReminders
+          .filter(({ stage }) => stage === 'order')
+          .slice(0, 6)
+          .map(async (reminder) => {
+            const target = birthdayGiftOrderTarget(reminder);
+            const gift = portable
+              ? await portable.notices.readBirthdayGift?.(agent.id, target, now)
+              : (await readPostgresBirthdayGift(db, agent.id, target, now))?.reference;
+            return gift ? [reminder] : [];
+          }),
+      )
+    ).flat();
     let reminders = [
       ...dueReminders.filter(({ stage }) => stage === 'ship' || stage === 'wish'),
       ...dueReminders.filter(({ stage }) => stage === 'prepare'),
       ...dueReminders.filter(({ stage }) => stage === 'ship-ahead'),
+      ...orderReminders,
     ].slice(0, 6);
     const calendarPrivacy = calendarDisplayProjection([
       ...(calendar?.events ?? []),
@@ -1871,6 +1887,11 @@ async function composeBriefing(
               return {
                 title: `Ship by ${date} · ${name}’s birthday`,
                 detail: 'Your saved shipping deadline is in three days.',
+              };
+            if (source.stage === 'order')
+              return {
+                title: `Order a gift for ${name}’s birthday`,
+                detail: 'If you’d like to send a gift, check the delivery date before ordering.',
               };
             return source.stage === 'ship'
               ? {

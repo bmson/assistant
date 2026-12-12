@@ -46,33 +46,54 @@ function redirect(location: string, ...cookies: string[]) {
 export function householdMailSharingHandlers(
   service: ReturnType<typeof createHouseholdMailConsentService>,
   canView: () => Promise<boolean>,
+  schoolAddonEnabled: boolean,
 ) {
   const participant = async (session: string, choose = false) => {
     const view = await service.participantSettings(session, choose);
     const revision = hidden('revision', view.revision);
+    const labelPicker = (title: string, selected: string | null) =>
+      `<label>${title}<select name="label" required><option value="">Choose a label</option>${view.labels
+        .map(
+          ({ id, name }) =>
+            `<option value="${escapeHtml(id)}"${id === selected ? ' selected' : ''}>${escapeHtml(name)}</option>`,
+        )
+        .join('')}</select></label>`;
+    const schoolControls =
+      schoolAddonEnabled || view.schoolLabel
+        ? `<h2>School form deadlines</h2>
+         <p>${view.schoolLabel ? 'School deadline review is on.' : 'School deadline review is off.'}</p>
+         <p>When you choose Share form deadline on an open Gmail message with your selected label, the household owner can see the form name and due date in Settings.</p>
+         ${view.schoolLabel ? form(revision + button('revoke-school', 'Stop sharing school deadlines')) : ''}
+         ${
+           schoolAddonEnabled && choose && view.labels.length
+             ? form(
+                 revision +
+                   hidden('use', 'school-deadline-review') +
+                   labelPicker('School label', view.schoolLabel) +
+                   button('approve-school', 'Allow school deadline review'),
+               )
+             : ''
+         }`
+        : '';
     return page(`<p>Signed in as ${escapeHtml(view.account)}</p>
       <p>Household owner: ${escapeHtml(view.audience)}</p>
       <p>${view.sharing ? 'Sharing unread count in owner Settings' : 'Sharing is off'}</p>
       <p>Choose a dedicated label for household logistics. The owner sees only the unread count in Settings.</p>
-      <p>Google grants mailbox metadata access. This feature reads only the selected label for the owner. Message content, chat and briefings stay off.</p>
+      <p>The unread count uses mailbox metadata for the selected label. Chat and briefings stay off.</p>
       ${view.canChoose ? form(button('labels', 'Choose a label')) : ''}
       ${view.sharing || view.canChoose ? form(revision + button('off', 'Stop sharing and disconnect')) : ''}
       ${
         choose
           ? view.labels.length
             ? form(
-                `${revision}<label>Household logistics label
-          <select name="label" required><option value="">Choose a label</option>${view.labels
-            .map(
-              ({ id, name }) =>
-                `<option value="${escapeHtml(id)}"${id === view.selectedLabel ? ' selected' : ''}>${escapeHtml(name)}</option>`,
-            )
-            .join('')}</select></label>` +
+                revision +
+                  labelPicker('Household logistics label', view.selectedLabel) +
                   button('approve', 'Share unread count in owner Settings'),
               )
             : '<p>No user-created labels available.</p>'
           : ''
-      }`);
+      }
+      ${schoolControls}`);
   };
   return {
     async get(request: Request) {
@@ -148,6 +169,19 @@ export function householdMailSharingHandlers(
         }
         const session = readCookie(request, sessionCookie);
         if (action === 'labels') return await participant(session, true);
+        if (action === 'approve-school' && schoolAddonEnabled) {
+          await service.approveSchoolSharing(
+            session,
+            field('revision'),
+            field('label'),
+            field('use'),
+          );
+          return redirect(mailSharingPath);
+        }
+        if (action === 'revoke-school') {
+          await service.revokeSchoolSharing(session, field('revision'));
+          return redirect(mailSharingPath);
+        }
         if (action !== 'approve' && action !== 'off')
           return page('<p>Choose a sharing action.</p>', 400);
         const next = await service.change(session, field('revision'), action, field('label'));

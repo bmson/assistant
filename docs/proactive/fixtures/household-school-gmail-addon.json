@@ -1,0 +1,22 @@
+{
+  "oauthScopes": [
+    "openid",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/gmail.addons.execute",
+    "https://www.googleapis.com/auth/gmail.addons.current.message.readonly"
+  ],
+  "addOns": {
+    "common": {
+      "name": "Household School Forms Fixture",
+      "logoUrl": "https://assistant.example.invalid/logo.png"
+    },
+    "gmail": {
+      "contextualTriggers": [
+        {
+          "unconditional": {},
+          "onTriggerFunction": "https://assistant.example.invalid/api/household-mail-sharing"
+        }
+      ]
+    }
+  }
+}

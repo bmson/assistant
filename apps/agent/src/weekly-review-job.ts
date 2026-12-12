@@ -9,6 +9,7 @@ import {
   careLeadWindow,
   findConflicts,
   ownerNoticeObservationFence,
+  weeklyRenewalLeadWindow,
   weeklyReviewWindow,
 } from '@assistant/core';
 import {
@@ -48,9 +49,12 @@ import {
   CARE_LEAD_SCHEDULE,
   type GoogleCalendarConnectionState,
   isCareLeadSchedule,
+  isWeeklyRenewalLeadSchedule,
   isWeeklyReviewSchedule,
   ownerLocalDay,
   type Records,
+  WEEKLY_RENEWAL_LEAD_SCHEDULE,
+  WEEKLY_REVIEW_SCHEDULE,
   weeklyRenewalGrantKey,
 } from '@assistant/persistence';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
@@ -154,7 +158,9 @@ export async function weeklyReviewJob(
   };
   const { schedule: scheduleName, scheduleId, occurrenceId } = trigger.payload ?? {};
   const lead = scheduleName === CARE_LEAD_SCHEDULE.name;
-  const checkVehicle = !lead && vehicleServicePreviewEnabled(deps.config);
+  const renewalOnly = scheduleName === WEEKLY_RENEWAL_LEAD_SCHEDULE.name;
+  const fullReview = !lead && !renewalOnly;
+  const checkVehicle = fullReview && vehicleServicePreviewEnabled(deps.config);
   const windowFor = lead
     ? (zone: string, at: Date) => {
         const leadWindow = careLeadWindow(zone, at);
@@ -168,8 +174,16 @@ export async function weeklyReviewJob(
         );
       }
     : (zone: string, at: Date) => {
-        const weekly = weeklyReviewWindow(zone, at);
-        return weekly && { ...weekly, scope: weekly.monday, breakStart: null };
+        const weekly = renewalOnly
+          ? weeklyRenewalLeadWindow(zone, at)
+          : weeklyReviewWindow(zone, at);
+        return (
+          weekly && {
+            ...weekly,
+            scope: renewalOnly ? ownerLocalDay(zone, at) : weekly.monday,
+            breakStart: null,
+          }
+        );
       };
   const inactive = { done: true, summary: 'Weekly review skipped (stale or disabled occurrence)' };
   if (
@@ -177,7 +191,7 @@ export async function weeklyReviewJob(
     task.trust !== 'assistant' ||
     task.conversationId ||
     trigger.source !== 'schedule' ||
-    (!lead && scheduleName !== 'weekly-review') ||
+    (fullReview && scheduleName !== WEEKLY_REVIEW_SCHEDULE.name) ||
     !scheduleId ||
     occurrenceId !== task.externalEventId ||
     !occurrenceId?.startsWith(`schedule:${scheduleId}:`)
@@ -205,7 +219,11 @@ export async function weeklyReviewJob(
     schedule?.id === scheduleId &&
     schedule.agentId === agentId &&
     schedule.enabled &&
-    (lead ? isCareLeadSchedule(schedule) : isWeeklyReviewSchedule(schedule)) &&
+    (lead
+      ? isCareLeadSchedule(schedule)
+      : renewalOnly
+        ? isWeeklyRenewalLeadSchedule(schedule)
+        : isWeeklyReviewSchedule(schedule)) &&
     schedule.lastRunAt !== null &&
     schedule.lastRunAt >= window.dueAt &&
     schedule.nextRunAt !== null &&
@@ -221,11 +239,16 @@ export async function weeklyReviewJob(
     : (await deps.db.select().from(schedules).where(eq(schedules.id, scheduleId)))[0];
   if (!current(schedule, timeZone, now)) return inactive;
   const old = readDecision(
-    store
-      ? (await store.doc('maintenanceCursors', cursor).get()).get('cursor')
-      : (
-          await deps.db.select().from(maintenanceCursors).where(eq(maintenanceCursors.name, cursor))
-        )[0]?.cursor,
+    renewalOnly
+      ? null
+      : store
+        ? (await store.doc('maintenanceCursors', cursor).get()).get('cursor')
+        : (
+            await deps.db
+              .select()
+              .from(maintenanceCursors)
+              .where(eq(maintenanceCursors.name, cursor))
+          )[0]?.cursor,
   );
   const result = (decision: Decision) => ({
     done: true,
@@ -233,11 +256,38 @@ export async function weeklyReviewJob(
   });
   if (old?.week === window.scope) return result(old);
 
+  const quietRenewal = { done: true, summary: 'Weekly renewal reminder quiet' };
+  const weeklyAuthority = (row: Records['schedules'] | undefined) =>
+    row?.agentId === agentId && row.enabled && isWeeklyReviewSchedule(row);
+  const weeklySchedule = !renewalOnly
+    ? schedule
+    : store
+      ? decodeRecord<Records['schedules'] | undefined>(
+          (
+            await store
+              .collection('schedules')
+              .where('agentId', '==', agentId)
+              .where('name', '==', WEEKLY_REVIEW_SCHEDULE.name)
+              .limit(1)
+              .get()
+          ).docs[0]?.data(),
+        )
+      : (
+          await deps.db
+            .select()
+            .from(schedules)
+            .where(
+              and(eq(schedules.agentId, agentId), eq(schedules.name, WEEKLY_REVIEW_SCHEDULE.name)),
+            )
+        )[0];
+  if (renewalOnly && (!weeklyAuthority(weeklySchedule) || !mayReadRenewalMail?.()))
+    return quietRenewal;
+  const renewalScheduleId = renewalOnly ? weeklySchedule?.id : undefined;
   const fence = store
     ? await readPrivacyErasureFence(store, agentId)
     : await ownerNoticeObservationFence(deps.db, agentId);
   const renewalOwner = { agentId, timeZone };
-  const grantKey = weeklyRenewalGrantKey(agentId, scheduleId);
+  const grantKey = weeklyRenewalGrantKey(agentId, weeklySchedule?.id ?? scheduleId);
   const renewalReads = !lead && mayReadRenewalMail?.();
   const observedRenewals = renewalReads
     ? await (store
@@ -245,18 +295,24 @@ export async function weeklyReviewJob(
         : postgresWeeklyRenewals(deps.db, renewalOwner, grantKey, now)
       ).catch(() => null)
     : null;
+  if (renewalOnly && !observedRenewals?.items.length) return quietRenewal;
   const renewalReceipt = (key: string) => weeklyRenewalReceiptName(agentId, key);
   const renewalDayChanged = (at: Date) =>
     observedRenewals?.grant && ownerLocalDay(timeZone, now) !== ownerLocalDay(timeZone, at);
   const rotaWindow = { timeMin: window.start.toISOString(), timeMax: window.end.toISOString() };
   const [calendar, care, rota] = await Promise.all([
-    (lead ? undefined : calendarReader)?.({
+    (fullReview ? calendarReader : undefined)?.({
       agentId,
       timeMin: new Date(Math.max(+window.start, +now)),
       timeMax: window.end,
     }).catch(() => null),
-    readCare?.({ ownerId: agentId, weekStart: window.monday, timeZone, now }).catch(() => null),
-    (lead ? undefined : readOnCall)?.(agentId, rotaWindow, now).catch(() => ({
+    (renewalOnly ? undefined : readCare)?.({
+      ownerId: agentId,
+      weekStart: window.monday,
+      timeZone,
+      now,
+    }).catch(() => null),
+    (fullReview ? readOnCall : undefined)?.(agentId, rotaWindow, now).catch(() => ({
       state: 'unknown' as const,
     })),
   ]);
@@ -342,7 +398,7 @@ export async function weeklyReviewJob(
   const { monday, lastDay, scope } = window;
 
   // The final provider read precedes the transaction, which fences local authority and evidence age.
-  const school = lead
+  const school = !fullReview
     ? []
     : ((await readSchool?.({ ownerId: agentId, weekStart: monday, timeZone, now: clock() }).catch(
         () => [],
@@ -352,7 +408,7 @@ export async function weeklyReviewJob(
   );
 
   const initialHolidayAuthority =
-    !lead && calendarReader
+    fullReview && calendarReader
       ? holidayShippingAuthority(
           (store
             ? await store.db.runTransaction((tx) =>
@@ -476,9 +532,11 @@ export async function weeklyReviewJob(
           return gaps;
         })
       : [];
-  const partialCalendar = Boolean(!lead && calendarReader && calendar?.complete !== true);
+  const partialCalendar = Boolean(fullReview && calendarReader && calendar?.complete !== true);
   const partialCare = Boolean(
-    readCare && (!careCurrent || assessedDays.some((day) => day.coverage === 'unverified')),
+    !renewalOnly &&
+      readCare &&
+      (!careCurrent || assessedDays.some((day) => day.coverage === 'unverified')),
   );
   const complete = !partialCalendar && !partialCare;
   const receiptKeys = [
@@ -614,17 +672,21 @@ export async function weeklyReviewJob(
       .join(' ');
     const card = {
       kind: 'briefing',
-      id: `${cursor}:${scope}`,
+      id: renewalOnly ? `weekly-renewal:${agentId}:${scope}` : `${cursor}:${scope}`,
       ...(lead ? {} : { review: 'weekly' }),
       date: `${monday} to ${lastDay}`,
       timeZone,
       lead: limitations,
       sections: [
-        {
-          type: 'attention',
-          title: 'Week-ahead logistics',
-          items: items.map(({ title, detail }) => ({ title, detail })),
-        },
+        ...(!renewalOnly
+          ? [
+              {
+                type: 'attention',
+                title: 'Week-ahead logistics',
+                items: items.map(({ title, detail }) => ({ title, detail })),
+              },
+            ]
+          : []),
         ...(holidayItem
           ? [
               {
@@ -720,6 +782,7 @@ export async function weeklyReviewJob(
     if (
       windowFor(timeZone, writeAt)?.scope !== scope ||
       renewalDayChanged(writeAt) ||
+      (draft.renewals.length > 0 && !mayReadRenewalMail?.()) ||
       (careCurrent && care && care.expiresAt > at && care.expiresAt <= writeAt) ||
       (bindings.rota && rotaExpiry > +at && rotaExpiry <= +writeAt) ||
       draft.schoolExpiresAt.some((expiresAt) => expiresAt <= writeAt) ||
@@ -734,11 +797,11 @@ export async function weeklyReviewJob(
         const ownerRef = store.doc('agents', agentId);
         const scheduleRef = store.doc('schedules', scheduleId);
         const cursorRef = store.doc('maintenanceCursors', cursor);
-        const [ownerRow, scheduleRow, cursorRow, privacy] = await tx.getAll(
+        const [ownerRow, scheduleRow, privacy, cursorRow] = await tx.getAll(
           ownerRef,
           scheduleRef,
-          cursorRef,
           store.doc('privacyErasureJobs', agentId),
+          ...(renewalOnly ? [] : [cursorRef]),
         );
         let at = clock();
         if (
@@ -791,8 +854,18 @@ export async function weeklyReviewJob(
           )
             boundSchool.push(item);
         }
+        const weeklyCurrent =
+          !renewalScheduleId ||
+          weeklyAuthority(
+            decodeRecord<Records['schedules'] | undefined>(
+              (await tx.get(store.doc('schedules', renewalScheduleId))).data(),
+            ),
+          );
         const currentRenewals =
-          observedRenewals?.grant && observedRenewals.items.length && mayReadRenewalMail?.()
+          weeklyCurrent &&
+          observedRenewals?.grant &&
+          observedRenewals.items.length &&
+          mayReadRenewalMail?.()
             ? await firestoreWeeklyRenewals(
                 store,
                 renewalOwner,
@@ -812,7 +885,7 @@ export async function weeklyReviewJob(
             )
           : [];
         const renewals = matching.filter((_, index) => !priorRenewals[index]?.exists);
-        const birthdayRows = lead ? [] : await firestoreWeeklyBirthdays(store, tx, agentId);
+        const birthdayRows = fullReview ? await firestoreWeeklyBirthdays(store, tx, agentId) : [];
         const candidates = shippingFindings(birthdayRows, clock());
         const shipping = [];
         for (let start = 0; start < candidates.length; start += 200) {
@@ -908,7 +981,8 @@ export async function weeklyReviewJob(
             ...vehicleMoment(agentId, candidate, at),
           });
         }
-        tx.set(cursorRef, { name: cursor, cursor: JSON.stringify(next), updatedAt: at });
+        if (!renewalOnly)
+          tx.set(cursorRef, { name: cursor, cursor: JSON.stringify(next), updatedAt: at });
         return next;
       })
     : deps.db.transaction(async (tx) => {
@@ -919,10 +993,9 @@ export async function weeklyReviewJob(
           .from(schedules)
           .where(eq(schedules.id, scheduleId))
           .for('share');
-        const [cursorRow] = await tx
-          .select()
-          .from(maintenanceCursors)
-          .where(eq(maintenanceCursors.name, cursor));
+        const [cursorRow] = renewalOnly
+          ? []
+          : await tx.select().from(maintenanceCursors).where(eq(maintenanceCursors.name, cursor));
         let at = clock();
         if (!current(scheduleRow, ownerRow?.timezone, at)) return null;
         const previous = readDecision(cursorRow?.cursor);
@@ -967,8 +1040,22 @@ export async function weeklyReviewJob(
           )
             boundSchool.push(item);
         }
+        const weeklyCurrent =
+          !renewalScheduleId ||
+          weeklyAuthority(
+            (
+              await tx
+                .select()
+                .from(schedules)
+                .where(eq(schedules.id, renewalScheduleId))
+                .for('share')
+            )[0],
+          );
         const currentRenewals =
-          observedRenewals?.grant && observedRenewals.items.length && mayReadRenewalMail?.()
+          weeklyCurrent &&
+          observedRenewals?.grant &&
+          observedRenewals.items.length &&
+          mayReadRenewalMail?.()
             ? await postgresWeeklyRenewals(
                 tx,
                 renewalOwner,
@@ -994,7 +1081,7 @@ export async function weeklyReviewJob(
           : [];
         const deliveredRenewals = new Set(priorRenewals.map(({ name }) => name));
         const renewals = matching.filter(({ key }) => !deliveredRenewals.has(renewalReceipt(key)));
-        const birthdayRows = lead ? [] : await postgresWeeklyBirthdays(tx, agentId);
+        const birthdayRows = fullReview ? await postgresWeeklyBirthdays(tx, agentId) : [];
         const candidates = shippingFindings(birthdayRows, clock());
         const prior = candidates.length
           ? await tx
@@ -1125,13 +1212,14 @@ export async function weeklyReviewJob(
             .values(vehicle.map((candidate) => vehicleMoment(agentId, candidate, at)));
         }
         const values = { cursor: JSON.stringify(next), updatedAt: at };
-        await tx
-          .insert(maintenanceCursors)
-          .values({ name: cursor, ...values })
-          .onConflictDoUpdate({
-            target: maintenanceCursors.name,
-            set: values,
-          });
+        if (!renewalOnly)
+          await tx
+            .insert(maintenanceCursors)
+            .values({ name: cursor, ...values })
+            .onConflictDoUpdate({
+              target: maintenanceCursors.name,
+              set: values,
+            });
         return next;
       });
   const decision = await publication.catch((error: unknown) => {

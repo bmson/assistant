@@ -313,6 +313,26 @@ describe('push navigation identity', () => {
     expect(rows.size).toBe(0);
   });
 
+  it('opens the one saved application review task without a decision action', async () => {
+    const { deps, send } = channel();
+    const input = {
+      purpose: 'application-confirmation-review' as const,
+      taskId,
+      text: 'A fictional confirmation matched two applications. No updates were made.',
+    };
+    await expect(notifyOwnerByPush(deps, { ...input, taskId: 'invalid' })).resolves.toMatchObject({
+      legs: [{ status: 'skipped', reason: 'application-review-destination-invalid' }],
+    });
+    expect(send).not.toHaveBeenCalled();
+    await notifyOwnerByPush(deps, input);
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        category: 'ASSISTANT_UPDATE',
+        data: { route: 'activity', agentId: 'owner', activityTaskId: taskId, taskId },
+      }),
+    );
+  });
+
   it('routes a committed reminder through the ordinary update category', async () => {
     const { deps, send } = channel();
     await notifyOwnerByPush(deps, {
