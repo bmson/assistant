@@ -1317,8 +1317,13 @@ export function postgresPulseRepository(db: Db): PulseRepository {
             isNull(emailIngest.securityIncidentId),
             isNull(emailIngest.obligationDecision),
             inArray(emailIngest.obligationStatus, ['unknown', 'open']),
-            sql`${emailIngest.billEvidence}->>'kind' = 'invoice' AND (${dueDate}) <= ${input.dueThrough}`,
-            sql`NOT EXISTS (SELECT 1 FROM ${proactiveMoments} WHERE ${proactiveMoments.agentId} = ${emailIngest.agentId} AND ${proactiveMoments.momentKey} = 'bill-due:' || (${emailIngest.billEvidence}->>'identity'))`,
+            sql`${emailIngest.billEvidence}->>'kind' = 'invoice'`,
+            input.dueDayOnly
+              ? sql`${dueDate} = ${input.dueThrough}`
+              : sql`${dueDate} <= ${input.dueThrough}`,
+            input.dueDayOnly
+              ? undefined
+              : sql`NOT EXISTS (SELECT 1 FROM ${proactiveMoments} WHERE ${proactiveMoments.agentId} = ${emailIngest.agentId} AND ${proactiveMoments.momentKey} = 'bill-due:' || (${emailIngest.billEvidence}->>'identity'))`,
             isThreadHead,
           ),
         )

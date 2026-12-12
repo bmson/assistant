@@ -5,7 +5,7 @@ import {
   type WatchRepository,
   watchDashboardMessageText,
 } from '@assistant/persistence';
-import type { DocumentSnapshot, QueryDocumentSnapshot } from '@google-cloud/firestore';
+import type { DocumentSnapshot, QueryDocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import { conversationDocument } from './conversation-document.js';
 import { isEmulatorClosedTransaction } from './emulator-transaction.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
@@ -15,13 +15,52 @@ import { suggestionIdFor } from './suggestions.js';
 type Watch = Records['watches'];
 type FireEffect = Records['watchFireEffects'];
 
-function fireEffectDocumentId(fireId: string, kind: string): string {
+export function fireEffectDocumentId(fireId: string, kind: string): string {
   return createHash('sha256').update(`${fireId}:${kind}`).digest('hex');
 }
 
-function sourceEventId(triggerRef: string): string {
+export function sourceEventId(triggerRef: string): string {
   const separator = triggerRef.indexOf(':');
   return separator < 0 ? triggerRef : triggerRef.slice(separator + 1);
+}
+
+export async function readFirestoreWatchDashboardMessageId(
+  tx: Transaction,
+  store: InstallationStore,
+  {
+    agentId,
+    conversationId,
+    channelMessageId,
+    text,
+  }: Parameters<WatchRepository['readDashboardMessageId']>[0],
+): Promise<string | null> {
+  const [chat, lookup] = await tx.getAll(
+    store.doc('conversations', conversationId),
+    store.doc('messageChannelIds', channelMessageId),
+  );
+  if (
+    !chat?.exists ||
+    chat.get('id') !== conversationId ||
+    chat.get('agentId') !== agentId ||
+    chat.get('channel') !== 'chat' ||
+    !lookup?.exists ||
+    lookup.get('conversationId') !== conversationId
+  )
+    return null;
+  const id: unknown = lookup.get('messageId');
+  if (typeof id !== 'string' || !id) return null;
+  const message = await tx.get(store.doc('messages', id));
+  return message.exists &&
+    message.get('id') === id &&
+    message.get('conversationId') === conversationId &&
+    message.get('channelMessageId') === channelMessageId &&
+    message.get('text') === text &&
+    watchDashboardMessageText(channelMessageId, message.get('parts')) === text &&
+    message.get('role') === 'assistant' &&
+    message.get('origin') === 'assistant' &&
+    message.get('hiddenAt') === null
+    ? id
+    : null;
 }
 
 function fireEffectRecord(
@@ -380,35 +419,13 @@ export class FirestoreWatchRepository implements WatchRepository {
     text,
   }: Parameters<WatchRepository['readDashboardMessageId']>[0]): Promise<string | null> {
     return this.store.db.runTransaction(
-      async (tx) => {
-        const [chat, lookup] = await tx.getAll(
-          this.store.doc('conversations', conversationId),
-          this.store.doc('messageChannelIds', channelMessageId),
-        );
-        if (
-          !chat?.exists ||
-          chat.get('id') !== conversationId ||
-          chat.get('agentId') !== agentId ||
-          chat.get('channel') !== 'chat' ||
-          !lookup?.exists ||
-          lookup.get('conversationId') !== conversationId
-        )
-          return null;
-        const id: unknown = lookup.get('messageId');
-        if (typeof id !== 'string' || !id) return null;
-        const message = await tx.get(this.store.doc('messages', id));
-        return message.exists &&
-          message.get('id') === id &&
-          message.get('conversationId') === conversationId &&
-          message.get('channelMessageId') === channelMessageId &&
-          message.get('text') === text &&
-          watchDashboardMessageText(channelMessageId, message.get('parts')) === text &&
-          message.get('role') === 'assistant' &&
-          message.get('origin') === 'assistant' &&
-          message.get('hiddenAt') === null
-          ? id
-          : null;
-      },
+      (tx) =>
+        readFirestoreWatchDashboardMessageId(tx, this.store, {
+          agentId,
+          conversationId,
+          channelMessageId,
+          text,
+        }),
       { readOnly: true },
     );
   }

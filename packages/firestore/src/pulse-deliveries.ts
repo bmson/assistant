@@ -77,7 +77,7 @@ async function savedShipmentKeys(
   return keys;
 }
 
-async function savedOwnedChatNotice(
+export async function savedOwnedChatNotice(
   tx: Transaction,
   store: InstallationStore,
   id: string,

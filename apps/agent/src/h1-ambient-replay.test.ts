@@ -2,7 +2,7 @@ import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { updateSavedPlace } from '@assistant/application/saved-places';
-import { resetConfigForTest } from '@assistant/config';
+import { loadConfig, resetConfigForTest } from '@assistant/config';
 import type { BriefingCalendarEvent, BriefingCalendarReader, ExecutorDeps } from '@assistant/core';
 import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
 import * as scheduleJobs from '@assistant/core/workflow/schedules';
@@ -30,6 +30,7 @@ import {
 import { expect, it, vi } from 'vitest';
 import { clearMapsTokenCache } from '../../../packages/core/src/maps/apple.js';
 import { codeJobName } from '../../../packages/core/src/memory/jobs.js';
+import type { AgentDeps } from './deps.js';
 import {
   holidayLead,
   holidayShippingReplay,
@@ -52,6 +53,7 @@ import {
   quiet,
   zone,
 } from './h1-ambient-replay-fixture.js';
+import { outdoorCalendarReader } from './outdoor-calendar-reader.js';
 import { type ReplayDriver, scoreReplayCase } from './proactive-replay-score.js';
 
 const DAY = 24 * 60 * minute;
@@ -195,9 +197,40 @@ async function runRain(f: AmbientFixture) {
       [0, n < rainyMembers ? 0.25 : 0],
     ]),
   );
-  vi.stubGlobal('fetch', async (input: string | URL) => {
+  vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
     const url = new URL(input);
     provider.push(url.hostname + url.pathname);
+    if (url.hostname === 'www.googleapis.com') {
+      const selectedId = encodeURIComponent(marketCalendar);
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer synthetic-access');
+      if (url.pathname === `/calendar/v3/users/me/calendarList/${selectedId}`) {
+        return Response.json({
+          id: marketCalendar,
+          summary: event.calendar,
+          accessRole: 'owner',
+          dataOwner: f.email,
+          timeZone: zone,
+        });
+      }
+      expect(url.pathname).toBe(`/calendar/v3/calendars/${selectedId}/events`);
+      const timeMin = Date.parse(url.searchParams.get('timeMin') ?? '');
+      const timeMax = Date.parse(url.searchParams.get('timeMax') ?? '');
+      const inWindow = Date.parse(event.start) >= timeMin && Date.parse(event.start) < timeMax;
+      return Response.json({
+        items: inWindow
+          ? [
+              {
+                id: event.eventId,
+                summary: event.summary,
+                start: { dateTime: event.start },
+                end: { dateTime: event.end },
+                status: event.status,
+                location: event.location,
+              },
+            ]
+          : [],
+      });
+    }
     if (url.hostname === 'maps-api.apple.com' && url.pathname === '/v1/token')
       return Response.json({ accessToken: 'synthetic-map-token' });
     if (url.hostname === 'maps-api.apple.com' && url.pathname === '/v1/geocode') {
@@ -245,16 +278,24 @@ async function runRain(f: AmbientFixture) {
     throw new Error('Unexpected synthetic provider: ' + url.hostname);
   });
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const calendar = vi.fn<NonNullable<ExecutorDeps['outdoorCalendarReader']>>(async (input) => ({
-    complete: true,
-    events:
-      input.agentId === f.ownerId &&
-      (await cals.authorize(marketCalendar)) &&
-      Date.parse(event.start) >= +input.timeMin &&
-      Date.parse(event.start) < +input.timeMax
-        ? [{ ...event, isAuthorized: () => cals.authorize(marketCalendar) }]
-        : [],
-  }));
+  const readOutdoorCalendar = outdoorCalendarReader({
+    db: f.db,
+    persistence: f.persistence,
+    firestoreStore: f.store ?? undefined,
+    config: {
+      ...loadConfig(),
+      PERSISTENCE_DRIVER: f.store ? 'firestore' : 'postgres',
+      FIRESTORE_AGENT_ID: f.ownerId,
+      OWNER_EMAIL: f.email,
+      ASSISTANT_MODULES: ['calendar'],
+      GOOGLE_OAUTH_CLIENT_ID: 'synthetic-calendar',
+      GOOGLE_OAUTH_CLIENT_SECRET: 'synthetic-calendar-secret',
+      GOOGLE_CALENDAR_OAUTH_CALLBACK_URL:
+        'https://assistant.example.test/api/oauth/google-calendar/callback',
+    },
+  } as AgentDeps);
+  if (!readOutdoorCalendar) throw new Error('Synthetic outdoor Calendar reader missing');
+  const calendar = vi.fn(readOutdoorCalendar);
   const extra: Partial<ExecutorDeps> = {
     outdoorCalendarReader: calendar,
     outdoorVenue: {

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { executeTask, getAgent } from '@assistant/core';
 import { runScheduleBatch } from '@assistant/core/workflow/schedules';
@@ -22,10 +23,12 @@ import {
   createFirestoreExecutionPersistence,
   createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
+  FirestoreModelRoutingRepository,
   FirestoreScheduleRepository,
   firestoreSavedPulseDeliveryClaims,
   firestoreWeeklyRenewalSettings,
 } from '@assistant/firestore';
+import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
 import { googleModule, installModules, type OwnerNotifier } from '@assistant/modules';
 import {
   DAILY_BRIEFING,
@@ -437,6 +440,49 @@ describe('monthly and weekly renewals through the scheduler', () => {
           ]);
           expect(januaryDigest).toHaveLength(1);
           const [january] = januaryDigest;
+          if (store) {
+            const { claims, publications } = await firestorePulseCostPublications(
+              store,
+              agentId,
+              new Date(+now + 1),
+            );
+            expect(publications).toEqual([
+              expect.objectContaining({
+                kind: 'renewal',
+                taskId: first,
+                messageId: january?.id,
+                noModelDispatch: true,
+                taskDone: true,
+                events: [],
+                attempts: [],
+              }),
+            ]);
+            expect(proactivePublishingCostsView(claims, publications).renewals).toMatchObject({
+              saved: 1,
+              known: 1,
+              provenZero: 1,
+            });
+            const call = await new FirestoreModelRoutingRepository(store, agentId).recordCall({
+              taskId: first,
+              model: 'synthetic-contradiction',
+              role: 'draft',
+              inputTokens: 0,
+              outputTokens: 0,
+              costUsd: '0.000000',
+            });
+            try {
+              const conflicting = await firestorePulseCostPublications(
+                store,
+                agentId,
+                new Date(+now + 1),
+              );
+              expect(
+                proactivePublishingCostsView(conflicting.claims, conflicting.publications).renewals,
+              ).toMatchObject({ saved: 1, known: 0, unknown: 1, provenZero: 0 });
+            } finally {
+              await store.doc('modelCalls', call).delete();
+            }
+          }
           expect(january).toMatchObject({
             taskId: first,
             createdAt: new Date('2026-01-01T17:00:00Z'),

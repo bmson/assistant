@@ -887,22 +887,27 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 pickupAt?: string;
                 schoolOccurrence?: { calendarId: string; eventId: string; revision: string };
               };
+              type DismissalCardData =
+                | { kind: 'briefing'; sections: Array<{ items?: DismissalItem[] }> }
+                | (DismissalItem & { kind: 'proactive-alert'; category: string; id: string });
               const items = savedBriefings.flatMap((message) =>
-                (
-                  message.parts as Array<{
-                    type: string;
-                    data?: { kind: string; sections: Array<{ items?: DismissalItem[] }> };
-                  }>
-                ).flatMap(({ type, data }) => {
-                  if (type !== 'data-card' || data?.kind !== 'briefing') return [];
-                  return data.sections.flatMap(({ items = [] }) =>
-                    items
-                      .filter(({ title, detail, note }) =>
-                        /early dismissal|\bpick[ -]?up\b/i.test([title, detail, note].join(' ')),
-                      )
-                      .map((item) => ({ item, message })),
-                  );
-                }),
+                (message.parts as Array<{ type: string; data?: DismissalCardData }>)
+                  .flatMap(({ type, data }) => {
+                    if (type !== 'data-card' || !data) return [];
+                    if (data.kind === 'briefing')
+                      return data.sections.flatMap(({ items = [] }) => items);
+                    if (
+                      data.kind === 'proactive-alert' &&
+                      data.category === 'school' &&
+                      /^morning-school-pickup:[a-f0-9]{64}$/.test(data.id)
+                    )
+                      return [data];
+                    return [];
+                  })
+                  .filter(({ title, detail, note }) =>
+                    /early dismissal|\bpick[ -]?up\b/i.test([title, detail, note].join(' ')),
+                  )
+                  .map((item) => ({ item, message })),
               );
               const checkpoint = readBriefingWatchdogRecord(
                 await readCursor(briefingCursorName(ownerId, daily.id)),

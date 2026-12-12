@@ -1,7 +1,16 @@
 import { spawn } from 'node:child_process';
+import { parseShard, shardFiles } from './firestore-shards.js';
 import { allocateTestTarget, isolatedTestEnvironment } from './test-target.js';
 
-/** Emulator-only Firestore suite with its own disposable PostgreSQL database. */
+/**
+ * Emulator-only Firestore suite with its own disposable PostgreSQL database.
+ * `--shard=<index>/<count>` runs one CI shard (scripts/firestore-shards.ts), and
+ * ASSISTANT_FIRESTORE_REPORT names a JSON report of the files that ran.
+ */
+const args = process.argv.slice(2);
+const shardArg = args.find((arg) => arg.startsWith('--shard='));
+const shard = shardArg ? parseShard(shardArg) : undefined;
+const extraEntries = args.filter((arg) => arg !== shardArg);
 const host = process.env.FIRESTORE_EMULATOR_HOST;
 if (!host || !/^(127\.0\.0\.1|localhost):\d+$/.test(host)) {
   throw new Error(
@@ -298,14 +307,48 @@ const files = [
   'scripts/mobile-workspace-memory.test.ts',
   'apps/agent/src/task-runner.test.ts',
   'packages/tools/src/dispatcher.firestore.test.ts',
-  ...process.argv.slice(2),
+  // Web tests that skip without the emulator. Unlisted, CI never ran them.
+  'apps/web/app/api/mobile/v1/activity/foreground/route.test.ts',
+  'apps/web/app/api/mobile/v1/activity/route.test.ts',
+  'apps/web/app/api/mobile/v1/goals/route.test.ts',
+  'apps/web/app/api/mobile/v1/memory/export/route.test.ts',
+  'apps/web/app/api/mobile/v1/packs/route.test.ts',
+  'apps/web/app/api/mobile/v1/people/[id]/route.test.ts',
+  'apps/web/app/api/mobile/v1/providers/route.test.ts',
+  'apps/web/app/api/mobile/v1/skills/[id]/route.test.ts',
+  'apps/web/app/api/profile-export/route.test.ts',
+  'apps/web/app/capabilities/page.test.tsx',
+  'apps/web/app/goals/firestore-web.test.tsx',
+  'apps/web/app/people/reconnect-cadence.integration.test.tsx',
+  'apps/web/app/profile/erasure-action.test.ts',
+  'apps/web/lib/household-attribution-compat.integration.test.ts',
+  'apps/web/lib/household-handoff.integration.test.ts',
+  'apps/web/lib/mobile-approval-server.test.ts',
+  'apps/web/lib/mobile-cards-server.test.ts',
+  'apps/web/lib/mobile-chat-server.test.ts',
+  'apps/web/lib/mobile-derived-health.integration.test.ts',
+  'apps/web/lib/shell-presence.integration.test.ts',
+  'apps/web/lib/workspace-settings-server.test.ts',
+  'apps/web/pulse-mail-resolution.integration.test.ts',
+  ...extraEntries,
 ];
 
 let status = 1;
 try {
   status = await run(['--filter', '@assistant/db', 'test:prepare'], testEnv);
   if (status === 0) {
-    status = await run(['exec', 'vitest', 'run', '--testTimeout=30000', ...files], testEnv);
+    const report = process.env.ASSISTANT_FIRESTORE_REPORT;
+    status = await run(
+      [
+        'exec',
+        'vitest',
+        'run',
+        '--testTimeout=30000',
+        ...(report ? ['--reporter=default', '--reporter=json', `--outputFile.json=${report}`] : []),
+        ...(shard ? shardFiles(files, shard, testEnv) : files),
+      ],
+      testEnv,
+    );
   }
 } finally {
   try {

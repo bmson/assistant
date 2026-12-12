@@ -4,6 +4,7 @@ import {
   costBasis,
   type ProactiveCostPublication,
   type PulseDeliveryClaim,
+  pulseDeliveryReadLimit,
   savedScheduledCardClaims,
   storedLedgerUsdToMicros,
 } from '@assistant/persistence';
@@ -63,7 +64,11 @@ function publicationCost(publication: ProactiveCostPublication) {
       incomplete = true;
   }
   const dispatchEvidence = dispatched || publication.modelCallObserved || events.length > 0;
-  if (publication.kind === 'evening-look-ahead' && publication.noModelDispatch && dispatchEvidence)
+  if (
+    (publication.kind === 'evening-look-ahead' || publication.kind === 'renewal') &&
+    publication.noModelDispatch &&
+    dispatchEvidence
+  )
     incomplete = true;
   const noDispatch = publication.noModelDispatch && !dispatchEvidence;
   return {
@@ -79,7 +84,7 @@ export function proactivePublishingCostsView(
   claims: readonly PulseDeliveryClaim[],
   publications: readonly ProactiveCostPublication[],
 ) {
-  if (publications.length > 2 * briefingCostReadLimit)
+  if (publications.length > 2 * briefingCostReadLimit + pulseDeliveryReadLimit)
     throw new Error('Proactive publication read exceeded its bound');
   const occurrences = verifiedProactiveCohort([
     ...claims,
@@ -118,10 +123,14 @@ export function proactivePublishingCostsView(
   const briefing = empty();
   const evening = empty();
   const reminders = empty();
+  const pulseExecutions = empty();
+  const renewals = empty();
   const totalsByKind = {
     'morning-briefing': briefing,
     'evening-look-ahead': evening,
     'scheduled-reminder': reminders,
+    'pulse-execution': pulseExecutions,
+    renewal: renewals,
   };
   const sharedKeys = new Set<string>();
   for (const candidates of byOccurrence.values()) {
@@ -172,7 +181,10 @@ export function proactivePublishingCostsView(
   const byKind = new Map<string, { saved: number; shared: number; unknown: number }>();
   for (const claim of occurrences.values()) {
     if (!claim.hasSavedNotice) continue;
-    const label = proactiveKindLabel(claim.kind);
+    const label =
+      claim.kind === 'renewal' && publications.some(({ kind }) => kind === 'renewal')
+        ? 'Monthly renewals without task evidence'
+        : proactiveKindLabel(claim.kind);
     const count = byKind.get(label) ?? { saved: 0, shared: 0, unknown: 0 };
     count.saved++;
     if (sharedKeys.has(claim.momentKey)) count.shared++;
@@ -183,6 +195,8 @@ export function proactivePublishingCostsView(
     briefing,
     evening,
     reminders,
+    pulseExecutions,
+    renewals,
     byKind: [...byKind.entries()]
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([label, count]) => ({ label, ...count })),

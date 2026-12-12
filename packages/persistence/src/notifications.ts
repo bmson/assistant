@@ -88,6 +88,7 @@ export interface OwnerNoticeDecisionFenceInput {
   };
   evening?: import('./evening-look-ahead.js').EveningPublicationFence;
   eveningWeather?: import('./evening-look-ahead.js').EveningWeatherFence;
+  morningWeather?: import('./evening-look-ahead.js').MorningWeatherFence;
   extraParts?: readonly unknown[];
   now: Date;
   observationFence: string | null;
