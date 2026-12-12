@@ -146,14 +146,21 @@ export function householdMailSharingHandlers(
         return typeof value === 'string' ? value : '';
       };
       const action = field('action');
-      if (action === 'count' || action === 'permission') {
+      if (['count', 'permission', 'school-forms', 'school-permission'].includes(action)) {
         if (!(await canView()))
           return Response.json({ state: 'unavailable' }, { status: 401, headers });
         try {
           const result =
             action === 'count'
               ? await service.count()
-              : { state: await service.permission(field('ref')) };
+              : action === 'school-forms'
+                ? await service.schoolForms()
+                : {
+                    state: await service.permission(
+                      field('ref'),
+                      action === 'school-permission' ? 'school' : 'count',
+                    ),
+                  };
           return Response.json(result, { headers });
         } catch {
           return Response.json({ state: 'unavailable' }, { status: 409, headers });
