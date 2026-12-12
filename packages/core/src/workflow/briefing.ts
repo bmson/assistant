@@ -1405,6 +1405,8 @@ export async function runBriefing(
     agentId?: string;
     trigger?: unknown;
     shipmentAudit?: ShipmentAuditObserver;
+    schoolAuditAttempt?: string;
+    observeSchoolQuiet?: () => Promise<void>;
     readNews?: () => Promise<NewsBriefingResult | null> | undefined;
     weatherImpact?: boolean;
   } = {},
@@ -1667,6 +1669,8 @@ async function composeBriefing(
     const triggerSchedule = (opts.trigger as { payload?: { scheduleId?: string } } | null)?.payload
       ?.scheduleId;
     const schoolEnabled = preference?.scheduleEnabled && triggerSchedule === preference.scheduleId;
+    if (!schoolEnabled && opts.taskId && intendedDate)
+      await opts.observeSchoolQuiet?.().catch(() => undefined);
     const schoolDeadlineMail = schoolEnabled
       ? mail.filter((row) => hasSchoolFormDeadline(row.dates))
       : [];
@@ -3179,6 +3183,7 @@ async function composeBriefing(
           ...(schoolCare.length ? { schoolCare: schoolCare.map(({ source }) => source) } : {}),
           now,
           observationFence,
+          schoolAuditAttempt: opts.schoolAuditAttempt,
           ...(news ? { newsBriefing: news.fence } : {}),
           ...(handoffPublication ? { householdHandoff: handoffPublication } : {}),
           suggestionSourceRefs: [

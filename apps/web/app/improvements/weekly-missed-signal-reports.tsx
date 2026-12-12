@@ -20,6 +20,7 @@ const stageLabels: Record<WeeklyAuditStage, string> = {
 function stageLabel(stage: WeeklyAuditStage, family?: WeeklyAuditFamily) {
   if (family === 'commitment' && stage === 'selection') return 'Commitment alert was not selected';
   if (family === 'commitment' && stage === 'source-read') return 'Commitment read failed';
+  if (family === 'school' && stage === 'delivery') return 'School-form reminder could not be saved';
   if (family === 'shipment' && stage === 'delivery') return 'Shipment notice could not be saved';
   return stageLabels[stage];
 }
@@ -49,6 +50,10 @@ export function WeeklyMissedSignalReports({ reports }: { reports: WeeklyAuditRep
             timeStyle: 'short',
             timeZone: first.timeZone,
           });
+          const civilDate = new Intl.DateTimeFormat('en', {
+            dateStyle: 'medium',
+            timeZone: first.timeZone,
+          });
           return (
             <section
               key={first.scheduleId + first.startDate}
@@ -65,13 +70,19 @@ export function WeeklyMissedSignalReports({ reports }: { reports: WeeklyAuditRep
                 <ol className="list-decimal space-y-2 pl-5 text-sm">
                   {ranked.map((miss) => (
                     <li key={miss.key} data-ranked-occurrence-key={miss.key}>
-                      {miss.family === 'shipment'
-                        ? 'Shipment'
-                        : miss.family === 'commitment'
-                          ? 'Commitment'
-                          : 'Calendar'}{' '}
+                      {miss.family === 'school'
+                        ? 'School form'
+                        : miss.family === 'shipment'
+                          ? 'Shipment'
+                          : miss.family === 'commitment'
+                            ? 'Commitment'
+                            : 'Calendar'}{' '}
                       · {stageLabel(miss.stage, miss.family)} ·{' '}
-                      <time dateTime={miss.deadline}>{time.format(new Date(miss.deadline))}</time>
+                      <time dateTime={miss.deadline}>
+                        {(miss.family === 'school' ? civilDate : time).format(
+                          new Date(miss.deadline),
+                        )}
+                      </time>
                       <p className="break-words text-xs text-muted">
                         Source reference {miss.sourceRef}
                       </p>
@@ -86,9 +97,10 @@ export function WeeklyMissedSignalReports({ reports }: { reports: WeeklyAuditRep
       {reports.map((report) => {
         const commitment = report.family === 'commitment';
         const shipment = report.family === 'shipment';
+        const school = report.family === 'school';
         const deadline = new Intl.DateTimeFormat('en', {
           dateStyle: 'medium',
-          timeStyle: 'short',
+          ...(school ? {} : { timeStyle: 'short' as const }),
           timeZone: report.timeZone,
         });
         return (
@@ -98,27 +110,33 @@ export function WeeklyMissedSignalReports({ reports }: { reports: WeeklyAuditRep
           >
             <h3 className="font-semibold">Week of {report.startDate}</h3>
             <p className="text-sm">
-              {shipment
-                ? 'Verified shipment notices in the morning briefing.'
-                : commitment
-                  ? `Commitment alerts in the ${PULSE_COMMITMENT_HORIZON_HOURS} hours before their deadlines.`
-                  : 'In-person event leads on the authorized calendar.'}
+              {school
+                ? 'Owner-authored school-form reminders.'
+                : shipment
+                  ? 'Verified shipment notices in the morning briefing.'
+                  : commitment
+                    ? `Commitment alerts in the ${PULSE_COMMITMENT_HORIZON_HOURS} hours before their deadlines.`
+                    : 'In-person event leads on the authorized calendar.'}
             </p>
             {report.coverage === 'complete' ? (
               <p className="text-sm">{report.eligible} verified opportunities</p>
             ) : (
               <p className="text-sm">
-                {shipment
+                {school
                   ? report.coverage === 'partial'
-                    ? 'Shipment coverage was incomplete.'
-                    : 'Shipment evidence was unavailable.'
-                  : commitment
+                    ? 'School-form coverage was incomplete.'
+                    : 'School-form evidence was unavailable.'
+                  : shipment
                     ? report.coverage === 'partial'
-                      ? 'Commitment coverage was incomplete.'
-                      : 'Commitment evidence was unavailable.'
-                    : report.coverage === 'partial'
-                      ? 'Calendar coverage was incomplete.'
-                      : 'Calendar evidence was unavailable.'}{' '}
+                      ? 'Shipment coverage was incomplete.'
+                      : 'Shipment evidence was unavailable.'
+                    : commitment
+                      ? report.coverage === 'partial'
+                        ? 'Commitment coverage was incomplete.'
+                        : 'Commitment evidence was unavailable.'
+                      : report.coverage === 'partial'
+                        ? 'Calendar coverage was incomplete.'
+                        : 'Calendar evidence was unavailable.'}{' '}
                 {report.eligible} verified so far. The full opportunity count is unknown.
               </p>
             )}
