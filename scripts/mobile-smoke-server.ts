@@ -16,22 +16,47 @@ export interface MobileSmokeInstallation {
   agentId: string;
 }
 
-const SMOKE_PROJECT = 'demo-assistant-test';
+export const SMOKE_PROJECT = 'demo-assistant-test';
 // PostgreSQL stays unreachable, so any page that still reaches SQL fails the smoke.
-const OFFLINE_DATABASE_URL = 'postgres://offline:offline@127.0.0.1:1/offline_smoke';
-const SMOKE_EMBEDDING_SPACE = JSON.stringify({
+export const OFFLINE_DATABASE_URL = 'postgres://offline:offline@127.0.0.1:1/offline_smoke';
+export const SMOKE_EMBEDDING_SPACE = JSON.stringify({
   provider: 'vertex',
   model: 'mobile-smoke-fixture',
   dimensions: 768,
   revision: '1',
 });
 
-function requireLoopbackEmulator(value: string | undefined): string {
+export function requireLoopbackEmulator(value: string | undefined): string {
   if (!value || !/^(?:127\.0\.0\.1|\[::1\]):[1-9][0-9]{0,4}$/.test(value))
     throw new Error(
       'Mobile smoke requires FIRESTORE_EMULATOR_HOST to be a literal loopback emulator address with a port, such as 127.0.0.1:8789. It never uses a cloud database.',
     );
   return value;
+}
+
+/** The same agent record shape a fresh consumer installation seeds. */
+export async function seedSmokeOwner(
+  store: InstallationStore,
+  agentId: string,
+  installationId: string,
+) {
+  const seededAt = new Date();
+  await store.doc('agents', agentId).set({
+    id: agentId,
+    name: 'Assistant',
+    email: 'assistant@example.test',
+    calendarId: null,
+    phoneE164: null,
+    avatarUrl: null,
+    signature: '',
+    timezone: 'UTC',
+    locale: 'en-US',
+    workspacePrefix: `workspace/${installationId}`,
+    browserProfilePath: null,
+    credentialRefs: {},
+    createdAt: seededAt,
+    updatedAt: seededAt,
+  });
 }
 
 export function mobileSmokeRequest(
@@ -47,7 +72,7 @@ export function mobileSmokeRequest(
   };
 }
 
-async function reservePort(): Promise<number> {
+export async function reservePort(): Promise<number> {
   const listener = createServer();
   listener.listen(0, '127.0.0.1');
   await once(listener, 'listening');
@@ -126,24 +151,7 @@ export async function withMobileSmokeServer(
   try {
     await cp(path.join(web, '.next/static'), path.join(app, '.next/static'), { recursive: true });
     await cp(path.join(web, 'public'), path.join(app, 'public'), { recursive: true });
-    // The same agent record shape a fresh consumer installation seeds.
-    const seededAt = new Date();
-    await store.doc('agents', agentId).set({
-      id: agentId,
-      name: 'Assistant',
-      email: 'assistant@example.test',
-      calendarId: null,
-      phoneE164: null,
-      avatarUrl: null,
-      signature: '',
-      timezone: 'UTC',
-      locale: 'en-US',
-      workspacePrefix: `workspace/${installationId}`,
-      browserProfilePath: null,
-      credentialRefs: {},
-      createdAt: seededAt,
-      updatedAt: seededAt,
-    });
+    await seedSmokeOwner(store, agentId, installationId);
     child = spawn(
       process.execPath,
       [`--import=${new URL('./deny-test-egress.mjs', import.meta.url).href}`, entry],
