@@ -991,7 +991,7 @@ final class RelationshipGraphCanvasView: UIView, UIGestureRecognizerDelegate {
         let canvas: UIColor, ink: UIColor, muted: UIColor, accent: UIColor, raised: UIColor
         init(dark: Bool) {
             let scheme: ColorScheme = dark ? .dark : .light
-            canvas = UIColor(AssistantTheme.canvas(for: scheme))
+            canvas = UIColor(AssistantTheme.fieldBackground(for: scheme))
             ink = UIColor(AssistantTheme.ink(for: scheme))
             muted = UIColor(AssistantTheme.inkMuted(for: scheme))
             accent = UIColor(AssistantTheme.accent(for: scheme))

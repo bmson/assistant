@@ -121,18 +121,31 @@ private struct SourcesScrollFixture: View {
 /// regression in the chat bubble's markdown is caught by a test instead of a
 /// blank screenshot.
 final class AssistantMarkdownTests: XCTestCase {
-    func testConversationPaddingUsesViewportThresholdAndAccessibilityPrecedence() {
-        for width in [CGFloat?.none, .some(.nan), .some(.infinity), .some(0), .some(-1), .some(320), .some(360)] {
-            XCTAssertEqual(AssistantTheme.ConversationSpacing.horizontalInset(
-                viewportWidth: width, accessibility: false), 20)
+    func testConversationPaddingKeepsFigmaSectionAlignmentAcrossViewports() {
+        // Dialog / Base (491:2941) owns fixed 24pt section padding. Wrapping and
+        // Dynamic Type may grow content, but must not move its left-hand guide.
+        for width in [CGFloat?.none, .some(.nan), .some(.infinity), .some(0), .some(-1), .some(320), .some(360), .some(393), .some(430)] {
+            for accessibility in [false, true] {
+                XCTAssertEqual(AssistantTheme.ConversationSpacing.horizontalInset(
+                    viewportWidth: width, accessibility: accessibility), 24)
+                for scaled in [CGFloat(20), 24, 30, 56] {
+                    XCTAssertEqual(AssistantTheme.ConversationSpacing.verticalInset(
+                        scaled: scaled, accessibility: accessibility), 24)
+                }
+            }
         }
-        XCTAssertEqual(AssistantTheme.ConversationSpacing.horizontalInset(
-            viewportWidth: 390, accessibility: false), 24)
-        XCTAssertEqual(AssistantTheme.ConversationSpacing.horizontalInset(
-            viewportWidth: 430, accessibility: true), 20)
-        XCTAssertEqual(AssistantTheme.ConversationSpacing.verticalInset(scaled: 20, accessibility: false), 20)
-        XCTAssertEqual(AssistantTheme.ConversationSpacing.verticalInset(scaled: 30, accessibility: false), 24)
-        XCTAssertEqual(AssistantTheme.ConversationSpacing.verticalInset(scaled: 20, accessibility: true), 24)
+    }
+
+    @MainActor
+    func testFigmaAssetsAndCodeFontAreAvailableInTheAppBundle() throws {
+        // Verify the shipped resources rather than substituting an SF Symbol
+        // or silently falling back to a different monospace typeface.
+        for name in ["FigmaLoadingTrack", "FigmaLoadingArc", "FigmaTalkQuietField", "FigmaSearchClear"] {
+            let image = try XCTUnwrap(UIImage(named: name), "Missing source vector: \(name)")
+            XCTAssertGreaterThan(image.size.width, 0)
+            XCTAssertGreaterThan(image.size.height, 0)
+        }
+        XCTAssertNotNil(UIFont(name: "RobotoMono-Regular", size: 14))
     }
 
     @MainActor
@@ -216,7 +229,7 @@ final class AssistantMarkdownTests: XCTestCase {
             let renderer = ImageRenderer(content: view)
             renderer.scale = 1
             let image = try XCTUnwrap(renderer.uiImage)
-            let gap: CGFloat = standalone ? 8 : 10
+            let gap: CGFloat = standalone ? AssistantTheme.ConversationSpacing.surfaceGap : 10
             XCTAssertEqual(image.size, CGSize(width: 320, height: 44 * 2 + gap * 2 + 40),
                 "Two 44pt controls, two \(gap)pt gaps, and 40pt of full-width content")
         }
@@ -1482,7 +1495,8 @@ final class AssistantMarkdownTests: XCTestCase {
             renderer.proposedSize = ProposedViewSize(width: 390, height: nil)
             let image = try XCTUnwrap(renderer.uiImage)
             XCTAssertGreaterThan(image.size.height, 150)
-            XCTAssertLessThan(image.size.height, 330)
+            // Two dated Figma cards: 24pt header and body padding, 16pt gap.
+            XCTAssertLessThan(image.size.height, 480)
             let attachment = XCTAttachment(image: image)
             attachment.name = "compact-calendar-\(scheme)"
             attachment.lifetime = .keepAlways

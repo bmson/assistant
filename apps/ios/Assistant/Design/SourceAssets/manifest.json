@@ -1,0 +1,41 @@
+{
+  "fileKey": "mgdTJMytJkofufoHz6nZhq",
+  "retrieved": "2026-11-14",
+  "assets": [
+    {
+      "path": "Design/SourceAssets/loading-arc.svg",
+      "sha256": "0b83be0b2fac283bdc2747c48178c97dab95b44b433a2c1d66a67feb220b1de0"
+    },
+    {
+      "path": "Design/SourceAssets/loading-track.svg",
+      "sha256": "23db0f99cb4f3815ee546070667efd4ae4ba99abf203fd5b4fe5dcac18f42ca9"
+    },
+    {
+      "path": "Design/SourceAssets/talk-quiet-field.svg",
+      "sha256": "acb0ea835727c6ae37a012756a2a10f5679f71b94dbdcb71aec51f9352a8b499"
+    },
+    {
+      "path": "Design/Fonts/OFL.txt",
+      "sha256": "50ab8dd54680d3473f649c9db86fece88434d097c7834475c1c72d2f8c429215"
+    },
+    {
+      "path": "Design/Fonts/RobotoMono-Regular.ttf",
+      "sha256": "af0bff7599c3df3831755c16e39b3c496df74b8c8d8a1161b14dc8461be17cb4"
+    },
+    {
+      "path": "Design/SourceAssets/search-clear.svg",
+      "sha256": "4232fcaf48af5c535c7a0dee63c88aa5473e07008d7cadf02ce400961d7d6fc4"
+    }
+  ],
+  "spinner": {
+    "sourceNode": "1175:2908",
+    "rotorNode": "1160:2464",
+    "durationSeconds": 2,
+    "rotationRadians": 12.566371,
+    "easing": "linear",
+    "repeat": "infinite while loading",
+    "reduceMotion": "stationary with existing loading label"
+  },
+  "fontSource": "https://github.com/googlefonts/RobotoMono/tree/main/fonts/ttf",
+  "fontLicense": "Design/Fonts/OFL.txt"
+}

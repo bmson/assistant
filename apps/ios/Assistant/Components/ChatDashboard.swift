@@ -125,24 +125,40 @@ struct ChatDashboard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AssistantTheme.cardStackSpacing) {
-            greeting
-            upNextCard
-            startCard
+        VStack(alignment: .leading, spacing: 24) {
+            VStack(spacing: 8) {
+                Text("How can I help?")
+                    .assistantTextStyle(.largeTitle)
+                Text("Make a plan, find a saved note,\nor draft your next message.")
+                    .assistantTextStyle(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .multilineTextAlignment(.center)
+            .foregroundStyle(AssistantTheme.stageStrong)
+            .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity)
+            AssistantGroupedSection(title: "Try asking", padded: false) {
+                starter("Plan my day", prompt: "Help me plan my day")
+                AssistantDivider()
+                starter("Find a saved note", prompt: "Help me find a saved note")
+                AssistantDivider()
+                starter("Draft a message", prompt: "Help me draft a message")
+            }
+            if pendingApprovalCount > 0 || needsAttentionCount > 0 || !activeWork.isEmpty || firstGoal != nil {
+                upNextCard
+            }
         }
-        .padding(.top, 76)
-        .padding(.bottom, 28)
+        .padding(.top, 24)
+        .padding(.bottom, 24)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var greeting: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(greetingTitle)
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(.white)
+    private func starter(_ title: String, prompt: String) -> some View {
+        Button { onPrompt(prompt) } label: {
+            AssistantRow(title: title, showsChevron: true)
         }
-        .padding(.horizontal, 4)
-        .accessibilityElement(children: .combine)
+        .buttonStyle(.plain)
+        .disabled(isSending)
     }
 
     private var greetingTitle: String {
@@ -330,25 +346,8 @@ private struct DashboardCard<Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: AssistantTheme.cardCornerRadius, style: .continuous)
+        AssistantGroupedSection(title: title) { content }
 
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title)
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(AssistantTheme.ink(for: colorScheme))
-
-            DashboardDivider()
-            content
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AssistantTheme.dashboardPaper(for: colorScheme), in: shape)
-        .overlay {
-            shape.strokeBorder(
-                AssistantTheme.ink(for: colorScheme).opacity(colorScheme == .dark ? 0.12 : 0.07),
-                lineWidth: 0.8
-            )
-        }
     }
 }
 
@@ -356,9 +355,7 @@ private struct DashboardDivider: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        Rectangle()
-            .fill(AssistantTheme.ink(for: colorScheme).opacity(colorScheme == .dark ? 0.13 : 0.09))
-            .frame(height: 1)
+        AssistantDivider()
     }
 }
 

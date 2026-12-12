@@ -1,17 +1,27 @@
 import SwiftUI
 
+/// Voice can capture a request, but only an explicit on-screen decision can
+/// release a pending approval or budget gate. Suggestions do not stop a chat.
 struct TalkCostReviewChoice: Identifiable, Equatable {
     let id: String
     let request: String
 }
 
-/// Voice can capture a request, but only an explicit on-screen decision can
-/// release a pending approval or budget gate. Suggestions do not stop a chat.
+enum TalkReviewTarget: Equatable {
+    case message(String)
+    case approvals
+}
+
 enum TalkInteractionPolicy {
     static func hasPendingToolApproval(_ message: ChatMessage) -> Bool {
         (message.approvalSummary?.pendingCount ?? 0) > 0 || message.decisionParts.contains { part in
             part.type == "approval" && (part.status == nil || part.status == "pending" || part.status == "snoozed")
         }
+    }
+
+    static func reviewTarget(messages: [ChatMessage], pendingApprovals: Int) -> TalkReviewTarget? {
+        if let message = messages.last(where: hasPendingToolApproval) { return .message(message.id) }
+        return pendingApprovals > 0 ? .approvals : nil
     }
 
     static func requiresManualDecision(messages: [ChatMessage], pendingApprovals: Int) -> Bool {
@@ -55,6 +65,19 @@ struct TalkView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
+    let onReview: (TalkReviewTarget) -> Void
+
+    init(onReview: @escaping (TalkReviewTarget) -> Void = { _ in }) {
+        self.onReview = onReview
+    }
+
+#if DEBUG && ASSISTANT_UI_TEST_FIXTURES
+    init(fixtureTranscript: String?, onReview: @escaping (TalkReviewTarget) -> Void = { _ in }) {
+        self.onReview = onReview
+        self.fixtureTranscript = fixtureTranscript
+    }
+#endif
+
     @StateObject private var listener = SpeechListener()
     @ObservedObject private var player = SpeechPlayer.shared
 
@@ -69,6 +92,10 @@ struct TalkView: View {
 #if DEBUG && ASSISTANT_UI_TEST_FIXTURES
     var fixtureTranscript: String? = nil
 #endif
+
+    @State private var checkingDecisions = true
+    @State private var decisionCheckFailed = false
+    @State private var decisionCheckGeneration = UUID()
 
     /// How long a pause means "your turn". Long enough to think mid-sentence,
     /// short enough that the assistant does not feel deaf.
@@ -90,90 +117,113 @@ struct TalkView: View {
 
     var body: some View {
         ZStack {
-            AssistantTheme.stage(for: colorScheme).ignoresSafeArea()
+            AssistantTheme.canvas(for: colorScheme).ignoresSafeArea()
 
-            VStack(spacing: 28) {
-                Spacer(minLength: 0)
-
-                CompanionFaceView(
-                    face: model.latestFace ?? .neutral,
-                    phase: phase,
-                    animates: !reduceMotion
-                )
-                .frame(width: 180, height: 180)
-
-                Text(statusLine)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(AssistantTheme.stageSecondary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(AssistantTheme.stageWell(for: colorScheme), in: Capsule())
-
-                Text(spokenLine)
-                    .font(.title3.weight(.medium))
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(AssistantTheme.stageStrong)
-                    .frame(maxWidth: 520)
-                    .padding(.horizontal, 28)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: spokenLine)
-
-                Spacer(minLength: 0)
-
-                if phase == .waitingToSend && pendingAttemptFailed {
-                    Button("Try sending again", systemImage: "arrow.clockwise") { attemptPendingUtterance() }
-                        .buttonStyle(AssistantActionButtonStyle(kind: .secondary))
-                }
-                if phase == .waitingToSend, let held = pendingUtterance, !pendingAttemptInProgress,
-                   !model.isPreparingCalendarContext, model.composerDraftScope == held.scope {
-                    Button("Discard unsent voice message") {
-                        model.discardHeldTalkUtterance(held)
-                        pendingUtterance = nil
-                        pendingAttemptFailed = false
-                        listener.reset()
-                        Task { await enter() }
+            VStack(spacing: 0) {
+                HStack {
+                    AssistantNavigationButton("Back", systemImage: "chevron.left") {
+                        Task { await leave() }
                     }
-                    .buttonStyle(AssistantActionButtonStyle(kind: .secondary))
+                    Spacer()
+                    Text("Talk").assistantTextStyle(.navigation)
+                    Spacer()
+                    Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
                 }
-                if !costReviews.isEmpty {
-                    Button("Review spending requests", systemImage: "dollarsign.circle") {
-                        choosingCostRequest = true
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+
+                Spacer(minLength: 24)
+                VStack(spacing: 24) {
+                    Text(statusLine)
+                        .assistantTextStyle(.title)
+                        .accessibilityAddTraits(.isHeader)
+                    TalkStatusGraphic(phase: phase)
+                        .frame(width: 96, height: 96)
+                        .accessibilityHidden(true)
+                    if phase == .needsDecision || phase == .waitingToSend {
+                        Text(spokenLine)
+                            .assistantTextStyle(.supporting)
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                            .padding(.horizontal, 24)
                     }
-                    .buttonStyle(AssistantActionButtonStyle(kind: .secondary))
-                    .accessibilityIdentifier("assistant.talk.review-spending")
                 }
-                if phase == .needsDecision {
-                    if requiresManualDecision {
-                        Button("Review decision", systemImage: "hand.raised") {
-                            Task {
-                                await leave()
-                                model.present(TalkInteractionPolicy.decisionRoute(messages: model.messages))
-                            }
+                .frame(maxWidth: .infinity)
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(phase == .listening && !listener.transcript.isEmpty ? listener.transcript : "")
+                Spacer(minLength: 24)
+
+                VStack(spacing: 8) {
+                    if phase == .waitingToSend && pendingAttemptFailed {
+                        Button("Try sending again", systemImage: "arrow.clockwise") { attemptPendingUtterance() }
+                            .buttonStyle(AssistantActionButtonStyle(kind: .secondary, fillsWidth: true, minimumHeight: 56))
+                    }
+                    if phase == .waitingToSend, let held = pendingUtterance, !pendingAttemptInProgress,
+                       !model.isPreparingCalendarContext, model.composerDraftScope == held.scope {
+                        Button("Discard unsent voice message") {
+                            model.discardHeldTalkUtterance(held)
+                            pendingUtterance = nil
+                            pendingAttemptFailed = false
+                            listener.reset()
+                            Task { await enter() }
                         }
-                        .buttonStyle(AssistantActionButtonStyle(kind: .primary))
+                        .buttonStyle(AssistantActionButtonStyle(kind: .secondary, fillsWidth: true, minimumHeight: 56))
+                    }
+                    if !costReviews.isEmpty {
+                        Button("Review spending requests", systemImage: "dollarsign.circle") { choosingCostRequest = true }
+                            .buttonStyle(AssistantActionButtonStyle(kind: .secondary, fillsWidth: true, minimumHeight: 56))
+                            .accessibilityIdentifier("assistant.talk.review-spending")
+                    }
+                    if checkingDecisions {
+                        ProgressView("Checking decisions…")
+                            .frame(maxWidth: .infinity, minHeight: 56)
+                    } else if decisionCheckFailed {
+                        Text("Couldn’t check decisions. Try again before starting Talk.")
+                            .assistantTextStyle(.supporting)
+                            .multilineTextAlignment(.center)
+                        Button("Check again") { Task { await checkAndEnter() } }
+                            .buttonStyle(AssistantActionButtonStyle(kind: .primary, fillsWidth: true, minimumHeight: 56))
+                    } else if phase == .needsDecision && requiresManualDecision {
+                        Button("Review decision", systemImage: "hand.raised") {
+                            guard let target = TalkInteractionPolicy.reviewTarget(messages: model.messages,
+                                pendingApprovals: model.pendingApprovalCount) else { return }
+                            onReview(target)
+                            Task { await leave() }
+                        }
+                        .buttonStyle(AssistantActionButtonStyle(kind: .primary, fillsWidth: true, minimumHeight: 56))
                         .accessibilityIdentifier("assistant.talk.review-decision")
                     } else {
-                        Button("Resume conversation", systemImage: "microphone") { Task { await enter() } }
-                            .buttonStyle(AssistantActionButtonStyle(kind: .primary))
+                        Button(phase == .idle || phase == .needsDecision ? "Start listening" : "Pause") {
+                            Task {
+                                if phase == .idle || phase == .needsDecision { await enter() }
+                                else { await pause() }
+                            }
+                        }
+                        .buttonStyle(AssistantActionButtonStyle(kind: .primary, fillsWidth: true, minimumHeight: 56))
+                    }
+                    Button("Close") { Task { await leave() } }
+                        .assistantTextStyle(.button)
+                        .foregroundStyle(AssistantTheme.stageStrong)
+                        .frame(maxWidth: .infinity, minHeight: 56)
+                        .background(Color(red: 205 / 255, green: 52 / 255, blue: 51 / 255), in: RoundedRectangle(cornerRadius: 12))
+                        .accessibilityHint("Leaves talk mode and returns to the conversation.")
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
+            }
+            .foregroundStyle(AssistantTheme.ink(for: colorScheme))
+        }
+        .task { await checkAndEnter() }
+        .confirmationDialog("Review spending request", isPresented: $choosingCostRequest, titleVisibility: .visible) {
+            ForEach(costReviews) { choice in
+                Button("\(choice.request) · \(choice.id.suffix(8))") {
+                    Task {
+                        await leave()
+                        model.navigationPath.append(.estimatedCostApproval(operationID: choice.id))
                     }
                 }
-
-                Button {
-                    Task { await leave() }
-                } label: {
-                    Label("Done", systemImage: "keyboard")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(AssistantTheme.stageStrong)
-                        .padding(.horizontal, 22)
-                        .frame(height: 50)
-                        .background(AssistantTheme.stageWell(for: colorScheme), in: Capsule())
-                        .overlay { Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.8) }
-                }
-                .buttonStyle(.plain)
-                .padding(.bottom, 26)
-                .accessibilityHint("Leaves talk mode and goes back to the conversation.")
             }
         }
-        .task { await enter() }
         .onChange(of: model.emailRecipientReview?.id) { _, _ in
             presentEmailRecipientReview()
         }
@@ -190,17 +240,8 @@ struct TalkView: View {
                 queueUtterance(confirmed.instruction, in: request.scope, confirmedEmail: confirmed)
             }
         }
-        .confirmationDialog("Review spending request", isPresented: $choosingCostRequest, titleVisibility: .visible) {
-            ForEach(costReviews) { choice in
-                Button("\(choice.request) · \(choice.id.suffix(8))") {
-                    Task {
-                        await leave()
-                        model.navigationPath.append(.estimatedCostApproval(operationID: choice.id))
-                    }
-                }
-            }
-        }
         .onDisappear {
+            decisionCheckGeneration = UUID()
             phase = .idle
             settleTask?.cancel()
             // The session is torn down by `leave()`; this covers a swipe-away
@@ -217,7 +258,7 @@ struct TalkView: View {
             Task { await leave() }
         }
         .onChange(of: requiresManualDecision) { _, needsDecision in
-            guard needsDecision else { return }
+            guard needsDecision, !checkingDecisions, !decisionCheckFailed else { return }
             Task { await waitForDecision() }
         }
         .onChange(of: listener.transcript) { _, heard in
@@ -265,8 +306,23 @@ struct TalkView: View {
     // MARK: - The loop
 
     @MainActor
-    private func enter() async {
+    private func checkAndEnter() async {
         guard scenePhase != .background else { return }
+        let generation = UUID()
+        decisionCheckGeneration = generation
+        checkingDecisions = true
+        decisionCheckFailed = false
+        // Refresh pending approvals before listening so Talk never starts over an unseen decision.
+        let confirmed = await model.refreshOverview(reportFailure: false)
+        guard !Task.isCancelled, decisionCheckGeneration == generation, scenePhase != .background else { return }
+        checkingDecisions = false
+        guard confirmed else { decisionCheckFailed = true; return }
+        await enter()
+    }
+
+    @MainActor
+    private func enter() async {
+        guard scenePhase != .background, !checkingDecisions, !decisionCheckFailed else { return }
         guard !requiresManualDecision else {
             await waitForDecision()
             return
@@ -306,7 +362,17 @@ struct TalkView: View {
     }
 
     @MainActor
+    private func pause() async {
+        settleTask?.cancel()
+        phase = .idle
+        model.speechAlwaysOn = false
+        await listener.stop()
+        model.stopSpeaking()
+    }
+
+    @MainActor
     private func leave() async {
+        decisionCheckGeneration = UUID()
         settleTask?.cancel()
         phase = .idle
         model.speechAlwaysOn = false
@@ -430,11 +496,13 @@ struct TalkView: View {
     // MARK: - Words on screen
 
     private var statusLine: String {
-        switch phase {
-        case .idle: "Talk"
-        case .listening: listener.isListening ? "Listening" : "Starting"
+        if checkingDecisions { return "Checking decisions" }
+        if decisionCheckFailed { return "Decision status unavailable" }
+        return switch phase {
+        case .idle: "Paused"
+        case .listening: listener.isListening ? "Listening..." : "Starting..."
         case .waitingToSend: pendingAttemptFailed ? "Message not sent" : "Waiting to send"
-        case .thinking: "Thinking"
+        case .thinking: "Thinking..."
         case .speaking: "Speaking"
         case .needsDecision: requiresManualDecision ? "Your decision is needed" : "Ready to talk"
         }
@@ -463,6 +531,42 @@ struct TalkView: View {
                 ?? model.overview?.approvals.pending.first?.approval.summary
                 ?? "Review the next step on screen before the assistant continues."
         }
+    }
+}
+
+/// The state indicator is decorative; the adjacent label announces the state.
+private struct TalkStatusGraphic: View {
+    let phase: TalkView.TalkPhase
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Group {
+            if phase == .idle || phase == .needsDecision {
+                Image(systemName: "mic.slash.fill")
+                    .font(.system(size: 33.333))
+                    .frame(width: 40, height: 40)
+                    .background {
+                        Image("FigmaTalkQuietField")
+                            .renderingMode(.template)
+                            .resizable()
+                            .foregroundStyle(AssistantTheme.primaryMuted(for: colorScheme))
+                            .frame(width: 80, height: 80)
+                    }
+            } else {
+                HStack(spacing: phase == .speaking ? 10.667 : 10) {
+                    ForEach(0..<4) { index in
+                        Capsule().frame(width: phase == .speaking ? 8 : 6, height: height(index))
+                    }
+                }
+            }
+        }
+        .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+    }
+
+    private func height(_ index: Int) -> CGFloat {
+        if phase == .thinking { return 8 }
+        if phase == .speaking { return [21.333, 42.667, 64, 32][index] }
+        return [16, 28, 20, 12][index]
     }
 }
 
@@ -547,6 +651,7 @@ extension TalkView {
     @MainActor static func visualReviewPaused() -> AnyView {
         var view = TalkView()
         view._phase = State(initialValue: .needsDecision)
+        view._checkingDecisions = State(initialValue: false)
         // Fixture review never requests the microphone or speaks to the room.
         return AnyView(view.environment(\.scenePhase, .background))
     }

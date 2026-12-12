@@ -198,14 +198,25 @@ struct AssistantErrorNotice: Equatable {
     let title: String
     let message: String
     let systemImage: String
+    /// The server refused the pairing, so the connection screen offers to pair again.
+    let isAuthenticationFailure: Bool
 
     init(message: String) {
         title = "Couldn’t complete that"
         self.message = message
         systemImage = "exclamationmark.circle"
+        isAuthenticationFailure = false
     }
 
     init(error: Error) {
+        switch error {
+        case APIError.unauthorized:
+            isAuthenticationFailure = true
+        case let APIError.server(status, _) where status == 401 || status == 403:
+            isAuthenticationFailure = true
+        default:
+            isAuthenticationFailure = false
+        }
         switch error {
         case let APIError.transport(error):
             title = error.code == .notConnectedToInternet ? "You’re offline" : "Connection interrupted"

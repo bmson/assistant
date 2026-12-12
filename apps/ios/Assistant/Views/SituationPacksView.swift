@@ -3,7 +3,6 @@ import SwiftUI
 /// Use the same content surfaces as the other submenu pages, not UIKit's
 /// grouped-list gray and oversized inset section treatment.
 private struct SituationPackSection<Content: View>: View {
-    @Environment(\.colorScheme) private var colorScheme
     let title: String?
     @ViewBuilder let content: Content
 
@@ -13,18 +12,9 @@ private struct SituationPackSection<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let title { Text(title).font(.headline) }
-            VStack(alignment: .leading, spacing: 12) { content }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .assistantCard(in: colorScheme)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        AssistantGroupedSection(title: title) { content }
     }
 }
-
-/// Keep native form behavior while explicitly owning both the canvas and rows.
-typealias SituationPackForm<Content: View> = AssistantForm<Content>
 
 enum SituationPackLoadFailure {
     static func message(for error: Error) -> String {
@@ -73,29 +63,24 @@ struct SituationPacksView: View {
                                 "A weekend, a job search, or a project. Attach real cards and commitments as you go."
                         )
                     }
-                    ForEach(overview.packs) { pack in
+                    if !overview.packs.isEmpty {
+                    AssistantGroupedSection(title: "Your plans", padded: false) {
+                    ForEach(Array(overview.packs.enumerated()), id: \.element.id) { index, pack in
+                        if index > 0 { AssistantDivider() }
                         NavigationLink {
                             SituationPackDetail(packId: pack.id)
                         } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "square.stack.3d.up")
-                                    .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(pack.title).font(.subheadline.weight(.semibold))
-                                    Text(
+                            AssistantRow(
+                                title: pack.title,
+                                detail:
                                         pack.affectedIds.isEmpty
                                             ? "\(pack.data.items.count) linked \(pack.data.items.count == 1 ? "item" : "items")"
-                                            : "\(pack.affectedIds.count) \(pack.affectedIds.count == 1 ? "item needs" : "items need") review"
-                                    )
-                                    .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer(minLength: 8)
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .assistantCard(in: colorScheme)
+                                            : "\(pack.affectedIds.count) \(pack.affectedIds.count == 1 ? "item needs" : "items need") review",
+                                showsChevron: true
+                            )
                         }.buttonStyle(.plain)
+                    }
+                    }
                     }
                 } else if error == nil {
                     ProgressView("Loading packs…").frame(maxWidth: .infinity, minHeight: 160)
@@ -114,28 +99,39 @@ struct SituationPacksView: View {
                     creationError = nil
                     creating = true
                 }
+                .buttonStyle(AssistantToolbarButtonStyle())
             }
+            .sharedBackgroundVisibility(.hidden)
         }
         .task { await load() }
         .refreshable { await load() }
         .sheet(isPresented: $creating) {
             NavigationStack {
-                SituationPackForm {
-                    TextField("A weekend, a job search, a project…", text: $title)
+                AssistantEditor {
+                  AssistantGroupedSection(title: "Plan details", padded: false) {
+                    VStack(alignment: .leading, spacing: 24) {
+                    Text("Keep a plan and its linked items together.").assistantTextStyle(.supporting)
+                    AssistantField("Title") { AssistantTextField("A weekend, a job search, a project…", text: $title) }
                     if let creationError {
                         Text(creationError).font(.footnote).foregroundStyle(.red)
                     }
                     Text("Closing keeps this title draft while you stay on Situation packs.")
                         .font(.footnote).foregroundStyle(.secondary)
+                    }.padding(24)
+                    AssistantDivider()
                     Button(busy ? "Creating…" : "Create pack") { Task { await create() } }
+                        .buttonStyle(AssistantActionButtonStyle(kind: .primary, fillsWidth: true))
                         .disabled(
                             busy || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .padding(24)
+                  }
                 }
                 .navigationTitle("New pack").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Close") { creating = false }.disabled(busy)
-                    }
+                        Button { creating = false } label: { Image(systemName: "xmark") }
+                            .buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Close").disabled(busy)
+                    }.sharedBackgroundVisibility(.hidden)
                 }
                 .interactiveDismissDisabled(busy)
             }
@@ -445,7 +441,7 @@ struct SituationPackDetail: View {
     }
 }
 
-private struct SituationItemEditor: View {
+struct SituationItemEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var item: SituationItem
     let pack: SituationPack
@@ -455,17 +451,27 @@ private struct SituationItemEditor: View {
     @State private var busy = false
     @State private var failed = false
 
+    init(item: SituationItem, pack: SituationPack, sources: [SituationSourceOption], isNew: Bool, save: @escaping (SituationItem) async -> Bool) {
+        _item = State(initialValue: item)
+        self.pack = pack
+        self.sources = sources
+        self.isNew = isNew
+        self.save = save
+    }
+
     var body: some View {
         NavigationStack {
-            SituationPackForm {
-                Section("Item") {
-                    AssistantField("Title") { TextField("Title", text: $item.title) }
-                    AssistantField("Notes") { TextField("Notes", text: $item.details, axis: .vertical).lineLimit(3...8) }
-                    Picker("Lane", selection: $item.lane) {
+            AssistantEditor {
+                AssistantGroupedSection(title: isNew ? "Add linked item" : "Rehearse a change") {
+                    AssistantField("Title") { AssistantTextField("Title", text: $item.title) }
+                    AssistantField("Notes") { AssistantTextField("Notes", text: $item.details, axis: .vertical).lineLimit(3...8) }
+                    AssistantField("Lane") { Picker("Lane", selection: $item.lane) {
                         Text("Plan").tag("plan")
                         Text("I owe").tag("i_owe")
                         Text("Waiting on").tag("waiting_on")
                     }
+                    .labelsHidden() }
+                    AssistantField("Linked source") {
                     Picker(
                         "Source",
                         selection: Binding(
@@ -488,8 +494,10 @@ private struct SituationItemEditor: View {
                         }
                         ForEach(sources, id: \.key) { Text($0.title).tag($0.key) }
                     }
+                    .labelsHidden()
+                    }
                 }
-                Section("Depends on") {
+                AssistantGroupedSection(title: "Depends on") {
                     ForEach(pack.data.items.filter { $0.id != item.id }) { other in
                         Toggle(
                             other.title,
@@ -511,18 +519,21 @@ private struct SituationItemEditor: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(busy)
-                }
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                        .buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Cancel").disabled(busy)
+                }.sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isNew ? "Add" : "Preview") {
+                    Button {
                         Task {
                             busy = true
                             if await save(item) { dismiss() } else { failed = true }
                             busy = false
                         }
-                    }.disabled(
+                    } label: { Image(systemName: isNew ? "checkmark" : "eye") }
+                        .buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel(isNew ? "Add" : "Preview")
+                        .disabled(
                         busy || item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+                }.sharedBackgroundVisibility(.hidden)
             }
             .interactiveDismissDisabled(busy)
         }
@@ -537,13 +548,15 @@ private struct SituationDecisionEditor: View {
     @State private var failed = false
     var body: some View {
         NavigationStack {
-            SituationPackForm {
-                AssistantField("Option") { TextField("Option", text: $decision.option) }
-                Picker("Decision", selection: $decision.outcome) {
+            AssistantEditor {
+              AssistantGroupedSection(title: "Choice & reason") {
+                AssistantField("Option") { AssistantTextField("Option", text: $decision.option) }
+                AssistantField("Decision") { Picker("Decision", selection: $decision.outcome) {
                     Text("Chosen").tag("chosen")
                     Text("Rejected").tag("rejected")
                 }
-                AssistantField("Reason") { TextField("Why?", text: $decision.reason, axis: .vertical).lineLimit(3...8) }
+                .labelsHidden() }
+                AssistantField("Reason") { AssistantTextField("Why?", text: $decision.reason, axis: .vertical).lineLimit(3...8) }
                 Toggle(
                     "Remember as a lasting preference",
                     isOn: Binding(
@@ -557,27 +570,31 @@ private struct SituationDecisionEditor: View {
                         "Could not save. Close this form to see the error and refresh before retrying."
                     ).font(.footnote).foregroundStyle(.red)
                 }
+              }
             }
             .navigationTitle("Choice & reason").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(busy)
-                }
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                        .buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Cancel").disabled(busy)
+                }.sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
+                    Button {
                         Task {
                             busy = true
                             if await save(decision) { dismiss() } else { failed = true }
                             busy = false
                         }
-                    }.disabled(
+                    } label: { Image(systemName: "checkmark") }
+                        .buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Save")
+                        .disabled(
                         busy
                             || decision.option.trimmingCharacters(in: .whitespacesAndNewlines)
                                 .isEmpty
                             || decision.reason.trimmingCharacters(in: .whitespacesAndNewlines)
                                 .isEmpty
                     )
-                }
+                }.sharedBackgroundVisibility(.hidden)
             }
             .interactiveDismissDisabled(busy)
         }

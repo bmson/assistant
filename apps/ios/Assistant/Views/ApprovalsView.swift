@@ -1,5 +1,9 @@
 import SwiftUI
 
+private struct ApprovalDestination: Hashable {
+    let id: String
+}
+
 struct ApprovalsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
@@ -9,12 +13,44 @@ struct ApprovalsView: View {
     @State private var decisionSuccessFeedback = 0
     @State private var decisionErrorFeedback = 0
     @State private var editingApproval: PendingApproval?
+    @State private var selectedSection = "pending"
+    @State private var selectedApproval: ApprovalDestination?
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 16) {
+                AssistantSegments(
+                    title: "Approvals",
+                    options: [.init(id: "pending", title: "Pending"), .init(id: "history", title: "History")],
+                    selection: $selectedSection
+                )
                 if model.overview == nil {
                     AssistantLoadingState(title: "Loading approvals…")
+                } else if selectedSection == "history" {
+                    if resolved.isEmpty {
+                        AssistantEmptyState(
+                            "No approval history",
+                            systemImage: "clock.arrow.circlepath",
+                            description: "Resolved requests appear here."
+                        )
+                    } else {
+                        AssistantGroupedSection(title: "Resolved", padded: false) {
+                            ForEach(Array(resolved.enumerated()), id: \.element.id) { index, item in
+                                if index > 0 { AssistantDivider() }
+                                Button {
+                                    selectedApproval = ApprovalDestination(id: item.id)
+                                } label: {
+                                    AssistantRow(
+                                        title: item.approval.summary,
+                                        detail: "\(item.approval.status.sentenceCaseIdentifier) · \(relative(item.approval.resolvedAt ?? item.approval.expiresAt))\(item.approval.edited == true ? " · edited" : "")",
+                                        showsChevron: true
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("assistant.approvals.history.\(item.id)")
+                            }
+                        }
+                    }
                 } else if pending.isEmpty {
                     AssistantEmptyState(
                         "All clear",
@@ -22,27 +58,22 @@ struct ApprovalsView: View {
                         description: "The assistant asks here before an action leaves its workspace."
                     )
                 } else {
-                    approvalSummary
-                    Text("Review the real-world effect first. Approving resumes the parked task immediately.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    ForEach(pending) { item in approvalCard(item) }
+                    AssistantGroupedSection(title: "Needs your attention", padded: false) {
+                        ForEach(Array(pending.enumerated()), id: \.element.id) { index, item in
+                            if index > 0 { AssistantDivider() }
+                            Button {
+                                selectedApproval = ApprovalDestination(id: item.id)
+                            } label: {
+                                AssistantRow(title: item.approval.summary,
+                                    detail: "\(item.toolName.sentenceCaseIdentifier) · Requested \(relative(item.approval.requestedAt))",
+                                    showsChevron: true)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("assistant.approvals.pending.\(item.id)")
+                        }
+                    }
                 }
 
-                if !resolved.isEmpty {
-                    DisclosureGroup("Recently resolved") {
-                        VStack(spacing: 0) {
-                            ForEach(Array(resolved.prefix(20))) { item in
-                                resolvedRow(item)
-                                .padding(.vertical, 11)
-                                if item.id != resolved.last?.id { Divider() }
-                            }
-                        }
-                        .padding(.top, 6)
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .assistantPanel(in: colorScheme)
-                }
             }
             .padding(16)
             .padding(.bottom, 28)
@@ -50,8 +81,25 @@ struct ApprovalsView: View {
         }
         .navigationTitle("Approvals")
         .assistantSubmenuChrome()
+        .navigationDestination(item: $selectedApproval) { destination in
+            approvalDetail(id: destination.id)
+        }
         .refreshable { await model.refreshAll() }
-        .task { if model.overview == nil { await model.refreshOverview() } }
+        .task {
+            if model.overview == nil { await model.refreshOverview() }
+#if DEBUG
+            let environment = ProcessInfo.processInfo.environment
+            if environment["ASSISTANT_VISUAL_REVIEW"] == "1",
+               URLComponents(string: model.serverURL)?.host == "127.0.0.1" {
+                if environment["ASSISTANT_VISUAL_REVIEW_APPROVALS"] == "history" {
+                    selectedSection = "history"
+                }
+                if let id = environment["ASSISTANT_VISUAL_REVIEW_APPROVAL_ID"] {
+                    selectedApproval = ApprovalDestination(id: id)
+                }
+            }
+#endif
+        }
         .sensoryFeedback(.success, trigger: decisionSuccessFeedback)
         .sensoryFeedback(.error, trigger: decisionErrorFeedback)
         .sheet(item: $editingApproval) { item in
@@ -61,6 +109,31 @@ struct ApprovalsView: View {
 
     private var pending: [PendingApproval] { model.overview?.approvals.pending ?? [] }
     private var resolved: [ResolvedApproval] { model.overview?.approvals.resolved ?? [] }
+
+    private func approvalDetail(id: String) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if let item = pending.first(where: { $0.id == id }) {
+                    approvalCard(item)
+                } else if let item = resolved.first(where: { $0.id == id }) {
+                    AssistantGroupedSection(title: "Request resolved") {
+                        resolvedRow(item)
+                    }
+                } else {
+                    AssistantGroupedSection(title: "Request unavailable") {
+                        Text("This request is not in the current approvals list. Refresh to check its status.")
+                            .assistantTextStyle(.body)
+                    }
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: isLandscape ? 760 : .infinity, alignment: .leading)
+        }
+        .navigationTitle("Review request")
+        .assistantSubmenuChrome()
+        .refreshable { await model.refreshAll() }
+    }
+
     private var approvalSummary: some View {
         HStack(alignment: .top, spacing: 12) {
             AssistantGlyph(
@@ -84,46 +157,33 @@ struct ApprovalsView: View {
     }
 
     private func approvalCard(_ item: PendingApproval) -> some View {
-        Group {
-            if isLandscape && !usesAccessibilityLayout {
-                HStack(alignment: .top, spacing: 20) {
-                    approvalDetails(item)
-                    Divider()
-                        .overlay(AssistantTheme.warning(for: colorScheme).opacity(0.18))
-                    VStack(alignment: .leading, spacing: 9) {
-                        approvalActions(item)
-                    }
-                    .frame(width: 190)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 14) {
-                    approvalDetails(item)
-                    Group {
-                        if usesAccessibilityLayout {
-                            VStack(spacing: 9) { approvalActions(item) }
-                        } else {
-                            AssistantFlowLayout(spacing: 9) { approvalActions(item) }
-                        }
-                    }
+        AssistantGroupedSection(title: "Confirm approval", systemImage: "hand.raised.fill", padded: false) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Review the real-world effect first. Approving resumes the parked task immediately.")
+                    .assistantTextStyle(.supporting)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                approvalDetails(item)
+            }
+            .padding(24)
+            AssistantDivider()
+            Group {
+                if usesAccessibilityLayout {
+                    VStack(alignment: .leading, spacing: 9) { approvalActions(item) }
+                } else {
+                    AssistantFlowLayout(spacing: 9) { approvalActions(item) }
                 }
             }
+            .padding(24)
         }
-        .assistantCard(
-            in: colorScheme,
-            surface: AssistantTheme.warningSurface(for: colorScheme),
-            strokeTint: AssistantTheme.warning(for: colorScheme)
-        )
     }
 
     private func approvalDetails(_ item: PendingApproval) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            approvalHeader(item)
             Text(item.approval.summary)
-                .font(.headline)
+                .assistantTextStyle(.title)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-            Divider()
-                .overlay(AssistantTheme.warning(for: colorScheme).opacity(0.18))
+            approvalHeader(item)
             approvalMetadata(item)
             if let review = item.emailReview {
                 EmailApprovalContent(review: review, expanded: true)
@@ -323,6 +383,7 @@ private struct ApprovalPayloadEditor: View {
     let item: PendingApproval
 
     @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @State private var payload: String
     @State private var error: String?
@@ -337,20 +398,29 @@ private struct ApprovalPayloadEditor: View {
     }
 
     var body: some View {
-        AssistantForm {
-            Section {
-                TextEditor(text: $payload)
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(minHeight: 260)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-            } header: {
-                Text("Exact request")
-            } footer: {
-                Text("The assistant uses this JSON payload after approval.")
-            }
-            if let error {
-                Section { Text(error).foregroundStyle(.red) }
+        AssistantEditor {
+            AssistantGroupedSection(title: "Request details") {
+                Text("Review the real-world effect before approving.")
+                    .assistantTextStyle(.supporting)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Exact request")
+                        .assistantTextStyle(.title)
+                    AssistantInputSurface {
+                        TextEditor(text: $payload)
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(minHeight: 260)
+                            .scrollContentBackground(.hidden)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    Text("The assistant uses this JSON payload after approval.")
+                        .assistantTextStyle(.supporting)
+                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                }
+                if let error {
+                    Text(error).foregroundStyle(AssistantTheme.errorInk(for: colorScheme))
+                }
             }
         }
         .navigationTitle("Edit request")

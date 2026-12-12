@@ -1396,7 +1396,7 @@ struct ActivityView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 16) {
                 filterControl
                 ActivityDiscoverySearchRow(
                     query: $discoveryQuery,
@@ -1404,36 +1404,40 @@ struct ActivityView: View {
                     isLoading: discoveryInFlight,
                     onSubmit: { loadDiscovery(reset: true) }
                 )
-                archiveProgressStatus
-                if !filteredItems.isEmpty || (visibleNeedsYouCount ?? 0) > 0 { activitySummary }
-
-                activityRows
+                if discovery == nil && (showingArchived ? model.archivedActivity == nil : model.overview == nil) {
+                    AssistantLoadingState(title: "Loading activity…", grouped: true)
+                } else {
+                    AssistantGroupedSection(title: showingArchived ? "Archived activity" : "Activity", padded: false) {
+                        archiveProgressStatus
+                        if !filteredItems.isEmpty || (visibleNeedsYouCount ?? 0) > 0 {
+                            activitySummary.padding(24)
+                            AssistantDivider()
+                        }
+                        activityRows
+                        AssistantDivider()
+                        recordedWorkActions.padding(24)
+                    }
+                }
                 if showsSecurityReviews, let securityReviewController {
                     SecurityReviewSection(controller: securityReviewController)
                 }
-                if let discovery {
-                    Text(discovery.searchIncomplete == true
-                         ? "More records remain. Continue searching before concluding that a task is absent."
-                         : "Reached the end of this search.")
-                        .font(.footnote).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                    Text("Detailed audit evidence may be unavailable or redacted.")
-                        .font(.footnote).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                    if discovery.nextCursor != nil {
-                        Button("Continue to older records") { loadDiscovery(reset: false) }
-                            .disabled(discoveryInFlight)
-                            .accessibilityIdentifier("activity-load-older")
-                    }
-                } else {
-                    Button("Browse all recorded work") { loadDiscovery(reset: true) }
-                        .disabled(discoveryInFlight)
-                }
-                if discoveryInFlight { ProgressView("Reading records…") }
             }
             .padding(16)
             .padding(.bottom, 28)
             .frame(maxWidth: isLandscape ? 760 : .infinity, alignment: .leading)
         }
         .navigationTitle(showingArchived ? "Archived activity" : "Activity")
+#if DEBUG
+        .task {
+            let environment = ProcessInfo.processInfo.environment
+            if environment["ASSISTANT_VISUAL_REVIEW"] == "1",
+               URLComponents(string: model.serverURL)?.host == "127.0.0.1",
+               let name = environment["ASSISTANT_VISUAL_REVIEW_ACTIVITY_FILTER"],
+               let previewFilter = ActivityFilter(rawValue: name) {
+                filter = previewFilter
+            }
+        }
+#endif
         .onAppear {
 #if DEBUG
             if URLComponents(string: model.serverURL)?.host == "127.0.0.1",
@@ -1503,6 +1507,7 @@ struct ActivityView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 activityToolbarMenu
             }
+            .sharedBackgroundVisibility(.hidden)
         }
         .confirmationDialog("Clear stale activity?", isPresented: $confirmingStaleArchive) {
             Button("Clear stale") { archiveOldActivity(staleAttention: true) }
@@ -1567,39 +1572,26 @@ struct ActivityView: View {
                     : "Archived \(archiveProgress.archivedTotal) older tasks. Continue to process the next batch.",
                 systemImage: "archivebox"
             )
-            .font(.footnote)
+            .assistantTextStyle(.supporting)
             .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+            .padding(24)
             .accessibilityIdentifier("activity-archive-progress")
+            AssistantDivider()
         }
     }
 
     @ViewBuilder
     private var activityRows: some View {
-        if discovery == nil && (showingArchived ? model.archivedActivity == nil : model.overview == nil) {
-            AssistantLoadingState(title: "Loading activity…")
-        } else if filteredItems.isEmpty {
+        if filteredItems.isEmpty {
             AssistantEmptyState(
                 emptyStateTitle,
                 systemImage: "waveform.path.ecg",
                 description: emptyStateDescription
             )
-        } else if isLandscape {
-            LazyVGrid(
-                columns: [
-                    GridItem(.flexible(), spacing: AssistantTheme.cardStackSpacing),
-                    GridItem(.flexible(), spacing: AssistantTheme.cardStackSpacing),
-                ],
-                spacing: AssistantTheme.cardStackSpacing
-            ) {
-                ForEach(filteredItems) { item in
-                    activityCard(item)
-                }
-            }
         } else {
-            LazyVStack(spacing: AssistantTheme.cardStackSpacing) {
-                ForEach(filteredItems) { item in
-                    activityCard(item)
-                }
+            ForEach(Array(filteredItems.enumerated()), id: \.element.id) { index, item in
+                if index > 0 { AssistantDivider() }
+                activityCard(item)
             }
         }
     }
@@ -1632,7 +1624,7 @@ struct ActivityView: View {
                 .disabled(activityActionInFlight != nil)
             }
         } label: {
-            Label("Activity actions", systemImage: "ellipsis")
+            AssistantToolbarMenuLabel(title: "Activity actions")
         }
     }
 
@@ -1645,6 +1637,35 @@ struct ActivityView: View {
         guard !showingArchived, filter == .needsYou,
               discoveryQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return discovery?.needsYouCount
+    }
+
+    private var recordedWorkActions: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let discovery {
+                Text(discovery.searchIncomplete == true
+                     ? "More records remain. Continue searching before concluding that a task is absent."
+                     : "Reached the end of this search.")
+                    .assistantTextStyle(.supporting)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                Text("Detailed audit evidence may be unavailable or redacted.")
+                    .assistantTextStyle(.supporting)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                if discovery.nextCursor != nil {
+                    Button("Continue to older records") { loadDiscovery(reset: false) }
+                        .buttonStyle(AssistantActionButtonStyle(kind: .secondary))
+                        .disabled(discoveryInFlight)
+                        .accessibilityIdentifier("activity-load-older")
+                }
+            } else {
+                Button("Browse all recorded work") { loadDiscovery(reset: true) }
+                    .buttonStyle(AssistantActionButtonStyle(kind: .secondary))
+                    .disabled(discoveryInFlight)
+            }
+            if discoveryInFlight {
+                AssistantLoadingState(title: "Reading records…")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var activitySummary: some View {
@@ -1814,66 +1835,59 @@ struct ActivityView: View {
     }
 
     private func activityCard(_ item: ActivityItem) -> some View {
-        VStack(alignment: .leading, spacing: item.status == "done" ? 8 : AssistantTheme.cardContentSpacing) {
-            activityHeader(item)
-            if let ownerID = model.bootstrap?.identity.id,
-               let notice = activityStatusAvailability.notice(
-                   for: ActivityStatusAvailabilityKey(ownerID: ownerID, taskID: item.id),
-                   savedStatus: item.status
-               ) {
-                Text(notice)
-                    .font(.footnote)
-                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                    .accessibilityIdentifier("activity-status-unavailable-\(item.id)")
-            }
-            DisclosureGroup("Task record") {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Task ID: \(item.id)")
-                    if let source = item.source { Text("Source: \(source)") }
-                    if let created = item.createdAt { Text("Created: \(created)") }
-                    if let event = item.externalEventId { Text("Source record: \(event)") }
-                }.font(.caption).textSelection(.enabled)
-            }.font(.caption)
-
-            if !item.displayProgress.isEmpty {
-                Text((try? AttributedString(markdown: item.displayProgress,
-                    options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(item.displayProgress))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(usesAccessibilityLayout ? nil : 3)
-            }
-
-            if let diagnostics = item.diagnostics, !diagnostics.isEmpty {
-                DisclosureGroup("Diagnostics") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(diagnostics) { diagnostic in
-                            Text(diagnostic.text)
-                                .font(.subheadline)
-                                .textSelection(.enabled)
+        VStack(alignment: .leading, spacing: 0) {
+            AssistantRow(
+                title: item.displayTitle,
+                detail: item.displayProgress.isEmpty
+                    ? item.displayStatus.sentenceCaseIdentifier
+                    : "\(item.displayStatus.sentenceCaseIdentifier) · \(item.displayProgress)"
+            )
+            VStack(alignment: .leading, spacing: 12) {
+                if let ownerID = model.bootstrap?.identity.id,
+                   let notice = activityStatusAvailability.notice(
+                       for: ActivityStatusAvailabilityKey(ownerID: ownerID, taskID: item.id),
+                       savedStatus: item.status
+                   ) {
+                    Text(notice)
+                        .assistantTextStyle(.supporting)
+                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                        .accessibilityIdentifier("activity-status-unavailable-\(item.id)")
+                }
+                if let diagnostics = item.diagnostics, !diagnostics.isEmpty {
+                    DisclosureGroup("Diagnostics") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(diagnostics) { diagnostic in
+                                Text(diagnostic.text)
+                                    .assistantTextStyle(.supporting)
+                                    .textSelection(.enabled)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .assistantTextStyle(.supporting)
+                    .accessibilityIdentifier("activity-diagnostics-\(item.id)")
                 }
-                .accessibilityIdentifier("activity-diagnostics-\(item.id)")
+                // Required decisions stay visible; only the record and secondary actions fold away.
+                activityPrimaryActions(item)
+                DisclosureGroup("Task details") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Task ID: \(item.id)")
+                        if let source = item.source { Text("Source: \(source)") }
+                        if let created = item.createdAt { Text("Created: \(created)") }
+                        if let event = item.externalEventId { Text("Source record: \(event)") }
+                        activityMetadata(item)
+                        if !showingArchived { activityActions(item) }
+                    }
+                    .assistantTextStyle(.supporting)
+                    .textSelection(.enabled)
+                    .padding(.top, 8)
+                }
+                .assistantTextStyle(.supporting)
+                checklistCorrectionEntry(item)
             }
-
-            checklistCorrectionEntry(item)
-
-            Divider()
-            HStack(alignment: .bottom, spacing: AssistantTheme.actionSpacing) {
-                VStack(alignment: .leading, spacing: AssistantTheme.actionSpacing) {
-                    activityMetadata(item)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    activityPrimaryActions(item)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if !showingArchived {
-                    activityActions(item)
-                }
-            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 16)
         }
-        .assistantCard(in: colorScheme)
     }
 
     @ViewBuilder
@@ -2233,12 +2247,7 @@ struct ActivityDiscoverySearchRow: View {
     let onSubmit: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    private var shape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: AssistantTheme.controlCornerRadius, style: .continuous)
-    }
 
     var body: some View {
         if dynamicTypeSize.isAccessibilitySize {
@@ -2267,10 +2276,10 @@ struct ActivityDiscoverySearchRow: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .font(.body)
-                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                .font(.system(size: 20)).frame(width: 24, height: 24)
+                .foregroundStyle(AssistantTheme.accent(for: colorScheme))
                 .accessibilityHidden(true)
 
             TextField(
@@ -2280,7 +2289,7 @@ struct ActivityDiscoverySearchRow: View {
             ) {
                 Text("Search recorded work")
             }
-            .font(.body)
+            .assistantTextStyle(.body)
             .foregroundStyle(AssistantTheme.ink(for: colorScheme))
             .tint(AssistantTheme.accent(for: colorScheme))
             .focused($isFocused)
@@ -2293,33 +2302,14 @@ struct ActivityDiscoverySearchRow: View {
                 Button {
                     query = ""
                 } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.body)
-                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                    AssistantSearchClearGlyph()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear search text")
                 .accessibilityIdentifier("activity-search-clear")
             }
         }
-        .padding(.leading, 12)
-        .padding(.trailing, query.isEmpty ? 12 : 4)
-        .frame(minHeight: 48)
-        .background(AssistantTheme.sunken(for: colorScheme), in: shape)
-        .overlay {
-            shape.stroke(
-                isFocused
-                    ? AssistantTheme.accent(for: colorScheme)
-                    : AssistantTheme.inkMuted(for: colorScheme).opacity(
-                        colorSchemeContrast == .increased ? 0.62 : 0.24
-                    ),
-                lineWidth: isFocused
-                    ? (colorSchemeContrast == .increased ? 2.5 : 1.5)
-                    : (colorSchemeContrast == .increased ? 1.5 : 1)
-            )
-        }
+        .assistantSearchSurface(isFocused: isFocused)
     }
 
     private var searchButton: some View {

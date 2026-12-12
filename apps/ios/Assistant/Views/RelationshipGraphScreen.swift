@@ -110,11 +110,11 @@ struct RelationshipGraphScreen: View {
         }
         .sheet(item: $connecting) { node in
             NavigationStack {
-                GraphConnectSheet(source: node, graph: graph) { provisional in
+                GraphConnectSheet(source: node, graph: graph, showsBack: false) { provisional in
                     connecting = nil
                     await didConnect(node.id, provisional: provisional)
                 }
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { connecting = nil } } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button { connecting = nil } label: { Image(systemName: "xmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Cancel") }.sharedBackgroundVisibility(.hidden) }
             }
         }
         .sheet(item: $quickConnect) { draft in
@@ -351,46 +351,38 @@ struct RelationshipGraphScreen: View {
     // MARK: - List
 
     private var readableList: some View {
-        List {
-            if let failure { Section { Text(failure); Button("Try again") { Task { await load() } } } }
+        AssistantEditor {
+            if let failure { AssistantGroupedSection { Text(failure); Button("Try again") { Task { await load() } } } }
             if loading && !hasLoaded { AssistantLoadingState(title: "Loading connections") }
-            Section {
-                ForEach(visible.nodes.sorted(by: byDegreeThenName)) { node in
+            AssistantGroupedSection(title: "Recorded connections", padded: false) {
+                ForEach(Array(visible.nodes.sorted(by: byDegreeThenName).enumerated()), id: \.element.id) { index, node in
+                    if index > 0 { AssistantDivider() }
                     Button {
                         selectedID = node.id; showConnections = true
                     } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(node.label).foregroundStyle(.primary)
-                                Text("\(node.kind.sentenceCaseIdentifier) · \(connectionCount(node.id))")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
-                        }
-                        .contentShape(Rectangle())
+                        AssistantRow(title: node.label, detail: "\(node.kind.sentenceCaseIdentifier) · \(connectionCount(node.id))", showsChevron: true)
                     }
                     .buttonStyle(.plain)
                 }
                 if hasLoaded && visible.nodes.isEmpty { Text("No recorded connections yet.").foregroundStyle(.secondary) }
-            } footer: {
-                if graph.truncated { Text("Some items are not loaded. Use Find to reach them.") }
             }
+            if graph.truncated { Text("Some items are not loaded. Use Find to reach them.").font(.footnote).foregroundStyle(.secondary) }
         }
         .scrollContentBackground(.hidden)
         .background(AssistantTheme.canvas(for: colorScheme))
         .navigationTitle("Map")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .cancellationAction) { Button { dismiss() } label: { Image(systemName: "checkmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Done") }.sharedBackgroundVisibility(.hidden)
+            ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("Find", systemImage: "magnifyingglass") { showSearch = true }
-            }
-            if !dynamicTypeSize.isAccessibilitySize {
-                ToolbarItem(placement: .topBarTrailing) {
+                    .buttonStyle(AssistantToolbarButtonStyle())
+                if !dynamicTypeSize.isAccessibilitySize {
                     Button("Show map", systemImage: "point.3.connected.trianglepath.dotted") { listView = false }
+                        .buttonStyle(AssistantToolbarButtonStyle())
                 }
             }
+            .sharedBackgroundVisibility(.hidden)
         }
     }
 
@@ -414,19 +406,21 @@ struct RelationshipGraphScreen: View {
 
     private var itemBrowser: some View {
         NavigationStack {
-            AssistantSettingsList {
+            AssistantEditor {
                 if search.isEmpty {
-                    Section("On the map") {
-                        ForEach(graph.nodes.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }) { node in
+                    AssistantGroupedSection(title: "On the map", padded: false) {
+                        ForEach(Array(graph.nodes.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }.enumerated()), id: \.element.id) { index, node in
+                            if index > 0 { AssistantDivider() }
                             Button { showSearch = false; choose(node.id) } label: { resultRow(node.label, kind: node.kind) }
                                 .buttonStyle(.plain)
                         }
                     }
                 } else {
-                    Section {
+                    AssistantGroupedSection(title: "Results", padded: false) {
                         if searching { ProgressView("Searching…") }
                         if searchFailed { Text("Search couldn’t load. Try again.").foregroundStyle(.secondary) }
-                        ForEach(searchResults) { item in
+                        ForEach(Array(searchResults.enumerated()), id: \.element.id) { index, item in
+                            if index > 0 { AssistantDivider() }
                             Button {
                                 showSearch = false
                                 if graph.nodes.contains(where: { $0.id == item.id }) { choose(item.id) }
@@ -441,7 +435,7 @@ struct RelationshipGraphScreen: View {
             .navigationTitle("Find")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Person, place, project…")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showSearch = false } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button { showSearch = false } label: { Image(systemName: "checkmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Done") }.sharedBackgroundVisibility(.hidden) }
             .task(id: search) {
                 let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
                 searchResults = []; searchFailed = false; searching = false
@@ -466,6 +460,9 @@ struct RelationshipGraphScreen: View {
             Spacer(minLength: 0)
         }
         .contentShape(Rectangle())
+        .padding(.horizontal, 24)
+        .padding(.vertical, 16)
+        .frame(minHeight: 56)
     }
 
     // MARK: - Actions
@@ -743,21 +740,25 @@ struct GraphQuickConnectSheet: View {
     private var otherLabel: String { other.label.isEmpty ? "the new item" : other.label }
 
     var body: some View {
-        AssistantForm {
+        AssistantEditor {
             if draft.second == nil {
-                Section("New item") {
-                    TextField("Name", text: $newName)
+                AssistantGroupedSection(title: "New item") {
+                    AssistantField("Name") { AssistantTextField("Name", text: $newName)
                         .focused($nameFocused)
                         .textInputAutocapitalization(.words)
+                    }
+                    AssistantField("Type") {
                     Picker("Type", selection: $newKind) {
                         ForEach(["person", "place", "organization", "project", "event", "topic"], id: \.self) {
                             Text($0.sentenceCaseIdentifier).tag($0)
                         }
                     }
+                    .labelsHidden()
                     .onChange(of: newKind) { _, _ in predicate = nil }
+                    }
                 }
             }
-            Section {
+            AssistantGroupedSection(title: "Connection") {
                 HStack(spacing: 12) {
                     endpoint(subject.label.isEmpty ? otherLabel : subject.label, subject.kind)
                     Button("Swap direction", systemImage: "arrow.left.arrow.right") {
@@ -767,15 +768,15 @@ struct GraphQuickConnectSheet: View {
                     .frame(width: 44, height: 44)
                     endpoint(object.label.isEmpty ? otherLabel : object.label, object.kind)
                 }
-            } footer: {
                 Text(chosenPredicate.isEmpty
                      ? "Choose how they relate."
                      : KnowledgeConnectionEditor.previewSentence(
                         subject: subject.label.isEmpty ? otherLabel : subject.label,
                         predicate: chosenPredicate,
                         objectLabel: object.label.isEmpty ? otherLabel : object.label))
+                    .font(.footnote).foregroundStyle(.secondary)
             }
-            Section("How are they connected?") {
+            AssistantGroupedSection(title: "How are they connected?") {
                 ForEach(options, id: \.id) { option in
                     Button {
                         predicate = option.id; ownWords = ""
@@ -791,15 +792,18 @@ struct GraphQuickConnectSheet: View {
                     }
                     .buttonStyle(.plain)
                 }
-                TextField(options.isEmpty ? "In your own words, e.g. advises" : "Or in your own words", text: $ownWords)
-                    .autocorrectionDisabled()
+                AssistantField("In your own words") {
+                    AssistantTextField(options.isEmpty ? "In your own words, e.g. advises" : "Or in your own words", text: $ownWords)
+                        .autocorrectionDisabled()
+                }
             }
-            Section("Note (optional)") {
-                TextField("How you know, e.g. met at university", text: $note, axis: .vertical)
+            AssistantGroupedSection(title: "Note (optional)") {
+                AssistantField("Note") { AssistantTextField("How you know, e.g. met at university", text: $note, axis: .vertical)
                     .lineLimit(1...4)
+                }
             }
             if let failure {
-                Section { Text(failure).foregroundStyle(AssistantTheme.errorInk(for: colorScheme)) }
+                Text(failure).foregroundStyle(AssistantTheme.errorInk(for: colorScheme))
             }
         }
         .navigationTitle(draft.second == nil ? "New connection" : "Connect")
@@ -812,11 +816,11 @@ struct GraphQuickConnectSheet: View {
             NavigationStack { GraphFamilySuggestionsSheet(suggestions: familySuggestions) }
         }
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) }
+            ToolbarItem(placement: .cancellationAction) { Button { dismiss() } label: { Image(systemName: "xmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Cancel").disabled(saving) }.sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .confirmationAction) {
-                Button(saving ? "Saving…" : "Save") { save() }
+                Button { save() } label: { Image(systemName: "checkmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel(saving ? "Saving" : "Save")
                     .disabled(saving || chosenPredicate.isEmpty || other.label.isEmpty)
-            }
+            }.sharedBackgroundVisibility(.hidden)
         }
     }
 
@@ -930,7 +934,7 @@ private struct GraphConnectionsSheet: View {
         .background(AssistantTheme.canvas(for: colorScheme))
         .navigationTitle(node.label)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button { dismiss() } label: { Image(systemName: "checkmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Done") }.sharedBackgroundVisibility(.hidden) }
         .presentationDetents([.medium, .large])
     }
 
@@ -961,8 +965,8 @@ private struct GraphEdgeDetail: View {
     private var otherID: String { edge.subjectId == node.id ? edge.objectId : edge.subjectId }
 
     var body: some View {
-        AssistantForm {
-            Section {
+        AssistantEditor {
+            AssistantGroupedSection(title: "Connection") {
                 Text(edge.displayText(focusedAt: node.id)).font(.title3.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
                 if edge.validFrom != nil || edge.validUntil != nil {
@@ -970,10 +974,10 @@ private struct GraphEdgeDetail: View {
                 }
                 LabeledContent("Status", value: edge.reviewStatus == "confirmed" ? "Confirmed" : "Not yet confirmed")
             }
-            Section("Source") {
+            AssistantGroupedSection(title: "Source") {
                 Text(edge.sourceContent).font(.subheadline).textSelection(.enabled)
             }
-            Section {
+            AssistantGroupedSection(title: "Actions") {
                 if edge.reviewStatus != "confirmed" {
                     Button("Confirm it’s right", systemImage: "checkmark.seal") {
                         run { await model.reviewKnowledgeRelation(id: edge.id, approve: true) } after: { await refresh() }
@@ -988,7 +992,7 @@ private struct GraphEdgeDetail: View {
                 }
             }
             .disabled(working)
-            Section {
+            AssistantGroupedSection {
                 AssistantConfirmationButton("Remove connection", confirmationTitle: "Remove for good",
                                             hint: "The original note and any other claims stay saved.", fillsWidth: true) {
                     working = true; failure = nil
@@ -998,10 +1002,10 @@ private struct GraphEdgeDetail: View {
                 }
                 .disabled(working)
             }
-            if let failure { Section { Text(failure).foregroundStyle(AssistantTheme.errorInk(for: colorScheme)) } }
+            if let failure { Text(failure).foregroundStyle(AssistantTheme.errorInk(for: colorScheme)) }
         }
         .navigationTitle("Connection")
-        .navigationBarTitleDisplayMode(.inline)
+        .assistantSubmenuChrome()
         .sheet(item: $correcting) { relation in
             NavigationStack {
                 KnowledgeConnectionEditor(selected: relation.subject, relationToCorrect: relation,
@@ -1028,15 +1032,15 @@ struct GraphGroupsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        List {
-            Section {
+        AssistantEditor {
+            AssistantGroupedSection {
                 Text("Connect loose groups").font(.title2.weight(.semibold))
                 Text("These groups are separate in the loaded graph. Start with a small group, explore its items, and add any relationship you know is missing.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if graph.truncated { Label("This is a partial view. Expand an item to check for more recorded connections first.", systemImage: "info.circle").font(.footnote) }
             }
             if !graph.groups.filter({ $0.nodes.count == 1 }).isEmpty {
-                Section("Items without a visible connection") {
+                AssistantGroupedSection(title: "Items without a visible connection") {
                     ForEach(graph.groups.filter { $0.nodes.count == 1 }.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }) { group in
                         if let node = group.nodes.first {
                             NavigationLink { GraphConnectSheet(source: node, graph: graph) { _ in await saved(node.id) } } label: {
@@ -1050,7 +1054,7 @@ struct GraphGroupsSheet: View {
                 }
             }
             ForEach(graph.groups.filter { $0.nodes.count > 1 }.sorted { $0.nodes.count == $1.nodes.count ? $0.label.localizedStandardCompare($1.label) == .orderedAscending : $0.nodes.count < $1.nodes.count }) { group in
-                Section {
+                AssistantGroupedSection(title: group.label) {
                     if let anchor = group.nodes.first {
                         Button { focus(anchor) } label: {
                             HStack {
@@ -1078,7 +1082,7 @@ struct GraphGroupsSheet: View {
         .tint(AssistantTheme.accent(for: colorScheme))
         .navigationTitle("Groups")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button { dismiss() } label: { Image(systemName: "checkmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Done") }.sharedBackgroundVisibility(.hidden) }
     }
 
     private func connectLink(_ node: RelationshipGraphNode) -> some View {
@@ -1092,6 +1096,7 @@ struct GraphConnectSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     let source: RelationshipGraphNode
     let graph: RelationshipGraphSnapshot
+    var showsBack = true
     let saved: (RelationshipGraphEdge?) async -> Void
     @Environment(AppModel.self) private var model
     @State private var search = ""
@@ -1102,14 +1107,14 @@ struct GraphConnectSheet: View {
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        List {
-            Section {
+        AssistantEditor {
+            AssistantGroupedSection {
                 Text("How does \(source.label) connect?").font(.title2.weight(.semibold))
                 Text("Choose an item you know is connected, then describe how. Shared connections can help you find the right item.")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             if query.isEmpty {
-                Section("Items to consider") {
+                AssistantGroupedSection(title: "Items to consider") {
                     ForEach(graph.connectionCandidates(for: source.id).prefix(20), id: \.node.id) { candidate in
                         Button { target = candidate.node.entity } label: {
                             VStack(alignment: .leading, spacing: 4) {
@@ -1122,13 +1127,13 @@ struct GraphConnectSheet: View {
                         Text("Search for another person, place, or project.").foregroundStyle(.secondary)
                     }
                 }
-                Section("Already connected") {
+                AssistantGroupedSection(title: "Already connected") {
                     ForEach(graph.nodes.filter { $0.id != source.id && graph.neighborhood(of: source.id).contains($0.id) }) { node in
                         Button(node.label) { target = node.entity }
                     }
                 }
             } else {
-                Section("Matching items") {
+                AssistantGroupedSection(title: "Matching items") {
                     if searching { ProgressView("Searching…") }
                     if searchFailed { Text("Search couldn’t load. Change the search to try again.").foregroundStyle(.secondary) }
                     ForEach(results.filter { $0.id != source.id }) { item in
@@ -1142,17 +1147,19 @@ struct GraphConnectSheet: View {
                     if !searching && !searchFailed && results.filter({ $0.id != source.id }).isEmpty { Text("No matching items.").foregroundStyle(.secondary) }
                 }
             }
-            Section {
+            AssistantGroupedSection {
                 NavigationLink("Connect to something new…") {
                     GraphQuickConnectSheet(draft: GraphConnectionDraft(first: source, second: nil), saved: saved)
                 }
-            } footer: { Text("Search first to reuse an existing item and avoid duplicate nodes.") }
+                Text("Search first to reuse an existing item and avoid duplicate nodes.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
         }
         .scrollContentBackground(.hidden)
         .background(AssistantTheme.canvas(for: colorScheme))
         .tint(AssistantTheme.accent(for: colorScheme))
         .navigationTitle("Add connection")
-        .navigationBarTitleDisplayMode(.inline)
+        .assistantSubmenuChrome(showsBack: showsBack)
         .searchable(text: $search, prompt: "Find a person, place, project…")
         .navigationDestination(item: $target) { item in
             GraphQuickConnectSheet(
@@ -1186,8 +1193,8 @@ struct GraphSettingsSheet: View {
 
     var body: some View {
         NavigationStack {
-            AssistantForm {
-                Section {
+            AssistantEditor {
+                AssistantGroupedSection(title: "Visible kinds") {
                     ForEach(kinds) { entry in
                         Toggle(isOn: shows(entry.kind)) {
                             HStack(spacing: 10) {
@@ -1207,41 +1214,35 @@ struct GraphSettingsSheet: View {
                             settings.hiddenKinds = peopleOnly ? [] : Set(kinds.map(\.kind)).subtracting(["person"])
                         }
                     }
-                } header: {
-                    Text("Groups")
-                } footer: {
                     Text("Each kind of item has its own colour. Turn one off to take it off the map.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
 
-                Section("Filters") {
+                AssistantGroupedSection(title: "Filters") {
                     if let showMe { Toggle("Show me", isOn: showMe) }
                     Toggle("Unconnected items", isOn: $settings.showOrphans)
                 }
 
-                Section {
+                AssistantGroupedSection(title: "Display") {
                     Toggle("Arrows", isOn: $settings.arrows)
                     slider("Names appear", value: $settings.textFade, in: -1.5...1.5,
                            low: "Closer", high: "Further out", reading: fadeReading)
                     slider("Node size", value: $settings.nodeSize, in: 0.5...2)
                     slider("Link thickness", value: $settings.linkThickness, in: 0.4...3)
-                } header: {
-                    Text("Display")
-                } footer: {
                     Text("A dot's size is how connected it is. Names appear hubs first as you zoom in.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
 
-                Section {
+                AssistantGroupedSection(title: "Forces") {
                     slider("Center force", value: $settings.centerForce, in: GraphSettings.multiplierRange)
                     slider("Repel force", value: $settings.repelForce, in: GraphSettings.multiplierRange)
                     slider("Link force", value: $settings.linkForce, in: GraphSettings.multiplierRange)
                     slider("Link distance", value: $settings.linkDistance, in: 0.4...2.5)
-                } header: {
-                    Text("Forces")
-                } footer: {
                     Text("Center pulls loose groups in, repel spreads items apart, and links hold connected items together at their distance.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
 
-                Section {
+                AssistantGroupedSection {
                     Button("Restore defaults") {
                         var standard = GraphSettings()
                         // Defaults are for how the map looks and moves; what
@@ -1255,7 +1256,7 @@ struct GraphSettingsSheet: View {
             }
             .navigationTitle("Graph settings")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button { dismiss() } label: { Image(systemName: "checkmark") }.buttonStyle(AssistantToolbarButtonStyle()).accessibilityLabel("Done") }.sharedBackgroundVisibility(.hidden) }
         }
         .tint(AssistantTheme.accent(for: colorScheme))
         .presentationDetents([.medium, .large])

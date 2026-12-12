@@ -12,9 +12,7 @@ extension EnvironmentValues {
     }
 }
 
-/// The app's appearance override. The app used to follow the iPhone's
-/// appearance silently, so a scheduled system change flipped the
-/// conversation between light and dark with no visible cause.
+/// The appearance selected in Settings; both modes use the Figma Theme variables.
 enum AssistantAppearance: String, CaseIterable, Identifiable {
     case system
     case light
@@ -42,103 +40,106 @@ enum AssistantAppearance: String, CaseIterable, Identifiable {
 }
 
 enum AssistantTheme {
-    /// Surface spacing is shared by transcript rows and the surfaces inside a
-    /// reply. Content sections inside a card keep their own hierarchy.
+    // AI-Bot Library, Theme/Spacing/Radius variables (2026-11-14).
     enum ConversationSpacing {
-        static let surfaceGap: CGFloat = 8
-        static let horizontalInset: CGFloat = 20
-        static let verticalInset: CGFloat = 16
-        static let maximumHorizontalInset: CGFloat = 28
-        static let maximumVerticalInset: CGFloat = 22
-        static let proseVerticalInset: CGFloat = 20
-        static func horizontalInset(viewportWidth: CGFloat?, accessibility: Bool) -> CGFloat {
-            guard !accessibility, let viewportWidth, viewportWidth.isFinite, viewportWidth > 360 else {
-                return 20
-            }
-            return 24
-        }
-        static func verticalInset(scaled: CGFloat, accessibility: Bool) -> CGFloat {
-            accessibility ? 24 : min(scaled, 24)
-        }
-        static let contextHorizontalInset: CGFloat = 12
-        static let contextVerticalInset: CGFloat = 8
-        static let contextCornerRadius: CGFloat = 16
+        static let surfaceGap: CGFloat = 16
+        static let horizontalInset: CGFloat = 24
+        static let verticalInset: CGFloat = 24
+        static let maximumHorizontalInset: CGFloat = 24
+        static let maximumVerticalInset: CGFloat = 24
+        static let proseVerticalInset: CGFloat = 24
+        static func horizontalInset(viewportWidth: CGFloat?, accessibility: Bool) -> CGFloat { 24 }
+        static func verticalInset(scaled: CGFloat, accessibility: Bool) -> CGFloat { 24 }
+        static let contextHorizontalInset: CGFloat = 24
+        static let contextVerticalInset: CGFloat = 16
+        static let contextCornerRadius: CGFloat = 24
     }
 
-    /// Semantic geometry keeps the conversation's signature silhouette while
-    /// letting utility cards and nested panels recede behind it.
-    static let heroCornerRadius: CGFloat = 27
-    static let conversationCornerRadius: CGFloat = Self.heroCornerRadius
-    static let cardCornerRadius: CGFloat = 22
-    static let panelCornerRadius: CGFloat = 18
+    static let heroCornerRadius: CGFloat = 24
+    static let conversationCornerRadius: CGFloat = 24
+    static let cardCornerRadius: CGFloat = 24
+    static let panelCornerRadius: CGFloat = 12
     static let controlCornerRadius: CGFloat = 12
-    /// Chat bubbles remain part of the conversation surface, rather than a
-    /// utility list item.
-    static let chatCardCornerRadius: CGFloat = Self.heroCornerRadius
+    static let chatCardCornerRadius: CGFloat = 24
     static let responseCardMinHeight: CGFloat = 56
     static let compactGutter: CGFloat = 16
-    static let cardStackSpacing: CGFloat = 12
+    static let cardStackSpacing: CGFloat = 16
     static let cardContentSpacing: CGFloat = 12
     static let actionSpacing: CGFloat = 8
-    static let canvas = Color(hex: 0xEEF5F0)
-    static let canvasDark = Color(hex: 0x101712)
+    static let canvas = Color(hex: 0xF4F5F1)
+    // Theme/canvas/utility resolves through surface-muted in the selected mode.
+    static let canvasDark = Color(hex: 0x181F1A)
     static let raised = Color.white
-    static let raisedDark = Color(hex: 0x1B2820)
-    // The chat dashboard is intentionally a little warmer and lighter than
-    // the utility cards used elsewhere. On the dark-green stage these read as
-    // sheets of paper with room to scan, echoing the menu sheet without
-    // turning every dashboard section into a floating tile.
-    static let dashboardPaper = Color(hex: 0xFAFBF9)
-    static let dashboardPaperDark = Color(hex: 0x23342A)
-    static let sunken = Color(hex: 0xE3EDE6)
-    static let sunkenDark = Color(hex: 0x152019)
-    static let ink = Color(hex: 0x15201A)
-    static let inkDark = Color(hex: 0xEDF6F0)
-    // Shared secondary ink clears small-text contrast on opaque sunken panels:
-    // #5A6D62 on #E3EDE6 is 4.61:1; the former shade reached only 4.30:1.
-    static let inkMuted = Color(hex: 0x5A6D62)
-    static let inkMutedDark = Color(hex: 0xA9BAAF)
-    static let accent = Color(hex: 0x217A4B)
-    static let accentLight = Color(hex: 0x6FCB9C)
-    // Foreground semantic colors clear small-text contrast on the light card
-    // surfaces; their brighter companions are reserved for dark appearance.
-    static let success = Color(hex: 0x147A49)
-    static let successDark = Color(hex: 0x6EE7B7)
+    static let raisedDark = Color(hex: 0x2D352F)
+    static let dashboardPaper = raised
+    static let dashboardPaperDark = raisedDark
+    static let sunken = Color(hex: 0xE7EDE8)
+    static let sunkenDark = Color(hex: 0x181F1A)
+    static let ink = Color(hex: 0x181F1A)
+    static let inkDark = Color.white
+    static let inkMuted = Color(hex: 0x48534B)
+    static let inkMutedDark = Color(hex: 0xC7D1CA)
+    static let accent = Color(hex: 0x116C47)
+    static let accentLight = Color(hex: 0x6DC397)
+    static let success = accent
+    static let successDark = accentLight
     static let stage = Color(hex: 0x2B8253)
-    static let stageDark = Color(hex: 0x1B3626)
-    static let stageStrong = Color(hex: 0xF4FAF5)
-    // Small conversation text needs a stable pair, including under the stage's
-    // bright washes and glass. Secondary #C6DDCF on #1E613E is 5.17:1.
+    static let stageDark = Color(hex: 0x124830)
+    static let stageStrong = Color(hex: 0xF6F9F7)
     static let stageWell = Color(hex: 0x1E613E)
     static let stageWellDark = Color(hex: 0x193424)
-    static let stageSecondary = Color(hex: 0xC6DDCF)
-    static let bubblePaper = Color(hex: 0xF5FAF6)
-    // A paper surface needs to read as a distinct object on the dark green
-    // stage. The old value was nearly iso-luminant with `stageDark`, so reply
-    // bubbles disappeared even though their outlines remained visible.
-    static let bubblePaperDark = Color(hex: 0x293D31)
-    static let bubblePaperInk = Color(hex: 0x15201A)
-    static let bubblePaperInkDark = Color(hex: 0xEDF6F0)
-    static let companionHousing = Color(hex: 0x131D17)
-    static let warning = Color(hex: 0x9D5A0A)
-    static let warningDark = Color(hex: 0xF0B45A)
-    static let warningSurface = Color(hex: 0xFFF7E7)
-    static let warningSurfaceDark = Color(hex: 0x362A18)
-    static let warningInk = Color(hex: 0x5C3A0E)
-    static let warningInkDark = Color(hex: 0xFFE1A8)
-    // Count pills signal work that needs attention, not a decorative tag.
-    // This stays one alert red in both appearances for instant recognition.
-    static let notificationBadge = Color(hex: 0xC9362C)
-    static let errorSurface = Color(hex: 0xFFF0EE)
-    static let errorSurfaceDark = Color(hex: 0x3A211F)
-    static let errorInk = Color(hex: 0x7A201B)
-    static let errorInkDark = Color(hex: 0xFFD7D2)
-    static let stageDepth = Color(hex: 0x0C2D1B)
-    /// Warning pair for surfaces that sit on the conversation stage rather
-    /// than the canvas. The stage is dark in both color schemes, so this pair
-    /// deliberately does not vary — unlike `warningSurface(for:)`.
-    static let stageWarningSurface = Color(hex: 0xFFE9B7)
-    static let stageWarningInk = Color(hex: 0x5C3A0E)
+    // 85% chat ink composited over the composer well, kept opaque for a stable reading pair.
+    static let stageSecondary = Color(hex: 0xD6E2DB)
+    static let bubblePaper = Color.white
+    // Theme/chat-card aliases surface in the selected Light or Dark mode.
+    static let bubblePaperDark = raisedDark
+    static let bubblePaperInk = ink
+    static let bubblePaperInkDark = inkDark
+    static let companionHousing = Color(hex: 0x181F1A)
+    static let warning = Color(hex: 0x513800)
+    static let warningDark = Color(hex: 0xFDF6EA)
+    static let warningSurface = Color(hex: 0xFDF6EA)
+    static let warningSurfaceDark = Color(hex: 0x513800)
+    static let warningInk = warning
+    static let warningInkDark = warningDark
+    static let notificationBadge = Color(hex: 0xCD3433)
+    static let errorSurface = Color(hex: 0xFFF4F3)
+    static let errorSurfaceDark = Color(hex: 0x6B1E1C)
+    static let errorInk = Color(hex: 0x6B1E1C)
+    static let errorInkDark = Color(hex: 0xFFF4F3)
+    static let fieldErrorBackground = Color(hex: 0xCD3433, alpha: 0.10)
+    static let fieldErrorBorder = Color(hex: 0xCD3433)
+    static let stageDepth = Color(hex: 0x124830)
+    static let stageWarningSurface = warningSurface
+    static let stageWarningInk = warningInk
+
+    static func border(for scheme: ColorScheme) -> Color {
+        Color(hex: scheme == .dark ? 0x48534B : 0xC7D1CA)
+    }
+    static func divider(for scheme: ColorScheme) -> Color {
+        Color(hex: scheme == .dark ? 0x48534B : 0xDFE6E0)
+    }
+    static func primaryMuted(for scheme: ColorScheme) -> Color {
+        Color(hex: scheme == .dark ? 0x0E271B : 0xCFEDDC)
+    }
+    static func fieldBackground(for scheme: ColorScheme) -> Color { sunken(for: scheme) }
+    // Theme/control-neutral, used by the switch's Off track (824:2418).
+    static func controlNeutral(for scheme: ColorScheme) -> Color {
+        Color(hex: scheme == .dark ? 0xA5B1A9 : 0x636F67)
+    }
+    static func onPrimary(for scheme: ColorScheme) -> Color { scheme == .dark ? ink : .white }
+    static func primaryPressed(for scheme: ColorScheme) -> Color {
+        Color(hex: scheme == .dark ? 0xA3D9BB : 0x0C5539)
+    }
+    static func secondaryPressed(for scheme: ColorScheme) -> Color {
+        Color(hex: scheme == .dark ? 0x0E271B : 0xB9E1CB)
+    }
+    static func disabledControl(for scheme: ColorScheme) -> Color {
+        Color(hex: scheme == .dark ? 0x181F1A : 0xEDF0EC)
+    }
+    static func disabledText(for scheme: ColorScheme) -> Color {
+        Color(hex: scheme == .dark ? 0xC7D1CA : 0x707B72)
+    }
 
     static func canvas(for scheme: ColorScheme) -> Color {
         scheme == .dark ? canvasDark : canvas
@@ -247,11 +248,11 @@ extension View {
     /// Shared shell for pages revealed from the pull-up directory. Keeping the
     /// canvas, navigation treatment, tint, and scrolling behavior here prevents
     /// submenu pages from slowly becoming a collection of unrelated mini-apps.
-    func assistantSubmenuChrome() -> some View {
-        modifier(AssistantSubmenuChrome())
+    func assistantSubmenuChrome(showsBack: Bool = true, scrollsUnderHeader: Bool = false) -> some View {
+        modifier(AssistantSubmenuChrome(showsBack: showsBack, scrollsUnderHeader: scrollsUnderHeader))
     }
 
-    /// The normal content-card spec: 16pt padding, 22pt radius, deliberate
+    /// The shared content-card spec: 24pt padding, 24pt radius, deliberate
     /// minimum optical height, and a hairline stroke. Warning cards (memory
     /// review, approvals) pass a surface and stroke tint so they keep the same
     /// geometry instead of hand-rolling a near-copy.
@@ -264,14 +265,13 @@ extension View {
         let shape = RoundedRectangle(cornerRadius: AssistantTheme.cardCornerRadius, style: .continuous)
 
         return self
-            .padding(.horizontal, padded ? AssistantTheme.compactGutter : 0)
-            .padding(.vertical, padded ? 16 : 0)
+            .padding(padded ? 24 : 0)
             .frame(minHeight: AssistantTheme.responseCardMinHeight)
             .background(surface ?? AssistantTheme.raised(for: scheme), in: shape)
             .overlay {
                 shape
                     .stroke(
-                        strokeTint?.opacity(0.28) ?? Color.primary.opacity(scheme == .dark ? 0.16 : 0.07),
+                        strokeTint?.opacity(0.28) ?? AssistantTheme.divider(for: scheme),
                         lineWidth: 1
                     )
             }
@@ -283,9 +283,9 @@ extension View {
     /// action.
     func assistantPanel(in scheme: ColorScheme) -> some View {
         self
-            .padding(14)
+            .padding(16)
             .background(
-                AssistantTheme.sunken(for: scheme).opacity(0.72),
+                AssistantTheme.sunken(for: scheme),
                 in: RoundedRectangle(cornerRadius: AssistantTheme.panelCornerRadius, style: .continuous)
             )
     }
@@ -357,21 +357,33 @@ struct AssistantFlowLayout: Layout {
 }
 
 private struct AssistantSubmenuChrome: ViewModifier {
+    let showsBack: Bool
+    let scrollsUnderHeader: Bool
+    @State private var backItemID = UUID().uuidString
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) private var dismiss
 
     func body(content: Content) -> some View {
         content
             .disclosureGroupStyle(AssistantEvidenceDisclosureStyle())
             .scrollBounceBehavior(.basedOnSize)
-            .scrollClipDisabled()
-            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectStyle(scrollsUnderHeader ? .soft : .hard, for: .top)
             .background(AssistantTheme.canvas(for: colorScheme).ignoresSafeArea())
             .tint(AssistantTheme.accent(for: colorScheme))
-            // A stable title does not disappear between large/inline states.
-            // Native glass controls float above the softly receding content.
             .navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden()
             .toolbar(.visible, for: .navigationBar)
-            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbarBackground(AssistantTheme.canvas(for: colorScheme), for: .navigationBar)
+            .toolbarBackground(scrollsUnderHeader ? .hidden : .visible, for: .navigationBar)
+            .toolbar {
+                if showsBack {
+                    ToolbarItem(id: backItemID, placement: .topBarLeading) {
+                        AssistantNavigationButton("Back", systemImage: "chevron.left") { dismiss() }
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+            }
+            .background { AssistantNavigationGestureSupport() }
     }
 }
 
@@ -396,22 +408,24 @@ struct AssistantForm<Content: View>: View {
 struct AssistantField<Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     let title: String
+    let error: String?
     @ViewBuilder let content: Content
 
-    init(_ title: String, @ViewBuilder content: () -> Content) {
+    init(_ title: String, error: String? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.error = error
         self.content = content()
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             Text(title)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                .assistantTextStyle(.supporting)
+                .fontWeight(.semibold)
+                .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                 .accessibilityHidden(true)
-            content.accessibilityLabel(title)
+            AssistantInputSurface(error: error) { content.accessibilityLabel(title) }
         }
-        .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -453,8 +467,8 @@ private struct AssistantEditorChrome: ViewModifier {
 /// a quiet fixed icon lane gives the text a consistent start without changing
 /// the list's native typography, tint, or control behavior.
 private struct AssistantSettingsLabelStyle: LabelStyle {
-    @ScaledMetric(relativeTo: .body) private var iconColumnWidth: CGFloat = 22
-    @ScaledMetric(relativeTo: .body) private var iconTextSpacing: CGFloat = 12
+    @ScaledMetric(relativeTo: .body) private var iconColumnWidth: CGFloat = 24
+    @ScaledMetric(relativeTo: .body) private var iconTextSpacing: CGFloat = 8
 
     func makeBody(configuration: Configuration) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: iconTextSpacing) {
@@ -470,7 +484,7 @@ private struct AssistantSettingsLabelStyle: LabelStyle {
 
 enum AssistantMotion {
     static func response(reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0)
+        reduceMotion ? nil : .easeOut(duration: 0.16)
     }
 }
 
@@ -497,19 +511,22 @@ struct AssistantFilterPicker<Option: Hashable & Identifiable>: View {
         } else {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 2) {
+                    HStack(spacing: 0) {
                         ForEach(options) { option in
                             Button { selection = option } label: {
                                 Text(label(option))
-                                    .font(.caption.weight(.semibold))
+                                    .assistantTextStyle(.supporting)
+                                    .fontWeight(selection == option ? .semibold : .regular)
+                                    .lineLimit(1)
                                     .foregroundStyle(selection == option
-                                        ? AssistantTheme.canvas(for: colorScheme)
+                                        ? AssistantTheme.onPrimary(for: colorScheme)
                                         : AssistantTheme.inkMuted(for: colorScheme))
-                                    .padding(.horizontal, 12)
+                                    .padding(.horizontal, 8)
                                     .frame(minHeight: 44)
+                                    .containerRelativeFrame(.horizontal, count: max(2, min(options.count, 3)), spacing: 0)
                                     .background {
                                         if selection == option {
-                                            RoundedRectangle(cornerRadius: AssistantTheme.controlCornerRadius)
+                                            Capsule()
                                                 .fill(AssistantTheme.accent(for: colorScheme))
                                                 .matchedGeometryEffect(id: "selection", in: selectionSpace)
                                         }
@@ -521,11 +538,16 @@ struct AssistantFilterPicker<Option: Hashable & Identifiable>: View {
                             .accessibilityAddTraits(selection == option ? .isSelected : [])
                             .id(option.id)
                         }
-                    }.padding(4)
+                    }
                     .animation(AssistantMotion.response(reduceMotion: reduceMotion), value: selection)
                 }
+                // Mask the moving contents inside a stationary, inset track.
+                // A rounded background alone leaves scrolling selections square-cut.
+                .clipShape(RoundedRectangle(cornerRadius: 20))
+                .padding(4)
                 .background(AssistantTheme.sunken(for: colorScheme),
-                    in: RoundedRectangle(cornerRadius: 16))
+                    in: RoundedRectangle(cornerRadius: 24))
+                .clipShape(RoundedRectangle(cornerRadius: 24))
                 .onChange(of: selection) { _, selected in
                     withAnimation(AssistantMotion.response(reduceMotion: reduceMotion)) {
                         proxy.scrollTo(selected.id, anchor: .center)
@@ -600,10 +622,42 @@ struct AssistantLoadFailureState: View {
 
 struct AssistantLoadingState: View {
     let title: String
+    var grouped = false
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
-        ProgressView(title)
-            .font(.subheadline)
-            .frame(maxWidth: .infinity, minHeight: 190)
+        Group {
+            if grouped {
+                GeometryReader { geometry in
+                    let available = max(0, geometry.size.width - 48)
+                    let titleFill = colorScheme == .dark ? Color(hex: 0x48534B) : Color(hex: 0xDDE6DF)
+                    ZStack(alignment: .topLeading) {
+                        Capsule().fill(titleFill).frame(width: min(112, available), height: 12).offset(x: 24, y: 24)
+                        AssistantDivider(strong: true).offset(y: 71)
+                        ForEach(0..<3) { index in
+                            Capsule().fill(titleFill).frame(width: min(220, available), height: 12)
+                                .offset(x: 24, y: CGFloat(96 + index * 76))
+                            Capsule().fill(AssistantTheme.sunken(for: colorScheme)).frame(width: min(144, available), height: 8)
+                                .offset(x: 24, y: CGFloat(120 + index * 76))
+                            if index < 2 {
+                                AssistantDivider().frame(width: available).offset(x: 24, y: CGFloat(150 + index * 76))
+                            }
+                        }
+                    }
+                }
+                .frame(height: 332)
+                .background(AssistantTheme.raised(for: colorScheme), in: RoundedRectangle(cornerRadius: 24))
+                .clipShape(RoundedRectangle(cornerRadius: 24))
+            } else {
+                HStack(spacing: 8) {
+                    AssistantSpinner(color: AssistantTheme.accent(for: colorScheme))
+                    Text(title).assistantTextStyle(.supporting)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
     }
 }
 
@@ -721,9 +775,7 @@ struct AssistantDirectionView: View {
     }
 }
 
-/// The tinted rounded-square glyph at the head of cards. Exactly two sizes:
-/// `.card` (40pt) for card headers, `.inline` (32pt) for compact callouts —
-/// this motif previously existed in eight size/radius/font combinations.
+/// Shared 24pt SF Symbol slot. Semantic tint belongs to the surrounding context.
 struct AssistantGlyph: View {
     enum Variant {
         case card
@@ -739,26 +791,18 @@ struct AssistantGlyph: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
-    private var side: CGFloat { variant == .card ? 40 : 32 }
+    private var side: CGFloat { 24 }
 
     var body: some View {
         Image(systemName: systemName)
-            // The tile is fixed geometry; its adjacent semantic label scales
-            // with Dynamic Type, not this decorative symbol inside the tile.
-            .font(.system(size: 17, weight: .semibold))
+            // Adjacent semantic text carries Dynamic Type and the accessible label.
+            .font(.system(size: 20, weight: .regular))
             .foregroundStyle(tint)
             .frame(width: side, height: side)
-            .background(
-                sunkenBackground ? AssistantTheme.sunken(for: colorScheme) : tint.opacity(0.12),
-                in: RoundedRectangle(cornerRadius: variant == .card ? 12 : 10, style: .continuous)
-            )
     }
 }
 
-/// One empty-state treatment for every page: centered on the canvas at a
-/// fixed minimum height. Pages previously picked their own top padding or
-/// wrapped the state in a raised card, so "nothing here" looked different on
-/// each screen.
+/// Figma Card / Empty state: centered title and guidance on a shared surface.
 struct AssistantEmptyState: View {
     let title: String
     let systemImage: String
@@ -770,13 +814,23 @@ struct AssistantEmptyState: View {
         self.description = description
     }
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
-        ContentUnavailableView(
-            title,
-            systemImage: systemImage,
-            description: description.map { Text($0) }
-        )
-        .frame(maxWidth: .infinity, minHeight: 190)
+        VStack(spacing: 8) {
+            Text(title).assistantTextStyle(.heading)
+                .foregroundStyle(AssistantTheme.ink(for: colorScheme))
+            if let description {
+                Text(description).assistantTextStyle(.body)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .padding(24)
+        .frame(maxWidth: .infinity)
+        .background(AssistantTheme.raised(for: colorScheme), in: RoundedRectangle(cornerRadius: 24))
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -806,13 +860,7 @@ struct AssistantTactileButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? pressedScale : 1)
             .opacity(configuration.isPressed ? 0.86 : 1)
-            .brightness(configuration.isPressed ? -0.018 : 0)
-            .animation(
-                reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.8),
-                value: configuration.isPressed
-            )
     }
 }
 
@@ -838,63 +886,38 @@ struct AssistantActionButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: compact ? AssistantTheme.controlCornerRadius : 14, style: .continuous)
-
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         configuration.label
             .labelStyle(.titleAndIcon)
-            .font(.subheadline.weight(.semibold))
-            .padding(.horizontal, compact ? 12 : 20)
-            .padding(.vertical, 10)
-            .frame(minWidth: compact ? 44 : nil, maxWidth: fillsWidth ? .infinity : nil, minHeight: minimumHeight)
-            .foregroundStyle(confirming ? Color.white : foregroundColor)
-            .background(confirming ? AssistantTheme.notificationBadge : backgroundColor, in: shape)
-            .overlay {
-                shape.stroke(strokeColor, lineWidth: 1)
-            }
+            .assistantTextStyle(.button)
+            .padding(.horizontal, 16)
+            .padding(.vertical, compact ? 8 : 16)
+            .frame(minWidth: 44, maxWidth: fillsWidth ? .infinity : nil,
+                   minHeight: max(minimumHeight, compact ? 44 : 56))
+            .foregroundStyle(isEnabled ? (confirming ? Color.white : foregroundColor) : AssistantTheme.disabledText(for: colorScheme))
+            .background(isEnabled ? (confirming ? AssistantTheme.notificationBadge : backgroundColor(pressed: configuration.isPressed)) : AssistantTheme.disabledControl(for: colorScheme), in: shape)
             .contentShape(shape)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.975 : 1)
-            .brightness(configuration.isPressed ? -0.025 : 0)
-            .opacity(isEnabled ? (configuration.isPressed ? 0.9 : 1) : 0.48)
-            .animation(
-                reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.82),
-                value: configuration.isPressed
-            )
     }
 
     private var foregroundColor: Color {
         switch kind {
-        case .primary:
-            colorScheme == .dark ? AssistantTheme.stageDepth : .white
-        case .neutral:
-            AssistantTheme.ink(for: colorScheme)
-        case .secondary:
-            AssistantTheme.accent(for: colorScheme)
-        case .destructive:
-            AssistantTheme.errorInk(for: colorScheme)
+        case .primary: AssistantTheme.onPrimary(for: colorScheme)
+        case .neutral: AssistantTheme.ink(for: colorScheme)
+        case .secondary: AssistantTheme.accent(for: colorScheme)
+        case .destructive: AssistantTheme.errorInk(for: colorScheme)
         }
     }
 
-    private var backgroundColor: Color {
+    private func backgroundColor(pressed: Bool) -> Color {
         switch kind {
         case .primary:
-            AssistantTheme.accent(for: colorScheme)
-        case .secondary, .neutral:
+            pressed ? AssistantTheme.primaryPressed(for: colorScheme) : AssistantTheme.accent(for: colorScheme)
+        case .secondary:
+            pressed ? AssistantTheme.secondaryPressed(for: colorScheme) : AssistantTheme.primaryMuted(for: colorScheme)
+        case .neutral:
             AssistantTheme.sunken(for: colorScheme)
         case .destructive:
             AssistantTheme.errorSurface(for: colorScheme)
-        }
-    }
-
-    private var strokeColor: Color {
-        switch kind {
-        case .primary:
-            Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.08)
-        case .neutral:
-            AssistantTheme.inkMuted(for: colorScheme).opacity(0.2)
-        case .secondary:
-            AssistantTheme.accent(for: colorScheme).opacity(0.22)
-        case .destructive:
-            AssistantTheme.errorInk(for: colorScheme).opacity(0.22)
         }
     }
 }
