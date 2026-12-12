@@ -197,6 +197,7 @@ export function snoozedReminderSchedule(
       job: 'reminder.notify',
       type: 'scheduled',
       reminderKind: 'once',
+      reminderText: 'Snoozed reminder',
       reminderFirstFiresAt: wakeAt.toISOString(),
       conversationId: target.conversationId,
       snoozedReminderMessageId: target.messageId,

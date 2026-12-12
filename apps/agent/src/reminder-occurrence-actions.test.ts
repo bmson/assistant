@@ -192,6 +192,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(duplicate).toEqual(first);
         const child = await readSchedule(reminderFollowUpScheduleId(a.target));
         expect(child?.nextRunAt).toEqual(wake);
+        expect(child?.taskTemplate).toMatchObject({ reminderText: 'Snoozed reminder' });
         expect(JSON.stringify(child?.taskTemplate)).not.toContain(text);
         expect(await readSchedule(a.schedule.id)).toEqual(a.after);
         at(wake);
