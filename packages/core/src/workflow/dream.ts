@@ -154,16 +154,15 @@ export async function runDream(
               now,
               ingestedBy: now,
               dueThrough: billWindow.day,
+              dueDayOnly: true,
               minImportance: 0,
               limit: MAX_VERIFIED_BILLS,
             })) ?? [];
           return (
             await Promise.all(
-              rows
-                .filter(({ billInvoice }) => billInvoice?.dueDate === billWindow.day)
-                .map(({ channelMessageId }) =>
-                  store.groundedBill(agentId, channelMessageId, billWindow),
-                ),
+              rows.map(({ channelMessageId }) =>
+                store.groundedBill(agentId, channelMessageId, billWindow),
+              ),
             )
           ).filter((bill) => bill !== null);
         })().catch(() => {
