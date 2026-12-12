@@ -84,6 +84,20 @@ describe('toPersonSummaryView', () => {
 });
 
 describe('toPersonCardView', () => {
+  it.each([
+    [' OWNER ', 'known', 'Needs review'],
+    ['owner', 'owner', 'owner'],
+    ['co-op owner', 'known', 'co-op owner'],
+    ['daughter', 'known', 'daughter'],
+    ['', 'known', ''],
+  ])('projects only the supported relationship label for %s (%s)', (relationship, trust, label) => {
+    const source = dossier();
+    source.profile.contact = { ...source.profile.contact, relationship, trust };
+    expect(toPersonCardView(source, NOW).relationship).toBe(label);
+    expect(toPersonSummaryView(summary({ relationship, trust }), NOW).relationship).toBe(label);
+    expect(source.profile.contact.relationship).toBe(relationship);
+  });
+
   it('uses the same card projection for stored and SQL dossier parts', () => {
     const source = dossier({
       upcomingOccasion: { kind: 'birthday', label: '', daysUntil: 6, month: 9, day: 8 },

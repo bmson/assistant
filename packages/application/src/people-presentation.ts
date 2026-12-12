@@ -26,6 +26,13 @@ export const PERSON_GROUP_LABELS: Record<PersonGroup, string> = {
   other: 'Other',
 };
 
+/** A legacy owner label is only valid for the contact with owner trust. */
+export function personRelationshipLabel(contact: { relationship: string; trust: string }): string {
+  return contact.trust !== 'owner' && contact.relationship.trim().toLowerCase() === 'owner'
+    ? 'Needs review'
+    : contact.relationship;
+}
+
 /** A birthday occasion reduced to what the card needs. */
 export interface BirthdayView {
   month: number;
