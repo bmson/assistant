@@ -138,7 +138,14 @@ import {
 import { postgresDream } from './dream.js';
 import type { WeeklyCareReader } from './executor/care-read.js';
 import { type HouseholdHandoffReader, householdAgendaEvents } from './household-conflict.js';
-import { MORNING_STACK_TARGET, morningCommitmentKey, selectMorningStack } from './morning-stack.js';
+import {
+  MORNING_STACK_TARGET,
+  morningCommitmentKey,
+  morningSchoolCareKey,
+  morningSchoolPickupKey,
+  schoolPickupDisplay,
+  selectMorningStack,
+} from './morning-stack.js';
 import {
   hasVerifiedEventStart,
   OUTDOOR_FORECAST_HOURS,
@@ -1493,6 +1500,8 @@ async function composeBriefing(
         ? invitationReminderSlot(occurrence.due, agent.timezone)
         : null;
     const scheduledAt = occurrence?.due;
+    const rankSchoolLogistics =
+      morningStack && mailConfig.PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED;
     const readSchoolPickups = async (): Promise<BriefingSchoolPickupPublication[]> => {
       if (
         !opts.taskId ||
@@ -1506,25 +1515,31 @@ async function composeBriefing(
       const rows = await deps
         .schoolPickupReader({ ownerId: agent.id, scheduledAt, now: at })
         .catch(() => []);
-      return rows
+      const pickups = rows
         .filter(({ ownerId }) => ownerId === agent.id)
         .map((item) => ({
           ...item,
           ownerDay: intendedDate,
           ownerTimeZone: agent.timezone,
         }));
+      return rankSchoolLogistics
+        ? [...new Map(pickups.map((row) => [morningSchoolPickupKey(row), row])).values()]
+        : pickups;
     };
     let schoolPickups: BriefingSchoolPickupPublication[] = [];
-    const readSchoolCare = () =>
-      morningStack && scheduledAt && deps.readCare
-        ? readMorningCareCoverage(
-            deps.readCare,
-            agent.id,
-            agent.timezone,
-            scheduledAt,
-            opts.now ?? new Date(),
-          ).catch(() => [])
-        : Promise.resolve([]);
+    const readSchoolCare = async () => {
+      if (!morningStack || !scheduledAt || !deps.readCare) return [];
+      const rows = await readMorningCareCoverage(
+        deps.readCare,
+        agent.id,
+        agent.timezone,
+        scheduledAt,
+        opts.now ?? new Date(),
+      ).catch(() => []);
+      return rankSchoolLogistics
+        ? [...new Map(rows.map((row) => [morningSchoolCareKey(row), row])).values()]
+        : rows;
+    };
     let schoolCare: Awaited<ReturnType<typeof readSchoolCare>> = [];
     const occurrenceExpired = () =>
       intendedDate !== undefined &&
@@ -2193,10 +2208,11 @@ async function composeBriefing(
             calendar: calendar?.complete ? salient : [],
             calendarLeadKeys,
             alreadyLedCalendar,
+            schoolPickups: rankSchoolLogistics ? schoolPickups : [],
+            schoolCare: rankSchoolLogistics ? schoolCare : [],
             displayEvent: displayCalendarEvent,
           })
         : { cards: [], calendarLeadKeys: [] };
-    let stack = selectStack();
     const outdoorEvents = visibleOutdoorForecastEvents(
       outdoorCalendar?.events ?? [],
       now,
@@ -2304,6 +2320,14 @@ async function composeBriefing(
       : null;
     const readNews = intendedDate && opts.taskId ? opts.readNews : undefined;
     [schoolPickups, schoolCare] = await Promise.all([readSchoolPickups(), readSchoolCare()]);
+    let stack = selectStack();
+    const rankedCard = (key: string) => stack.cards.some(({ data }) => data.id === key);
+    const otherPickupSection = (): BriefingSection | undefined => {
+      const items = schoolPickups
+        .filter((row) => !rankedCard(morningSchoolPickupKey(row)))
+        .map(schoolPickupDisplay);
+      return items.length ? { type: 'attention', title: 'School pickup', items } : undefined;
+    };
     const hasBriefingContent = (securityIncidents: number) =>
       Boolean(householdTravel) ||
       stack.cards.some(({ data }) => data.urgencyLabel === 'Upcoming') ||
@@ -2528,7 +2552,11 @@ async function composeBriefing(
         (data.category === 'commitment' && data.urgencyLabel !== 'Upcoming'),
     );
     const leadOptions = hasRankedLead
-      ? stack.cards.map(({ data }) => truncateAtBoundary(`${data.title}. ${data.summary}`, 240))
+      ? stack.cards
+          // School details already have private in-app authority. Ranking does not
+          // give them model input authority.
+          .filter(({ data }) => data.category !== 'school')
+          .map(({ data }) => truncateAtBoundary(`${data.title}. ${data.summary}`, 240))
       : [];
     if (
       morningStack &&
@@ -2699,31 +2727,13 @@ async function composeBriefing(
           ? listSection('attention', 'Household driving', [householdSetupConflict.item])
           : undefined,
         weatherSection(weatherResponseCards(ambient)[0]),
-        schoolPickups.length
-          ? {
-              type: 'attention' as const,
-              title: 'School pickup',
-              items: schoolPickups.map(({ date, pickupAt, source, timeZone, childLabel }) => {
-                const time = new Intl.DateTimeFormat('en-US', {
-                  timeZone,
-                  hour: 'numeric',
-                  minute: '2-digit',
-                  timeZoneName: 'short',
-                }).format(new Date(pickupAt));
-                return {
-                  title: `Early dismissal · pickup at ${time}`,
-                  detail: collapseWhitespace(childLabel).slice(0, 80),
-                  date,
-                  pickupAt,
-                  schoolOccurrence: source,
-                };
-              }),
-            }
-          : undefined,
+        otherPickupSection(),
         listSection(
           'attention',
           'School care',
-          schoolCare.map(({ item }) => item),
+          schoolCare
+            .filter((row) => !rankedCard(morningSchoolCareKey(row)))
+            .map(({ item }) => item),
         ),
         listSection('upcoming', 'People and important dates', occasionItems()),
         schoolDeadlines.length
@@ -2765,7 +2775,21 @@ async function composeBriefing(
               ),
             }
           : undefined,
-        listSection('attention', 'Commitments to follow through', life.commitments),
+        listSection(
+          'attention',
+          'Commitments to follow through',
+          morningStack && rankingV2
+            ? briefingLifeContext(
+                {
+                  commitments: legacyCommitments(stackCommitments).filter(
+                    (row) => !rankedCard(morningCommitmentKey(row)),
+                  ),
+                },
+                now,
+                agent.timezone,
+              ).commitments
+            : life.commitments,
+        ),
         listSection('attention', 'Needs you', [
           ...pending.map((row) => ({ title: row.summary, meta: row.shortCode })),
           ...attention.map((row) => ({
@@ -2977,6 +3001,14 @@ async function composeBriefing(
       const refreshCare = publishAttempt === 0 && schoolCare.length > 0;
       if (refreshPickup) schoolPickups = await readSchoolPickups();
       if (refreshCare) schoolCare = await readSchoolCare();
+      if (rankSchoolLogistics && (refreshPickup || refreshCare)) {
+        const currentStack = selectStack();
+        if (!isDeepStrictEqual(currentStack.cards, stack.cards)) {
+          stack = currentStack;
+          result.composedFallback = true;
+          lead = fallbackLead();
+        }
+      }
       if (householdSetupConflict) {
         const current = findHouseholdSetupConflict(await readHouseholdAgenda(), agent.timezone);
         if (!isDeepStrictEqual(current, householdSetupConflict)) {
