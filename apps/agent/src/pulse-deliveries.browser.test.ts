@@ -534,12 +534,15 @@ globalThis.Date = new Proxy(RealDate, {
                 })
                 .toBe(true);
               expect(interrupted).toBe(true);
-              await expect
-                .poll(async () => {
-                  await page.clock.fastForward(1000);
-                  return snoozeButton.isVisible();
-                })
-                .toBe(true);
+              const retryRead = page.waitForResponse(
+                (response) => response.ok() && isNoticeRead(response.request()),
+              );
+              // The failed read has already scheduled its five-second retry.
+              await page.clock.fastForward(5000);
+              const retryBody = await (await retryRead).text();
+              expect(retryBody).toContain('"remainingMs":0');
+              expect(retryBody).toContain(operationId);
+              await snoozeButton.waitFor();
               await billSnoozeCard.getByRole('link', { name: 'Open bill email' }).waitFor();
               expect(await billSnoozeCard.getByText(/Snoozed until/).count()).toBe(0);
               expect(await retryMessage.count()).toBe(0);

@@ -12,6 +12,7 @@ vi.mock('../pulse-rating-actions', () => ({
   pulseCardRatingAction: vi.fn(async () => ({ receipt: null })),
 }));
 vi.mock('../news-feedback-actions', () => ({ newsStoryFeedbackAction: vi.fn() }));
+vi.mock('../bill-notice-actions', () => ({ savedBillNoticeAction: vi.fn() }));
 vi.mock('@/app/suggestions/actions', () => ({
   decideSuggestionInline: vi.fn(),
   snoozeSuggestionInline: vi.fn(),
