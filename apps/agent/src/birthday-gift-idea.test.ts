@@ -674,12 +674,20 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(withoutThanks).toContain(SCHOOL_LINK);
         await editor.forgetMemory(lateOptOut);
         const order = await person('Order Fixture', 1, 17);
+        const orderNote = await note(order.contactId, 'Order Fixture likes watercolor painting.');
+        const ideaTask = await fire('2031-12-27');
+        expect((await run(ideaTask)).outcome?.kind).toBe('delivered');
+        await readback(ideaTask.id, {
+          person: 'Order Fixture',
+          idea: 'A small watercolor set',
+          noteId: orderNote,
+          birthday: '2032-01-17',
+        });
         const declined = await person('No Gifts Fixture', 1, 17);
         const overdue = await person('Past Shipping Fixture', 1, 17);
         const withdrawnOrder = await person('Withdrawn Order Fixture', 1, 17);
         const channelOff = await person('Channel Off Fixture', 1, 16);
         for (const [target, name] of [
-          [order, 'Order Fixture'],
           [declined, 'No Gifts Fixture'],
           [overdue, 'Past Shipping Fixture'],
           [withdrawnOrder, 'Withdrawn Order Fixture'],
@@ -688,6 +696,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
           await note(target.contactId, `${name} likes watercolor painting.`);
         await note(declined.contactId, 'No Gifts Fixture no gifts.');
         await setBirthday(overdue.id, { shippingLeadDays: 14 });
+        vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
+        resetConfigForTest();
+        await quiet('2032-01-05');
         vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'false');
         resetConfigForTest();
         await quiet('2032-01-06');

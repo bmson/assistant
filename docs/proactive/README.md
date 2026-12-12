@@ -86,7 +86,7 @@ The D7 monthly renewal schedule starts disabled. After owner opt-in it runs at 0
 
 The monthly digest includes standalone price changes supported by a readable, authenticated renewal email that states both prices. It displays the stated effective date when available and links to the exact admitted source.
 
-On Firestore, the owner can separately turn on **Weekly renewal reminders** in Settings. Weekly Review adds a reminder only when that execution occurs three owner-local days before a confirmed renewal. Its Sunday slot and Monday recovery can cover some renewal dates. Other dates need a separate scheduling decision. Each reminder links to the admitted Gmail message and has its own saved-message receipt.
+On Firestore, the owner can separately turn on **Weekly renewal reminders** in Settings. Weekly Review can then save a reminder exactly three owner-local days before a confirmed renewal. Sunday uses the usual review at 18:00. Monday through Saturday have a renewal-only slot at 18:00. Monday recovery and Monday evening share the same receipt. The supplemental slot stays quiet when the grant or source is unavailable and never changes the Sunday review decision. The reminder links to the admitted Gmail message, and the monthly digest retains its separate opt-in.
 
 Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 2–4 days, L 1–2 weeks.
 
@@ -133,7 +133,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | Selected household school sources and attribution in Settings                |
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | Sunday and morning care reconcile time away, rota and caregiver coverage     |
 | C8  | Relationship cadence                                                   | 4     | M    | C4         | in review (mail, confirmed meetings, owner-reported texts)                   |
-| D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1, C2     | Typed awareness landed; three-day shipping lead in review (#1215)            |
+| D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1, C2     | Partial. Gift order and daily renewal in review                              |
 | D2  | 14-day change detection and change digest                              | 3     | M    | D1         | [operator opt-in](d2-calendar-change-digest.md)                              |
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | Household conflict review, timed trip estimates and approved handoffs        |
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | [installed worker, synthetic qualification](d4-leave-times.md)               |
