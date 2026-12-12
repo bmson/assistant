@@ -3543,6 +3543,26 @@ final class APIModelsTests: XCTestCase {
         XCTAssertEqual(linkURL, "https://sheets.example.com/budget")
     }
 
+    func testSavedCatchUpActivityCardKeepsDigestProse() throws {
+        func decodeActivityCard(id: String) throws -> MessageResponseCard {
+            try XCTUnwrap(MessageResponseCard(part: .init(
+                type: "data-card",
+                data: .object([
+                    "kind": .string("proactive-alert"),
+                    "category": .string("activity"),
+                    "id": .string(id),
+                    "title": .string("Scheduled checks resumed"),
+                ])
+            )))
+        }
+
+        let catchUp = try decodeActivityCard(id: "sweep-recovery:1727000000000")
+        let otherActivity = try decodeActivityCard(id: "other-activity")
+        XCTAssertFalse(MessageResponseCard.replacesProse([catchUp]))
+        XCTAssertFalse(MessageResponseCard.replacesProse([catchUp, otherActivity]))
+        XCTAssertTrue(MessageResponseCard.replacesProse([otherActivity]))
+    }
+
     func testGeneratedCardGroundedOnTheAnswerHeadsTheReplyInsteadOfReplacingIt() {
         func card(grounding: String?) -> MessageResponseCard {
             var data: [String: JSONValue] = [

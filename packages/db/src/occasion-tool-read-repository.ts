@@ -12,7 +12,7 @@ export function createPostgresOccasionToolReadRepository(
   db: Db,
 ): Pick<OccasionToolRepository, 'list'> & BirthdayOccasionToolRepository {
   return {
-    async list(agentId): Promise<OccasionToolRow[]> {
+    async list(agentId, options): Promise<OccasionToolRow[]> {
       const rows = await db
         .select({
           id: occasions.id,
@@ -30,6 +30,9 @@ export function createPostgresOccasionToolReadRepository(
           quarantined: occasions.quarantined,
           ownerConfirmed: occasions.ownerConfirmed,
           deceased: occasions.deceased,
+          shipReminderOccurrence: occasions.shipReminderOccurrence,
+          preparationReminderOccurrence: occasions.preparationReminderOccurrence,
+          wishReminderOccurrence: occasions.wishReminderOccurrence,
         })
         .from(occasions)
         .innerJoin(contacts, eq(contacts.id, occasions.contactId))
@@ -40,12 +43,24 @@ export function createPostgresOccasionToolReadRepository(
           asc(occasions.day),
           asc(occasions.id),
         );
-      return rows.map(({ deceased, shippingLeadDays, ...row }) => ({
-        ...row,
-        ...(shippingLeadDays == null ? {} : { shippingLeadDays }),
-        notes: '',
-        ...(deceased ? { deceased } : {}),
-      }));
+      return rows.map(
+        ({
+          deceased,
+          shippingLeadDays,
+          shipReminderOccurrence,
+          preparationReminderOccurrence,
+          wishReminderOccurrence,
+          ...row
+        }) => ({
+          ...row,
+          ...(options?.includeReminderReceipts
+            ? { shipReminderOccurrence, preparationReminderOccurrence, wishReminderOccurrence }
+            : {}),
+          ...(shippingLeadDays == null ? {} : { shippingLeadDays }),
+          notes: '',
+          ...(deceased ? { deceased } : {}),
+        }),
+      );
     },
     async listBirthdays({ agentId, contactIds, limit }) {
       if (contactIds.length === 0) return { rows: [], overflow: false };

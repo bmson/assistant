@@ -2316,8 +2316,13 @@ enum MessageResponseCard: Identifiable {
         // render every requested block and every reference it needs. This is
         // the text fallback for an older or partially compatible schema.
         if cards.contains(where: { card in
-            if case let .generated(generated) = card { return !generated.hasCompleteNativeComposition }
-            return false
+            switch card {
+            case let .generated(generated): return !generated.hasCompleteNativeComposition
+            case let .proactiveAlert(id, category, _, _, _, _, _, _, _):
+                // Older catch-up cards have a headline. The saved prose carries the digest.
+                return category == "activity" && id.hasPrefix("sweep-recovery:")
+            default: return false
+            }
         }) { return false }
         return !cards.allSatisfy(\.summarizesAnswer)
     }

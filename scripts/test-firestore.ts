@@ -1,7 +1,16 @@
 import { spawn } from 'node:child_process';
+import { parseShard, shardFiles } from './firestore-shards.js';
 import { allocateTestTarget, isolatedTestEnvironment } from './test-target.js';
 
-/** Emulator-only Firestore suite with its own disposable PostgreSQL database. */
+/**
+ * Emulator-only Firestore suite with its own disposable PostgreSQL database.
+ * `--shard=<index>/<count>` runs one CI shard (scripts/firestore-shards.ts), and
+ * ASSISTANT_FIRESTORE_REPORT names a JSON report of the files that ran.
+ */
+const args = process.argv.slice(2);
+const shardArg = args.find((arg) => arg.startsWith('--shard='));
+const shard = shardArg ? parseShard(shardArg) : undefined;
+const extraEntries = args.filter((arg) => arg !== shardArg);
 const host = process.env.FIRESTORE_EMULATOR_HOST;
 if (!host || !/^(127\.0\.0\.1|localhost):\d+$/.test(host)) {
   throw new Error(
@@ -268,6 +277,7 @@ const files = [
   'packages/tools/src/reminders.firestore.test.ts',
   'apps/web/lib/mobile-improvements-server.test.ts',
   'apps/web/lib/mobile-payroll.integration.test.ts',
+  'apps/web/lib/mobile-calls.emulator.test.ts',
   'apps/web/app/tasks/actions.firestore.test.ts',
   'apps/web/app/chat/actions.firestore.test.ts',
   'apps/web/app/api/mobile/v1/devices/route.firestore.test.ts',
@@ -320,14 +330,25 @@ const files = [
   'apps/web/lib/shell-presence.integration.test.ts',
   'apps/web/lib/workspace-settings-server.test.ts',
   'apps/web/pulse-mail-resolution.integration.test.ts',
-  ...process.argv.slice(2),
+  ...extraEntries,
 ];
 
 let status = 1;
 try {
   status = await run(['--filter', '@assistant/db', 'test:prepare'], testEnv);
   if (status === 0) {
-    status = await run(['exec', 'vitest', 'run', '--testTimeout=30000', ...files], testEnv);
+    const report = process.env.ASSISTANT_FIRESTORE_REPORT;
+    status = await run(
+      [
+        'exec',
+        'vitest',
+        'run',
+        '--testTimeout=30000',
+        ...(report ? ['--reporter=default', '--reporter=json', `--outputFile.json=${report}`] : []),
+        ...(shard ? shardFiles(files, shard, testEnv) : files),
+      ],
+      testEnv,
+    );
   }
 } finally {
   try {
