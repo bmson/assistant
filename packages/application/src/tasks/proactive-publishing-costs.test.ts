@@ -43,6 +43,25 @@ it('counts one saved briefing and keeps shared cards outside the cost denominato
   });
 });
 
+it('counts a renewal with task evidence once and retains other saved renewals with unknown cost', () => {
+  const renewalKey = 'renewal:digest:2026-11';
+  const renewal = {
+    ...publication,
+    kind: 'renewal' as const,
+    publicationKey: renewalKey,
+    cardKeys: [],
+    noModelDispatch: true,
+  };
+  const claims = [
+    { kind: 'renewal', momentKey: renewalKey, hasSavedNotice: true },
+    { kind: 'renewal', momentKey: 'renewal:digest:2026-12', hasSavedNotice: true },
+  ];
+  expect(proactivePublishingCostsView(claims, [renewal])).toMatchObject({
+    renewals: { saved: 1, known: 1, provenZero: 1 },
+    byKind: [{ label: 'Monthly renewals without task evidence', saved: 1, shared: 0, unknown: 1 }],
+  });
+});
+
 it('distinguishes documented zero, absent evidence and incomplete attempts', () => {
   expect(proactivePublishingCostsView([], [publication]).briefing).toMatchObject({
     saved: 1,

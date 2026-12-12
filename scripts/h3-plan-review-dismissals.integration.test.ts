@@ -153,7 +153,7 @@ async function dismissInChat(input: {
   targetToken?: string;
   readStatus: () => Promise<unknown>;
   saveDismissal: () => Promise<unknown>;
-  settleBriefingCost: () => Promise<void>;
+  settleBriefingCost: () => Promise<boolean>;
   dismissMail: () => Promise<void>;
   setMailHidden: (hidden: boolean) => Promise<void>;
   setNewPublicationsHidden: (hidden: boolean) => Promise<void>;
@@ -190,7 +190,8 @@ async function dismissInChat(input: {
     removedOutage: { messageId: string; key: string; providerCalls: number };
   };
 }) {
-  const savedDeliveryCount = baselineSavedDeliveryCount + (input.storeId ? 1 : 0);
+  const savedDeliveryCount =
+    baselineSavedDeliveryCount + (input.storeId ? 1 : 0) + (input.reminderCosts ? 2 : 0);
   const port = await new Promise<number>((resolvePort, reject) => {
     const server = createServer().once('error', reject);
     server.listen(0, '127.0.0.1', () => {
@@ -338,6 +339,8 @@ async function dismissInChat(input: {
     await deliveries.getByText('Morning calendar cards · 1 delivered').waitFor();
     await deliveries.getByText('School closures · 1 delivered').waitFor();
     await deliveries.getByText('Evening look-ahead · 1 delivered').waitFor();
+    if (input.reminderCosts)
+      await deliveries.getByText('Scheduled reminders · 2 delivered', { exact: true }).waitFor();
     const publicationLabels = ['Monthly renewals', 'Tracked email work closed'];
     await deliveries.getByText('Curiosity questions · 1 delivered', { exact: true }).waitFor();
     await activity.getByText('Mail actions · 0 of 1 dismissed', { exact: true }).waitFor();
@@ -414,20 +417,34 @@ async function dismissInChat(input: {
     for (const label of [...publicationLabels, 'Curiosity questions', 'Mail actions']) {
       const header = cost.getByRole('rowheader', { name: label, exact: true });
       await header.waitFor();
-      expect(await header.locator('..').getByRole('cell').allTextContents()).toEqual([
-        '1',
-        '0',
-        '0',
-        '1',
-        '—',
-      ]);
+      const expected =
+        input.pulseCosts && label === 'Monthly renewals'
+          ? ['1', '1', '0', '0', '$0.000000']
+          : input.pulseCosts && label === 'Mail actions'
+            ? ['1', '0', '1', '0', '—']
+            : ['1', '0', '0', '1', '—'];
+      expect(await header.locator('..').getByRole('cell').allTextContents()).toEqual(expected);
+    }
+    if (input.reminderCosts) {
+      await expect
+        .poll(() =>
+          cost
+            .getByRole('row', { name: 'Scheduled reminders' })
+            .getByRole('cell')
+            .allTextContents(),
+        )
+        .toEqual(['2', '1', '0', '1', '$0.004000']);
     }
     const priorCost = await cost.textContent();
-    await input.settleBriefingCost();
+    const dispatchEvidenceDisagrees = await input.settleBriefingCost();
     await page.goto(`${origin}/tasks`, { waitUntil: 'domcontentloaded' });
     await expect
       .poll(() => briefingCost.getByRole('cell').allTextContents())
-      .toEqual(['1', '1', '0', '0', '$0.017000']);
+      .toEqual(
+        dispatchEvidenceDisagrees ? ['1', '0', '0', '1', '—'] : ['1', '1', '0', '0', '$0.017000'],
+      );
+    if (dispatchEvidenceDisagrees)
+      await cost.getByText('Partial Briefing totals · $0.014000 provider-reported').waitFor();
 
     let saved: unknown;
     let postStatus: number | null = null;
@@ -1292,6 +1309,38 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const actual = { usd: 0.002, evidence: { basis: 'provider_reported' as const } };
         await ledger.reconcile(attempt.reservationId, actual);
         await ledger.reconcile(attempt.reservationId, actual);
+        const readCosts = store
+          ? firestoreBriefingCostPublications(store)
+          : postgresBriefingCostPublications(required(db));
+        const publication = required(
+          (await readCosts(owner, new Date(Date.now() + 1))).find(
+            ({ taskId }) => taskId === briefingTask.id,
+          ),
+        );
+        expect(publication.attempts).toContainEqual(
+          expect.objectContaining({ id: attempt.reservationId, status: 'reconciled' }),
+        );
+        expect(
+          publication.events.filter(({ reservationId }) => reservationId === attempt.reservationId),
+        ).toHaveLength(1);
+        const totals = proactivePublishingCostsView([], [publication]).briefing;
+        if (publication.noModelDispatch) {
+          // The final deterministic fallback can follow an earlier model attempt.
+          expect(totals).toMatchObject({
+            known: 0,
+            unknown: 1,
+            partialReportedMicros: 14_000,
+            partialEstimatedMicros: 3_000,
+          });
+        } else {
+          expect(totals).toMatchObject({
+            known: 1,
+            unknown: 0,
+            reportedMicros: 14_000,
+            estimatedMicros: 3_000,
+          });
+        }
+        return publication.noModelDispatch;
       };
 
       const savedMessages = store

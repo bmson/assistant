@@ -43,7 +43,6 @@ import { loadConfig } from '@assistant/config';
 import {
   FirestoreTaskActivityCommandRepository,
   FirestoreTaskActivityRepository,
-  firestoreBriefingCostPublications,
   firestorePlanReviewDismissals,
   firestorePulseCardRatings,
   firestorePulsePhoneHoldClaims,
@@ -60,6 +59,7 @@ import type {
   TaskDiscoveryInput,
 } from '@assistant/persistence';
 import { planningSuggestions, savedScheduledPublicationClaims } from '@assistant/persistence';
+import { readFirestoreProactivePublicationEvidence } from '@/lib/proactive-publication-evidence';
 import {
   getAgentIdentity,
   getDb,
@@ -241,21 +241,32 @@ export async function getActivityProactivePublications(asOf: Date) {
     const {
       id,
       claims: readClaims,
-      briefings: readBriefings,
+      publications: readPublications,
     } = store
       ? {
           id: (await getAgentIdentity()).id,
           claims: firestoreSavedPulseDeliveryClaims(store),
-          briefings: firestoreBriefingCostPublications(store),
+          publications: (agentId: string, at: Date) =>
+            readFirestoreProactivePublicationEvidence(store, agentId, at),
         }
-      : await getPostgresProactivePublicationReaders(getDb());
-    const [claims, briefings] = await Promise.allSettled([
+      : await getPostgresProactivePublicationReaders(getDb()).then(({ id, claims, briefings }) => ({
+          id,
+          claims,
+          publications: async (agentId: string, at: Date) => ({
+            publications: await briefings(agentId, at),
+            missingKinds: [],
+          }),
+        }));
+    const [claims, evidence] = await Promise.allSettled([
       readClaims(id, asOf),
-      readBriefings(id, asOf),
+      readPublications(id, asOf),
     ]);
     if (claims.status !== 'fulfilled') return { deliveries: null, publishingCosts: null };
-    const scheduled =
-      briefings.status === 'fulfilled' ? savedScheduledPublicationClaims(briefings.value) : [];
+    const publications = evidence.status === 'fulfilled' ? evidence.value.publications : null;
+    const missingKinds = evidence.status === 'fulfilled' ? evidence.value.missingKinds : [];
+    const scheduled = savedScheduledPublicationClaims(
+      publications?.filter(({ kind }) => kind !== 'pulse-execution') ?? [],
+    );
     const deliveries = await savedPulseDeliveriesView(
       async () => [...claims.value, ...scheduled],
       id,
@@ -263,15 +274,15 @@ export async function getActivityProactivePublications(asOf: Date) {
     );
     let publishingCosts: ReturnType<typeof proactivePublishingCostsView> | null = null;
     try {
-      if (briefings.status === 'fulfilled')
-        publishingCosts = proactivePublishingCostsView(claims.value, briefings.value);
+      if (publications) publishingCosts = proactivePublishingCostsView(claims.value, publications);
     } catch {
       // An invalid amount leaves the cost panel unavailable. Delivery is independently verified.
     }
     return {
       deliveries,
       publishingCosts,
-      scheduledCoverageUnavailable: briefings.status !== 'fulfilled',
+      scheduledCoverageUnavailable: publications === null || missingKinds.length > 0,
+      missingPublicationKinds: missingKinds,
     };
   } catch {
     return { deliveries: null, publishingCosts: null };

@@ -194,7 +194,7 @@ export default async function TasksPage({
               </p>
               {proactivePublications?.scheduledCoverageUnavailable ? (
                 <p className="mt-1 text-sm text-muted">
-                  Scheduled publication counts are unavailable.
+                  Some scheduled publication counts are unavailable.
                 </p>
               ) : null}
               {pulseDeliveries.recordOnly > 0 ? (
@@ -347,7 +347,10 @@ export default async function TasksPage({
       ) : null}
 
       {proactivePublications ? (
-        <ProactivePublishingCosts publishingCosts={proactivePublications.publishingCosts} />
+        <ProactivePublishingCosts
+          publishingCosts={proactivePublications.publishingCosts}
+          missingKinds={proactivePublications.missingPublicationKinds}
+        />
       ) : null}
 
       {rows.length === 0 ? (
