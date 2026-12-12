@@ -384,7 +384,7 @@ export class FirestorePulseRepository implements PulseRepository {
       .where('agentId', '==', agentId)
       .where('actionable', '==', true)
       .where('billEvidence.kind', '==', 'invoice')
-      .where('billEvidence.dueDate', '<=', input.dueThrough)
+      .where('billEvidence.dueDate', input.dueDayOnly ? '==' : '<=', input.dueThrough)
       .orderBy('billEvidence.dueDate', 'desc')
       .limit(PULSE_BILL_DISCOVERY_LIMIT)
       .get();
@@ -397,7 +397,11 @@ export class FirestorePulseRepository implements PulseRepository {
       const candidate = pulseBillMailCandidate(row, input);
       if (!candidate) continue;
       if (
-        await this.momentAlreadyAdmitted(agentId, billDueMomentKey(candidate.billInvoice.identity))
+        !input.dueDayOnly &&
+        (await this.momentAlreadyAdmitted(
+          agentId,
+          billDueMomentKey(candidate.billInvoice.identity),
+        ))
       )
         continue;
       if ((await this.billStatus(agentId, candidate.billInvoice, input.now)).kind !== 'due')

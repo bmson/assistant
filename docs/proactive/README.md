@@ -143,7 +143,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | [installed worker, synthetic qualification](d4-leave-times.md)               |
 | D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | Outdoor forecasts in both briefs; evening source checks at append in review  |
 | D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | in review (birthday logistics, gift idea and thank-you merged)               |
-| D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | synthetic delivery (paycheck, charges, bills, renewals)                      |
+| D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | Synthetic delivery; separate bill due-day stack reminder in review           |
 | D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C2, C6, C7 | Explicit Sunday and daily pickup, school forms and care gaps                 |
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | rescheduled delivery and local Sunday maintenance review                     |
 | D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | in review (weekly delivery and saved owner decisions)                        |

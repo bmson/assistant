@@ -6,6 +6,7 @@ import {
 } from './bill-email-evidence.js';
 import { deliveryMorning } from './briefing-delivery.js';
 import { emailProvenanceText, emailTextHash } from './email-provenance-text.js';
+import { ownerLocalDay } from './nudge-policy.js';
 import { pulseBillMailCandidate } from './pulse.js';
 import type { Records } from './records.js';
 
@@ -93,4 +94,29 @@ export function groundedBillFromSource(
       .digest('hex'),
     invoice,
   };
+}
+
+export function groundedBillDueDayKey(bill: GroundedBill, window: GroundedBillWindow): string {
+  return `${bill.momentKey}:due-day:${window.day}`;
+}
+
+/** A notice delivered on the due day already satisfies the stack stage. An
+ * earlier notice leaves an independent occurrence for the due day. */
+export function groundedBillDueDay(
+  bill: GroundedBill,
+  window: GroundedBillWindow,
+  prior: readonly Pick<Records['proactiveMoments'], 'momentKey' | 'deliveredAt'>[],
+): GroundedBill | null {
+  if (prior.length === 0) return bill;
+  // Multiple matching rows or missing timestamps leave the previous occurrence consumed.
+  const [previous] = prior;
+  if (
+    prior.length !== 1 ||
+    previous?.momentKey !== bill.momentKey ||
+    !(previous.deliveredAt instanceof Date) ||
+    !Number.isFinite(previous.deliveredAt.getTime()) ||
+    ownerLocalDay(window.timeZone, previous.deliveredAt) >= window.day
+  )
+    return null;
+  return { ...bill, momentKey: groundedBillDueDayKey(bill, window) };
 }
