@@ -71,6 +71,7 @@ export function selectMorningStack(input: {
   promiseNomination?: string | null;
   commitments: readonly Records['commitments'][];
   calendar: readonly EventSalience[];
+  alreadyLedCalendar: ReadonlySet<BriefingCalendarEvent>;
   displayEvent: (event: BriefingCalendarEvent) => BriefingCalendarEvent;
 }) {
   const { now, timeZone } = input;
@@ -153,38 +154,39 @@ export function selectMorningStack(input: {
   const sharedSubject = input.rankingV2
     ? corroboratedSubjectOverlaps(calendar.map(({ event }) => event))
     : new Set();
-  const calendarMoments = canonicalOccurrenceGroups(calendar.map(({ event }) => event)).flatMap(
-    (group) => {
-      const event = group.sort((a, b) =>
-        `${a.calendarId}|${a.eventId}`.localeCompare(`${b.calendarId}|${b.eventId}`),
-      )[0];
-      if (!event) return [];
-      const score = calendar.find((candidate) => candidate.event === event);
-      if (!score) return [];
-      const display = input.displayEvent(event);
-      const key = createHash('sha256')
-        .update(JSON.stringify([event.calendarId, event.eventId, event.start]))
-        .digest('hex');
-      return [
-        moment(
-          `morning-calendar:${key}`,
-          'calendar',
-          Date.parse(event.start),
-          text(display.summary),
-          `${ownerDateTime(event.start, timeZone, now)} · ${text(score.reasons.join(', '))}`,
-          'Review the event in Calendar.',
-          timeZone,
-          scoreEligibleMoment('event-lead', {
-            consequence: sharedSubject.has(event) ? 3 : 2,
-            urgency: horizonUrgency(new Date(event.start), now, 'digest'),
-            confidence: 1,
-            novelty: 1,
-            preference: 1,
-          }),
-        ),
-      ];
-    },
+  const unsaidEvents = calendar.flatMap(({ event }) =>
+    input.alreadyLedCalendar.has(event) ? [] : [event],
   );
+  const calendarMoments = canonicalOccurrenceGroups(unsaidEvents).flatMap((group) => {
+    const event = group.sort((a, b) =>
+      `${a.calendarId}|${a.eventId}`.localeCompare(`${b.calendarId}|${b.eventId}`),
+    )[0];
+    if (!event) return [];
+    const score = calendar.find((candidate) => candidate.event === event);
+    if (!score) return [];
+    const display = input.displayEvent(event);
+    const key = createHash('sha256')
+      .update(JSON.stringify([event.calendarId, event.eventId, event.start]))
+      .digest('hex');
+    return [
+      moment(
+        `morning-calendar:${key}`,
+        'calendar',
+        Date.parse(event.start),
+        text(display.summary),
+        `${ownerDateTime(event.start, timeZone, now)} · ${text(score.reasons.join(', '))}`,
+        'Review the event in Calendar.',
+        timeZone,
+        scoreEligibleMoment('event-lead', {
+          consequence: sharedSubject.has(event) ? 3 : 2,
+          urgency: horizonUrgency(new Date(event.start), now, 'digest'),
+          confidence: 1,
+          novelty: 1,
+          preference: 1,
+        }),
+      ),
+    ];
+  });
 
   const ranked = [...invoice, ...shipments, ...commitments, ...calendarMoments].sort((a, b) => {
     // A verified invoice due this morning and an explicit current Dream nomination

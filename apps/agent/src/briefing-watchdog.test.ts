@@ -7,7 +7,7 @@ import {
   recordOwnerForeground,
   recordOwnerForegroundWithRepository,
 } from '@assistant/application';
-import { loadConfig, parseAssistantModules } from '@assistant/config';
+import { loadConfig, parseAssistantModules, resetConfigForTest } from '@assistant/config';
 import { initializeG2Activation, readyG2Activation } from '@assistant/config/g2-activation';
 import { type ExecutorDeps, executeTask, runBriefing } from '@assistant/core';
 import { nextRun, runScheduleBatch } from '@assistant/core/workflow/schedules';
@@ -59,7 +59,7 @@ import {
 } from '@assistant/persistence';
 import { and, eq, like } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
-import { runPulse } from '../../../packages/core/src/proactive/pulse.js';
+import { postgresPulseRepository, runPulse } from '../../../packages/core/src/proactive/pulse.js';
 import { FirestoreNudgePolicyRepository } from '../../../packages/firestore/src/nudge-policy.js';
 import {
   disposeStore,
@@ -805,6 +805,158 @@ describe('one saved ranked morning stack', () => {
     'ranks, saves and reopens using Firestore',
     async () => {
       await exerciseRankedStack(await firestoreFixture());
+    },
+    90_000,
+  );
+});
+
+async function exerciseCalendarLeadNovelty(fixture: Fixture) {
+  const { agentId, repo, deps } = fixture;
+  vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
+  resetConfigForTest();
+  try {
+    const schedule = await repo.getByName(agentId, DAILY_BRIEFING);
+    if (!schedule) throw new Error('Missing briefing schedule');
+    const [hour, minute] = [schedule.cron.split(' ')[1], schedule.cron.split(' ')[0]];
+
+    for (const firstOpen of [false, true]) {
+      const due = new Date();
+      if (firstOpen) due.setUTCDate(due.getUTCDate() + 1);
+      due.setUTCHours(Number(hour), Number(minute), 0, 0);
+      const morning = firstOpen ? new Date(+due - HOUR) : due;
+      const before = new Date(+morning - 60_000);
+      vi.setSystemTime(before);
+      fixture.setClock(before);
+      await fixture.makeDue(schedule.id, due);
+
+      const event = {
+        eventId: firstOpen ? 'first-open-lead' : 'cron-lead',
+        calendarId: 'synthetic-calendar',
+        calendar: 'Synthetic schedule',
+        summary: firstOpen ? 'Library appointment' : 'Workshop appointment',
+        location: 'Example hall',
+        attendees: [
+          'a@example.invalid',
+          'b@example.invalid',
+          'c@example.invalid',
+          'd@example.invalid',
+          'e@example.invalid',
+        ],
+        status: 'confirmed',
+        calendarPurpose: 'commitments' as const,
+        blocksTime: true,
+        allDay: false,
+        start: new Date(+morning + 5 * 60_000).toISOString(),
+        end: new Date(+morning + 35 * 60_000).toISOString(),
+      };
+      let events = [event];
+      const calendarReader = async () => ({ complete: true, events });
+      const pulse = await runPulse({ ...deps, calendarReader }, { agentId, now: before });
+      expect(pulse.delivered, JSON.stringify(pulse)).toBe('event-lead');
+      const receipts = await (
+        deps.persistence?.pulse ?? postgresPulseRepository(deps.db)
+      ).momentKeys(agentId, 'event-lead');
+      expect(receipts).toHaveLength(firstOpen ? 2 : 1);
+      expect(receipts).toEqual(expect.arrayContaining([expect.stringMatching(/^event-lead:v2:/)]));
+
+      // A venue revision has the same provider row and start as the delivered
+      // lead. It still deserves a new ranking decision.
+      events = [
+        firstOpen ? { ...event, location: 'Revised venue' } : event,
+        {
+          ...event,
+          eventId: 'later-event',
+          summary: 'Later confirmed appointment',
+          start: new Date(+morning + 2 * HOUR).toISOString(),
+          end: new Date(+morning + 3 * HOUR).toISOString(),
+        },
+      ];
+      vi.setSystemTime(morning);
+      fixture.setClock(morning);
+
+      if (firstOpen) {
+        expect(await fixture.open()).toMatchObject({ wakeBriefFired: true });
+        expect(await runScheduleBatch(repo, 'UTC', { now: due })).toEqual([]);
+      } else {
+        expect(await runScheduleBatch(repo, 'UTC', { now: due })).toHaveLength(1);
+      }
+      const occurrence = (await deps.persistence?.tasks.findDueTasks())?.find((task) =>
+        task.externalEventId?.startsWith(`schedule:${schedule.id}:`),
+      );
+      if (!occurrence) throw new Error('Missing ordinary briefing occurrence');
+
+      const draft = vi.fn(async (_role: string, { prompt }: { prompt: string }) => ({
+        ok: true,
+        modelId: 'synthetic',
+        object: { lead: (JSON.parse(prompt) as string[])[0] },
+      }));
+      const briefingDeps = {
+        ...deps,
+        calendarReader,
+        router: { object: draft } as unknown as ExecutorDeps['router'],
+      };
+      const executed = await executeTask(briefingDeps, occurrence.id);
+      expect(executed.outcome, executed.detail).toBe('done');
+      const saved = await fixture.getSaved(occurrence.id);
+      if (!saved) throw new Error('No canonical briefing receipt');
+      const read = async () =>
+        (await fixture.reopen(saved.conversationId))?.messages.find(
+          ({ id }) => id === saved.messageId,
+        );
+      const message = await read();
+      const parts = message?.parts as Array<{ data?: { kind?: string; title?: string } }>;
+      const briefing = parts.find(({ data }) => data?.kind === 'briefing')?.data;
+      const expected = firstOpen ? [event.summary, events[1]?.summary] : [events[1]?.summary];
+      expect(briefing).toMatchObject({ morningStackCount: expected.length });
+      expect(briefing).toMatchObject({
+        sections: expect.arrayContaining([
+          expect.objectContaining({
+            type: 'agenda',
+            complete: true,
+            items: expect.arrayContaining([expect.objectContaining({ title: event.summary })]),
+          }),
+        ]),
+      });
+      expect(
+        parts.filter(({ data }) => data?.kind === 'proactive-alert').map(({ data }) => data?.title),
+      ).toEqual(expected);
+      expect(draft).toHaveBeenCalledOnce();
+      expect(draft.mock.calls[0]?.[1].prompt.includes(event.summary)).toBe(firstOpen);
+      if (firstOpen) expect(draft.mock.calls[0]?.[1].prompt).toContain('Revised venue');
+
+      // Canonical replay resolves the saved message even after the source disappears.
+      events = [];
+      expect(
+        await runBriefing(briefingDeps, {
+          agentId,
+          taskId: occurrence.id,
+          trigger: occurrence.trigger,
+        }),
+      ).toMatchObject({
+        outcome: { kind: 'delivered', messageId: saved.messageId },
+        pinged: false,
+      });
+      expect(await fixture.countSaved(occurrence.id)).toBe(1);
+      expect(await read()).toEqual(message);
+      expect(draft).toHaveBeenCalledOnce();
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    resetConfigForTest();
+    vi.useRealTimers();
+    await fixture.close();
+  }
+}
+
+describe('Calendar Pulse leads in the saved morning stack', () => {
+  it('preserves agenda coverage and revised leads on PostgreSQL', async () => {
+    await exerciseCalendarLeadNovelty(await postgresFixture());
+  }, 90_000);
+
+  it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+    'preserves agenda coverage and revised leads on Firestore',
+    async () => {
+      await exerciseCalendarLeadNovelty(await firestoreFixture());
     },
     90_000,
   );

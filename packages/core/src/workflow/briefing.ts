@@ -103,7 +103,7 @@ import {
 import { isFlightLikeCalendarEvent } from '../proactive/flight-calendar.js';
 import { briefingLifeContext } from '../proactive/life-context.js';
 import { type ProactiveNotifier, pingOwner } from '../proactive/notify.js';
-import { postgresPulseRepository } from '../proactive/pulse.js';
+import { eventLeadMoments, postgresPulseRepository } from '../proactive/pulse.js';
 import type { ShipmentAuditObserver } from '../proactive/weekly-shipment-audit.js';
 import {
   bookingDisclosure,
@@ -1753,6 +1753,9 @@ async function composeBriefing(
       row.dueAt instanceof Date &&
       Number.isFinite(row.dueAt.getTime()) &&
       zonedParts(agent.timezone, row.dueAt).date > zonedParts(agent.timezone, now).date;
+    const morningPulse = morningStack
+      ? (deps.persistence?.pulse ?? (portable ? undefined : postgresPulseRepository(db)))
+      : undefined;
     if (morningStack) {
       const currentOccurrences = new Map<string, string>();
       const futureOccurrences = new Map<string, string>();
@@ -1767,14 +1770,15 @@ async function composeBriefing(
       const currentKeys = [...currentOccurrences.values()];
       if (groundedBill) currentKeys.push(groundedBill.momentKey);
       const futureKeys = [...futureOccurrences.values()];
-      const pulse = portable ? deps.persistence?.pulse : postgresPulseRepository(db);
       if (currentKeys.length || futureKeys.length) {
         // Known deliveries should not occupy ranking slots or reach the model.
         // Publication still checks the ledger transactionally for newly saved receipts.
-        const history = await pulse?.rankingState?.(agent.id, currentKeys, futureKeys).catch(() => {
-          console.error('briefing: prior moment receipts unavailable');
-          return null;
-        });
+        const history = await morningPulse
+          ?.rankingState?.(agent.id, currentKeys, futureKeys)
+          .catch(() => {
+            console.error('briefing: prior moment receipts unavailable');
+            return null;
+          });
         const said = new Set(history?.saidKeys);
         stackCommitments = stackCommitments.filter(
           ({ id }) => !said.has(currentOccurrences.get(id) ?? futureOccurrences.get(id) ?? ''),
@@ -2125,10 +2129,33 @@ async function composeBriefing(
     const initialCalendar = projectCalendar(calendar);
     let { overlaps, conflicts, salient, briefingAgenda } = initialCalendar;
     const { duplicateListings } = initialCalendar;
+    const rankingV2 = mailConfig.PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED;
+    const alreadyLedCalendar = new Set<BriefingCalendarEvent>();
+    if (rankingV2 && calendar?.complete && morningPulse?.rankingState) {
+      // Only Pulse's current fixed lead for this exact provider occurrence and
+      // facts qualifies. Legacy keys do not establish that the facts match.
+      const leads = salient.flatMap((candidate) => {
+        const [lead] = eventLeadMoments([candidate], now, true);
+        return lead?.key.startsWith('event-lead:v2:')
+          ? [{ key: lead.key, event: candidate.event }]
+          : [];
+      });
+      const keys = [...new Set(leads.map(({ key }) => key))];
+      if (keys.length) {
+        const history = await morningPulse.rankingState(agent.id, keys).catch(() => {
+          console.error('briefing: prior Calendar lead receipts unavailable');
+          return null;
+        });
+        const said = new Set(history?.saidKeys);
+        for (const { key, event } of leads) {
+          if (said.has(key)) alreadyLedCalendar.add(event);
+        }
+      }
+    }
     const selectStack = () =>
       morningStack
         ? selectMorningStack({
-            rankingV2: loadConfig().PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED,
+            rankingV2,
             now,
             timeZone: agent.timezone,
             deliveries,
@@ -2136,6 +2163,7 @@ async function composeBriefing(
             promiseNomination,
             commitments: stackCommitments,
             calendar: calendar?.complete ? salient : [],
+            alreadyLedCalendar,
             displayEvent: displayCalendarEvent,
           })
         : [];
@@ -2979,9 +3007,13 @@ async function composeBriefing(
       }
       if (
         morningStack &&
-        selected.some(({ data }) => data.category === 'calendar' || data.category === 'commitment')
+        (alreadyLedCalendar.size > 0 ||
+          selected.some(
+            ({ data }) => data.category === 'calendar' || data.category === 'commitment',
+          ))
       ) {
-        // Recheck both sources that can fill a slot vacated during reconciliation.
+        // Recheck both sources that can fill a vacated slot, including the
+        // Calendar rows that remain in the agenda after a prior Pulse lead.
         const [currentCommitments, currentCalendar] = await Promise.all([
           stackCommitments.length
             ? (portable?.ownerContext ?? createPostgresOwnerContextRepository(db))
