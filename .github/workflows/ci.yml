@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
           fetch-depth: 0
       - name: Check commit author and trailer hygiene
@@ -39,7 +39,7 @@ jobs:
             echo "::error::Automated Co-authored-by trailers are not permitted."
             exit 1
           fi
-      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
@@ -122,7 +122,7 @@ jobs:
       DATABASE_URL: postgres://assistant:assistant@localhost:5432/assistant
       TEST_DATABASE_URL: postgres://assistant:assistant@localhost:5432/assistant_test
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
       - name: Install PostgreSQL 17 and pgvector
         run: bash infra/ci/install-postgres17.sh
       - name: Start PostgreSQL service
@@ -131,7 +131,7 @@ jobs:
           POSTGRES_PASSWORD: assistant
           POSTGRES_DB: assistant
         run: bash infra/ci/postgres-service.sh start
-      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
@@ -173,7 +173,7 @@ jobs:
       DATABASE_URL: postgres://assistant:assistant@localhost:5432/assistant_test
       TEST_DATABASE_URL: postgres://assistant:assistant@localhost:5432/assistant_test
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
       - name: Install PostgreSQL 17 and pgvector
         run: bash infra/ci/install-postgres17.sh
       - name: Start PostgreSQL service
@@ -182,7 +182,7 @@ jobs:
           POSTGRES_PASSWORD: assistant
           POSTGRES_DB: assistant
         run: bash infra/ci/postgres-service.sh start
-      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
@@ -231,7 +231,7 @@ jobs:
           cp .artifacts/proactive-replay/benchmark-result.{json,md} "$RUNNER_TEMP/proactive-replay/"
       - name: Preserve synthetic proactive replay scorecard
         if: ${{ always() }}
-        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
         with:
           name: proactive-replay-${{ github.sha }}
           path: ${{ runner.temp }}/proactive-replay/
@@ -243,7 +243,7 @@ jobs:
     env:
       DATABASE_URL: postgres://assistant:assistant@localhost:5432/assistant
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
       - name: Install PostgreSQL 17 and pgvector
         run: bash infra/ci/install-postgres17.sh
       - name: Start PostgreSQL service
@@ -252,14 +252,14 @@ jobs:
           POSTGRES_PASSWORD: assistant
           POSTGRES_DB: assistant
         run: bash infra/ci/postgres-service.sh start
-      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Restore build caches
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .turbo
