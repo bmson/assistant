@@ -44,8 +44,8 @@ function mobile({
   });
 }
 
-// The web's school rhythm service reads Firestore only (PostgreSQL retirement 2b).
-// The PostgreSQL branches left in this file go in stage 4.
+// The web reads Google Calendar connections, and so school rhythm, from Firestore only
+// (PostgreSQL retirement 2b). The PostgreSQL branches left in this file go in stage 4.
 const drivers: readonly ('postgres' | 'firestore')[] = ['firestore'];
 for (const driver of drivers) {
   const enabled =
