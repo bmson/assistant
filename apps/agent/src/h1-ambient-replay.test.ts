@@ -1,6 +1,7 @@
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { updateSavedPlace } from '@assistant/application/saved-places';
 import { resetConfigForTest } from '@assistant/config';
 import type { BriefingCalendarEvent, BriefingCalendarReader, ExecutorDeps } from '@assistant/core';
@@ -9,11 +10,13 @@ import * as scheduleJobs from '@assistant/core/workflow/schedules';
 import {
   createPostgresHomeWeatherRepository,
   createPostgresSavedPlacesRepository,
+  createPostgresSettingsRepository,
   postgresDerivedHealth,
 } from '@assistant/db';
 import {
   createFirestoreSavedPlacesRepository,
   FirestoreOwnerContextRepository,
+  FirestoreSettingsRepository,
   firestoreDerivedHealth,
 } from '@assistant/firestore';
 import {
@@ -451,6 +454,13 @@ async function runWake(f: AmbientFixture) {
   const ordinary = at(12, 7, 45);
   const asleepAt = at(11, 23, 10);
   const schedule = await f.enroll(daily, ordinary, 105);
+  const settings = f.store
+    ? new FirestoreSettingsRepository(f.store, f.ownerId)
+    : createPostgresSettingsRepository(f.db);
+  const sleepWindow = { sleepStartMin: 22 * 60, sleepEndMin: 7 * 60 };
+  expect(await settings.updateSleepWindow(f.ownerId, sleepWindow)).toBe(true);
+  const savedSleepWindow = await settings.getNotificationPrefs(f.ownerId);
+  expect(savedSleepWindow).toMatchObject(sleepWindow);
   const repository = f.store ? firestoreDerivedHealth(f.store) : postgresDerivedHealth(f.db);
   const scope = 'e'.repeat(64);
   const context = {
@@ -523,6 +533,9 @@ async function runWake(f: AmbientFixture) {
     start: at(12, 10).toISOString(),
     end: at(12, 10, 45).toISOString(),
     allDay: false,
+    // An accepted daytime appointment needs corroborating facts to rank.
+    location: 'Example library',
+    organizer: 'registrar@external.test',
     calendar: 'Household',
     calendarId: 'wake-approved-household@example.test',
     eventId: 'wake-grounding',
@@ -531,17 +544,23 @@ async function runWake(f: AmbientFixture) {
     ownerParticipation: { status: 'accepted', identityVerified: true, basis: 'attendee-email' },
   } satisfies BriefingCalendarEvent;
   const cals = await selectedCalendars(f);
-  await cals.select([{ id: stackEvent.calendarId, purpose: 'household' }]);
-  const calendarReader: BriefingCalendarReader = async ({ timeMin, timeMax }) => ({
+  const selection = await cals.select([{ id: stackEvent.calendarId, purpose: 'household' }]);
+  const eventKey = createHash('sha256')
+    .update(JSON.stringify([stackEvent.calendarId, stackEvent.eventId, stackEvent.start]))
+    .digest('hex');
+  const cardId = `morning-calendar:${eventKey}`;
+  const calendarReader: BriefingCalendarReader = async ({ agentId, timeMin, timeMax }) => ({
     complete: true,
     events:
+      agentId === f.ownerId &&
       (await cals.authorize(stackEvent.calendarId)) &&
       Date.parse(stackEvent.start) >= +timeMin &&
       Date.parse(stackEvent.start) < +timeMax
         ? [stackEvent]
         : [],
   });
-  const extra = { calendarReader, isWakeBriefAuthorized: authorize };
+  const notifyOwner = vi.fn(f.phoneWithPolicy);
+  const extra = { calendarReader, isWakeBriefAuthorized: authorize, notifyOwner };
   f.setTime(estimatedWakeAt);
   const accepted = wakeFromDevice
     ? await wakeFromDevice(f.scheduler, f.owner, observation, estimatedWakeAt)
@@ -577,6 +596,21 @@ async function runWake(f: AmbientFixture) {
           !content.includes('"kind":"briefing"')
         )
           return null;
+        const calendarCard = parts(message).find(
+          ({ type, data }) =>
+            type === 'data-card' &&
+            data &&
+            typeof data === 'object' &&
+            'kind' in data &&
+            data.kind === 'proactive-alert' &&
+            'id' in data &&
+            data.id === cardId &&
+            'title' in data &&
+            data.title === stackEvent.summary &&
+            'summary' in data &&
+            typeof data.summary === 'string' &&
+            data.summary.includes(stackEvent.location),
+        );
         return {
           kind: 'wake-briefing',
           exactSource:
@@ -586,13 +620,24 @@ async function runWake(f: AmbientFixture) {
           groundedCard:
             row.checkpoint?.outcome.kind === 'delivered' &&
             row.checkpoint.outcome.messageId === message.id &&
-            content.includes(stackEvent.summary),
+            row.publication?.messageId === message.id &&
+            !!calendarCard &&
+            row.view?.some(
+              (saved) =>
+                saved.id === message.id &&
+                parts(saved).some((part) => isDeepStrictEqual(part, calendarCard)),
+            ) === true,
         };
       }),
       quiet(sameOccurrence, 'same occurrence', repeat),
     ],
     {
       source: JSON.stringify({ night: 'D−1', asleepAt, ...observation }),
+      calendarSource: JSON.stringify({ selection, event: stackEvent, cardId }),
+      sleepWindow: JSON.stringify(sleepWindow),
+      notificationResults: JSON.stringify(
+        await Promise.all(notifyOwner.mock.results.map(({ value }) => value)),
+      ),
       deviceIntakeAvailable: !!wakeFromDevice,
       beforeWakeAccepted: before,
       wakeAccepted: accepted,
