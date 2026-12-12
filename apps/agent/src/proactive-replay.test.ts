@@ -256,6 +256,19 @@ describe('frozen proactive replay', () => {
               () => clock,
             ),
           });
+          const sendReplayPush = async (
+            apns: ApnsClient,
+            input: Parameters<typeof notifyOwnerByPush>[1],
+          ) => {
+            // Firestore compares the enqueue time to the replay store's lease clock.
+            // Freeze Date for the fake delivery so both clocks use this scenario tick.
+            vi.setSystemTime(clock);
+            try {
+              return await notifyOwnerByPush(pushChannel(apns), input);
+            } finally {
+              vi.useRealTimers();
+            }
+          };
           const route = {
             key: 'google.direct-email-routing',
             version: 1,
@@ -731,15 +744,9 @@ describe('frozen proactive replay', () => {
           const billPushes: string[] = [];
           const billPush = capturePush(billPushes);
           notifyOwner.mockImplementationOnce(async (input) => {
-            // Keep the outbox enqueue clock aligned with the replay store's lease clock.
-            vi.setSystemTime(clock);
-            try {
-              const receipt = await notifyOwnerByPush(pushChannel(billPush), input);
-              expect(receipt.legs).toMatchObject([notificationLeg('push', 'delivered').legs[0]]);
-              return receipt;
-            } finally {
-              vi.useRealTimers();
-            }
+            const receipt = await sendReplayPush(billPush, input);
+            expect(receipt.legs).toMatchObject([notificationLeg('push', 'delivered').legs[0]]);
+            return receipt;
           });
           const due = await billStatus(agentId, invoice.fact, clock);
           evidence[billId] = {
@@ -1352,7 +1359,7 @@ describe('frozen proactive replay', () => {
             Parameters<typeof runBriefing>[0]['notifyOwner']
           > = async (input) => {
             await notifyOwner(input);
-            return notifyOwnerByPush(pushChannel(apns), input);
+            return sendReplayPush(apns, input);
           };
           const deliveryBriefing = (
             options: { taskId?: string; trigger?: unknown } = {},
@@ -1854,7 +1861,7 @@ describe('frozen proactive replay', () => {
             const deliveredCommitment = await runPulse(
               {
                 ...pulseDeps,
-                notifyOwner: (input) => notifyOwnerByPush(pushChannel(apns), input),
+                notifyOwner: (input) => sendReplayPush(apns, input),
               },
               { agentId, now: clock },
             );
@@ -2010,7 +2017,7 @@ describe('frozen proactive replay', () => {
                     calendarPurpose: 'commitments' as const,
                   })),
                 }),
-                notifyOwner: (input) => notifyOwnerByPush(pushChannel(briefingApns), input),
+                notifyOwner: (input) => sendReplayPush(briefingApns, input),
               },
               mixedOptions,
             );
