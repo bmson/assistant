@@ -255,7 +255,8 @@ export async function pulsePhoneHoldsView(
   }
 }
 
-export function postgresPulsePhoneHoldsView(db: Db, agentId: string, asOf: Date) {
+export async function postgresPulsePhoneHoldsView(db: Db, asOf: Date) {
+  const agentId = await assertPostgresInstallationOwner(db);
   return pulsePhoneHoldsView(postgresPulsePhoneHoldClaims(db), agentId, asOf);
 }
 
@@ -297,6 +298,7 @@ export async function pulseCardRatingsView(
   }
 }
 
-export function postgresPulseCardRatingsView(db: Db, agentId: string, asOf: Date) {
+export async function postgresPulseCardRatingsView(db: Db, asOf: Date) {
+  const agentId = await assertPostgresInstallationOwner(db);
   return pulseCardRatingsView(postgresPulseCardRatings(db), agentId, asOf);
 }
