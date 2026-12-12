@@ -131,6 +131,7 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
       sideEffects = () =>
         db.execute(sql`
         SELECT (SELECT count(*) FROM email_ingest) AS ingest,
+        (SELECT count(*) FROM signals) AS signals,
         (SELECT count(*) FROM messages) AS messages,
         (SELECT count(*) FROM tasks) AS tasks,
         (SELECT count(*) FROM memories) AS memories,
@@ -164,12 +165,14 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
           ...priorDocuments.map(async ([doc]) => (await doc.get()).data()),
           ...[
             'emailIngest',
+            'signals',
             'messages',
             'tasks',
             'memories',
             'modelCalls',
             'modelCallAudit',
             'ownerNotices',
+            'notificationOutbox',
           ].map(async (name) => (await store.collection(name).limit(1).get()).size),
         ]);
       restoreRow = (state) =>
@@ -480,7 +483,8 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
       school.approveSchoolSharing(schoolSession, await currentRevision(), schoolLabel, schoolUse);
     const submitSchool = async (selected: Parameters<typeof school.admitSchoolForm>[2] = message) =>
       school.admitSchoolForm(schoolSession, await currentRevision(), selected);
-    expect(await school.schoolForms()).toBeNull();
+    expect(await school.schoolForms()).toEqual({ state: 'off' });
+    expect(await (await ownerCall('school-forms')).json()).toEqual({ state: 'off' });
     expect(await submitSchool()).toBe(false);
     expect(message.readLabelIds).not.toHaveBeenCalled();
     await expect(
@@ -516,17 +520,29 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
         readSenderLines: async () => ['The school payment form is due sometime.'],
       }),
     ).toBe(false);
-    expect(await school.schoolForms()).toEqual([]);
+    expect(await school.schoolForms()).toEqual({
+      state: 'active',
+      forms: [],
+      reference: expect.any(String),
+    });
     message.readLabelIds.mockResolvedValueOnce([schoolLabel]).mockResolvedValueOnce([]);
     expect(await submitSchool()).toBe(false);
-    expect(await school.schoolForms()).toEqual([]);
+    expect(await school.schoolForms()).toEqual({
+      state: 'active',
+      forms: [],
+      reference: expect.any(String),
+    });
     expect(await submitSchool()).toBe(true);
     expect(await school.admitSchoolForm(schoolSession, previousRevision, message)).toBe(false);
     expect(await submitSchool()).toBe(true);
     const reopenedSchool = await householdMailRuntime();
-    expect(await reopenedSchool?.schoolForms()).toEqual([
-      { formName: 'art order form', cutoffDate: '2030-02-18', source: 'participant-shared' },
-    ]);
+    expect(await reopenedSchool?.schoolForms()).toEqual({
+      state: 'active',
+      forms: [
+        { formName: 'art order form', cutoffDate: '2030-02-18', source: 'participant-shared' },
+      ],
+      reference: expect.any(String),
+    });
     const savedSchool = (await repository.read(ownerId))?.participant?.schoolSharing;
     expect(savedSchool?.forms).toHaveLength(1);
     for (const privateValue of [marker, message.id, 'Submit the art order form', adult])
@@ -566,7 +582,7 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
       releaseSave.resolve();
     }
     await staleAdmission;
-    expect(await reopenedSchool?.schoolForms()).toBeNull();
+    expect(await reopenedSchool?.schoolForms()).toEqual({ state: 'off' });
     expect((await repository.read(ownerId))?.participant?.schoolSharing).toBeUndefined();
     message.readLabelIds.mockClear();
     expect(await submitSchool()).toBe(false);
@@ -704,19 +720,48 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
     expect(await admitted.text()).toContain('Form deadline shared.');
     expect(addonReads.splice(0)).toEqual(['identity', 'labels', 'body', 'labels']);
     const schoolPanel = await ownerPanel();
-    expect(schoolPanel).toContain('concert permission form');
-    expect(schoolPanel).toContain('2030-02-20');
-    expect(schoolPanel).toContain('Participant-shared');
+    expect(schoolPanel).toContain('View shared school deadlines');
+    expect(schoolPanel).not.toContain('concert permission form');
+    const viewSchool = await ownerCall('school-forms');
+    expect(viewSchool.headers.get('cache-control')).toBe('no-store');
+    const savedView = await viewSchool.json();
+    expect(savedView).toEqual({
+      state: 'active',
+      forms: [
+        {
+          formName: 'concert permission form',
+          cutoffDate: '2030-02-20',
+          source: 'participant-shared',
+        },
+      ],
+      reference: expect.any(String),
+    });
+    const savedRecord = await repository.read(ownerId);
+    expect((await (await ownerCall('school-forms')).json()).forms).toEqual(savedView.forms);
+    expect(await repository.read(ownerId)).toEqual(savedRecord);
+    expect(await (await ownerCall('school-permission', savedView.reference)).json()).toEqual({
+      state: 'active',
+    });
+    expect((await ownerCall('permission', savedView.reference)).status).toBe(409);
+    const openCount = await (await ownerCall('count')).json();
+    expect((await ownerCall('school-permission', openCount.reference)).status).toBe(409);
+    calls.length = 0;
     for (const privateValue of [
       marker,
       addOnMessage,
       'current-message-token',
       'participant-access-token',
     ])
-      expect(schoolPanel).not.toContain(privateValue);
+      expect(JSON.stringify(savedView)).not.toContain(privateValue);
     authed = false;
-    expect(await ownerPanel()).not.toContain('concert permission form');
+    expect((await ownerCall('school-forms')).status).toBe(401);
+    expect((await ownerCall('school-permission', savedView.reference)).status).toBe(401);
     authed = true;
+    expect(
+      (await POST(request({ action: 'school-forms' }, '', 'https://other.example.test'))).status,
+    ).toBe(403);
+    expect(addonReads).toEqual([]);
+    expect(calls).toEqual([]);
 
     const boundaryReached = Promise.withResolvers<void>();
     const allowCommit = Promise.withResolvers<void>();
@@ -744,6 +789,13 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
     expect(addonReads.splice(0)).toEqual(['identity', 'labels', 'body', 'labels']);
     expect(await (await requestAddon(beforeWithdrawal)).text()).toContain('was not shared');
     expect(addonReads).toEqual([]);
+    expect(await (await ownerCall('school-permission', savedView.reference)).json()).toEqual({
+      state: 'off',
+    });
+    expect(await (await ownerCall('school-forms')).json()).toEqual({ state: 'off' });
+    expect((await repository.read(ownerId))?.participant?.schoolSharing).toBeUndefined();
+    expect(addonReads).toEqual([]);
+    expect(calls).toEqual([]);
     const revokedPanel = await ownerPanel();
     expect(revokedPanel).not.toContain('concert permission form');
     expect(revokedPanel).toContain('School deadline sharing is off.');
