@@ -2836,10 +2836,11 @@ final class NativeVisualReviewTests: XCTestCase {
 
     @MainActor private final class ConnectedToolCaptureLedger {
         struct Stop: Error { let reason: String }
-        let started = ContinuousClock.now
+        private let now: () -> ContinuousClock.Instant
+        private let started: ContinuousClock.Instant
         let test: NativeVisualReviewTests
         let initialFailures: Int
-        var caseStart = ContinuousClock.now
+        private var activeCase: (key: String, started: ContinuousClock.Instant)?
         var seen: Set<String> = []
         var completed: Set<String> = []
         var photographed: Set<String> = []
@@ -2883,14 +2884,19 @@ final class NativeVisualReviewTests: XCTestCase {
             "connected-tools-accessible-320|light|accessibility3|320",
             "skills-compact-accessibility|light|accessibility3|320"
         ]
-        init(test: NativeVisualReviewTests) {
+        init(test: NativeVisualReviewTests, now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now }) {
             self.test = test
+            self.now = now
+            started = now()
             initialFailures = test.testRun?.failureCount ?? 0
         }
         func check(_ operation: String) throws {
-            guard started.duration(to: ContinuousClock.now) < .seconds(360),
-                  (seen.isEmpty || caseStart.duration(to: ContinuousClock.now) < .seconds(8)) else {
-                throw Stop(reason: "wall-cap: " + operation)
+            let instant = now()
+            guard started.duration(to: instant) < .seconds(360) else {
+                throw Stop(reason: "method wall-cap: " + operation)
+            }
+            if let activeCase, activeCase.started.duration(to: instant) >= .seconds(8) {
+                throw Stop(reason: "case wall-cap: \(activeCase.key) (\(operation))")
             }
             guard (test.testRun?.failureCount ?? 0) == initialFailures else {
                 throw Stop(reason: "preceding-geometry-assertion-failed")
@@ -2898,10 +2904,11 @@ final class NativeVisualReviewTests: XCTestCase {
         }
         func begin(_ key: String) throws {
             try check("before case")
+            guard activeCase == nil else { throw Stop(reason: "overlapping-case: " + key) }
             guard Self.expected.contains(key), seen.insert(key).inserted else {
                 throw Stop(reason: "unknown-or-duplicate-tuple: " + key)
             }
-            caseStart = ContinuousClock.now
+            activeCase = (key, now())
         }
         func attachJSON(_ object: [String: Any], name: String, test: NativeVisualReviewTests) throws {
             let data = try JSONSerialization.data(withJSONObject: EventCaptureLedger.safe(object), options: [.sortedKeys])
@@ -2935,10 +2942,12 @@ final class NativeVisualReviewTests: XCTestCase {
         }
         func complete(_ key: String, steps: Int, test: NativeVisualReviewTests) throws {
             try check("case completed")
-            guard completed.insert(key).inserted else { throw Stop(reason: "duplicate-completion") }
+            guard activeCase?.key == key else { throw Stop(reason: "unexpected-completion: " + key) }
             try attachJSON(["case": key, "status": "geometry-mounted", "scrollSteps": steps,
                             "screenshotSelected": Self.selected.contains(key), "retainedPNGCount": perCasePNG[key, default: 0]],
-                           name: "connected-tools-case-\(completed.count)", test: test)
+                           name: "connected-tools-case-\(completed.count + 1)", test: test)
+            completed.insert(key)
+            activeCase = nil
         }
         func finish(_ test: NativeVisualReviewTests) {
             do {
@@ -2963,6 +2972,31 @@ final class NativeVisualReviewTests: XCTestCase {
                 attachment.name = "connected-tools-STOP"; attachment.lifetime = .keepAlways; test.add(attachment)
                 XCTFail("Connected-tools bounded fixture STOP: \(error)")
             }
+        }
+    }
+
+    @MainActor
+    func testConnectedToolCaptureDeadlinesApplyOnlyToActiveCases() throws {
+        let started = ContinuousClock.now
+        var instant = started
+        let ledger = ConnectedToolCaptureLedger(test: self, now: { instant })
+        let first = "connected-tools-pause-320|light|large|320"
+        let second = "connected-tools-enable-320|light|large|320"
+
+        try ledger.begin(first)
+        instant = started.advanced(by: .seconds(7))
+        try ledger.complete(first, steps: 0, test: self)
+        instant = started.advanced(by: .seconds(9))
+        try ledger.check("after completed case")
+        try ledger.begin(second)
+        instant = started.advanced(by: .seconds(17))
+        XCTAssertThrowsError(try ledger.check("bounded settle")) { error in
+            XCTAssertEqual((error as? ConnectedToolCaptureLedger.Stop)?.reason,
+                           "case wall-cap: \(second) (bounded settle)")
+        }
+        instant = started.advanced(by: .seconds(360))
+        XCTAssertThrowsError(try ledger.check("method finished")) { error in
+            XCTAssertEqual((error as? ConnectedToolCaptureLedger.Stop)?.reason, "method wall-cap: method finished")
         }
     }
 
