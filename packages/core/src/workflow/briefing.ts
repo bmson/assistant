@@ -47,6 +47,8 @@ import {
   type CalendarOccurrenceIdentity,
   type CalendarOwnerParticipation,
   type CalendarPurpose,
+  commitmentDigestMomentKey,
+  commitmentDueMomentKey,
   DAILY_BRIEFING,
   deliveryDateWindow,
   deliveryMorning,
@@ -58,6 +60,7 @@ import {
   hasSchoolFormDeadline,
   hasSensitiveFact,
   type InvitationReminderSlot,
+  inMomentHorizon,
   type OwnerNoticeDecisionFenceResult,
   parseSignal,
   resolveBookingLocalDateTime,
@@ -100,6 +103,7 @@ import {
 import { isFlightLikeCalendarEvent } from '../proactive/flight-calendar.js';
 import { briefingLifeContext } from '../proactive/life-context.js';
 import { type ProactiveNotifier, pingOwner } from '../proactive/notify.js';
+import { postgresPulseRepository } from '../proactive/pulse.js';
 import type { ShipmentAuditObserver } from '../proactive/weekly-shipment-audit.js';
 import {
   bookingDisclosure,
@@ -1314,6 +1318,7 @@ type BriefingPersistence = Pick<
   | 'emailSync'
   | 'payrollSource'
   | 'dream'
+  | 'pulse'
 >;
 
 /** The schedule records the original occurrence independently of worker start time. */
@@ -1748,6 +1753,35 @@ async function composeBriefing(
       row.dueAt instanceof Date &&
       Number.isFinite(row.dueAt.getTime()) &&
       zonedParts(agent.timezone, row.dueAt).date > zonedParts(agent.timezone, now).date;
+    if (morningStack) {
+      const currentOccurrences = new Map<string, string>();
+      const futureOccurrences = new Map<string, string>();
+      for (const row of stackCommitments) {
+        if (!eligibleRankedPromise(row, now)) continue;
+        if (!dueAfterToday(row)) {
+          currentOccurrences.set(row.id, commitmentDueMomentKey(row.id, row.dueAt));
+        } else if (inMomentHorizon(row.dueAt, now, 'digest')) {
+          futureOccurrences.set(row.id, commitmentDigestMomentKey(row.id, row.dueAt));
+        }
+      }
+      const currentKeys = [...currentOccurrences.values()];
+      if (groundedBill) currentKeys.push(groundedBill.momentKey);
+      const futureKeys = [...futureOccurrences.values()];
+      const pulse = portable ? deps.persistence?.pulse : postgresPulseRepository(db);
+      if (currentKeys.length || futureKeys.length) {
+        // Known deliveries should not occupy ranking slots or reach the model.
+        // Publication still checks the ledger transactionally for newly saved receipts.
+        const history = await pulse?.rankingState?.(agent.id, currentKeys, futureKeys).catch(() => {
+          console.error('briefing: prior moment receipts unavailable');
+          return null;
+        });
+        const said = new Set(history?.saidKeys);
+        stackCommitments = stackCommitments.filter(
+          ({ id }) => !said.has(currentOccurrences.get(id) ?? futureOccurrences.get(id) ?? ''),
+        );
+        if (groundedBill && said.has(groundedBill.momentKey)) groundedBill = null;
+      }
+    }
     const legacyCommitments = (rows: typeof stackCommitments) =>
       morningStack
         ? rows.filter((row) => !(dueAfterToday(row) && eligibleRankedPromise(row, now)))

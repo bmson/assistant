@@ -726,7 +726,7 @@ async function exerciseRankedStack(fixture: Fixture) {
     const prior: DeliveredCommitment[] = [];
     const deliveredAt = new Date(clock.getTime() - HOUR);
     for (let index = 0; index < 22; index++) {
-      const dueAt = new Date(due.getTime() + HOUR + index * 60_000);
+      const dueAt = new Date(clock.getTime() + 2 * HOUR + index * 60_000);
       const { id } = await fixture.seedCommitment(dueAt, `Already delivered ${index}`);
       prior.push({
         momentKey: commitmentDueMomentKey(id, dueAt),
@@ -743,7 +743,7 @@ async function exerciseRankedStack(fixture: Fixture) {
       deliveredAt,
       digest: true,
     });
-    const freshDue = new Date(due.getTime() + 2 * HOUR);
+    const freshDue = new Date(clock.getTime() + 3 * HOUR);
     const fresh = await fixture.seedCommitment(freshDue, 'Fresh commitment today');
     prior.push({
       momentKey: commitmentDigestMomentKey(fresh.id, freshDue),
