@@ -3132,26 +3132,6 @@ final class APIModelsTests: XCTestCase {
         XCTAssertFalse(normalizedRange.contains("6:00 AM–2:00 AM"), range)
     }
 
-    func testInvoiceSnoozeModeIsIndependentOfReceiptClockAvailability() throws {
-        let payload = Data("""
-            {"status":"snoozed","version":1,"canSnooze":false,
-             "snoozedUntil":"2026-11-01T09:30:00Z","timeZone":"Asia/Tokyo","remainingMs":250}
-            """.utf8)
-        let state = try JSONDecoder().decode(DeliveryNoticeState.self, from: payload)
-        let locale = Locale(identifier: "en_US")
-        let invoice = DeliveryNoticeCardKind.invoice(ownerTimeZoneID: "America/Los_Angeles")
-        let unknownOwnerZone = DeliveryNoticeCardKind.invoice(ownerTimeZoneID: nil)
-        let shipment = DeliveryNoticeCardKind.shipment
-
-        XCTAssertTrue(unknownOwnerZone.isInvoice)
-        XCTAssertEqual(unknownOwnerZone.snoozeTitle, "Snooze for 1 day")
-        XCTAssertEqual(unknownOwnerZone.receiptLabel(state, locale: locale), "Snoozed")
-        XCTAssertTrue(invoice.receiptLabel(state, locale: locale).hasSuffix("GMT-8"))
-        XCTAssertFalse(shipment.isInvoice)
-        XCTAssertEqual(shipment.snoozeTitle, "Snooze 30 min")
-        XCTAssertTrue(shipment.receiptLabel(state, locale: locale).hasSuffix("GMT+9"))
-    }
-
     func testProactiveAlertCardDecodesGroundedDetails() throws {
         let part = MessagePart(
             type: "data-card",
@@ -5643,5 +5623,28 @@ extension APIModelsTests {
         XCTAssertNil(try JSONDecoder().decode(WorkspaceRepairIssue.self, from: old).manualRunRequested)
         let requested = Data(#"{"id":"issue","title":"Synthetic failure","summary":"Reproduce","status":"reported","diagnosis":"","lastError":"","manualRunRequested":true,"updatedAt":"2026-10-01T00:00:00Z"}"#.utf8)
         XCTAssertEqual(try JSONDecoder().decode(WorkspaceRepairIssue.self, from: requested).manualRunRequested, true)
+    }
+}
+
+// Exact saved invoice receipt projection.
+extension APIModelsTests {
+    func testInvoiceSnoozeModeIsIndependentOfReceiptClockAvailability() throws {
+        let payload = Data("""
+            {"status":"snoozed","version":1,"canSnooze":false,
+             "snoozedUntil":"2026-11-01T09:30:00Z","timeZone":"Asia/Tokyo","remainingMs":250}
+            """.utf8)
+        let state = try JSONDecoder().decode(DeliveryNoticeState.self, from: payload)
+        let locale = Locale(identifier: "en_US")
+        let invoice = DeliveryNoticeCardKind.invoice(ownerTimeZoneID: "America/Los_Angeles")
+        let unknownOwnerZone = DeliveryNoticeCardKind.invoice(ownerTimeZoneID: nil)
+        let shipment = DeliveryNoticeCardKind.shipment
+
+        XCTAssertTrue(unknownOwnerZone.isInvoice)
+        XCTAssertEqual(unknownOwnerZone.snoozeTitle, "Snooze for 1 day")
+        XCTAssertEqual(unknownOwnerZone.receiptLabel(state, locale: locale), "Snoozed")
+        XCTAssertTrue(invoice.receiptLabel(state, locale: locale).hasSuffix("GMT-8"))
+        XCTAssertFalse(shipment.isInvoice)
+        XCTAssertEqual(shipment.snoozeTitle, "Snooze 30 min")
+        XCTAssertTrue(shipment.receiptLabel(state, locale: locale).hasSuffix("GMT+9"))
     }
 }

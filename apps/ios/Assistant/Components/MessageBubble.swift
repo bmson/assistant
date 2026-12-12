@@ -4263,7 +4263,7 @@ struct RichResponseCards: View {
                 }
                 .id("\(deliveryNotice.messageId)/\(id)")
             } else if let deliveryNotice, id.hasPrefix("bill-due:"), let source = proactiveSourceURLs[id] {
-                DeliveryNoticeCard(title: title, kind: .invoice(ownerTimeZoneID: ownerZone?.identifier),
+                DeliveryNoticeCard(title: title, kind: .invoice(ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone),
                     load: { try await deliveryNotice.load(id, $0) }) {
                     VStack(alignment: .leading, spacing: 10) {
                         alert
