@@ -236,6 +236,7 @@ const files = [
   'packages/tools/src/reminders.firestore.test.ts',
   'apps/web/lib/mobile-improvements-server.test.ts',
   'apps/web/lib/mobile-payroll.integration.test.ts',
+  'apps/web/lib/mobile-calls.emulator.test.ts',
   'apps/web/app/tasks/actions.firestore.test.ts',
   'apps/web/app/chat/actions.firestore.test.ts',
   'apps/web/app/api/mobile/v1/devices/route.firestore.test.ts',

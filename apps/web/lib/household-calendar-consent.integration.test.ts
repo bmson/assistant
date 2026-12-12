@@ -80,7 +80,10 @@ const revisionOf = (html: string) => {
   return revision;
 };
 
-describe.each(['postgres', 'firestore'] as const)('G4 household Calendar on %s', (driver) => {
+// The web's household Calendar consent runtime reads Firestore only (PostgreSQL retirement 2b).
+// The PostgreSQL branches left in this file go in stage 4.
+const drivers: readonly ('postgres' | 'firestore')[] = ['firestore'];
+describe.each(drivers)('G4 household Calendar on %s', (driver) => {
   const enabled =
     driver === 'postgres'
       ? !!process.env.ASSISTANT_TEST_TARGET_TOKEN

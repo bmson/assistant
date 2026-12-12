@@ -208,15 +208,12 @@ import {
   createDb,
   createPostgresApplicationChatPersistence,
   createPostgresAuditInvestigationRepository,
-  createPostgresCallSessionRepository,
   createPostgresCardFormAdmissionRepository,
   createPostgresCostRepository,
   createPostgresEstimatedCostApprovalRepository,
   createPostgresEstimatedCostQuotePreparer,
   createPostgresEstimatedCostTurnParking,
-  createPostgresGoogleCalendarConnectionRepository,
   createPostgresHomeWeatherRepository,
-  createPostgresHouseholdCalendarConsentRepository,
   createPostgresMcpOAuthRepository,
   createPostgresModelConnectionRepository,
   createPostgresModelRoutingRepository,
@@ -243,7 +240,6 @@ import {
   improvementProposals,
   mcpConnections,
   type PostgresAgentResolutionStageObserver,
-  postgresDerivedHealth,
   readPostgresBriefingHealth,
   readPostgresSchoolDeadlinePreference,
   setPostgresSchoolDeadlinePreference,
@@ -433,28 +429,19 @@ export function getBillingOverview(options: { refreshBudgetMs?: number } = {}) {
 /** Authenticated device snapshots share the agent's portable expiring read store. */
 export async function getPhoneCalendarPorts() {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    const store = getFirestoreInstallationStore();
-    const owner = await createFirestoreSettingsPersistence(
-      store,
-      config.FIRESTORE_AGENT_ID,
-    ).settings.getOwner();
-    if (!owner) throw new Error('Configured calendar owner is missing');
-    return {
-      agentId: owner.id,
-      ownerEmail: config.OWNER_EMAIL,
-      timeZone: owner.timezone,
-      cache: new FirestoreToolExecutionRepository(store),
-    };
-  }
-  const owner = await getAgent(getDb());
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  const store = getFirestoreInstallationStore();
+  const owner = await createFirestoreSettingsPersistence(
+    store,
+    config.FIRESTORE_AGENT_ID,
+  ).settings.getOwner();
+  if (!owner) throw new Error('Configured calendar owner is missing');
   return {
     agentId: owner.id,
     ownerEmail: config.OWNER_EMAIL,
     timeZone: owner.timezone,
-    cache: createPostgresToolExecutionRepository(getDb()),
+    cache: new FirestoreToolExecutionRepository(store),
   };
 }
 
@@ -462,29 +449,20 @@ export async function getPhoneCalendarPorts() {
 export async function getDerivedHealthPorts(ownerId: string, authenticatedDeviceId?: string) {
   const { agentId, timeZone } = await getPhoneCalendarPorts();
   if (agentId !== ownerId) throw new Error('Owner unavailable');
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    const store = getFirestoreInstallationStore();
-    await assertFirestoreInstallationOwner(store, ownerId);
-    return { timeZone, repository: firestoreDerivedHealth(store, authenticatedDeviceId) };
-  }
-  if (authenticatedDeviceId !== undefined) throw new Error('Device authorization unavailable');
-  return { timeZone, repository: postgresDerivedHealth(getDb()) };
+  const store = getFirestoreInstallationStore();
+  await assertFirestoreInstallationOwner(store, ownerId);
+  return { timeZone, repository: firestoreDerivedHealth(store, authenticatedDeviceId) };
 }
 
-/** Phone calls for the owner, on whichever driver this installation runs. */
+/** Phone calls for the owner. */
 export async function getCallsPorts(): Promise<CallsPorts> {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore')
-    return {
-      calls: new FirestoreCallSessionRepository(
-        getFirestoreInstallationStore(),
-        config.FIRESTORE_AGENT_ID,
-      ),
-      agentId: config.FIRESTORE_AGENT_ID,
-    };
   return {
-    calls: createPostgresCallSessionRepository(getDb()),
-    agentId: (await getAgent(getDb())).id,
+    calls: new FirestoreCallSessionRepository(
+      getFirestoreInstallationStore(),
+      config.FIRESTORE_AGENT_ID,
+    ),
+    agentId: config.FIRESTORE_AGENT_ID,
   };
 }
 
@@ -2887,18 +2865,12 @@ export async function householdCalendarConsentRuntime(expectedOwnerId?: string) 
     return null;
   const oauth = googleCalendarOAuthConfig(config);
   if (!oauth) return null;
-  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
-  if (firestore && (validateAgentPersistenceConfig(config).length || !config.FIRESTORE_AGENT_ID))
-    return null;
-  const ownerId = firestore
-    ? config.FIRESTORE_AGENT_ID
-    : await assertPostgresInstallationOwner(getDb());
+  if (validateAgentPersistenceConfig(config).length || !config.FIRESTORE_AGENT_ID) return null;
+  const ownerId = config.FIRESTORE_AGENT_ID;
   if (expectedOwnerId && ownerId !== expectedOwnerId) throw new Error('Calendar owner changed');
-  const store = firestore ? getFirestoreInstallationStore() : null;
-  if (store) await assertFirestoreInstallationOwner(store, ownerId);
-  const repository = store
-    ? createFirestoreHouseholdCalendarConsentRepository(store, epoch)
-    : createPostgresHouseholdCalendarConsentRepository(getDb(), epoch);
+  const store = getFirestoreInstallationStore();
+  await assertFirestoreInstallationOwner(store, ownerId);
+  const repository = createFirestoreHouseholdCalendarConsentRepository(store, epoch);
   const ownerCalendar = googleCalendarConnectionRuntime().repository;
   return createHouseholdCalendarConsentService({
     ownerId,
@@ -2918,18 +2890,12 @@ export async function householdCalendarConsentRuntime(expectedOwnerId?: string) 
 
 function googleCalendarConnectionRuntime() {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore' && validateAgentPersistenceConfig(config).length)
+  if (validateAgentPersistenceConfig(config).length)
     throw new Error('Calendar connection unavailable');
-  const repository =
-    config.PERSISTENCE_DRIVER === 'firestore'
-      ? createFirestoreGoogleCalendarConnectionRepository(
-          getFirestoreInstallationStore(),
-          calendarChangeDigestEnabled(config),
-        )
-      : createPostgresGoogleCalendarConnectionRepository(
-          getDb(),
-          calendarChangeDigestEnabled(config),
-        );
+  const repository = createFirestoreGoogleCalendarConnectionRepository(
+    getFirestoreInstallationStore(),
+    calendarChangeDigestEnabled(config),
+  );
   return { repository, oauth: googleCalendarOAuthConfig(config) };
 }
 
@@ -3079,10 +3045,7 @@ export async function getReconnectEncounterEvent(calendarId: string, eventId: st
   if (!isModuleEnabled(config, 'google') && !isModuleEnabled(config, 'calendar')) return null;
   const { repository, oauth } = googleCalendarConnectionRuntime();
   if (!oauth) return null;
-  const ownerId =
-    config.PERSISTENCE_DRIVER === 'firestore'
-      ? config.FIRESTORE_AGENT_ID
-      : await assertPostgresInstallationOwner(getDb());
+  const ownerId = config.FIRESTORE_AGENT_ID;
   const checked = await readSelectedGoogleEncounter(
     repository,
     (connectionId, assertCurrent) =>

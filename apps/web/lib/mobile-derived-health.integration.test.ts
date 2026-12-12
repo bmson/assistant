@@ -120,7 +120,10 @@ function pauseMutation(init: RequestInit, body: unknown, method: 'POST' | 'PUT' 
   return { reading: reading.promise, release: release.resolve, response };
 }
 
-describe.each(['postgres', 'firestore'] as const)('G2 canonical consent on %s', (driver) => {
+// The web's derived health ports reads Firestore only (PostgreSQL retirement 2b).
+// The PostgreSQL branches left in this file go in stage 4.
+const drivers: readonly ('postgres' | 'firestore')[] = ['firestore'];
+describe.each(drivers)('G2 canonical consent on %s', (driver) => {
   const available =
     driver === 'postgres'
       ? !!process.env.ASSISTANT_TEST_TARGET_TOKEN
