@@ -206,6 +206,34 @@ export const googleCalendarConnectionSchema = z
 export type GoogleCalendarConnectionState = z.infer<typeof googleCalendarConnectionSchema> & {
   household?: HouseholdCalendarSettings;
 };
+export interface OnCallBinding {
+  ownerId: string;
+  connectionId: string;
+  accountSubject: string;
+  revision: string;
+  calendarId: string;
+}
+
+export function onCallBindingCurrent(
+  state: GoogleCalendarConnectionState | null,
+  binding: OnCallBinding,
+) {
+  const sources = state?.household?.choices.filter(({ purpose }) =>
+    isOnCallCalendarPurpose(purpose),
+  );
+  return (
+    state?.ownerId === binding.ownerId &&
+    state.connection?.id === binding.connectionId &&
+    state.connection.account.subject === binding.accountSubject &&
+    state.connection.status === 'connected' &&
+    state.household?.revision === binding.revision &&
+    state.household.choicesConfigured === true &&
+    sources?.length === 1 &&
+    sources[0]?.id === binding.calendarId &&
+    sources[0]?.purpose === 'on_call'
+  );
+}
+
 // Storage consumed by B2 schema-143. Keep this shape aligned with its strict decoder.
 export const storedHouseholdCalendarSettings = z
   .object({

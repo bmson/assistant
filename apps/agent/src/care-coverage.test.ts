@@ -2,10 +2,16 @@ import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { handleChatTurn } from '@assistant/application';
+import { createGoogleHouseholdCalendarService } from '@assistant/application/google-household-calendar';
 import { createSchoolRhythmService } from '@assistant/application/school-rhythm';
 import { createWeeklyCarePlanService } from '@assistant/application/weekly-care-plan';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
-import { executeTask, runDueSchedules } from '@assistant/core';
+import {
+  executeTask,
+  ownerNoticeObservationFence,
+  postOwnerNoticeWithDecisionFence,
+  runDueSchedules,
+} from '@assistant/core';
 import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
 import type {
   CareAvailabilityEvidence,
@@ -113,11 +119,21 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
       'Caregiver revoked before morning',
       'Caregiver plan withdrawn',
       'Caregiver unselected',
+      'Caregiver primary blocks',
+      'Caregiver secondary duty',
+      'Caregiver primary unconfirmed',
+      'Caregiver rota withdrawn',
     ] as const)(
     `replays S05 and S11 through saved school care on ${driver} (%s lead)`,
     async (leadCase) => {
       const scenario = leadCase;
       const caregiverCase = scenario.startsWith('Caregiver');
+      const withRota =
+        scenario === 'Caregiver primary blocks' ||
+        scenario === 'Caregiver secondary duty' ||
+        scenario === 'Caregiver primary unconfirmed' ||
+        scenario === 'Caregiver rota withdrawn';
+      const blocksCare = withRota && scenario !== 'Caregiver primary unconfirmed';
       const caregiverEpoch = randomUUID();
       if (!process.env.ASSISTANT_TEST_TARGET_TOKEN || process.env.NODE_ENV === 'production')
         throw new Error('Use pnpm test with isolated targets');
@@ -149,6 +165,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
           vi.stubEnv('GOOGLE_HOUSEHOLD_CONSENT_EPOCH', caregiverEpoch);
           vi.stubEnv('OWNER_EMAIL', 'synthetic@example.test');
         }
+        if (withRota) vi.stubEnv('GOOGLE_ON_CALL_ROTA_PREVIEW_ENABLED', 'true');
         resetConfigForTest();
         if (store) await store.doc('agents', ownerId).set(owner);
         if (sql) await sql.db.update(agents).set({ timezone: timeZone });
@@ -462,12 +479,46 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             choices: [{ id: selected, purpose: 'school' }],
           }),
         ).toBe(true);
+        const rotaId = 'fixture-on-call@example.test';
+        const rotaCalendar = {
+          id: rotaId,
+          name: 'Fixture rota',
+          summary: 'Fixture rota',
+          primary: false,
+          accessRole: 'owner',
+          dataOwner: 'synthetic@example.test',
+          timeZone,
+        };
+        const unused = async () => {
+          throw new Error('Unexpected Rota preview');
+        };
+        const rotaService = createGoogleHouseholdCalendarService(
+          connection,
+          () => ({
+            roster: async () => ({ calendars: [rotaCalendar], complete: true }),
+            details: unused,
+            busy: unused,
+          }),
+          false,
+          persistence.listHouseholdCalendarContacts,
+          false,
+          true,
+        );
+        const schoolSelection = withRota
+          ? (
+              await rotaService.saveOnCall(ownerId, {
+                connectionId,
+                revision: selectionRevision,
+                onCallCalendarId: rotaId,
+              })
+            ).revision
+          : selectionRevision;
         const attributionRevision = randomUUID();
         expect(
           await connection.saveHouseholdRole?.(
             ownerId,
             connectionId,
-            selectionRevision,
+            schoolSelection,
             attributionRevision,
             childId,
             'child',
@@ -523,9 +574,55 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
         let revokeOnRead = false;
         let eveningEvents: unknown[] = [];
         let rosterUnavailable = false;
+        const rotaReads: string[] = [];
         const provider = vi
           .spyOn(GoogleClient.prototype, 'api')
           .mockImplementation(async (path) => {
+            const url = new URL(path);
+            if (
+              withRota &&
+              url.pathname.endsWith(`/users/me/calendarList/${encodeURIComponent(rotaId)}`)
+            )
+              return rotaCalendar;
+            if (
+              withRota &&
+              url.pathname.endsWith(`/calendars/${encodeURIComponent(rotaId)}/events`)
+            ) {
+              expect(url.searchParams.get('fields')).toContain('extendedProperties(private)');
+              const timeMin = url.searchParams.get('timeMin');
+              const timeMax = url.searchParams.get('timeMax');
+              if (!timeMin || !timeMax) throw new Error('Unbounded rota read');
+              rotaReads.push(timeMin);
+              return {
+                items: [
+                  {
+                    id: 'fixture-coverage',
+                    status: 'confirmed',
+                    start: { dateTime: timeMin },
+                    end: { dateTime: timeMax },
+                    extendedProperties: {
+                      private: {
+                        assistantRota: 'coverage-v1',
+                        assistantRotaPublishedAt: '2026-11-23T01:00:00Z',
+                      },
+                    },
+                  },
+                  {
+                    id: 'fixture-duty',
+                    status: 'confirmed',
+                    start: { dateTime: '2026-11-27T15:00:00-08:00' },
+                    end: { dateTime: '2026-11-27T16:00:00-08:00' },
+                    extendedProperties: {
+                      private: {
+                        assistantRota: 'shift-v1',
+                        assistantRotaDuty:
+                          scenario === 'Caregiver secondary duty' ? 'secondary' : 'primary',
+                      },
+                    },
+                  },
+                ],
+              };
+            }
             if (path.startsWith(`https://www.googleapis.com/calendar/v3${eventPath}`)) {
               exactCalendarReads++;
               if (scenario === 'Sunday dismissal') {
@@ -679,6 +776,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               kind: 'confirmed' as const,
               ownerCare: { start: '09:00', end: '17:00' },
               ownerOutOfOffice: { start: '11:00', end: '15:00' },
+              ...(blocksCare && { primaryDutyBlocksCare: true as const }),
               camp: { start: '13:00', end: '14:00' },
             };
             const caregiver = {
@@ -758,17 +856,33 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             if (scenario === 'Caregiver revoked') await revokeCaregiver();
             const sundayCard = await fire(sunday, WEEKLY_REVIEW_SCHEDULE.name);
             expect(sundayCard).toBeDefined();
+            const expectedCare =
+              scenario === 'Caregiver primary unconfirmed'
+                ? /Care coverage needs confirmation/
+                : scenario === 'Caregiver primary blocks' || scenario === 'Caregiver rota withdrawn'
+                  ? /Care coverage needed.*3:00 PM.*4:00 PM/
+                  : scenario === 'Caregiver gap'
+                    ? /Care coverage needed.*12:00 PM.*1:00 PM/
+                    : scenario === 'Caregiver unselected'
+                      ? /Care coverage needed.*11:00 AM.*1:00 PM/
+                      : /Care coverage confirmed.*9:00 AM.*5:00 PM/;
             if (scenario === 'Caregiver revoked') {
               expect(sundayCard?.text).toContain('Care coverage is unverified.');
               expect(sundayCard?.text).not.toMatch(/Care coverage (confirmed|needed)/);
-            } else if (scenario === 'Caregiver gap' || scenario === 'Caregiver unselected') {
-              expect(sundayCard?.text).toMatch(
-                scenario === 'Caregiver gap'
-                  ? /Care coverage needed.*12:00 PM.*1:00 PM/
-                  : /Care coverage needed.*11:00 AM.*1:00 PM/,
-              );
             } else {
-              expect(sundayCard?.text).toMatch(/Care coverage confirmed.*9:00 AM.*5:00 PM/);
+              expect(sundayCard?.text).toMatch(expectedCare);
+            }
+            if (withRota) {
+              expect(sundayCard?.text).toContain(
+                scenario === 'Caregiver secondary duty'
+                  ? 'Secondary on-call duty'
+                  : 'Primary on-call duty',
+              );
+              expect(
+                sundayCard?.text?.match(/Care coverage (confirmed|needed|needs confirmation)/g) ??
+                  [],
+              ).toHaveLength(1);
+              expect(rotaReads).toContain('2026-11-23T08:00:00.000Z');
             }
 
             if (scenario === 'Caregiver plan withdrawn') {
@@ -782,8 +896,61 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               );
             }
             if (scenario === 'Caregiver revoked before morning') await revokeCaregiver();
+            if (scenario === 'Caregiver rota withdrawn') {
+              const current = await connection.getHousehold?.(ownerId);
+              if (!current?.household) throw new Error('Missing saved rota');
+              await rotaService.saveOnCall(ownerId, {
+                connectionId,
+                revision: current.household.revision,
+                onCallCalendarId: null,
+              });
+            }
             const fridayMorning = '2026-11-27T15:45:00Z';
             clockAt('2026-11-27T15:44:00Z');
+            if (scenario === 'Caregiver primary blocks') {
+              const calendar = await connection.getHousehold?.(ownerId);
+              const record = await carePlans.read(ownerId, childId, weekStart);
+              const noticeStore = sql?.db ?? persistence.ownerNotices;
+              if (!calendar?.connection || !calendar.household || !record || !noticeStore)
+                throw new Error('Missing current publication evidence');
+              const { days: _days, ...plan } = record;
+              const binding = {
+                ownerId,
+                connectionId: calendar.connection.id,
+                accountSubject: calendar.connection.account.subject,
+                revision: calendar.household.revision,
+                calendarId: rotaId,
+              };
+              const observationFence = await ownerNoticeObservationFence(noticeStore, ownerId);
+              for (const onCall of [
+                { binding: { ...binding, revision: randomUUID() }, expiresAt: fridayMorning },
+                { binding, expiresAt: fixtureTime.toISOString() },
+              ]) {
+                expect(
+                  await postOwnerNoticeWithDecisionFence(noticeStore, {
+                    agentId: ownerId,
+                    text: 'Synthetic stale school care',
+                    now: fixtureTime,
+                    observationFence,
+                    suggestionSourceRefs: [],
+                    requiredSuggestionSourceRefs: [],
+                    securityIncidents: [],
+                    schoolCare: [
+                      {
+                        plan,
+                        onCall,
+                        ownerDay: friday,
+                        ownerTimeZone: timeZone,
+                        schoolDay: friday,
+                        schoolTimeZone: timeZone,
+                        expiresAt: new Date(fridayMorning),
+                        endsAt: '2026-11-27T23:00:00.000Z',
+                      },
+                    ],
+                  }),
+                ).toMatchObject({ status: 'stale', inactiveSchoolCareChildIds: [childId] });
+              }
+            }
             const morning = await scheduleRepository.ensure({
               agentId: ownerId,
               name: DAILY_BRIEFING,
@@ -798,18 +965,31 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             expect(cards).not.toMatch(
               /PRIVATE CARE|caregiver-participant|caregiver-busy|different-purpose|fixture-caregiver/,
             );
-            if (scenario === 'Caregiver gap' || scenario === 'Caregiver unselected') {
-              expect(JSON.stringify(morningCard)).toMatch(
-                scenario === 'Caregiver gap'
-                  ? /Care coverage needed.*12:00 PM.*1:00 PM/
-                  : /Care coverage needed.*11:00 AM.*1:00 PM/,
-              );
-            } else if (scenario === 'Caregiver covered') {
-              expect(JSON.stringify(morningCard)).toMatch(
-                /Care coverage confirmed.*9:00 AM.*5:00 PM/,
-              );
-            } else {
+            if (
+              scenario === 'Caregiver revoked' ||
+              scenario === 'Caregiver revoked before morning' ||
+              scenario === 'Caregiver plan withdrawn' ||
+              scenario === 'Caregiver rota withdrawn'
+            ) {
               expect(JSON.stringify(morningCard ?? null)).not.toContain('School care');
+            } else {
+              expect(JSON.stringify(morningCard)).toMatch(expectedCare);
+              if (withRota) {
+                expect(rotaReads).toContain('2026-11-27T17:00:00.000Z');
+                const parts: unknown[] = Array.isArray(morningCard?.parts) ? morningCard.parts : [];
+                const morningText = JSON.stringify(
+                  parts.filter(
+                    (part) =>
+                      typeof part === 'object' &&
+                      part !== null &&
+                      'type' in part &&
+                      part.type === 'data-card',
+                  ),
+                );
+                expect(
+                  morningText.match(/Care coverage (confirmed|needed|needs confirmation)/g),
+                ).toHaveLength(1);
+              }
             }
             const chatReadbacks: Array<{ id: string; taskId: string; text: string }> = [];
             if (scenario === 'Caregiver covered') {
@@ -873,6 +1053,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                     sundayCard,
                     morningCard,
                     providerCalls: fetcher.mock.calls.length,
+                    rotaReads,
                     chatReadbacks,
                   },
                   null,
