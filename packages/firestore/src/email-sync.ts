@@ -2963,15 +2963,13 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
     allowedLifecycle?: readonly string[];
   }): Promise<boolean> {
     if (input.agentId !== this.agentId) return false;
-    const ref = this.store.doc(
-      'emailBookingOccurrences',
-      emailBookingOccurrenceId(input.agentId, input.bookingKey),
-    );
+    const id = emailBookingOccurrenceId(input.agentId, input.bookingKey);
+    const ref = this.store.doc('emailBookingOccurrences', id);
     const snapshot = await ref.get();
     if (!snapshot.exists) return false;
     const row = decodeRecord<Records['emailBookingOccurrences']>(snapshot.data());
     return (
-      row.id === ref.id &&
+      (row.id === id || row.id === ref.id) &&
       row.agentId === input.agentId &&
       row.bookingKey === input.bookingKey &&
       row.sourceAuthenticated === true &&

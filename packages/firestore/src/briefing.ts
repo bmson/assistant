@@ -11,6 +11,7 @@ import {
   deliveryDateWindow,
   deliveryMorning,
   EVENING_DELIVERY_SCAN_LIMIT,
+  emailBookingOccurrenceId,
   emailIngestReadable,
   isHouseholdHandoffTask,
   practiceChangeFromMail,
@@ -214,8 +215,17 @@ export class FirestoreBriefingRepository implements BriefingRepository {
       .limit(2_000)
       .get();
     return snapshot.docs.flatMap((doc) => {
-      const row = owned<Records['emailBookingOccurrences']>(doc, agentId);
-      return row && row.sourceAuthenticated === true ? [row] : [];
+      const row = decodeRecord<Records['emailBookingOccurrences']>(doc.data());
+      if (row.agentId !== agentId || row.sourceAuthenticated !== true) return [];
+      // Gmail intake stores the encoded document ID on booking rows. Portable
+      // records can retain their logical ID.
+      if (typeof row.id === 'string' && row.id && documentKey(row.id) === doc.id) return [row];
+      return row.id === doc.id &&
+        typeof row.bookingKey === 'string' &&
+        row.bookingKey &&
+        documentKey(emailBookingOccurrenceId(agentId, row.bookingKey)) === doc.id
+        ? [row]
+        : [];
     });
   }
 

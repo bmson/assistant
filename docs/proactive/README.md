@@ -82,6 +82,8 @@ E7’s Open items view shows commitments explicitly linked by the owner from Ope
 
 E4 invoice Snooze is in review for Firestore web Chat. The [saved-card action](target-design.md) defers a current invoice notice without changing payment state.
 
+E4’s saved booking proposal opens a separate review for the personal primary calendar. The reviewed event keeps the saved title and start time, includes no attendees, and checks the booking revision again before creating the event.
+
 The D7 signed transaction import requires an owner-authorized source for one account. The morning briefing saves private notices for posted payroll from the selected originator and for settled purchases above an optional owner-set threshold. The local OFX gateway accepts qualifying exports directly from the institution. [Source setup and receipt contract](payroll-source.md)
 
 The D7 monthly renewal schedule starts disabled. After owner opt-in it runs at 09:00 local time on the first of each month and saves one digest of eligible source-linked items in Notifications.
