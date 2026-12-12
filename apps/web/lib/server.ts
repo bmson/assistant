@@ -64,7 +64,7 @@ import {
   changeChatModel,
   checkReadiness,
   checkReadinessWithProbe,
-  correctKnowledgeGraphRelation,
+  type correctKnowledgeGraphRelation,
   correctOwnerCommitment,
   correctOwnerKnowledgeGraphFactFromRepository,
   createCardFormAdmissionService,
@@ -84,8 +84,6 @@ import {
   downloadArtifact,
   downloadArtifactWithLookup,
   editAssistantSkill,
-  exportLongTermMemoryData,
-  forgetLongTermMemory,
   getChatConversationView,
   getCostsDashboard,
   getDocument,
@@ -1468,8 +1466,6 @@ function createApplication(options: { profileMemory?: ProfileMemoryCommandPersis
     uploadDocument: (input: { name: string; title?: string; mime?: string; bytes: Buffer }) =>
       uploadDocument(db, workspace, input),
     downloadArtifact: (path: string) => downloadArtifact(db, workspace, path),
-    exportLongTermMemoryData: () => exportLongTermMemoryData(db),
-    forgetLongTermMemory: () => forgetLongTermMemory(db, workspace),
     getImports: (input?: {
       sourceCursor?: string | null;
       filesCursor?: string | null;
