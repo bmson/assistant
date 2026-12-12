@@ -1102,17 +1102,7 @@ export function mailMoment(
   };
 }
 
-export function commitmentMoment(
-  row: {
-    id: string;
-    title: string;
-    nextAction: string;
-    dueAt: Date;
-    updatedAt?: Date;
-  },
-  timeZone: string,
-  now: Date,
-): PulseMoment {
+export function commitmentMoment(row: PulseCommitment, timeZone: string, now: Date): PulseMoment {
   const when = ownerDateTime(row.dueAt.toISOString(), timeZone);
   const urgency = timeUrgency(row.dueAt.toISOString(), now, MOMENT_HORIZON_HOURS.interrupt * 60);
   const title = collapseWhitespace(row.title);
@@ -1141,6 +1131,7 @@ export function commitmentMoment(
     },
     priority: 50,
     urgency,
+    sourceConfidence: row.confidence === undefined ? undefined : Number(row.confidence),
   };
 }
 
@@ -1438,6 +1429,7 @@ export function postgresPulseRepository(db: Db): PulseRepository {
           nextAction: commitments.nextAction,
           dueAt: commitments.dueAt,
           updatedAt: commitments.updatedAt,
+          confidence: commitments.confidence,
         })
         .from(commitments)
         .where(

@@ -551,6 +551,7 @@ export class FirestorePulseRepository implements PulseRepository {
           nextAction: row.nextAction,
           dueAt: row.dueAt,
           updatedAt: row.updatedAt,
+          confidence: row.confidence,
         });
         if (rows.length >= input.limit) return rows;
       }
