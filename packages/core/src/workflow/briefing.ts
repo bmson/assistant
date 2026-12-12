@@ -1637,9 +1637,10 @@ async function composeBriefing(
     ]);
     let calendar = observedCalendar;
     let calendarTrimmed = false;
-    let deliveries = [
-      ...new Map(deliveryRows.map((delivery) => [delivery.momentKey, delivery])).values(),
-    ];
+    const discoveredDeliveries = new Map(
+      deliveryRows.map((delivery) => [delivery.momentKey, delivery]),
+    );
+    let deliveries = [...discoveredDeliveries.values()];
     let invitationReminders = rsvpSlot
       ? await (portable
           ? (portable.briefing.invitationReminders?.(agent, rsvpSlot, now) ?? Promise.resolve([]))
@@ -1767,7 +1768,7 @@ async function composeBriefing(
           futureOccurrences.set(row.id, commitmentDigestMomentKey(row.id, row.dueAt));
         }
       }
-      const currentKeys = [...currentOccurrences.values()];
+      const currentKeys = [...currentOccurrences.values(), ...discoveredDeliveries.keys()];
       if (groundedBill) currentKeys.push(groundedBill.momentKey);
       const futureKeys = [...futureOccurrences.values()];
       if (currentKeys.length || futureKeys.length) {
@@ -1784,6 +1785,13 @@ async function composeBriefing(
           ({ id }) => !said.has(currentOccurrences.get(id) ?? futureOccurrences.get(id) ?? ''),
         );
         if (groundedBill && said.has(groundedBill.momentKey)) groundedBill = null;
+        const priorDeliveries = deliveries.filter(({ momentKey }) => said.has(momentKey));
+        if (priorDeliveries.length) {
+          deliveries = deliveries.filter(({ momentKey }) => !said.has(momentKey));
+          await opts
+            .shipmentAudit?.('suppressed', priorDeliveries, new Date())
+            .catch(() => undefined);
+        }
       }
     }
     const legacyCommitments = (rows: typeof stackCommitments) =>
@@ -2506,9 +2514,7 @@ async function composeBriefing(
           row.category !== 'financial' &&
           !hasSchoolFormDeadline(row.dates) &&
           row.channelMessageId !== groundedBill?.channelMessageId &&
-          !deliveries.some(
-            ({ momentKey }) => momentKey === `delivery-today:${row.channelMessageId}`,
-          ) &&
+          !discoveredDeliveries.has(`delivery-today:${row.channelMessageId}`) &&
           !invitationReminders.some(
             ({ providerMessageId }) => row.channelMessageId === `gmail:${providerMessageId}`,
           ),
