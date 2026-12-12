@@ -1,4 +1,5 @@
 import {
+  birthdayStackLeadMomentKey,
   briefingMessageKey,
   commitmentDigestMomentKey,
   commitmentDueMomentKey,
@@ -50,6 +51,7 @@ type Child = {
   category?: unknown;
   startsAt?: unknown;
   weatherImpact?: { phase?: unknown; occurrence?: unknown };
+  occasionReminder?: { stage?: unknown; occasionId?: unknown; occurrence?: unknown };
 };
 
 type BriefingPart = {
@@ -123,6 +125,21 @@ function weatherClaim(card: Child, key: string, at: Date, timeZone: string) {
   return { kind: 'weather-impact', momentKey: key, hasSavedNotice };
 }
 
+function birthdayLeadKind(card: Child, key: string) {
+  if (card.category !== 'occasion') return null;
+  const { stage, occasionId, occurrence } = card.occasionReminder ?? {};
+  if (
+    (stage !== 'order' && stage !== 'ship-ahead') ||
+    typeof occasionId !== 'string' ||
+    !occasionId ||
+    typeof occurrence !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(occurrence) ||
+    key !== birthdayStackLeadMomentKey({ stage, occasionId, occurrence })
+  )
+    return null;
+  return stage === 'order' ? 'occasion-lead' : 'gift-ship-by';
+}
+
 export async function readRankedMorningDeliveryClaims(
   tx: Transaction,
   store: InstallationStore,
@@ -143,11 +160,34 @@ export async function readRankedMorningDeliveryClaims(
     return [];
 
   const at = message.createdAt;
+  async function matchesSavedReceipt(momentKey: string) {
+    const id = momentReceiptId(agentId, momentKey);
+    const receipt = decodeRecord<Records['commitmentDigestMentions'] | undefined>(
+      (await tx.get(store.doc('commitmentDigestMentions', id))).data(),
+    );
+    return (
+      receipt?.id === id &&
+      receipt.agentId === agentId &&
+      receipt.momentKey === momentKey &&
+      receipt.messageId === message.id &&
+      receipt.deliveredAt instanceof Date &&
+      +receipt.deliveredAt === +at
+    );
+  }
+
   const claims = await Promise.all(
     stack.cards.map(async (card) => {
       const key = card.id;
       if (key.startsWith('weather-impact:morning:'))
         return weatherClaim(card, key, at, stack.timeZone);
+
+      const birthdayKind = birthdayLeadKind(card, key);
+      if (birthdayKind)
+        return {
+          kind: birthdayKind,
+          momentKey: key,
+          hasSavedNotice: await matchesSavedReceipt(key),
+        };
 
       if (card.category === 'school' && /^morning-school-(?:pickup|care):[a-f0-9]{64}$/.test(key)) {
         const kind = key.startsWith('morning-school-pickup:')
@@ -180,18 +220,7 @@ export async function readRankedMorningDeliveryClaims(
         moment.deliveredAt instanceof Date &&
         +moment.deliveredAt === +at;
       if (!hasSavedNotice && sourceId && dueAt) {
-        const digestKey = commitmentDigestMomentKey(sourceId, dueAt);
-        const digestId = momentReceiptId(agentId, digestKey);
-        const digest = decodeRecord<Records['commitmentDigestMentions'] | undefined>(
-          (await tx.get(store.doc('commitmentDigestMentions', digestId))).data(),
-        );
-        hasSavedNotice =
-          digest?.id === digestId &&
-          digest.agentId === agentId &&
-          digest.momentKey === digestKey &&
-          digest.messageId === message.id &&
-          digest.deliveredAt instanceof Date &&
-          +digest.deliveredAt === +at;
+        hasSavedNotice = await matchesSavedReceipt(commitmentDigestMomentKey(sourceId, dueAt));
       }
       return { kind, momentKey, hasSavedNotice };
     }),

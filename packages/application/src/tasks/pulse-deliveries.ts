@@ -25,6 +25,8 @@ const labels = {
   'bill-due': 'Bills due',
   'commitment-due': 'Commitments due',
   'commitment-closed': 'Tracked email work closed',
+  'occasion-lead': 'Occasion reminders',
+  'gift-ship-by': 'Gift shipping reminders',
   'situation-change': 'Plan needs review',
   'thanksgiving-pack': 'Thanksgiving plans',
   'trip-pack': 'Trip plans',
