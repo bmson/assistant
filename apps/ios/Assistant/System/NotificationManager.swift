@@ -491,6 +491,9 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         _ actionIdentifier: String, category: String, userInfo: [AnyHashable: Any]
     ) -> AssistantNotificationDestination? {
         guard userInfo["reviewApprovalId"] == nil || category == approvalReviewCategory else { return nil }
+        if userInfo["reminderSnoozeOperationId"] != nil || userInfo["reminderDoneOperationId"] != nil {
+            guard category == reminderOccurrenceCategory else { return nil }
+        }
         switch actionIdentifier {
         case shipmentSnoozeAction, shipmentDoneAction:
             guard category == shipmentCategory,
@@ -507,7 +510,7 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         }
         if category == reminderOccurrenceCategory ||
            actionIdentifier == snoozeReminderOccurrenceAction || actionIdentifier == doneReminderOccurrenceAction {
-            guard category == reminderOccurrenceCategory else { return nil }
+            guard category == reminderOccurrenceCategory, userInfo["approvalId"] == nil else { return nil }
             switch actionIdentifier {
             case snoozeReminderOccurrenceAction:
                 return AssistantNotificationDestination(userInfo: userInfo, reminderDecision: .snooze)

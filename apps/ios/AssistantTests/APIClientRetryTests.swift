@@ -9264,6 +9264,59 @@ extension APIClientRetryTests {
         XCTAssertTrue(StubURLProtocol.attempts.isEmpty)
     }
 
+    func testApprovalAndReminderNotificationShapesAreMutuallyExclusive() throws {
+        let approvalCategory = NotificationManager.approvalReviewCategory
+        let reminderCategory = NotificationManager.reminderOccurrenceCategory
+        let review = NotificationManager.reviewApprovalsAction
+        let snooze = NotificationManager.snoozeReminderOccurrenceAction
+        let done = NotificationManager.doneReminderOccurrenceAction
+        let operation = "reminder-occurrence:" + String(repeating: "a", count: 64)
+        let doneOperation = "reminder-occurrence:" + String(repeating: "b", count: 64)
+        let approval: [AnyHashable: Any] = [
+            "route": "approvals", "agentId": notificationOtherID, "reviewApprovalId": notificationSideID,
+        ]
+        let reminder: [AnyHashable: Any] = [
+            "route": "chat", "agentId": notificationOtherID,
+            "conversationId": notificationPrimaryID, "messageId": notificationSideID,
+            "messageKind": "reminder", "reminderSnoozeOperationId": operation,
+            "reminderDoneOperationId": doneOperation,
+        ]
+        XCTAssertEqual(NotificationManager.responseDestination(
+            review, category: approvalCategory, userInfo: approval
+        )?.reviewApprovalID, notificationSideID)
+        XCTAssertEqual(NotificationManager.responseDestination(
+            snooze, category: reminderCategory, userInfo: reminder
+        )?.reminderChoice?.operationID, operation)
+        XCTAssertEqual(NotificationManager.responseDestination(
+            done, category: reminderCategory, userInfo: reminder
+        )?.reminderChoice?.operationID, doneOperation)
+        XCTAssertEqual(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier, category: reminderCategory, userInfo: reminder
+        )?.messageID, notificationSideID)
+
+        for key in ["reminderSnoozeOperationId", "reminderDoneOperationId"] {
+            var mixed = approval
+            mixed[key] = operation
+            XCTAssertNil(NotificationManager.responseDestination(review, category: approvalCategory, userInfo: mixed))
+            XCTAssertNil(NotificationManager.responseDestination(
+                UNNotificationDefaultActionIdentifier, category: approvalCategory, userInfo: mixed
+            ))
+        }
+        for key in ["reviewApprovalId", "approvalId"] {
+            var mixed = reminder
+            mixed[key] = notificationSideID
+            XCTAssertNil(NotificationManager.responseDestination(snooze, category: reminderCategory, userInfo: mixed))
+            XCTAssertNil(NotificationManager.responseDestination(done, category: reminderCategory, userInfo: mixed))
+            XCTAssertNil(NotificationManager.responseDestination(
+                UNNotificationDefaultActionIdentifier, category: reminderCategory, userInfo: mixed
+            ))
+        }
+
+        var malformed = reminder
+        malformed["reminderSnoozeOperationId"] = "reminder-occurrence:invalid"
+        XCTAssertNil(NotificationManager.responseDestination(snooze, category: reminderCategory, userInfo: malformed))
+    }
+
     @MainActor
     func testTargetlessPushesKeepTheirSignedInDestinations() async throws {
         let model = try await notificationModel()
