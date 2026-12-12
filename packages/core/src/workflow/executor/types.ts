@@ -254,7 +254,13 @@ export interface ExecutorDeps {
    */
   notifyApproval?: (
     task: TaskRow,
-    approvals: Array<{ taskId: string; shortCode: string; summary: string; toolName?: string }>,
+    approvals: Array<{
+      taskId: string;
+      approvalId: string;
+      shortCode: string;
+      summary: string;
+      toolName?: string;
+    }>,
   ) => Promise<void>;
   /**
    * Out-of-band owner ping for async events the owner would otherwise only see

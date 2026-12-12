@@ -988,6 +988,7 @@ export async function resumePendingApprovals(rc: RunContext): Promise<ExecuteRes
             task,
             missingOwner.map(({ pending, approval }) => ({
               taskId: task.id,
+              approvalId: approval.id,
               shortCode: approval.shortCode,
               summary: approval.summary,
               toolName: pending.toolName,
@@ -1140,6 +1141,7 @@ export async function runDirectDocumentRead(rc: RunContext): Promise<ExecuteResu
           .notifyApproval(task, [
             {
               taskId: task.id,
+              approvalId: outcome.approvalId,
               shortCode: outcome.shortCode,
               summary: outcome.summary,
               toolName: documentReadIntent.toolName,
