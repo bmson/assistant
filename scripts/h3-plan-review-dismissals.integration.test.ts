@@ -60,6 +60,7 @@ import {
   eveningNoModelDispatchWitness,
   momentReceiptId,
   nextCivilDay,
+  notificationLeg,
   ownerLocalDay,
   ownerLocalMinutes,
   pulseNoticeMessageId,
@@ -75,6 +76,7 @@ import type { ApnsClient } from '@assistant/tools/modules/push';
 import { eq } from 'drizzle-orm';
 import { chromium } from 'playwright';
 import { expect, it, vi } from 'vitest';
+import { policyGatedOutOfBand } from '../apps/agent/src/deps.js';
 import {
   publishFirestoreSweepRecovery,
   publishPostgresSweepRecovery,
@@ -104,6 +106,7 @@ import {
 import { decodeRecord, encodeRecord } from '../packages/firestore/src/store.js';
 import { type EmailSyncDeps, processMessage } from '../packages/modules/src/google/email-sync.js';
 import { notifyOwnerByPush } from '../packages/modules/src/push/channel.js';
+import { recordWatchFire } from '../packages/modules/src/watches/fire.js';
 import {
   basic5IsolatedWebEnvironment,
   createBasic5AuthCookie,
@@ -112,6 +115,12 @@ import {
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 const ownerEmail = 'h3-fixture@example.test';
+const embeddingSpace = {
+  provider: 'synthetic',
+  model: 'h3-fixture',
+  dimensions: 1536,
+  revision: '1',
+};
 const hour = 3_600_000;
 const activityOnly = process.env.H3_ACTIVITY_READBACK_ONLY === '1';
 const savedDeliveryCount = activityOnly ? 17 : 16;
@@ -273,6 +282,7 @@ async function dismissInChat(input: {
     const anonymousBody = await anonymous.text();
     expect(anonymousBody).not.toContain('Plan needs review suggestions');
     expect(anonymousBody).not.toContain('Proactive Chat deliveries');
+    expect(anonymousBody).not.toContain('Watch activity');
     if (input.storeId) {
       const anonymousCosts = await fetch(`${origin}/costs`, { redirect: 'manual' });
       expect(await anonymousCosts.text()).not.toContain('Proactive publishing model cost');
@@ -287,6 +297,28 @@ async function dismissInChat(input: {
     const activity = page.getByRole('region', { name: 'Plan needs review suggestions' });
     await page.goto(`${origin}/tasks`, { timeout: 120_000 });
     await activity.getByText(/0 of 2 dismissed/).waitFor();
+    if (input.storeId) {
+      const watchActivity = page.getByRole('region', { name: 'Watch activity' });
+      const cells = (kind: string) =>
+        watchActivity
+          .getByRole('rowheader', { name: kind, exact: true })
+          .locator('..')
+          .getByRole('cell')
+          .allTextContents();
+      const evidence = process.env.H3_PLAN_REVIEW_EVIDENCE;
+      await expect.poll(() => cells('Email')).toEqual(['1', '1', '0', 'Quiet hours · 1']);
+      await expect.poll(() => cells('Website')).toEqual(['2', '1', '1', 'None recorded']);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await expect.poll(() => cells('Email')).toEqual(['1', '1', '0', 'Quiet hours · 1']);
+      await expect.poll(() => cells('Website')).toEqual(['2', '1', '1', 'None recorded']);
+      if (evidence) {
+        await watchActivity.screenshot({ path: resolve(evidence, 'firestore-watch-activity.png') });
+        await writeFile(
+          resolve(evidence, 'firestore-watch-activity.txt'),
+          (await watchActivity.textContent()) ?? '',
+        );
+      }
+    }
     const deliveries = page.getByRole('region', { name: 'Proactive in-app deliveries' });
     expect(await deliveries.textContent()).toContain(`${savedDeliveryCount} saved Chat deliveries`);
     await deliveries.getByText(/Commitments due · 1 delivered/).waitFor();
@@ -757,12 +789,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
     async function extendedPublishers() {
       if (db) await db.update(agents).set({ timezone: 'UTC' }).where(eq(agents.id, owner));
       const persistence = store
-        ? createFirestoreExecutionPersistence(store, owner, {
-            provider: 'synthetic',
-            model: 'h3-fixture',
-            dimensions: 1536,
-            revision: '1',
-          })
+        ? createFirestoreExecutionPersistence(store, owner, embeddingSpace)
         : {
             ...createPostgresExecutionPersistence(required(db)),
             emailSync: createPostgresEmailSyncRepository(required(db), owner),
@@ -1849,6 +1876,155 @@ for (const driver of ['postgres', 'firestore'] as const) {
       expect(await curiosityHolds()).toEqual([expect.objectContaining({ moment: null })]);
       await setHidden(curiosity.messageId, false);
       await verifyCuriosity(true);
+
+      if (store) {
+        const { firestoreWatchActivity } = await import('@assistant/firestore/watch-activity');
+        const { watches, messages, nudgePolicy } = createFirestoreExecutionPersistence(
+          store,
+          owner,
+          embeddingSpace,
+        );
+        const now = new Date();
+        const empty = await firestoreWatchActivity(store, owner, reportAt());
+        expect(empty.map(({ produced, delivered }) => [produced, delivered])).toEqual([
+          [0, 0],
+          [0, 0],
+        ]);
+        const createWatch = (kind: 'email' | 'web') =>
+          watches.create({
+            agentId: owner,
+            conversationId: notice.conversationId,
+            kind,
+            tier: 'notify',
+            name: `Synthetic ${kind} watch`,
+            match: {},
+            maxFires: null,
+            expiresAt: new Date(+now + hour),
+          });
+        // Use the production gate for the quiet-hours receipt. The website control
+        // instead exercises a failed synthetic transport after saving Chat.
+        const inner = vi.fn(async () => notificationLeg('push', 'failed', 'provider-unavailable'));
+        const gated = policyGatedOutOfBand(
+          required(nudgePolicy),
+          async () => ({ id: owner, timezone: 'UTC' }),
+          {
+            notifyOwner: inner,
+            notifyApprovals: async () => undefined,
+          },
+        );
+        const publish = (watch: Awaited<ReturnType<typeof createWatch>>, triggerRef: string) =>
+          recordWatchFire(
+            {
+              watches,
+              messages,
+              notifyOwner: watch.kind === 'email' ? gated.notifyOwner : inner,
+            },
+            watch,
+            { triggerRef, text: watch.name, channelMessageId: triggerRef },
+            now,
+          );
+        const email = await createWatch('email');
+        const website = await createWatch('web');
+        const mailTrigger = 'gmail:synthetic-activity-email';
+        const webTrigger = 'web:synthetic-activity-website';
+        const mail = await publish(email, mailTrigger);
+        const web = await publish(website, webTrigger);
+        expect(mail.recorded).toBe(true);
+        expect(web.recorded).toBe(true);
+        expect(inner).toHaveBeenCalledTimes(1);
+        expect(await publish(email, mailTrigger)).toMatchObject({
+          recorded: false,
+          fireId: mail.fireId,
+        });
+        expect(await publish(website, webTrigger)).toMatchObject({
+          recorded: false,
+          fireId: web.fireId,
+        });
+        // An admitted occurrence can exist before outbox delivery.
+        const pending = await watches.recordFire({
+          agentId: owner,
+          watchId: website.id,
+          triggerRef: 'web:synthetic-unpublished',
+          summary: 'Undrained watch match',
+          excerpt: '',
+          now,
+        });
+        expect(pending.recorded).toBe(true);
+        const mailEffects = await watches.fireEffectsForFire(owner, required(mail.fireId));
+        const webEffects = await watches.fireEffectsForFire(owner, required(web.fireId));
+        const dashboard = required(mailEffects.find(({ kind }) => kind === 'dashboard_notice'));
+        const { messageId } = dashboard.result as { messageId: string };
+        expect(messageId).toBeTruthy();
+        expect(mailEffects).toContainEqual(
+          expect.objectContaining({
+            kind: 'owner_notification',
+            result: notificationLeg('out-of-band', 'held', 'quiet-hours'),
+          }),
+        );
+        expect(webEffects).toContainEqual(
+          expect.objectContaining({
+            kind: 'owner_notification',
+            result: notificationLeg('push', 'failed', 'provider-unavailable'),
+          }),
+        );
+        const totals = await firestoreWatchActivity(store, owner, reportAt());
+        expect(totals).toEqual([
+          {
+            kind: 'email',
+            produced: 1,
+            delivered: 1,
+            holds: { 'quiet-hours': 1, 'sleep-window': 0, 'daily-cap': 0 },
+          },
+          {
+            kind: 'web',
+            produced: 2,
+            delivered: 1,
+            holds: { 'quiet-hours': 0, 'sleep-window': 0, 'daily-cap': 0 },
+          },
+        ]);
+        expect(await firestoreWatchActivity(store, foreign, reportAt())).toEqual(empty);
+        expect(await firestoreWatchActivity(store, owner, new Date(+now + 24 * hour))).toEqual(
+          totals,
+        );
+        expect(await firestoreWatchActivity(store, owner, new Date(+now + 24 * hour + 1))).toEqual(
+          empty,
+        );
+        const conversation = store.doc('conversations', notice.conversationId);
+        await conversation.update({ agentId: foreign });
+        try {
+          const [foreignClaim] = await firestoreWatchActivity(store, owner, reportAt());
+          expect(foreignClaim).toMatchObject({
+            produced: 1,
+            delivered: 0,
+            holds: { 'quiet-hours': 0 },
+          });
+        } finally {
+          await conversation.update({ agentId: owner });
+        }
+        await setHidden(messageId, true);
+        const [hidden] = await firestoreWatchActivity(store, owner, reportAt());
+        expect(hidden).toMatchObject({ produced: 1, delivered: 0, holds: { 'quiet-hours': 0 } });
+        await setHidden(messageId, false);
+        expect(await firestoreWatchActivity(store, owner, reportAt())).toEqual(totals);
+        const evidence = process.env.H3_PLAN_REVIEW_EVIDENCE;
+        if (evidence)
+          await writeFile(
+            resolve(evidence, 'firestore-watch-receipts.json'),
+            JSON.stringify(
+              {
+                window: { startInclusive: now, expiresAfter: new Date(+now + 24 * hour) },
+                mailFireId: mail.fireId,
+                websiteFireId: web.fireId,
+                pendingFireId: pending.fireId,
+                mailEffects,
+                webEffects,
+                totals,
+              },
+              null,
+              2,
+            ),
+          );
+      }
 
       const mailAt = new Date();
       const mail = mailMoment(
