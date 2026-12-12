@@ -7,6 +7,8 @@ import {
   firestoreBriefingCostPublications,
   getFirestoreMobileCosts,
 } from '@assistant/firestore';
+import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
+import { firestoreReminderCostPublications } from '@assistant/firestore/reminder-cost-publications';
 import { COST_BASIS_LABELS, costBasis } from '@assistant/persistence';
 import Link from 'next/link';
 import { AutoRefresh } from '@/app/auto-refresh';
@@ -45,6 +47,7 @@ export default async function CostsPage() {
   const firestore = config.PERSISTENCE_DRIVER === 'firestore';
   let dashboard: Awaited<ReturnType<typeof getCostsDashboard>>;
   let publishingCosts: ReturnType<typeof proactivePublishingCostsView> | null = null;
+  const missingPublicationKinds: string[] = [];
   if (firestore) {
     const problems = validateAgentPersistenceConfig(config);
     if (problems.length) throw new Error(problems.join('; '));
@@ -55,12 +58,33 @@ export default async function CostsPage() {
     });
     try {
       dashboard = await getFirestoreMobileCosts(store, config.FIRESTORE_AGENT_ID);
-      publishingCosts = await firestoreBriefingCostPublications(store)(
-        config.FIRESTORE_AGENT_ID,
-        new Date(),
-      )
-        .then((rows) => proactivePublishingCostsView([], rows))
-        .catch(() => null);
+      const asOf = new Date();
+      const [briefings, reminders, pulse] = await Promise.allSettled([
+        firestoreBriefingCostPublications(store)(config.FIRESTORE_AGENT_ID, asOf),
+        firestoreReminderCostPublications(store, config.FIRESTORE_AGENT_ID, asOf),
+        firestorePulseCostPublications(store, config.FIRESTORE_AGENT_ID, asOf),
+      ]);
+      if (briefings.status === 'rejected') missingPublicationKinds.push('Briefings');
+      if (reminders.status === 'rejected') missingPublicationKinds.push('Scheduled reminders');
+      if (pulse.status === 'rejected') missingPublicationKinds.push('Pulse and monthly renewals');
+      if (
+        briefings.status === 'fulfilled' ||
+        reminders.status === 'fulfilled' ||
+        pulse.status === 'fulfilled'
+      ) {
+        try {
+          publishingCosts = proactivePublishingCostsView(
+            pulse.status === 'fulfilled' ? pulse.value.claims : [],
+            [
+              ...(briefings.status === 'fulfilled' ? briefings.value : []),
+              ...(reminders.status === 'fulfilled' ? reminders.value : []),
+              ...(pulse.status === 'fulfilled' ? pulse.value.publications : []),
+            ],
+          );
+        } catch {
+          publishingCosts = null;
+        }
+      }
     } finally {
       await store.db.terminate();
     }
@@ -161,7 +185,12 @@ export default async function CostsPage() {
 
       <PendingSpendingOverview overview={estimatedCostOverview} />
 
-      {firestore ? <ProactivePublishingCosts publishingCosts={publishingCosts} /> : null}
+      {firestore ? (
+        <ProactivePublishingCosts
+          publishingCosts={publishingCosts}
+          missingKinds={missingPublicationKinds}
+        />
+      ) : null}
 
       {/* Cap editing */}
       <section className="mt-6">

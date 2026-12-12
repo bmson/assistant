@@ -30,8 +30,34 @@ export function eveningNoModelDispatchEvidence(
     : 'conflicting';
 }
 
-export interface BriefingCostPublication {
-  kind: 'morning-briefing' | 'evening-look-ahead';
+const renewalNoModelDispatchPart = 'data-renewal-no-model-dispatch';
+
+export function renewalNoModelDispatchWitness(taskId: string, occurrenceId: string) {
+  return { type: renewalNoModelDispatchPart, data: { taskId, occurrenceId } };
+}
+
+export function renewalNoModelDispatchEvidence(
+  parts: unknown,
+  taskId: string,
+  occurrenceId: string,
+): 'verified' | 'missing' | 'conflicting' {
+  if (!Array.isArray(parts)) return 'missing';
+  const witnesses = parts.filter((part) => part?.type === renewalNoModelDispatchPart);
+  if (witnesses.length === 0) return 'missing';
+  return witnesses.length === 1 &&
+    witnesses[0].data?.taskId === taskId &&
+    witnesses[0].data?.occurrenceId === occurrenceId
+    ? 'verified'
+    : 'conflicting';
+}
+
+export interface ProactiveCostPublication {
+  kind:
+    | 'morning-briefing'
+    | 'evening-look-ahead'
+    | 'scheduled-reminder'
+    | 'pulse-execution'
+    | 'renewal';
   publicationKey: string;
   messageId: string;
   taskId: string;
@@ -44,6 +70,10 @@ export interface BriefingCostPublication {
   events: { id: string; reservationId: string | null; usd: string; evidence: CostEvidence }[];
   attempts: { id: string; status: string; attemptStartedAt: Date | null }[];
 }
+
+export type BriefingCostPublication = ProactiveCostPublication & {
+  kind: 'morning-briefing' | 'evening-look-ahead';
+};
 
 export type ReadBriefingCostPublications = (
   agentId: string,
@@ -142,10 +172,10 @@ const publicationOnlyCardKinds = {
 } as const;
 
 export function savedScheduledCardClaims(
-  publications: readonly BriefingCostPublication[],
+  publications: readonly ProactiveCostPublication[],
 ): PulseDeliveryClaim[] {
   return publications.flatMap(({ kind, cardKeys, canonicalPublication }) =>
-    canonicalPublication
+    canonicalPublication && (kind === 'morning-briefing' || kind === 'evening-look-ahead')
       ? cardKeys.flatMap((momentKey) => {
           const separator = momentKey.indexOf(':');
           if (separator < 0 || separator === momentKey.length - 1) return [];
@@ -159,7 +189,7 @@ export function savedScheduledCardClaims(
 }
 
 export function savedScheduledPublicationClaims(
-  publications: readonly BriefingCostPublication[],
+  publications: readonly ProactiveCostPublication[],
 ): PulseDeliveryClaim[] {
   return [
     ...publications.flatMap(({ kind, publicationKey, canonicalPublication }) =>

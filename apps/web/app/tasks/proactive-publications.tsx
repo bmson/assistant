@@ -11,13 +11,30 @@ function usd(micros: number) {
 
 export function ProactivePublishingCosts({
   publishingCosts,
+  missingKinds = [],
 }: {
   publishingCosts: PublishingCosts;
+  missingKinds?: readonly string[];
 }) {
   const publications = publishingCosts
     ? [
         { label: 'Morning Briefing', summary: 'Briefing', ...publishingCosts.briefing },
         { label: 'Evening look-ahead', summary: 'Evening look-ahead', ...publishingCosts.evening },
+        {
+          label: 'Scheduled reminders',
+          summary: 'scheduled reminder',
+          ...publishingCosts.reminders,
+        },
+        {
+          label: 'Pulse review executions',
+          summary: 'Pulse execution',
+          ...publishingCosts.pulseExecutions,
+        },
+        {
+          label: 'Monthly renewals',
+          summary: 'monthly renewal digest',
+          ...publishingCosts.renewals,
+        },
       ].filter(({ saved }) => saved > 0)
     : [];
   return (
@@ -33,8 +50,13 @@ export function ProactivePublishingCosts({
           <p className="mt-1 text-sm text-muted">
             Recorded model costs for saved Chat publications in the last 24 hours. When multiple
             cards share an operation, its cost belongs to the whole publication. Card shares stay
-            unpriced.
+            unpriced. Pulse review amounts cover the whole execution.
           </p>
+          {missingKinds.map((kind) => (
+            <p key={kind} className="mt-1 text-sm text-muted">
+              {kind} publishing cost data is unavailable.
+            </p>
+          ))}
           <div className="mt-3 overflow-x-auto">
             <table className="w-full text-left text-sm tabular-nums">
               <thead>
