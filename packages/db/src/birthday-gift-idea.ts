@@ -72,7 +72,8 @@ export async function readPostgresBirthdayGift(
     )
     .limit(2)
     .for('share');
-  if (!sameBirthdayGiftTarget(birthdayGiftTarget(rows, target.due), target)) return null;
+  if (!sameBirthdayGiftTarget(birthdayGiftTarget(rows, target.due, target.stage), target))
+    return null;
   const preferences = await db
     .select({
       id: memories.id,

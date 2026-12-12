@@ -4,7 +4,11 @@ import type { GoalSessionState } from './goals.js';
 import type { Records } from './records.js';
 import { reminderScheduleTemplate } from './reminders.js';
 import type { TaskCreateInput, TaskCreateResult } from './task-creation.js';
-import { isCareLeadSchedule, isWeeklyReviewSchedule } from './weekly-review.js';
+import {
+  isCareLeadSchedule,
+  isWeeklyRenewalLeadSchedule,
+  isWeeklyReviewSchedule,
+} from './weekly-review.js';
 
 export type ScheduleRecord = Records['schedules'];
 export interface ScheduleCreateInput {
@@ -33,7 +37,8 @@ export interface ScheduleOccurrence {
     | 'early'
     | 'rebase-missed-briefing'
     | 'rebase-missed-weekly-review'
-    | 'rebase-missed-care-lead';
+    | 'rebase-missed-care-lead'
+    | 'rebase-missed-weekly-renewal-lead';
   nextRunAt: Date | null;
   enabled: boolean;
   /** Null advances a skipped/disabled job without creating work. */
@@ -154,17 +159,21 @@ export function occurrenceIsCurrent(current: ScheduleRecord, input: ScheduleOccu
   if (
     input.mode === 'rebase-missed-briefing' ||
     input.mode === 'rebase-missed-weekly-review' ||
-    input.mode === 'rebase-missed-care-lead'
+    input.mode === 'rebase-missed-care-lead' ||
+    input.mode === 'rebase-missed-weekly-renewal-lead'
   ) {
     const job = (current.taskTemplate as { job?: unknown } | null)?.job;
+    const reviewScheduleChecks = {
+      'rebase-missed-weekly-review': isWeeklyReviewSchedule,
+      'rebase-missed-care-lead': isCareLeadSchedule,
+      'rebase-missed-weekly-renewal-lead': isWeeklyRenewalLeadSchedule,
+    };
     const eligible =
-      input.mode === 'rebase-missed-weekly-review'
-        ? isWeeklyReviewSchedule(current) &&
+      input.mode === 'rebase-missed-briefing'
+        ? current.name === DAILY_BRIEFING && job === 'briefing.compose'
+        : reviewScheduleChecks[input.mode](current) &&
           input.nextRunAt !== null &&
-          input.nextRunAt <= input.now
-        : input.mode === 'rebase-missed-care-lead'
-          ? isCareLeadSchedule(current) && input.nextRunAt !== null && input.nextRunAt <= input.now
-          : current.name === DAILY_BRIEFING && job === 'briefing.compose';
+          input.nextRunAt <= input.now;
     if (!eligible || input.task || input.goalGuard || !input.enabled || !input.nextRunAt)
       throw new Error('Schedule does not support this missed-slot rebase');
     return (

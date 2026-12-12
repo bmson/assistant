@@ -13,6 +13,7 @@ import {
 import {
   type CostRepository,
   currentSchoolDeadlineCandidates,
+  eveningNoModelDispatchWitness,
   hasEveningCommitmentCheck,
   ownerLocalDay,
   SAVED_NEWS_SEARCH,
@@ -447,6 +448,22 @@ export async function runCodeJobPhase(
     const useBuiltInJob = deps.builtInEveningLookAhead === true;
     const schoolAuditAttempt =
       (useBuiltInJob && deps.weeklySchoolRuntime && task.leaseToken) || undefined;
+    // Stamp only the Firestore path that returns before the planner on its first clean
+    // execution. A resumed task may have taken the legacy model path before this run.
+    const noDispatchWitness =
+      firestore &&
+      useBuiltInJob &&
+      task.externalEventId &&
+      task.queueGeneration === 0 &&
+      task.attempt === 0 &&
+      task.reclaimCount === 0 &&
+      task.plan === null &&
+      task.state &&
+      typeof task.state === 'object' &&
+      !Array.isArray(task.state) &&
+      Object.keys(task.state).length === 0
+        ? eveningNoModelDispatchWitness(task.id, task.externalEventId)
+        : null;
     const briefing = deps.persistence?.briefing;
     const deliveryReader =
       deps.eveningDeliveryReader ??
@@ -518,6 +535,9 @@ export async function runCodeJobPhase(
             postOwnerNoticeWithDecisionFence(notices ?? db, {
               ...input,
               schoolAuditAttempt,
+              ...(noDispatchWitness && input.evening?.combined && input.extraParts?.length
+                ? { extraParts: [...input.extraParts, noDispatchWitness] }
+                : {}),
             }),
         },
         task,

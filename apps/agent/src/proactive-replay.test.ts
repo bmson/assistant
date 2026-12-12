@@ -2427,10 +2427,6 @@ describe('frozen proactive replay', () => {
             email: `other-renewal-owner-${otherOwnerId}@example.test`,
             workspacePrefix: `replay/${otherOwnerId}`,
           };
-          if (store) await store.doc('agents', otherOwner.id).set(encodeRecord(otherOwner));
-          else await db.insert(agents).values(otherOwner);
-          expect(await renewalReader.list({ ...renewalScope, agentId: otherOwner.id })).toEqual([]);
-          expect(await renewalReader.get(otherOwner.id, firstRenewal.id)).toBeNull();
           const sourceConversation = savedRenewalSource?.conversationId;
           if (typeof sourceConversation !== 'string')
             throw new Error('Missing source conversation');
@@ -2444,7 +2440,19 @@ describe('frozen proactive replay', () => {
             issuer: renewalIssuer,
             providerMessageId: changedPrice.id,
           });
-          expect(await sourceRead(otherOwner.id)).toBeNull();
+          if (store) await store.doc('agents', otherOwner.id).set(encodeRecord(otherOwner));
+          else await db.insert(agents).values(otherOwner);
+          try {
+            expect(await renewalReader.list({ ...renewalScope, agentId: otherOwner.id })).toEqual(
+              [],
+            );
+            expect(await renewalReader.get(otherOwner.id, firstRenewal.id)).toBeNull();
+            expect(await sourceRead(otherOwner.id)).toBeNull();
+          } finally {
+            // The subsequent weekly publisher requires a single configured owner.
+            if (store) await store.doc('agents', otherOwner.id).delete();
+            else await db.delete(agents).where(eq(agents.id, otherOwner.id));
+          }
           // Simulate a trust correction on the canonical ingest, retaining the historical fact.
           if (store) {
             await store.doc('emailIngest', renewalIngest.id).update({ authenticated: false });
