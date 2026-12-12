@@ -202,28 +202,14 @@ import {
   assertPostgresRestoreRehearsalReadOnly,
   createDb,
   createPostgresApplicationChatPersistence,
-  createPostgresAuditInvestigationRepository,
   createPostgresCardFormAdmissionRepository,
-  createPostgresEstimatedCostApprovalRepository,
-  createPostgresEstimatedCostQuotePreparer,
-  createPostgresEstimatedCostTurnParking,
-  createPostgresMcpOAuthRepository,
   createPostgresModelConnectionRepository,
   createPostgresModelRoutingRepository,
   createPostgresNewsProfileRepository,
-  createPostgresOccasionToolReadRepository,
-  createPostgresOwnerContextRepository,
-  createPostgresProfilePeopleReadRepository,
   createPostgresPulseCardRatingRepository,
   createPostgresPulseMailFeedbackRepository,
   createPostgresResearchAssignmentRepository,
-  createPostgresSavedPlacesRepository,
   createPostgresScheduleRepository,
-  createPostgresSchoolRhythmRepository,
-  createPostgresSelfRepairRepository,
-  createPostgresTaskDiscoveryRepository,
-  createPostgresToolExecutionRepository,
-  createPostgresWeeklyCarePlanRepository,
   createPostgresWeeklySignalAudit,
   type Db,
   documents,
@@ -407,10 +393,7 @@ export function getBillingOverview(options: { refreshBudgetMs?: number } = {}) {
     config,
     ...(options.refreshBudgetMs === undefined ? {} : { refreshBudgetMs: options.refreshBudgetMs }),
     models: getModelProviderPorts(),
-    cache:
-      config.PERSISTENCE_DRIVER === 'firestore'
-        ? new FirestoreToolExecutionRepository(getFirestoreInstallationStore())
-        : createPostgresToolExecutionRepository(getDb()),
+    cache: new FirestoreToolExecutionRepository(getFirestoreInstallationStore()),
   });
 }
 
@@ -759,9 +742,7 @@ function getEstimatedCostTurnParking() {
     mutationsEnabled: () => estimatedCostApprovalEnabled(config),
     providerSource: getEstimatedCostRuntimeProviderSource(),
   };
-  return config.PERSISTENCE_DRIVER === 'firestore'
-    ? createFirestoreEstimatedCostTurnParking(getFirestoreInstallationStore(), options)
-    : createPostgresEstimatedCostTurnParking(getDb(), options);
+  return createFirestoreEstimatedCostTurnParking(getFirestoreInstallationStore(), options);
 }
 
 export function getEstimatedCostRuntimeProviderSource() {
@@ -776,14 +757,10 @@ export function getEstimatedCostApprovalService() {
     mutationsEnabled: enabled,
     providerSource: getEstimatedCostRuntimeProviderSource(),
   };
-  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
+  const store = getFirestoreInstallationStore();
   return createEstimatedCostApprovalService({
-    repository: firestore
-      ? createFirestoreEstimatedCostApprovalRepository(getFirestoreInstallationStore(), options)
-      : createPostgresEstimatedCostApprovalRepository(getDb(), options),
-    preparer: firestore
-      ? createFirestoreEstimatedCostQuotePreparer(getFirestoreInstallationStore(), options)
-      : createPostgresEstimatedCostQuotePreparer(getDb(), options),
+    repository: createFirestoreEstimatedCostApprovalRepository(store, options),
+    preparer: createFirestoreEstimatedCostQuotePreparer(store, options),
     enabled,
   });
 }
@@ -2492,8 +2469,6 @@ export function recordOwnerLocation(body: unknown) {
 /** Stream an owner artifact with the configured driver's `files` record as the gate. */
 export function downloadOwnerArtifact(workspacePath: string) {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER !== 'firestore')
-    return getApplication().downloadArtifact(workspacePath);
   const problems = validateAgentPersistenceConfig(config);
   if (problems.length) throw new Error(problems.join('; '));
   return downloadArtifactWithLookup(
@@ -2572,18 +2547,9 @@ export async function getOwnerAuditInvestigation(
   options: Parameters<typeof readAuditInvestigation>[3] = {},
 ) {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore')
-    return readAuditInvestigation(
-      new FirestoreAuditInvestigationRepository(getFirestoreInstallationStore()),
-      config.FIRESTORE_AGENT_ID,
-      taskId,
-      options,
-    );
-  const db = getDb();
-  const agent = await getAgent(db);
   return readAuditInvestigation(
-    createPostgresAuditInvestigationRepository(db),
-    agent.id,
+    new FirestoreAuditInvestigationRepository(getFirestoreInstallationStore()),
+    config.FIRESTORE_AGENT_ID,
     taskId,
     options,
   );
@@ -2595,29 +2561,21 @@ export async function getSelfRepairService(): Promise<{
   agentId: string;
 }> {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore')
-    return {
-      repository: new FirestoreSelfRepairRepository(
-        getFirestoreInstallationStore(),
-        config.FIRESTORE_AGENT_ID,
-      ),
-      agentId: config.FIRESTORE_AGENT_ID,
-    };
-  const db = getDb();
-  return { repository: createPostgresSelfRepairRepository(db), agentId: (await getAgent(db)).id };
+  return {
+    repository: new FirestoreSelfRepairRepository(
+      getFirestoreInstallationStore(),
+      config.FIRESTORE_AGENT_ID,
+    ),
+    agentId: config.FIRESTORE_AGENT_ID,
+  };
 }
 
 /** Composition boundary for owner-scoped historical task discovery. */
 export async function getTaskDiscoveryPorts() {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore')
-    return {
-      repository: new FirestoreTaskDiscoveryRepository(getFirestoreInstallationStore()),
-      agentId: config.FIRESTORE_AGENT_ID,
-    };
   return {
-    repository: createPostgresTaskDiscoveryRepository(getDb()),
-    agentId: (await getAgent(getDb())).id,
+    repository: new FirestoreTaskDiscoveryRepository(getFirestoreInstallationStore()),
+    agentId: config.FIRESTORE_AGENT_ID,
   };
 }
 
@@ -2947,13 +2905,9 @@ export async function getTodayPorts(ownerId: string) {
   const owner = await getPhoneCalendarPorts();
   if (owner.agentId !== ownerId) throw new Error('Today owner is unavailable');
   const config = loadConfig();
-  const store = config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
-  const occasions = store
-    ? new FirestoreOccasionToolRepository(store, ownerId)
-    : createPostgresOccasionToolReadRepository(getDb());
-  const commitments = store
-    ? new FirestoreOwnerContextRepository(store)
-    : createPostgresOwnerContextRepository(getDb());
+  const store = getFirestoreInstallationStore();
+  const occasions = new FirestoreOccasionToolRepository(store, ownerId);
+  const commitments = new FirestoreOwnerContextRepository(store);
   return {
     timeZone: owner.timeZone,
     occasions,
@@ -3038,30 +2992,21 @@ export async function getFamilyOccasionCalendarClaims(ownerId: string) {
 
 async function listOwnerHouseholdContacts(ownerId: string) {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    if (config.FIRESTORE_AGENT_ID !== ownerId) return [];
-    const people = await new FirestoreProfilePeopleReadRepository(
-      getFirestoreInstallationStore(),
-      ownerId,
-    ).listContacts();
-    return people.filter((person) => !('agentId' in person) || person.agentId === ownerId);
-  }
-  const db = getDb();
-  if ((await assertPostgresInstallationOwner(db)) !== ownerId) return [];
-  return createPostgresProfilePeopleReadRepository(db, ownerId).listContacts();
+  if (config.FIRESTORE_AGENT_ID !== ownerId) return [];
+  const people = await new FirestoreProfilePeopleReadRepository(
+    getFirestoreInstallationStore(),
+    ownerId,
+  ).listContacts();
+  return people.filter((person) => !('agentId' in person) || person.agentId === ownerId);
 }
 
 export function getSchoolRhythmService() {
   const config = loadConfig();
   if (!config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED) throw new Error('School planning unavailable');
-  const store = config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
-  const places = store
-    ? createFirestoreSavedPlacesRepository(store)
-    : createPostgresSavedPlacesRepository(getDb());
+  const store = getFirestoreInstallationStore();
+  const places = createFirestoreSavedPlacesRepository(store);
   return createSchoolRhythmService({
-    repository: store
-      ? createFirestoreSchoolRhythmRepository(store)
-      : createPostgresSchoolRhythmRepository(getDb()),
+    repository: createFirestoreSchoolRhythmRepository(store),
     connections: googleCalendarConnectionRuntime().repository,
     contacts: listOwnerHouseholdContacts,
     schoolSources: (ownerId) => getGoogleHouseholdCalendarService().schoolSources(ownerId),
@@ -3075,10 +3020,7 @@ export function getSchoolRhythmService() {
 export function getWeeklyCarePlanService() {
   const school = getSchoolRhythmService();
   const config = loadConfig();
-  const repository =
-    config.PERSISTENCE_DRIVER === 'firestore'
-      ? createFirestoreWeeklyCarePlanRepository(getFirestoreInstallationStore())
-      : createPostgresWeeklyCarePlanRepository(getDb());
+  const repository = createFirestoreWeeklyCarePlanRepository(getFirestoreInstallationStore());
   return createWeeklyCarePlanService({
     repository,
     primaryDutyPolicyEnabled: googleOnCallRotaReady(config),
@@ -3096,30 +3038,14 @@ export async function readOwnerMcpAuthorizationConnection(
   id: string,
 ): Promise<{ id: string; ownerId: string; endpoint: string; enabled: boolean } | null> {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    if (validateAgentPersistenceConfig(config).length)
-      throw new Error('MCP diagnostics unavailable');
-    if (ownerId !== config.FIRESTORE_AGENT_ID) return null;
-    const repo = new FirestoreMcpConnectionReadRepository(
-      getFirestoreInstallationStore(),
-      config.FIRESTORE_AGENT_ID,
-    );
-    const row = await repo.getForTools(ownerId, id);
-    return row ? { id: row.id, ownerId, endpoint: row.endpoint, enabled: row.enabled } : null;
-  }
-  const db = getDb();
-  if ((await assertPostgresInstallationOwner(db)) !== ownerId) return null;
-  const [row] = await db
-    .select({
-      id: mcpConnections.id,
-      ownerId: mcpConnections.agentId,
-      endpoint: mcpConnections.endpoint,
-      enabled: mcpConnections.enabled,
-    })
-    .from(mcpConnections)
-    .where(and(eq(mcpConnections.id, id), eq(mcpConnections.agentId, ownerId)))
-    .limit(1);
-  return row ?? null;
+  if (validateAgentPersistenceConfig(config).length) throw new Error('MCP diagnostics unavailable');
+  if (ownerId !== config.FIRESTORE_AGENT_ID) return null;
+  const repo = new FirestoreMcpConnectionReadRepository(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+  );
+  const row = await repo.getForTools(ownerId, id);
+  return row ? { id: row.id, ownerId, endpoint: row.endpoint, enabled: row.enabled } : null;
 }
 
 /** The facade's declared wire type checks compatibility with the browser-safe DTO. */
@@ -3138,23 +3064,18 @@ export function unavailableMcpAuthorizationDiagnostic(
 /** Owner-facing MCP inventory for either store; no credential ciphertext is exposed. */
 export async function listOwnerMcpConnections() {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    if (validateAgentPersistenceConfig(config).length) throw new Error('MCP inventory unavailable');
-    return new FirestoreMcpConnectionReadRepository(
-      getFirestoreInstallationStore(),
-      config.FIRESTORE_AGENT_ID,
-    ).list(config.FIRESTORE_AGENT_ID);
-  }
-  const db = getDb();
-  await assertPostgresInstallationOwner(db);
-  return listMcpConnections(db);
+  if (validateAgentPersistenceConfig(config).length) throw new Error('MCP inventory unavailable');
+  return new FirestoreMcpConnectionReadRepository(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+  ).list(config.FIRESTORE_AGENT_ID);
 }
 
 function configuredMcpOAuth(config: ReturnType<typeof loadConfig>) {
   if (
     !mcpOAuthReleaseReady(config, 'web') ||
     !/^[a-f0-9]{64}$/i.test(config.MCP_ENC_KEY) ||
-    (config.PERSISTENCE_DRIVER === 'firestore' && validateAgentPersistenceConfig(config).length)
+    validateAgentPersistenceConfig(config).length
   ) {
     return null;
   }
@@ -3210,41 +3131,15 @@ export function getMcpOAuthManagementService(): McpOAuthManagementService | null
   const config = loadConfig();
   const configured = configuredMcpOAuth(config);
   if (!configured) return null;
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const store = getFirestoreInstallationStore();
-    const ownerId = config.FIRESTORE_AGENT_ID;
-    const connections = new FirestoreMcpConnectionReadRepository(store, ownerId);
-    return composeMcpOAuthManagement({
-      repo: createFirestoreMcpOAuthRepository(store, ownerId),
-      ...configured,
-      resolveOwner: async () => ownerId,
-      readConnection: (requestedOwner, connectionId) =>
-        connections.getForTools(requestedOwner, connectionId),
-    });
-  }
-  const db = getDb();
+  const store = getFirestoreInstallationStore();
+  const ownerId = config.FIRESTORE_AGENT_ID;
+  const connections = new FirestoreMcpConnectionReadRepository(store, ownerId);
   return composeMcpOAuthManagement({
-    repo: createPostgresMcpOAuthRepository(db),
+    repo: createFirestoreMcpOAuthRepository(store, ownerId),
     ...configured,
-    resolveOwner: () => assertPostgresInstallationOwner(db),
-    readConnection: async (ownerId, connectionId) => {
-      if ((await assertPostgresInstallationOwner(db)) !== ownerId) return null;
-      const [connection] = await db
-        .select({
-          id: mcpConnections.id,
-          name: mcpConnections.name,
-          status: mcpConnections.status,
-          enabled: mcpConnections.enabled,
-          serverName: mcpConnections.serverName,
-          tools: mcpConnections.tools,
-          endpoint: mcpConnections.endpoint,
-          bearerTokenEncrypted: mcpConnections.bearerTokenEncrypted,
-        })
-        .from(mcpConnections)
-        .where(and(eq(mcpConnections.id, connectionId), eq(mcpConnections.agentId, ownerId)))
-        .limit(1);
-      return connection ?? null;
-    },
+    resolveOwner: async () => ownerId,
+    readConnection: (requestedOwner, connectionId) =>
+      connections.getForTools(requestedOwner, connectionId),
   });
 }
 
