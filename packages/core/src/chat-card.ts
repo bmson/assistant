@@ -214,7 +214,11 @@ function readablePulseMailParts(parts: unknown[]): unknown[] {
 
 /** Labels describe the proposed work; source text never authors a button. */
 function suggestionActionLabel(action: string, context?: Record<string, unknown>): string {
-  if (/^Create a calendar event on the owner's own calendar with no attendees for: /.test(action))
+  if (
+    /^Create (?:a|an all-day) calendar event on the owner's own calendar with no attendees for: /.test(
+      action,
+    )
+  )
     return 'Add to calendar';
   if (/^Set a reminder two days before /.test(action)) return 'Set reminder';
   if (/^Read the email identified by this source data: /.test(action))

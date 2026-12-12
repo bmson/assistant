@@ -7,13 +7,14 @@ import {
   recordOwnerForeground,
   recordOwnerForegroundWithRepository,
 } from '@assistant/application';
-import { loadConfig, parseAssistantModules } from '@assistant/config';
+import { loadConfig, parseAssistantModules, resetConfigForTest } from '@assistant/config';
 import { initializeG2Activation, readyG2Activation } from '@assistant/config/g2-activation';
 import { type ExecutorDeps, executeTask, runBriefing } from '@assistant/core';
 import { nextRun, runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
   agents,
   assertPostgresInstallationOwner,
+  commitmentDigestMentions,
   commitments,
   conversations,
   createPostgresExecutionPersistence,
@@ -45,9 +46,11 @@ import {
   BRIEFING_DEADLINE_MS,
   briefingMessageKey,
   changeDerivedHealthConsent,
+  commitmentDigestMomentKey,
   commitmentDueMomentKey,
   DAILY_BRIEFING,
   GOOGLE_CALENDAR_READ_SCOPE,
+  momentReceiptId,
   ownerDerivedHealthScope,
   readDerivedHealth,
   type ScheduleRepository,
@@ -56,7 +59,7 @@ import {
 } from '@assistant/persistence';
 import { and, eq, like } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
-import { runPulse } from '../../../packages/core/src/proactive/pulse.js';
+import { postgresPulseRepository, runPulse } from '../../../packages/core/src/proactive/pulse.js';
 import { FirestoreNudgePolicyRepository } from '../../../packages/firestore/src/nudge-policy.js';
 import {
   disposeStore,
@@ -70,6 +73,13 @@ import { executorDeps } from './executor-deps.js';
 import { runFirestoreSweep } from './firestore-sweep.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 import { runPostgresSweep } from './postgres-sweep.js';
+
+interface DeliveredCommitment {
+  momentKey: string;
+  messageId: string;
+  deliveredAt: Date;
+  digest: boolean;
+}
 
 interface Fixture {
   databaseUrl?: string;
@@ -95,6 +105,7 @@ interface Fixture {
     withdraw(at: Date): Promise<void>;
     move(at: Date): Promise<void>;
   }>;
+  seedDeliveredCommitments(rows: DeliveredCommitment[]): Promise<void>;
   countMoment(key: string): Promise<number>;
   commitmentBriefingReceipts(from: Date, until: Date): Promise<Array<{ digest: string; at: Date }>>;
   getSaved(
@@ -195,6 +206,31 @@ async function postgresFixture(): Promise<Fixture> {
           await db.update(commitments).set({ dueAt: at }).where(eq(commitments.id, commitment.id));
         },
       };
+    },
+    async seedDeliveredCommitments(rows) {
+      await db.insert(proactiveMoments).values(
+        rows
+          .filter(({ digest }) => !digest)
+          .map(({ momentKey, deliveredAt }) => ({
+            agentId,
+            kind: 'commitment-due',
+            momentKey,
+            summary: 'Synthetic prior commitment',
+            pinged: false,
+            deliveredAt,
+          })),
+      );
+      await db.insert(commitmentDigestMentions).values(
+        rows
+          .filter(({ digest }) => digest)
+          .map(({ momentKey, messageId, deliveredAt }) => ({
+            id: momentReceiptId(agentId, momentKey),
+            agentId,
+            momentKey,
+            messageId,
+            deliveredAt,
+          })),
+      );
     },
     commitmentBriefingReceipts: (from, until) =>
       createPostgresWeeklySignalAudit(db).commitmentBriefingReceipts?.(agentId, from, until) ??
@@ -329,6 +365,33 @@ async function firestoreFixture(): Promise<Fixture> {
           await ref.update({ dueAt: at });
         },
       };
+    },
+    async seedDeliveredCommitments(rows) {
+      const batch = store.db.batch();
+      for (const { momentKey, messageId, deliveredAt, digest } of rows) {
+        const id = momentReceiptId(agentId, momentKey);
+        if (digest) {
+          batch.set(store.doc('commitmentDigestMentions', id), {
+            id,
+            agentId,
+            momentKey,
+            messageId,
+            deliveredAt,
+          });
+        } else {
+          // Historical imports need not use the current document ID scheme.
+          batch.set(store.doc('proactiveMoments', id), {
+            id,
+            agentId,
+            kind: 'commitment-due',
+            momentKey,
+            summary: 'Synthetic prior commitment',
+            pinged: false,
+            deliveredAt,
+          });
+        }
+      }
+      await batch.commit();
     },
     commitmentBriefingReceipts: (from, until) =>
       createFirestoreWeeklySignalAudit(store).commitmentBriefingReceipts?.(agentId, from, until) ??
@@ -655,6 +718,41 @@ async function exerciseRankedStack(fixture: Fixture) {
       },
     ];
     withdraw = false;
+    prompts = [];
+
+    // More old receipts than the write-time retry loop can clear. These
+    // candidates must never fill the ranked capacity or become model input.
+    if (!capped) throw new Error('Missing prior publication');
+    const prior: DeliveredCommitment[] = [];
+    const deliveredAt = new Date(clock.getTime() - HOUR);
+    for (let index = 0; index < 22; index++) {
+      const dueAt = new Date(clock.getTime() + 2 * HOUR + index * 60_000);
+      const { id } = await fixture.seedCommitment(dueAt, `Already delivered ${index}`);
+      prior.push({
+        momentKey: commitmentDueMomentKey(id, dueAt),
+        messageId: capped.id,
+        deliveredAt,
+        digest: false,
+      });
+    }
+    const futureDue = new Date(due.getTime() + 30 * HOUR);
+    const oldDigest = await fixture.seedCommitment(futureDue, 'Already in the digest');
+    prior.push({
+      momentKey: commitmentDigestMomentKey(oldDigest.id, futureDue),
+      messageId: capped.id,
+      deliveredAt,
+      digest: true,
+    });
+    const freshDue = new Date(clock.getTime() + 3 * HOUR);
+    const fresh = await fixture.seedCommitment(freshDue, 'Fresh commitment today');
+    prior.push({
+      momentKey: commitmentDigestMomentKey(fresh.id, freshDue),
+      messageId: capped.id,
+      deliveredAt,
+      digest: true,
+    });
+    await fixture.seedDeliveredCommitments(prior);
+
     expect(await fixture.open()).toEqual({ ok: true, wakeBriefFired: true });
     expect(await runScheduleBatch(repo, 'UTC', { now: due })).toEqual([]);
     const wakeId = `schedule:${schedule.id}:wake:${clock.toISOString().slice(0, 10)}`;
@@ -665,12 +763,16 @@ async function exerciseRankedStack(fixture: Fixture) {
     if (!wake) throw new Error('Missing first-open occurrence');
     const wakeResult = await executeTask(stackDeps, wake.id);
     expect(wakeResult.outcome, wakeResult.detail).toBe('done');
-    const wakeMessage = await readStack(wake.id, [event.summary]);
+    const wakeMessage = await readStack(wake.id, ['Fresh commitment today', event.summary]);
+    expect(JSON.stringify(wakeMessage)).not.toMatch(/Already delivered|Already in the digest/);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).not.toMatch(/Already delivered|Already in the digest/);
+    expect(await fixture.countMoment(commitmentDueMomentKey(fresh.id, freshDue))).toBe(1);
     expect(
       await runBriefing(stackDeps, { agentId, taskId: wake.id, trigger: wake.trigger }),
     ).toMatchObject({
       outcome: { kind: 'delivered', messageId: wakeMessage?.id },
-      morningStackCount: 1,
+      morningStackCount: 2,
       pinged: false,
     });
     expect(await fixture.countSaved(wake.id)).toBe(1);
@@ -703,6 +805,183 @@ describe('one saved ranked morning stack', () => {
     'ranks, saves and reopens using Firestore',
     async () => {
       await exerciseRankedStack(await firestoreFixture());
+    },
+    90_000,
+  );
+});
+
+async function exerciseCalendarLeadNovelty(fixture: Fixture) {
+  const { agentId, repo, deps } = fixture;
+  vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
+  resetConfigForTest();
+  try {
+    const schedule = await repo.getByName(agentId, DAILY_BRIEFING);
+    if (!schedule) throw new Error('Missing briefing schedule');
+    const [hour, minute] = [schedule.cron.split(' ')[1], schedule.cron.split(' ')[0]];
+
+    for (const [day, scenario] of ['prior-lead', 'venue-revision', 'racing-lead'].entries()) {
+      const firstOpen = scenario === 'venue-revision';
+      const race = scenario === 'racing-lead';
+      const due = new Date();
+      due.setUTCDate(due.getUTCDate() + day);
+      due.setUTCHours(Number(hour), Number(minute), 0, 0);
+      const morning = firstOpen ? new Date(+due - HOUR) : due;
+      const before = new Date(+morning - 60_000);
+      vi.setSystemTime(before);
+      fixture.setClock(before);
+      await fixture.makeDue(schedule.id, due);
+
+      const event = {
+        eventId: scenario,
+        calendarId: 'synthetic-calendar',
+        calendar: 'Synthetic schedule',
+        summary: `Appointment ${day + 1}`,
+        location: 'Example hall',
+        attendees: [
+          'a@example.invalid',
+          'b@example.invalid',
+          'c@example.invalid',
+          'd@example.invalid',
+          'e@example.invalid',
+        ],
+        status: 'confirmed',
+        calendarPurpose: 'commitments' as const,
+        blocksTime: true,
+        allDay: false,
+        start: new Date(+morning + 5 * 60_000).toISOString(),
+        end: new Date(+morning + 35 * 60_000).toISOString(),
+      };
+      let events = [event];
+      let publishRacingLead = false;
+      const publishPulse = async (at: Date) => {
+        const pulse = await runPulse(
+          { ...deps, calendarReader: async () => ({ complete: true, events: [event] }) },
+          { agentId, now: at },
+        );
+        expect(pulse.delivered, JSON.stringify(pulse)).toBe('event-lead');
+        const receipts = await (
+          deps.persistence?.pulse ?? postgresPulseRepository(deps.db)
+        ).momentKeys(agentId, 'event-lead');
+        expect(receipts).toHaveLength(day + 1);
+        expect(receipts).toEqual(
+          expect.arrayContaining([expect.stringMatching(/^event-lead:v2:/)]),
+        );
+      };
+      const calendarReader = async () => {
+        if (publishRacingLead) {
+          publishRacingLead = false;
+          // This is the post-model source recheck immediately before the real notice publisher.
+          await publishPulse(morning);
+        }
+        return { complete: true, events };
+      };
+      if (!race) await publishPulse(before);
+
+      // A venue revision has the same provider row and start as the delivered
+      // lead. It still deserves a new ranking decision.
+      events = [
+        firstOpen ? { ...event, location: 'Revised venue' } : event,
+        {
+          ...event,
+          eventId: 'later-event',
+          summary: 'Later confirmed appointment',
+          start: new Date(+morning + 2 * HOUR).toISOString(),
+          end: new Date(+morning + 3 * HOUR).toISOString(),
+        },
+      ];
+      vi.setSystemTime(morning);
+      fixture.setClock(morning);
+
+      if (firstOpen) {
+        expect(await fixture.open()).toMatchObject({ wakeBriefFired: true });
+        expect(await runScheduleBatch(repo, 'UTC', { now: due })).toEqual([]);
+      } else {
+        expect(await runScheduleBatch(repo, 'UTC', { now: due })).toHaveLength(1);
+      }
+      const occurrence = (await deps.persistence?.tasks.findDueTasks())?.find((task) =>
+        task.externalEventId?.startsWith(`schedule:${schedule.id}:`),
+      );
+      if (!occurrence) throw new Error('Missing ordinary briefing occurrence');
+
+      const draft = vi.fn(async (_role: string, { prompt }: { prompt: string }) => {
+        publishRacingLead = race;
+        return {
+          ok: true,
+          modelId: 'synthetic',
+          object: { lead: (JSON.parse(prompt) as string[])[0] },
+        };
+      });
+      const briefingDeps = {
+        ...deps,
+        calendarReader,
+        router: { object: draft } as unknown as ExecutorDeps['router'],
+      };
+      const executed = await executeTask(briefingDeps, occurrence.id);
+      expect(executed.outcome, executed.detail).toBe('done');
+      const saved = await fixture.getSaved(occurrence.id);
+      if (!saved) throw new Error('No canonical briefing receipt');
+      const read = async () =>
+        (await fixture.reopen(saved.conversationId))?.messages.find(
+          ({ id }) => id === saved.messageId,
+        );
+      const message = await read();
+      const parts = message?.parts as Array<{ data?: { kind?: string; title?: string } }>;
+      const briefing = parts.find(({ data }) => data?.kind === 'briefing')?.data;
+      const expected = firstOpen ? [event.summary, events[1]?.summary] : [events[1]?.summary];
+      expect(briefing).toMatchObject({ morningStackCount: expected.length });
+      expect(briefing).toMatchObject({
+        sections: expect.arrayContaining([
+          expect.objectContaining({
+            type: 'agenda',
+            complete: true,
+            items: expect.arrayContaining([expect.objectContaining({ title: event.summary })]),
+          }),
+        ]),
+      });
+      expect(
+        parts.filter(({ data }) => data?.kind === 'proactive-alert').map(({ data }) => data?.title),
+      ).toEqual(expected);
+      expect(draft).toHaveBeenCalledOnce();
+      expect(draft.mock.calls[0]?.[1].prompt.includes(event.summary)).toBe(firstOpen || race);
+      if (race) {
+        expect(publishRacingLead).toBe(false);
+        expect(briefing).toMatchObject({ lead: events[1]?.summary });
+      }
+      if (firstOpen) expect(draft.mock.calls[0]?.[1].prompt).toContain('Revised venue');
+
+      // Canonical replay resolves the saved message even after the source disappears.
+      events = [];
+      expect(
+        await runBriefing(briefingDeps, {
+          agentId,
+          taskId: occurrence.id,
+          trigger: occurrence.trigger,
+        }),
+      ).toMatchObject({
+        outcome: { kind: 'delivered', messageId: saved.messageId },
+        pinged: false,
+      });
+      expect(await fixture.countSaved(occurrence.id)).toBe(1);
+      expect(await read()).toEqual(message);
+      expect(draft).toHaveBeenCalledOnce();
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    resetConfigForTest();
+    vi.useRealTimers();
+    await fixture.close();
+  }
+}
+
+describe('Calendar Pulse leads in the saved morning stack', () => {
+  it('preserves agenda coverage and revised leads on PostgreSQL', async () => {
+    await exerciseCalendarLeadNovelty(await postgresFixture());
+  }, 90_000);
+
+  it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+    'preserves agenda coverage and revised leads on Firestore',
+    async () => {
+      await exerciseCalendarLeadNovelty(await firestoreFixture());
     },
     90_000,
   );
