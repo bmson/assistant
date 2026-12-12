@@ -187,6 +187,10 @@ function retryAt(now: Date, attempts: number): Date {
   return new Date(now.getTime() + Math.min(60 * 60_000, 15_000 * 2 ** Math.max(0, attempts - 1)));
 }
 
+function sameMinute(first: number, second: number): boolean {
+  return Math.floor(first / 60_000) === Math.floor(second / 60_000);
+}
+
 async function ambientSleepDecisionAtDispatch(
   admit: NonNullable<PushChannelDeps['admitAmbientSleepWindow']>,
   agentId: string,
@@ -198,8 +202,7 @@ async function ambientSleepDecisionAtDispatch(
   for (let attempt = 0; attempt < 2; attempt++) {
     const checkedAt = dispatchTime();
     const decision = await admit(agentId, new Date(checkedAt));
-    if (!decision.deliver || Math.floor(checkedAt / 60_000) === Math.floor(dispatchTime() / 60_000))
-      return decision;
+    if (!decision.deliver || sameMinute(checkedAt, dispatchTime())) return decision;
   }
   throw new Error('Sleep-window policy did not settle within the current minute');
 }
@@ -322,8 +325,13 @@ async function sendPushOutboxLeg(
         Object.entries(data ?? {}).filter(([key]) => key !== 'commitmentSnoozeOperationId'),
       )
     : data;
-  const ambient = alert.urgency === 'ambient' || privateNotice || answerReady;
-  if (ambient && !privateNotice && !answerReady) {
+  const hasPurposePolicy = privateNotice || answerReady;
+  const ambient = alert.urgency === 'ambient' || hasPurposePolicy;
+  const attemptsRemain = !answerReady || row.attempts < ANSWER_READY_MAX_ATTEMPTS;
+  const dispatchTime = Math.max(now.getTime(), Date.now());
+  // Keep any prior reservation. Only the sleep window needs a new read when
+  // the purpose-specific admission finished in a different minute.
+  if (ambient && (!hasPurposePolicy || !sameMinute(now.getTime(), dispatchTime))) {
     if (!deps.admitAmbientSleepWindow)
       return { status: 'skipped', reason: 'ambient-sleep-window-policy-unavailable' };
     try {
@@ -337,13 +345,14 @@ async function sendPushOutboxLeg(
     } catch {
       return {
         status: 'failed',
-        retryable: true,
-        retryAt: retryAt(new Date(Math.max(now.getTime(), Date.now())), row.attempts),
+        retryable: attemptsRemain,
+        ...(attemptsRemain
+          ? { retryAt: retryAt(new Date(Math.max(now.getTime(), Date.now())), row.attempts) }
+          : {}),
         reason: 'ambient-sleep-window-policy-read-failed',
       };
     }
   }
-  const attemptsRemain = !answerReady || row.attempts < ANSWER_READY_MAX_ATTEMPTS;
   try {
     const result = await deps.apns.send({
       ...(ambient ? { retryBeforeDispatch: false } : {}),

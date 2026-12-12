@@ -605,6 +605,59 @@ const watchdog = {
   text: 'Synthetic private detail',
 };
 
+it.each([
+  answer,
+  watchdog,
+  {
+    purpose: 'health-canary' as const,
+    deliveryKey: 'health-canary:2026-08-25',
+    text: 'Synthetic private health finding',
+  },
+])('rechecks bedtime after the $purpose retry admission', async (input) => {
+  const bedtime = new Date('2026-08-25T22:00:00Z');
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(bedtime.getTime() - 30_000) });
+  try {
+    const { deps, send, rows } = channel();
+    const admitPurpose = vi
+      .fn<NonNullable<PushChannelDeps['admitWatchdog']>>()
+      .mockResolvedValueOnce({ deliver: true })
+      .mockImplementationOnce(async () => {
+        vi.setSystemTime(bedtime);
+        return { deliver: true };
+      });
+    const sleepCheck = vi
+      .fn<NonNullable<PushChannelDeps['admitAmbientSleepWindow']>>()
+      .mockResolvedValue({ deliver: false, reason: 'sleep-window' });
+    const push = {
+      ...deps,
+      admitAnswerReady: admitPurpose,
+      admitWatchdog: admitPurpose,
+      admitHealthCanary: (key: string, _day: string, now: Date) => admitPurpose(key, now),
+      admitAmbientSleepWindow: sleepCheck,
+    };
+    send.mockResolvedValueOnce({
+      ok: false,
+      unregistered: false,
+      status: 503,
+      reason: 'synthetic rejection',
+    });
+    expect((await notifyOwnerByPush(push, input)).legs).toMatchObject([{ status: 'failed' }]);
+
+    vi.setSystemTime(new Date(bedtime.getTime() - 1_000));
+    expect(await drainPushNotificationOutbox(push)).toBe(1);
+    expect(admitPurpose).toHaveBeenCalledTimes(2);
+    expect(sleepCheck).toHaveBeenCalledExactlyOnceWith('owner', bedtime);
+    expect(send).toHaveBeenCalledOnce();
+    expect([...rows.values()][0]).toMatchObject({
+      status: 'skipped',
+      attempts: 2,
+      result: { reason: 'sleep-window' },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('opens the owner’s Noticing screen without exposing the health finding', async () => {
   const { deps, send, rows } = channel();
   await notifyOwnerByPush(
