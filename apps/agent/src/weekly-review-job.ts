@@ -42,6 +42,7 @@ import {
   firestoreSchoolCareCurrent,
   firestoreSchoolPickupCurrent,
   firestoreWeeklyCareCurrent,
+  type InstallationStore,
   readFirestoreHouseholdCalendarInTransaction,
   readPrivacyErasureFence,
 } from '@assistant/firestore';
@@ -57,6 +58,7 @@ import {
   WEEKLY_REVIEW_SCHEDULE,
   weeklyRenewalGrantKey,
 } from '@assistant/persistence';
+import type { Transaction } from '@google-cloud/firestore';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AgentDeps } from './deps.js';
 import type { WeeklySchoolReader } from './school-dismissal.js';
@@ -810,9 +812,38 @@ export async function weeklyReviewJob(
       throw new WeeklyReviewEvidenceExpired();
   }
 
-  const publication = store
-    ? store.db.runTransaction(async (tx) => {
+  let auditOperationFailed = false;
+  let auditWritesQueued = false;
+  const writeWasRejected = (error: unknown) =>
+    error &&
+    typeof error === 'object' &&
+    'code' in error &&
+    (error.code === 3 || error.code === 7 || error.code === 9);
+  function publishFirestore<T>(
+    firestore: InstallationStore,
+    operation: (
+      tx: Transaction,
+      includeAudit: boolean,
+      traceProductRejection: boolean,
+    ) => Promise<T>,
+  ) {
+    const run = (includeAudit: boolean, traceProductRejection = false) =>
+      firestore.db.runTransaction((tx) => {
+        auditOperationFailed = false;
+        auditWritesQueued = false;
         rejectedRenewals = [];
+        return operation(tx, includeAudit, traceProductRejection);
+      });
+    return run(true).catch((error: unknown) => {
+      const rejectedWithAuditWrites = auditWritesQueued && writeWasRejected(error);
+      if (!auditOperationFailed && !rejectedWithAuditWrites) throw error;
+      // Retry through fresh privacy, source and deduplication checks only after a known abort.
+      return run(false, Boolean(rejectedWithAuditWrites));
+    });
+  }
+
+  const publication = store
+    ? publishFirestore(store, async (tx, includeAudit, traceProductRejection) => {
         const ownerRef = store.doc('agents', agentId);
         const scheduleRef = store.doc('schedules', scheduleId);
         const cursorRef = store.doc('maintenanceCursors', cursor);
@@ -938,14 +969,18 @@ export async function weeklyReviewJob(
           candidate.decision.messageId || service.length
             ? await notices.prepareNoticeInTransaction(tx, task.id)
             : null;
-        const auditContext = auditAttempt
-          ? renewalPublicationContext(
-              await renewalAuditContext(store, tx, task),
-              scheduleId,
-              grantKey,
-              publicationDay,
-            )
-          : null;
+        const auditContext =
+          includeAudit && auditAttempt
+            ? renewalPublicationContext(
+                await renewalAuditContext(store, tx, task).catch((error: unknown) => {
+                  auditOperationFailed = true;
+                  throw error;
+                }),
+                scheduleId,
+                grantKey,
+                publicationDay,
+              )
+            : null;
         const audit =
           auditContext &&
           auditContext.authority.grant.revision ===
@@ -974,7 +1009,7 @@ export async function weeklyReviewJob(
         if (next.messageId) {
           if (!destination) throw new Error('Weekly review conversation unavailable');
           assertWriteCurrent(draft, bindings, at);
-          if (audit) rejectedRenewals = draft.renewals;
+          if (audit || traceProductRejection) rejectedRenewals = draft.renewals;
           notices.appendNoticeInTransaction(tx, destination, {
             id: next.messageId,
             text,
@@ -1010,29 +1045,35 @@ export async function weeklyReviewJob(
           }
         }
         if (audit && auditAttempt && next.messageId && draft.renewals.length) {
-          const saved = renewalAuditResult(
-            audit,
-            publicationDay,
-            auditAttempt.attempt,
-            'saved',
-            at,
-            draft.renewals,
-            next.messageId,
-          );
-          appendRenewalAudit(store, tx, audit, saved.key, saved.evidence);
-          const held = renewals
-            .filter(({ day }) => day === publicationDay)
-            .slice(draft.renewals.length, draft.renewals.length + 30);
-          if (held.length) {
-            const result = renewalAuditResult(
+          try {
+            const saved = renewalAuditResult(
               audit,
               publicationDay,
               auditAttempt.attempt,
-              'held-capacity',
+              'saved',
               at,
-              held,
+              draft.renewals,
+              next.messageId,
             );
-            appendRenewalAudit(store, tx, audit, result.key, result.evidence);
+            appendRenewalAudit(store, tx, audit, saved.key, saved.evidence);
+            const held = renewals
+              .filter(({ day }) => day === publicationDay)
+              .slice(draft.renewals.length, draft.renewals.length + 30);
+            if (held.length) {
+              const result = renewalAuditResult(
+                audit,
+                publicationDay,
+                auditAttempt.attempt,
+                'held-capacity',
+                at,
+                held,
+              );
+              appendRenewalAudit(store, tx, audit, result.key, result.evidence);
+            }
+            auditWritesQueued = true;
+          } catch (error) {
+            auditOperationFailed = true;
+            throw error;
           }
         }
         for (const candidate of vehicle) {
@@ -1285,15 +1326,7 @@ export async function weeklyReviewJob(
       });
   const decision = await publication.catch(async (error: unknown) => {
     // Firestore explicitly rejected the atomic write. An ambiguous outcome stays unresolved.
-    if (
-      store &&
-      auditAttempt &&
-      rejectedRenewals.length &&
-      error &&
-      typeof error === 'object' &&
-      'code' in error &&
-      (error.code === 3 || error.code === 9)
-    ) {
+    if (store && auditAttempt && rejectedRenewals.length && writeWasRejected(error)) {
       await appendRenewalAuditRollback(
         store,
         task,
