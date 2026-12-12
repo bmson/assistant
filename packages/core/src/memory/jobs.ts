@@ -8,6 +8,8 @@ import {
   createPostgresTaskRepository,
   createPostgresWeeklySignalAudit,
   type Db,
+  lockPostgresPrivacyObservationFence,
+  messages,
   readPostgresSavedBriefing,
   type ScheduleRow,
   schedules,
@@ -26,9 +28,13 @@ import type {
 import {
   awarenessTaskSchedule,
   currentAwarenessSchedule,
+  currentSnoozedReminderText,
   PROACTIVE_AWARENESS_SCHEDULE,
+  reminderScheduleTemplate,
   repairNoticeNeedsOwner,
   SAVED_NEWS_SEARCH,
+  SNOOZED_REMINDER_SCHEDULE_PREFIX,
+  savedReminderMessageParts,
   WEEKLY_COMMITMENT_AUDIT,
   WEEKLY_SHIPMENT_AUDIT,
   WEEKLY_SIGNAL_AUDIT,
@@ -302,28 +308,6 @@ export function codeJobName(task: TaskRow): CodeJobName | null {
   return job && CODE_JOBS.has(job) ? (job as CodeJobName) : null;
 }
 
-/**
- * A delivered reminder lands in the owner's primary thread, beside their chat
- * replies. The card is what tells them apart — on screen, and in the window a
- * later chat turn is seeded from (see backgroundNoticeIds in chat.ts). Without
- * it a fired reminder reads as the assistant's own last conversational turn.
- */
-function reminderMessageParts(taskId: string, reminderText: string): unknown[] {
-  return [
-    { type: 'text', text: reminderText },
-    {
-      type: 'data-card',
-      data: {
-        kind: 'proactive-alert',
-        id: `reminder-fired:${taskId}`,
-        category: 'commitment',
-        urgencyLabel: 'Reminder',
-        title: reminderText,
-      },
-    },
-  ];
-}
-
 type ScheduledWeatherDependencies = {
   db: Db;
   persistence?: ExecutionPersistence;
@@ -558,16 +542,22 @@ export async function runCodeJob(
       // one-time delivered stamp in one fenced write. Every reminder they fire
       // carries its schedule occurrence, so a missing one is refused rather
       // than delivered without the cancellation and duplicate fences.
-      const notifyCommittedReminder = async (conversationId: string, messageId: string) => {
+      const notifyCommittedReminder = async (
+        conversationId: string,
+        messageId: string,
+        text: string,
+        offerDecision: boolean,
+      ) => {
         const pinged = await pingOwner(deps.notifyOwner, {
           taskId: task.id,
           conversationId,
-          text: reminderText,
+          text,
           savedMessageTarget: {
             kind: 'reminder',
             agentId: task.agentId,
             conversationId,
             messageId,
+            ...(offerDecision ? { reminderOccurrenceActions: true } : {}),
           },
         });
         return { done: true, summary: `reminder: delivered${pinged ? ' and pinged' : ''}` };
@@ -586,14 +576,23 @@ export async function runCodeJob(
           lease: { ...task, lockedUntil: task.lockedUntil },
           conversationId: task.conversationId,
           text: reminderText,
-          parts: reminderMessageParts(task.id, reminderText),
+          parts: savedReminderMessageParts(task.id, reminderText),
         });
         if (!outcome.delivered)
           return {
             done: true,
             summary: 'reminder: not delivered (cancelled, already delivered, or lease lost)',
           };
-        return notifyCommittedReminder(outcome.conversationId, outcome.messageId);
+        return notifyCommittedReminder(
+          outcome.conversationId,
+          outcome.messageId,
+          outcome.text ?? reminderText,
+          Boolean(
+            scheduleName?.startsWith('reminder:') &&
+              !scheduleName.startsWith(SNOOZED_REMINDER_SCHEDULE_PREFIX) &&
+              (payload?.reminderKind === 'once' || payload?.reminderKind === 'recurring'),
+          ),
+        );
       }
 
       const managedSchedule = Boolean(scheduleId || scheduleName?.startsWith('reminder:'));
@@ -616,11 +615,8 @@ export async function runCodeJob(
       }
 
       const deliver = async (database: Db, schedule?: ScheduleRow) => {
-        const template = (schedule?.taskTemplate ?? {}) as {
-          reminderKind?: 'once' | 'recurring' | 'event_completion';
-          reminderCancelledAt?: string;
-          reminderDeliveredAt?: string;
-        };
+        const template = reminderScheduleTemplate(schedule?.taskTemplate);
+        const snoozed = schedule?.name.startsWith(SNOOZED_REMINDER_SCHEDULE_PREFIX) === true;
         if (
           template.reminderCancelledAt ||
           template.reminderDeliveredAt ||
@@ -637,14 +633,43 @@ export async function runCodeJob(
           .where(and(eq(conversations.id, conversationId), eq(conversations.agentId, task.agentId)))
           .limit(1);
         if (!ownedChat) return null;
+        let text = reminderText;
+        if (snoozed && schedule) {
+          if (
+            typeof template.snoozedReminderMessageId !== 'string' ||
+            typeof template.snoozedReminderSourceScheduleId !== 'string'
+          )
+            return null;
+          const [parent] = await database
+            .select()
+            .from(messages)
+            .where(
+              and(
+                eq(messages.id, template.snoozedReminderMessageId),
+                eq(messages.conversationId, conversationId),
+              ),
+            );
+          const [original] = await database
+            .select()
+            .from(schedules)
+            .where(
+              and(
+                eq(schedules.id, template.snoozedReminderSourceScheduleId),
+                eq(schedules.agentId, task.agentId),
+              ),
+            );
+          const current = currentSnoozedReminderText(schedule, parent, original);
+          if (!current) return null;
+          text = current;
+        }
         const saved = await persistMessage(database, {
           conversationId,
           taskId: task.id,
           ...(schedule ? { channelMessageId: `scheduled-reminder:${task.id}` } : {}),
           role: 'assistant',
           origin: 'assistant',
-          parts: reminderMessageParts(task.id, reminderText),
-          text: reminderText,
+          parts: savedReminderMessageParts(task.id, text),
+          text,
         });
         if (!saved) return null;
         if (schedule && template.reminderKind === 'event_completion') {
@@ -666,24 +691,41 @@ export async function runCodeJob(
             })
             .where(eq(schedules.id, schedule.id));
         }
-        return { conversationId: saved.conversationId, messageId: saved.id };
+        return {
+          conversationId: saved.conversationId,
+          messageId: saved.id,
+          text,
+          offerDecision: Boolean(
+            schedule &&
+              !snoozed &&
+              (template.reminderKind === 'once' || template.reminderKind === 'recurring'),
+          ),
+        };
       };
 
       // The phone worker may read immediately on another connection.
       const saved = !initialSchedule
         ? await deliver(deps.db)
         : await deps.db.transaction(async (tx) => {
+            if (initialSchedule.name.startsWith(SNOOZED_REMINDER_SCHEDULE_PREFIX))
+              await lockPostgresPrivacyObservationFence(tx as unknown as Db, task.agentId);
             await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${initialSchedule.id}))`);
             const [lockedSchedule] = await tx
               .select()
               .from(schedules)
               .where(eq(schedules.id, initialSchedule.id))
-              .limit(1);
+              .limit(1)
+              .for('update');
             return lockedSchedule ? deliver(tx as unknown as Db, lockedSchedule) : null;
           });
       if (!saved)
         return { done: true, summary: 'reminder: not delivered (cancelled or already delivered)' };
-      return notifyCommittedReminder(saved.conversationId, saved.messageId);
+      return notifyCommittedReminder(
+        saved.conversationId,
+        saved.messageId,
+        saved.text,
+        saved.offerDecision,
+      );
     }
     case 'memory.extract': {
       await deps.heartbeat?.();

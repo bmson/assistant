@@ -228,6 +228,7 @@ export * from './records.js';
 export * from './relationship-cadence.js';
 export * from './relationship-encounter.js';
 export * from './relationship-text-receipt.js';
+export * from './reminder-occurrence-actions.js';
 export * from './reminders.js';
 export * from './renewal-schedule.js';
 export { repairPathBlocked } from './repair-guard.js';

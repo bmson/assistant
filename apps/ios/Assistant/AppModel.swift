@@ -536,6 +536,7 @@ final class AppModel {
     var commitmentNotificationFeedback: String?
     private(set) var notificationMessageOutsideWindowID: String?
     var notificationDeliveryFeedback: String?
+    var notificationReminderFeedback: String?
     @ObservationIgnored private var notificationNavigationVersion = 0
     @ObservationIgnored private var conversationIntentGeneration = 0
     @ObservationIgnored private var isResolvingNotification = false
@@ -1136,6 +1137,10 @@ final class AppModel {
             let version = notificationNavigationVersion
             pendingNotificationDestination = nil
             guard destination.belongsTo(ownerID: bootstrap.identity.id) else { continue }
+            if let choice = destination.reminderChoice {
+                await applyReminderOccurrence(choice, client: client, navigationVersion: version)
+                continue
+            }
             if let decision = destination.commitmentDecision {
                 await applyCommitmentNotification(decision, client: client, ownerID: bootstrap.identity.id,
                                                     navigationVersion: version)
@@ -1359,6 +1364,41 @@ final class AppModel {
         } catch {
             guard isCurrent(), !isRequestCancellation(error) else { return }
             commitmentNotificationFeedback = "The commitment change couldn’t be confirmed."
+        }
+    }
+
+    private func applyReminderOccurrence(
+        _ choice: ReminderOccurrenceNotificationChoice,
+        client: APIClient, navigationVersion: Int
+    ) async {
+        let connection = connectionVersion
+        func isCurrent() -> Bool {
+            notificationNavigationVersion == navigationVersion && connectionIsCurrent(client, version: connection)
+        }
+        do {
+            let receipt: APIClient.ReminderOccurrenceReceipt?
+            do {
+                receipt = try await client.reminderOccurrenceDecision(choice, apply: true)
+            } catch {
+                guard !isRequestCancellation(error), isCurrent() else { return }
+                // Recover an uncertain result by the same operation.
+                receipt = try await client.reminderOccurrenceDecision(choice, apply: false)
+            }
+            guard isCurrent() else { return }
+            if let receipt {
+                if let wake = receipt.wakeAt.flatMap({ ISO8601DateFormatter.assistant.date(from: $0) }) {
+                    notificationReminderFeedback = "Reminder snoozed until \(wake.formatted(date: .abbreviated, time: .shortened))."
+                } else if receipt.decision == .done {
+                    notificationReminderFeedback = "Reminder marked done."
+                } else {
+                    notificationReminderFeedback = "The reminder change couldn’t be confirmed."
+                }
+            } else {
+                notificationReminderFeedback = "This reminder change is unavailable. Open the saved reminder to review it."
+            }
+        } catch {
+            guard isCurrent(), !isRequestCancellation(error) else { return }
+            notificationReminderFeedback = "The reminder change couldn’t be confirmed."
         }
     }
 
@@ -2429,6 +2469,7 @@ final class AppModel {
         commitmentNotificationFeedback = nil
         notificationMessageOutsideWindowID = nil
         notificationDeliveryFeedback = nil
+        notificationReminderFeedback = nil
         notificationNavigationVersion += 1
         notificationTurnSettlements = NotificationTurnSettlements()
         approvalReconciliation?.cancel()

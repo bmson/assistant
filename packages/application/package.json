@@ -46,6 +46,7 @@
     "./settings": "./src/settings.ts",
     "./workspace-skills": "./src/workspace-skills.ts",
     "./shell": "./src/shell.ts",
+    "./reminder-occurrences": "./src/reminder-occurrences.ts",
     "./suggestions": "./src/suggestions.ts",
     "./tasks": "./src/tasks.ts",
     "./test-support": "./src/test-support.test.ts",

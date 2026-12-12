@@ -151,6 +151,7 @@ export { createPostgresRecallFeedbackRepository } from './recall-feedback-reposi
 export { createPostgresRecallMetricsRepository } from './recall-metrics-repository.js';
 export { createPostgresRecallSurfacingRepository } from './recall-surfacing-repository.js';
 export { createPostgresRelationshipCadenceRepository } from './relationship-cadence.js';
+export { postgresReminderOccurrenceActions } from './reminder-occurrence-actions.js';
 export { createPostgresReminderRepository } from './reminder-repository.js';
 export * from './research-assignment-repository.js';
 export { assertPostgresRestoreRehearsalReadOnly } from './restore-readonly.js';

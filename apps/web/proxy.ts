@@ -347,6 +347,7 @@ export function proxy(request: NextRequest) {
     (path === '/api/mobile/v1/chat/cancel' && request.method === 'POST') ||
     ([
       '/api/mobile/v1/chat/delivery-notice',
+      '/api/mobile/v1/chat/reminder-occurrence',
       '/api/mobile/v1/chat/commitment-card',
       '/api/mobile/v1/chat/security-card',
     ].includes(path) &&

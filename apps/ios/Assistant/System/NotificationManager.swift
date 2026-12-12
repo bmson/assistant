@@ -11,6 +11,14 @@ struct CommitmentNotificationOccurrence: Equatable, Sendable {
     var cardKey: String { "commitment-due:\(id):\(dueAt)" }
 }
 
+struct ReminderOccurrenceNotificationChoice: Equatable, Sendable {
+    enum Decision: String, Codable, Sendable { case snooze, done }
+    let decision: Decision
+    let operationID: String
+    let conversationID: String
+    let messageID: String
+}
+
 enum SavedNotificationMessageKind: String, Sendable {
     case briefing
     case reminder
@@ -68,6 +76,7 @@ struct AssistantNotificationDestination: Equatable, Sendable {
     let commitmentOccurrence: CommitmentNotificationOccurrence?
     let commitmentDecision: CommitmentReminderDecision?
     let messageKind: SavedNotificationMessageKind?
+    let reminderChoice: ReminderOccurrenceNotificationChoice?
 
     let savedCardID: String?
     let activityTaskID: String?
@@ -79,7 +88,8 @@ struct AssistantNotificationDestination: Equatable, Sendable {
     let shipmentCardID: String?
 
     init?(userInfo: [AnyHashable: Any], commitmentAction: CommitmentReminderDecision.Action? = nil, resolveMail: Bool = false, snoozeMail: Bool = false,
-          shipmentChoice: ShipmentNotificationChoice? = nil, shipmentOpen: ShipmentNotificationTarget? = nil) {
+          shipmentChoice: ShipmentNotificationChoice? = nil, shipmentOpen: ShipmentNotificationTarget? = nil,
+          reminderDecision: ReminderOccurrenceNotificationChoice.Decision? = nil) {
         guard let rawRoute = userInfo["route"] as? String,
               let route = AssistantRoute(rawValue: rawRoute) else { return nil }
         self.snoozeMail = snoozeMail
@@ -91,6 +101,21 @@ struct AssistantNotificationDestination: Equatable, Sendable {
             agentID = nil
         }
         conversationID = Self.uuid(userInfo["conversationId"])
+        if let reminderDecision {
+            let key = reminderDecision == .snooze ? "reminderSnoozeOperationId" : "reminderDoneOperationId"
+            guard route == .chat, Self.uuid(userInfo["agentId"]) != nil,
+                  userInfo["messageKind"] as? String == SavedNotificationMessageKind.reminder.rawValue,
+                  let conversationID, let messageID = Self.uuid(userInfo["messageId"]),
+                  let operationID = userInfo[key] as? String,
+                  operationID.range(of: #"\Areminder-occurrence:[0-9a-f]{64}\z"#,
+                                    options: .regularExpression) != nil,
+                  userInfo["commitmentId"] == nil, userInfo["commitmentMessageId"] == nil,
+                  userInfo["shipmentMessageId"] == nil, userInfo["mailResolutionVersion"] == nil else { return nil }
+            reminderChoice = .init(decision: reminderDecision, operationID: operationID,
+                                   conversationID: conversationID, messageID: messageID)
+        } else {
+            reminderChoice = nil
+        }
         if userInfo["callId"] != nil || userInfo["checkinId"] != nil || userInfo["checkinRevision"] != nil {
             guard route == .activity, agentID != nil, userInfo["activityTaskId"] == nil,
                   let callID = Self.uuid(userInfo["callId"]),
@@ -242,6 +267,9 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     nonisolated static let approvalReviewCategory = "ASSISTANT_APPROVAL_REVIEW"
     nonisolated static let reviewApprovalsAction = "ASSISTANT_REVIEW_APPROVALS"
     nonisolated static let shipmentCategory = "ASSISTANT_SHIPMENT"
+    nonisolated static let reminderOccurrenceCategory = "ASSISTANT_REMINDER_OCCURRENCE"
+    nonisolated static let snoozeReminderOccurrenceAction = "ASSISTANT_REMINDER_OCCURRENCE_SNOOZE"
+    nonisolated static let doneReminderOccurrenceAction = "ASSISTANT_REMINDER_OCCURRENCE_DONE"
     nonisolated static let shipmentSnoozeAction = "ASSISTANT_SHIPMENT_SNOOZE"
     nonisolated static let shipmentDoneAction = "ASSISTANT_SHIPMENT_DONE"
     nonisolated static let pulseReviewCategory = "ASSISTANT_PULSE_REVIEW"
@@ -465,6 +493,22 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             guard category != shipmentCategory else { return nil }
             break
         }
+        if category == reminderOccurrenceCategory ||
+           actionIdentifier == snoozeReminderOccurrenceAction || actionIdentifier == doneReminderOccurrenceAction {
+            guard category == reminderOccurrenceCategory else { return nil }
+            switch actionIdentifier {
+            case snoozeReminderOccurrenceAction:
+                return AssistantNotificationDestination(userInfo: userInfo, reminderDecision: .snooze)
+            case doneReminderOccurrenceAction:
+                return AssistantNotificationDestination(userInfo: userInfo, reminderDecision: .done)
+            case UNNotificationDefaultActionIdentifier:
+                guard let destination = AssistantNotificationDestination(userInfo: userInfo),
+                      destination.messageKind == .reminder else { return nil }
+                return destination
+            default:
+                return nil
+            }
+        }
         if category == pulseReviewCategory || actionIdentifier == reviewPulseAction {
             guard category == pulseReviewCategory,
                   actionIdentifier == reviewPulseAction || actionIdentifier == UNNotificationDefaultActionIdentifier,
@@ -527,7 +571,7 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         if destination.savedCardID != nil || destination.activityTaskID != nil || destination.callCheckin != nil {
             guard actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
         }
-        if destination.messageID != nil, destination.commitmentDecision == nil,
+        if destination.messageID != nil, destination.commitmentDecision == nil, destination.reminderChoice == nil,
            actionIdentifier != UNNotificationDefaultActionIdentifier {
             return
         }
@@ -590,7 +634,19 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         let reviewApprovals = UNNotificationAction(
             identifier: Self.reviewApprovalsAction, title: "Review approvals", options: [.authenticationRequired, .foreground]
         )
+        let snoozeReminder = UNNotificationAction(
+            identifier: Self.snoozeReminderOccurrenceAction, title: "Snooze reminder for 1 hour",
+            options: [.authenticationRequired, .foreground]
+        )
+        let doneReminder = UNNotificationAction(
+            identifier: Self.doneReminderOccurrenceAction, title: "Mark reminder done",
+            options: [.authenticationRequired, .foreground]
+        )
         center.setNotificationCategories([
+            UNNotificationCategory(
+                identifier: Self.reminderOccurrenceCategory, actions: [snoozeReminder, doneReminder],
+                intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: "Reminder", options: []
+            ),
             UNNotificationCategory(
                 identifier: Self.approvalReviewCategory,
                 actions: [reviewApprovals],

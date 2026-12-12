@@ -193,6 +193,7 @@ export { FirestoreRecallFeedbackRepository } from './recall-feedback.js';
 export { FirestoreRecallMetricsRepository } from './recall-metrics.js';
 export { FirestoreRecallSurfacingRepository } from './recall-surfacing.js';
 export { createFirestoreRelationshipCadenceRepository } from './relationship-cadence.js';
+export { firestoreReminderOccurrenceActions } from './reminder-occurrence-actions.js';
 export { FirestoreReminderDeliveryRepository, FirestoreReminderRepository } from './reminders.js';
 export { FirestoreResearchAssignmentRepository } from './research-assignments.js';
 export {
