@@ -384,6 +384,35 @@ describe('push navigation identity', () => {
     );
   });
 
+  it('opens a single saved approval for review and keeps a batch on the queue', async () => {
+    const approval = {
+      taskId,
+      approvalId: messageId,
+      shortCode: 'A7',
+      summary: 'Review the draft',
+    };
+    const single = channel();
+    await notifyApprovalsByPush(single.deps, [approval]);
+    expect(single.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        category: 'ASSISTANT_APPROVAL_REVIEW',
+        data: { route: 'approvals', agentId: 'owner', reviewApprovalId: messageId },
+      }),
+    );
+
+    const batch = channel();
+    await notifyApprovalsByPush(batch.deps, [
+      approval,
+      { ...approval, approvalId: conversationId, shortCode: 'B8' },
+    ]);
+    expect(batch.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        category: 'ASSISTANT_APPROVAL_REVIEW',
+        data: { route: 'approvals', agentId: 'owner' },
+      }),
+    );
+  });
+
   it('reports unavailable push as skipped and provider rejection as failed', async () => {
     const unavailable = channel();
     unavailable.deps.apns = { configured: () => false } as unknown as ApnsClient;

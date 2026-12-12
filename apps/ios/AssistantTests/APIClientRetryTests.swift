@@ -5917,19 +5917,19 @@ extension APIClientRetryTests {
     private var notificationSideID: String { "00000000-0000-4000-8000-000000000002" }
     private var notificationOtherID: String { "00000000-0000-4000-8000-000000000003" }
 
-    private func notificationConversation(_ id: String) -> ConversationView {
+    private func notificationConversation(_ id: String, ownerTimeZone: String = "UTC") -> ConversationView {
         ConversationView(conversation: .init(id: id, title: "Notification destination", modelOverride: nil,
-            archivedAt: nil, isPrimary: id == notificationPrimaryID), agentName: "Ada", agentTimezone: "UTC",
+            archivedAt: nil, isPrimary: id == notificationPrimaryID), agentName: "Ada", agentTimezone: ownerTimeZone,
             messages: [.init(id: "message-\(id)", role: .assistant, parts: [.init(type: "text", text: "Update for \(id)")])],
             models: [], goalTitle: nil, canArchive: id != notificationPrimaryID, cursor: nil, asyncTurn: nil)
     }
 
-    private func notificationBootstrap(owner: String = "notification-owner") throws -> Data {
+    private func notificationBootstrap(owner: String = "notification-owner", ownerTimeZone: String = "UTC") throws -> Data {
         try JSONEncoder().encode(BootstrapResponse(generatedAt: "2026-10-03T00:00:00Z",
             identity: .init(id: owner, name: "Ada", avatarUrl: nil),
             shell: .init(dashboard: .init(pendingApprovals: 0, needsAttention: 0, presence: .idle),
                 memoryHealth: .init(totalUsable: 0, notYetOrganized: 0, awaitingReview: 0, ownerConfirmed: 0, lastOrganizedAt: nil)),
-            conversation: notificationConversation(notificationPrimaryID)))
+            conversation: notificationConversation(notificationPrimaryID, ownerTimeZone: ownerTimeZone)))
     }
 
     private func notificationDestination(conversation: String? = nil, owner: String? = nil) throws -> AssistantNotificationDestination {
@@ -8995,6 +8995,86 @@ extension APIClientRetryTests {
         XCTAssertNil(generic.messageID)
     }
 
+    @MainActor
+    func testMailSnoozeNotificationUsesTheSignedInOwnerClock() async throws {
+        let owner = "00000000-0000-4000-8000-000000000040"
+        let target = try XCTUnwrap(NotificationManager.responseDestination(
+            NotificationManager.snoozeMailAction, category: NotificationManager.mailObligationCategory,
+            userInfo: ["route": "chat", "agentId": owner, "conversationId": notificationSideID,
+                       "messageId": pulseNotificationMessageID, "mailResolutionVersion": "1"]
+        ))
+        let zone = "America/Los_Angeles"
+        let cases = [(zone, "2026-11-01T08:30:00Z"), (zone, "2026-11-01T09:30:00.000Z"),
+                     ("Invalid/Zone", "2026-11-01T09:30:00Z")]
+        var messages: [String] = []
+        for (ownerZone, wake) in cases {
+            let model = AppModel(apiClient: makeClient())
+            model.scenePhaseDidChange(.background)
+            StubURLProtocol.prime([], paths: [
+                "/api/mobile/v1/bootstrap": [.success(status: 200, body: try notificationBootstrap(owner: owner, ownerTimeZone: ownerZone))],
+                "/api/mobile/v1/overview": [.success(status: 401, body: Data())],
+            ])
+            await model.refreshAll(reportFailure: false)
+            let receipt = try JSONSerialization.data(withJSONObject: ["status": "snoozed", "version": 2, "snoozedUntil": wake])
+            StubURLProtocol.prime([], paths: [
+                "/api/mobile/v1/email-obligations": [.success(status: 200, body: receipt)],
+                "/api/mobile/v1/chats/\(notificationSideID)": [.success(status: 200, body: try pulseNotificationChat(includeTarget: true))],
+            ])
+            await model.openNotificationDestination(target)
+            XCTAssertEqual(model.mailNotificationReceipt?.title, "Obligation snoozed")
+            let message = try XCTUnwrap(model.mailNotificationReceipt?.message)
+            if ownerZone == zone {
+                let label = try XCTUnwrap(GeneratedCardValue.displayInstant(wake, ownerTimeZoneID: zone))
+                XCTAssertEqual(message, "Snoozed until \(label).")
+            } else {
+                XCTAssertEqual(message, "The wake time is unavailable.")
+            }
+            messages.append(message)
+            XCTAssertEqual(StubURLProtocol.attempts, ["POST", "GET"])
+            XCTAssertEqual(model.notificationMessageFocus?.messageID, pulseNotificationMessageID)
+        }
+        XCTAssertNotEqual(messages[0], messages[1], "Repeated owner-local clocks retain their different offsets")
+    }
+
+    @MainActor
+    func testCommitmentNotificationReceiptUsesTheSignedInOwnerClock() async throws {
+        let model = AppModel(apiClient: makeClient())
+        model.scenePhaseDidChange(.background)
+        let zone = "America/Los_Angeles"
+        StubURLProtocol.prime([], paths: [
+            "/api/mobile/v1/bootstrap": [.success(status: 200, body: try notificationBootstrap(ownerTimeZone: zone))],
+            "/api/mobile/v1/overview": [.success(status: 401, body: Data())],
+        ])
+        await model.refreshAll(reportFailure: false)
+        let cases: [(String, CommitmentReminderDecision.Action)] = [
+            ("2026-11-01T08:30:00Z", .snooze), ("2026-11-01T09:30:00.000Z", .snooze),
+            ("2026-11-26T07:45:00Z", .resolve),
+        ]
+        var messages: [String] = []
+        for (instant, action) in cases {
+            let target = try XCTUnwrap(NotificationManager.responseDestination(
+                action == .snooze ? NotificationManager.snoozeCommitmentAction : NotificationManager.resolveCommitmentAction,
+                category: NotificationManager.snoozableCommitmentCategory,
+                userInfo: ["route": "chat", "agentId": notificationOwner, "conversationId": notificationSideID,
+                           "commitmentMessageId": pulseNotificationMessageID, "commitmentId": pulseNotificationSiblingID,
+                           "commitmentDueAt": "2026-12-20T19:30:00.000Z", "commitmentExpectedUpdatedAt": "2026-10-01T00:00:00.000Z",
+                           action.operationKey: UUID().uuidString]
+            ))
+            let decision = try XCTUnwrap(target.commitmentDecision)
+            var receipt = decision.fields
+            receipt["status"] = action == .snooze ? "snoozed" : "resolved"
+            receipt[action == .snooze ? "snoozedUntil" : "resolvedAt"] = instant
+            StubURLProtocol.prime([.success(status: 200, body: try JSONEncoder().encode(receipt))])
+            await model.openNotificationDestination(target)
+            let feedback = try XCTUnwrap(model.commitmentNotificationFeedback)
+            let label = try XCTUnwrap(GeneratedCardValue.displayInstant(instant, ownerTimeZoneID: zone))
+            XCTAssertTrue(feedback.contains(label), feedback)
+            messages.append(feedback)
+            XCTAssertEqual(StubURLProtocol.attempts, ["GET"], "Replayed receipts must remain read-only")
+        }
+        XCTAssertNotEqual(messages[0], messages[1], "Repeated owner-local clocks retain their different offsets")
+    }
+
     func testPulseReviewAndDefaultTapUseTheSameExactReadOnlyTarget() throws {
         var payload: [AnyHashable: Any] = [
             "route": "chat", "agentId": notificationOwner, "conversationId": notificationSideID,
@@ -9212,6 +9292,88 @@ extension APIClientRetryTests {
         model.navigationPath.removeLast()
         XCTAssertNil(model.presentedRoute)
         XCTAssertNil(model.notificationCall)
+    }
+
+    @MainActor
+    func testSingleApprovalNotificationOpensOnlyItsCurrentSignedInReview() async throws {
+        let model = try await notificationModel()
+        let targetID = notificationSideID
+        let pending = pendingApproval(id: targetID, summary: "Review the fictional RSVP")
+        let neighbor = pendingApproval(id: notificationOtherID, summary: "Review a different draft")
+        let category = NotificationManager.approvalReviewCategory
+        let payload: [AnyHashable: Any] = [
+            "route": "approvals", "agentId": notificationOwner, "reviewApprovalId": targetID,
+        ]
+        XCTAssertNil(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier, category: "ASSISTANT_UPDATE", userInfo: payload
+        ))
+        XCTAssertNil(NotificationManager.responseDestination(
+            NotificationManager.approveAction, category: category, userInfo: payload
+        ))
+
+        for action in [UNNotificationDefaultActionIdentifier, NotificationManager.reviewApprovalsAction] {
+            StubURLProtocol.prime([.success(status: 200, body: try overviewBody(pending: [neighbor, pending]))])
+            let destination = try XCTUnwrap(NotificationManager.responseDestination(
+                action, category: category, userInfo: payload
+            ))
+            await model.openNotificationDestination(destination)
+            XCTAssertEqual(model.navigationPath, [.route(.approvals), .approvalReview(id: targetID)])
+            XCTAssertEqual(StubURLProtocol.attempts, ["GET"])
+            XCTAssertEqual(StubURLProtocol.urls.first?.path, "/api/mobile/v1/overview")
+            model.syncNavigationPath([.route(.approvals)])
+        }
+
+        // A missing exact request opens its existing unavailable state, even when another approval is pending.
+        StubURLProtocol.prime([.success(status: 200, body: try overviewBody(pending: [neighbor]))])
+        let stale = try XCTUnwrap(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier, category: category, userInfo: payload
+        ))
+        await model.openNotificationDestination(stale)
+        XCTAssertEqual(model.navigationPath, [.route(.approvals), .approvalReview(id: targetID)])
+        XCTAssertEqual(model.overview?.approvals.pending.map(\.id), [neighbor.id])
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET"])
+
+        model.present(.today)
+        StubURLProtocol.prime([])
+        let foreign = try XCTUnwrap(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier, category: category,
+            userInfo: ["route": "approvals", "agentId": "another-owner", "reviewApprovalId": targetID]
+        ))
+        await model.openNotificationDestination(foreign)
+        XCTAssertEqual(model.navigationPath, [.route(.today)])
+        XCTAssertTrue(StubURLProtocol.attempts.isEmpty)
+    }
+
+    @MainActor
+    func testTargetlessPushesKeepTheirSignedInDestinations() async throws {
+        let model = try await notificationModel()
+        let owner = ["agentId": notificationOwner]
+        let approval = try XCTUnwrap(NotificationManager.responseDestination(
+            NotificationManager.reviewApprovalsAction, category: NotificationManager.approvalReviewCategory,
+            userInfo: owner.merging(["route": "approvals"]) { current, _ in current }
+        ))
+        let canary = try XCTUnwrap(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier, category: "ASSISTANT_UPDATE",
+            userInfo: owner.merging(["route": "settings", "section": "noticing"]) { current, _ in current }
+        ))
+        await model.openNotificationDestination(approval)
+        XCTAssertEqual(model.navigationPath, [.route(.approvals)])
+        await model.openNotificationDestination(canary)
+        XCTAssertEqual(model.navigationPath, [.route(.noticing)])
+
+        // Watchdog and ordinary targetless updates share the primary Chat entry point.
+        let chat = try XCTUnwrap(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier, category: "ASSISTANT_UPDATE",
+            userInfo: owner.merging(["route": "chat"]) { current, _ in current }
+        ))
+        for _ in ["watchdog", "update"] {
+            model.present(.noticing)
+            StubURLProtocol.prime([.success(status: 200, body: try JSONEncoder().encode(notificationConversation(notificationPrimaryID)))])
+            await model.openNotificationDestination(chat)
+            XCTAssertEqual(model.navigationPath, [])
+            XCTAssertEqual(model.conversationId, notificationPrimaryID)
+            XCTAssertEqual(StubURLProtocol.attempts, ["GET"])
+        }
     }
 
     @MainActor

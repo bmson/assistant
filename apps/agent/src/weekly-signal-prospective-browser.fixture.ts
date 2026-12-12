@@ -31,7 +31,7 @@ export async function prospectiveSettingsBrowser({
   space: unknown;
   output: string;
   browserMode?: boolean;
-  family?: 'calendar' | 'commitment' | 'shipment';
+  family?: 'calendar' | 'commitment' | 'shipment' | 'school';
 }) {
   const timeLimit = process.env.H2_PROSPECTIVE_SHARED_COMPILER === '1' ? 720_000 : 240_000;
   const socket = createServer();
@@ -133,23 +133,29 @@ export async function prospectiveSettingsBrowser({
     const kind = family === 'commitment' ? 'commitment-due' : 'event-lead';
     const otherKind = family === 'commitment' ? 'event-lead' : 'commitment-due';
     const enableButton =
-      family === 'shipment'
-        ? 'Enable shipment audit'
-        : family === 'commitment'
-          ? 'Enable commitment audit'
-          : 'Enable weekly audit';
+      family === 'school'
+        ? 'Enable school-form audit'
+        : family === 'shipment'
+          ? 'Enable shipment audit'
+          : family === 'commitment'
+            ? 'Enable commitment audit'
+            : 'Enable weekly audit';
     const withdrawButton =
-      family === 'shipment'
-        ? 'Withdraw shipment audit'
-        : family === 'commitment'
-          ? 'Withdraw commitment audit'
-          : 'Withdraw weekly audit';
+      family === 'school'
+        ? 'Withdraw school-form audit'
+        : family === 'shipment'
+          ? 'Withdraw shipment audit'
+          : family === 'commitment'
+            ? 'Withdraw commitment audit'
+            : 'Withdraw weekly audit';
     const formName =
-      family === 'shipment'
-        ? 'Weekly shipment audit'
-        : family === 'commitment'
-          ? 'Weekly commitment audit'
-          : 'Weekly calendar audit';
+      family === 'school'
+        ? 'Weekly school-form audit'
+        : family === 'shipment'
+          ? 'Weekly shipment audit'
+          : family === 'commitment'
+            ? 'Weekly commitment audit'
+            : 'Weekly calendar audit';
     const pulseKinds = `${origin}/api/mobile/v1/settings/pulse-kinds`;
     const pulseHeaders = { Authorization: `Bearer ${mobileToken}` };
     const expectedKinds = (enabled: boolean) => ({
@@ -252,11 +258,13 @@ export async function prospectiveSettingsBrowser({
           .filter({ hasText: `Week of ${report.startDate}` })
           .filter({
             hasText:
-              family === 'shipment'
-                ? 'Verified shipment notices'
-                : family === 'commitment'
-                  ? 'Commitment alerts'
-                  : 'In-person event leads',
+              family === 'school'
+                ? 'Owner-authored school-form reminders'
+                : family === 'shipment'
+                  ? 'Verified shipment notices'
+                  : family === 'commitment'
+                    ? 'Commitment alerts'
+                    : 'In-person event leads',
           });
         await article.waitFor({ timeout: timeLimit });
         expect(
@@ -266,7 +274,7 @@ export async function prospectiveSettingsBrowser({
         ).toEqual(report.top.map(({ key }) => key));
         const body = await article.innerText();
         for (const text of countsOf(report)) expect(body).toContain(text);
-        if (family === 'shipment') {
+        if (family === 'shipment' || family === 'school') {
           const rows = await article.locator('[data-occurrence-key]').evaluateAll((nodes) =>
             nodes.map((node) => ({
               key: node.getAttribute('data-occurrence-key'),
@@ -278,7 +286,10 @@ export async function prospectiveSettingsBrowser({
             report.top.map(({ key, deadline }) => ({
               key,
               deadline,
-              reason: 'Shipment notice could not be saved',
+              reason:
+                family === 'school'
+                  ? 'School-form reminder could not be saved'
+                  : 'Shipment notice could not be saved',
             })),
           );
           await writeFile(

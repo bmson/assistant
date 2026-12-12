@@ -154,6 +154,7 @@ enum AssistantDestination: Hashable {
     case phoneCalendars
     case person(id: String)
     case estimatedCostApproval(operationID: String)
+    case approvalReview(id: String)
 }
 
 enum PhoneCalendarManualSyncResult {
@@ -1194,6 +1195,21 @@ final class AppModel {
                 }
                 continue
             }
+            if let approvalID = destination.reviewApprovalID {
+                let connection = connectionVersion
+                let refreshed = await refreshOverview(reportFailure: false)
+                guard version == notificationNavigationVersion,
+                      connectionIsCurrent(client, version: connection),
+                      self.bootstrap?.identity.id == bootstrap.identity.id else { continue }
+                if refreshed {
+                    navigationPath = [.route(.approvals), .approvalReview(id: approvalID)]
+                    clearRecoveredError(from: .notification)
+                } else {
+                    errorMessage = "Couldn’t check this approval request."
+                    errorSource = .notification
+                }
+                continue
+            }
             guard destination.route == .chat else {
                 present(destination.route)
                 continue
@@ -1214,8 +1230,11 @@ final class AppModel {
                     guard version == notificationNavigationVersion,
                           self.client?.configuration == client.configuration,
                           self.bootstrap?.identity.id == bootstrap.identity.id else { continue }
-                    if let wakeAt, let date = ISO8601DateFormatter.assistant.date(from: wakeAt) {
-                        savedMailReceipt = ("Obligation snoozed", "Snoozed until \(date.formatted(date: .abbreviated, time: .shortened)).")
+                    if destination.snoozeMail {
+                        let time = wakeAt.flatMap {
+                            GeneratedCardValue.displayInstant($0, ownerTimeZoneID: self.bootstrap?.conversation.agentTimezone)
+                        }
+                        savedMailReceipt = ("Obligation snoozed", time.map { "Snoozed until \($0)." } ?? "The wake time is unavailable.")
                     } else {
                         savedMailReceipt = ("Resolution recorded", "The resolution for this notification was recorded.")
                     }
@@ -1311,20 +1330,26 @@ final class AppModel {
                 && notificationNavigationVersion == navigationVersion
         }
         func show(_ receipt: CommitmentReminderReceipt) {
-            let parser = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+            let ownerTimeZoneID = bootstrap?.conversation.agentTimezone
             if decision.action == .snooze {
-                guard let until = receipt.snoozedUntil, let wake = try? parser.parse(until) else {
+                guard let until = receipt.snoozedUntil, let wake = GeneratedCardValue.instant(until)?.date else {
                     commitmentNotificationFeedback = "The commitment change couldn’t be confirmed."
                     return
                 }
-                let time = wake.formatted(date: .abbreviated, time: .shortened)
+                guard let time = GeneratedCardValue.displayInstant(until, ownerTimeZoneID: ownerTimeZoneID) else {
+                    commitmentNotificationFeedback = wake > Date()
+                        ? "Commitment snoozed. The original due time stays the same."
+                        : "This snooze has ended. The original due time stayed the same."
+                    return
+                }
                 commitmentNotificationFeedback = wake > Date()
                     ? "Snoozed until \(time). It returns to your active commitments then. The original due time stays the same."
                     : "This snooze ended on \(time). The original due time stayed the same."
                 return
             }
-            let time = receipt.resolvedAt.flatMap { try? parser.parse($0) }?
-                .formatted(date: .abbreviated, time: .shortened)
+            let time = receipt.resolvedAt.flatMap {
+                GeneratedCardValue.displayInstant($0, ownerTimeZoneID: ownerTimeZoneID)
+            }
             commitmentNotificationFeedback = time.map { "Commitment resolved on \($0)." } ?? "Commitment resolved."
         }
         do {

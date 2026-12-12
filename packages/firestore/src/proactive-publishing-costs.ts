@@ -2,10 +2,13 @@ import {
   briefingCostMessageReadLimit,
   briefingCostPublication,
   briefingCostReadLimit,
+  eveningNoModelDispatchEvidence,
+  type ProactiveCostPublication,
   pulseDeliveryWindowStart,
   type ReadBriefingCostPublications,
   type Records,
 } from '@assistant/persistence';
+import type { Transaction } from '@google-cloud/firestore';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
 export function firestoreBriefingCostPublications(
@@ -72,59 +75,90 @@ export function firestoreBriefingCostPublications(
             const publication =
               task.id === message.taskId ? briefingCostPublication(message, task, agentId) : null;
             if (!publication) return null;
-            const [events, attempts] = await Promise.all([
-              tx.get(
-                store
-                  .collection('costEvents')
-                  .where('taskId', '==', task.id)
-                  .limit(briefingCostReadLimit + 1),
-              ),
-              tx.get(
-                store
-                  .collection('costReservations')
-                  .where('taskId', '==', task.id)
-                  .limit(briefingCostReadLimit + 1),
-              ),
-            ]);
-            const unavailable = {
+            const eveningEvidence =
+              publication.kind === 'evening-look-ahead'
+                ? eveningNoModelDispatchEvidence(message.parts, task.id, task.externalEventId)
+                : 'missing';
+            const costPublication = {
               ...publication,
-              costEvidenceUnavailable: true as const,
-              events: [],
-              attempts: [],
+              noModelDispatch: publication.noModelDispatch || eveningEvidence === 'verified',
             };
-            if (events.size > briefingCostReadLimit || attempts.size > briefingCostReadLimit)
-              return unavailable;
-            try {
-              return {
-                ...publication,
-                events: events.docs.flatMap((doc) => {
-                  const row = decodeRecord<Records['costEvents']>(doc.data());
-                  if (
-                    row.taskId !== task.id ||
-                    typeof row.id !== 'string' ||
-                    doc.id !== documentKey(row.id)
-                  )
-                    throw new Error('Invalid Briefing cost event identity');
-                  return row.source === 'model' ? [row] : [];
-                }),
-                attempts: attempts.docs.flatMap((doc) => {
-                  const row = decodeRecord<Records['costReservations']>(doc.data());
-                  if (
-                    row.taskId !== task.id ||
-                    typeof row.id !== 'string' ||
-                    doc.id !== documentKey(row.id)
-                  )
-                    throw new Error('Invalid Briefing cost reservation identity');
-                  return row.source === 'model' && row.reservationKind !== 'escrow' ? [row] : [];
-                }),
-              };
-            } catch {
-              return unavailable;
-            }
+            return eveningEvidence === 'conflicting'
+              ? {
+                  ...costPublication,
+                  costEvidenceUnavailable: true as const,
+                  events: [],
+                  attempts: [],
+                }
+              : readFirestorePublicationCosts(tx, store, costPublication);
           }),
         );
         return result.filter((entry) => entry !== null);
       },
       { readOnly: true },
     );
+}
+
+export async function readFirestorePublicationCosts<
+  T extends Omit<ProactiveCostPublication, 'events' | 'attempts'>,
+>(tx: Transaction, store: InstallationStore, publication: T) {
+  const [events, attempts, calls] = await Promise.all([
+    tx.get(
+      store
+        .collection('costEvents')
+        .where('taskId', '==', publication.taskId)
+        .limit(briefingCostReadLimit + 1),
+    ),
+    tx.get(
+      store
+        .collection('costReservations')
+        .where('taskId', '==', publication.taskId)
+        .limit(briefingCostReadLimit + 1),
+    ),
+    publication.kind === 'evening-look-ahead' && publication.noModelDispatch
+      ? tx.get(
+          store
+            .collection('modelCalls')
+            .where('taskId', '==', publication.taskId)
+            .select('id')
+            .limit(1),
+        )
+      : undefined,
+  ]);
+  const unavailable = {
+    ...publication,
+    costEvidenceUnavailable: true as const,
+    events: [],
+    attempts: [],
+  };
+  if (events.size > briefingCostReadLimit || attempts.size > briefingCostReadLimit)
+    return unavailable;
+  try {
+    return {
+      ...publication,
+      ...(calls && !calls.empty ? { modelCallObserved: true as const } : {}),
+      events: events.docs.flatMap((doc) => {
+        const row = decodeRecord<Records['costEvents']>(doc.data());
+        if (
+          row.taskId !== publication.taskId ||
+          typeof row.id !== 'string' ||
+          doc.id !== documentKey(row.id)
+        )
+          throw new Error('Invalid publishing cost event identity');
+        return row.source === 'model' ? [row] : [];
+      }),
+      attempts: attempts.docs.flatMap((doc) => {
+        const row = decodeRecord<Records['costReservations']>(doc.data());
+        if (
+          row.taskId !== publication.taskId ||
+          typeof row.id !== 'string' ||
+          doc.id !== documentKey(row.id)
+        )
+          throw new Error('Invalid publishing cost reservation identity');
+        return row.source === 'model' && row.reservationKind !== 'escrow' ? [row] : [];
+      }),
+    };
+  } catch {
+    return unavailable;
+  }
 }

@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from '@assistant/config';
-import { runBriefing } from '@assistant/core';
+import { type ExecutorDeps, executeTask, runBriefing, runDueSchedules } from '@assistant/core';
 import { getAgent, postOwnerNoticeWithDecisionFence } from '@assistant/core/chat';
 import {
   admitPostgresCuriosityQuestion,
@@ -40,9 +40,11 @@ import {
   createFirestoreExecutionPersistence,
   createInstallationStore,
   FirestoreGraphCuriosityRepository,
+  FirestoreModelRoutingRepository,
   FirestoreNotificationOutboxRepository,
   FirestorePulseCardRatingRepository,
   FirestorePulseRepository,
+  FirestoreScheduleRepository,
   FirestoreSuggestionDecisionRepository,
   firestoreBriefingCostPublications,
   firestorePlanReviewDismissals,
@@ -50,8 +52,11 @@ import {
   firestorePulsePhoneHoldClaims,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
+import { firestoreReminderCostPublications } from '@assistant/firestore/reminder-cost-publications';
 import {
   curiosityMessageId,
+  eveningNoModelDispatchEvidence,
+  eveningNoModelDispatchWitness,
   momentReceiptId,
   nextCivilDay,
   ownerLocalDay,
@@ -84,6 +89,7 @@ import {
 import { decideSuggestion } from '../packages/application/src/suggestions.js';
 import { proactivePublishingCostsView } from '../packages/application/src/tasks/proactive-publishing-costs.js';
 import { savedPulseDeliveriesView } from '../packages/application/src/tasks/pulse-deliveries.js';
+import { runCodeJob } from '../packages/core/src/memory/jobs.js';
 import { runEveningLookAhead } from '../packages/core/src/proactive/evening-look-ahead.js';
 import {
   commitmentMoment,
@@ -134,11 +140,24 @@ async function dismissInChat(input: {
   dismissMail: () => Promise<void>;
   setMailHidden: (hidden: boolean) => Promise<void>;
   setNewPublicationsHidden: (hidden: boolean) => Promise<void>;
+  reminderCosts: {
+    metered: { taskId: string; messageId: string };
+    unknown: { taskId: string; messageId: string };
+  } | null;
+  setEveningWitness:
+    | ((mode: 'missing' | 'conflicting' | 'observed-call' | 'saved') => Promise<void>)
+    | undefined;
   commitment: { momentId: string; messageId: string; cardId: string };
   extraDeliveries: {
     curiosity: { messageId: string; holdId: string };
     mail: { messageId: string; suggestionId: string };
-    evening: { messageId: string; conversationId: string; publicationKey: string };
+    evening: {
+      messageId: string;
+      conversationId: string;
+      publicationKey: string;
+      taskId: string;
+      occurrenceId: string;
+    };
     renewal: { messageId: string; momentId: string; key: string };
     closure: { messageId: string; receiptId: string; key: string };
     shipment: { messageId: string; conversationId: string; keys: string[]; savedAt: Date };
@@ -246,6 +265,10 @@ async function dismissInChat(input: {
     const anonymousBody = await anonymous.text();
     expect(anonymousBody).not.toContain('Plan needs review suggestions');
     expect(anonymousBody).not.toContain('Proactive Chat deliveries');
+    if (input.storeId) {
+      const anonymousCosts = await fetch(`${origin}/costs`, { redirect: 'manual' });
+      expect(await anonymousCosts.text()).not.toContain('Proactive publishing model cost');
+    }
     const cookie = await createBasic5AuthCookie({
       email: ownerEmail,
       subject: input.owner,
@@ -327,9 +350,11 @@ async function dismissInChat(input: {
     const briefingCost = cost.getByRole('row', { name: /Morning Briefing/ });
     const shipmentCost = cost.getByRole('row', { name: /Delivery expected today/ });
     const eveningCost = cost.getByRole('row', { name: /Evening look-ahead/ });
+    const unknownEvening = ['1', '0', '0', '1', '—'];
+    const witnessedEvening = ['1', '1', '0', '0', '$0.000000'];
     await expect
       .poll(() => eveningCost.getByRole('cell').allTextContents())
-      .toEqual(['1', '0', '0', '1', '—']);
+      .toEqual(input.setEveningWitness ? witnessedEvening : unknownEvening);
     await expect
       .poll(() => briefingCost.getByRole('cell').allTextContents())
       .toEqual(['1', '0', '0', '1', '—']);
@@ -457,6 +482,68 @@ async function dismissInChat(input: {
     }
 
     const evidence = process.env.H3_PLAN_REVIEW_EVIDENCE;
+    if (input.setEveningWitness) {
+      await page.goto(`${origin}/costs`, { waitUntil: 'domcontentloaded' });
+      await expect
+        .poll(() => eveningCost.getByRole('cell').allTextContents())
+        .toEqual(witnessedEvening);
+      await cost.getByText(/Known Evening look-ahead totals.*1 with no model dispatch/).waitFor();
+      await expect
+        .poll(() =>
+          cost.getByRole('row', { name: 'School closures' }).getByRole('cell').allTextContents(),
+        )
+        .toEqual(['1', '0', '1', '0', '—']);
+      if (input.reminderCosts) {
+        const row = cost.getByRole('row', { name: 'Scheduled reminders' });
+        await expect
+          .poll(() => row.getByRole('cell').allTextContents())
+          .toEqual(['2', '1', '0', '1', '$0.004000']);
+        await cost.getByText(/Known scheduled reminder totals.*\$0.004000 estimated/).waitFor();
+        if (evidence)
+          await writeFile(
+            resolve(evidence, 'firestore-reminder-costs.json'),
+            JSON.stringify(
+              {
+                publications: input.reminderCosts,
+                costs: await cost.textContent(),
+              },
+              null,
+              2,
+            ),
+          );
+      }
+      if (evidence) {
+        await cost.screenshot({ path: resolve(evidence, 'firestore-evening-costs.png') });
+        await writeFile(
+          resolve(evidence, 'firestore-evening-costs.json'),
+          JSON.stringify(
+            {
+              publication: input.extraDeliveries.evening,
+              costs: await cost.textContent(),
+            },
+            null,
+            2,
+          ),
+        );
+      }
+      try {
+        for (const mode of ['missing', 'conflicting', 'observed-call'] as const) {
+          await input.setEveningWitness(mode);
+          await page.reload({ waitUntil: 'domcontentloaded' });
+          await expect
+            .poll(() => eveningCost.getByRole('cell').allTextContents())
+            .toEqual(unknownEvening);
+        }
+      } finally {
+        await input.setEveningWitness('saved');
+      }
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await expect
+        .poll(() => eveningCost.getByRole('cell').allTextContents())
+        .toEqual(witnessedEvening);
+      await page.goto(`${origin}/tasks`, { waitUntil: 'domcontentloaded' });
+      await deliveries.getByText(`${savedDeliveryCount} saved Chat deliveries`).waitFor();
+    }
     if (evidence) {
       const driver = input.storeId ? 'firestore' : 'postgres';
       await deliveries.screenshot({ path: resolve(evidence, `${driver}-deliveries.png`) });
@@ -690,39 +777,38 @@ for (const driver of ['postgres', 'firestore'] as const) {
         ],
       });
       const notices = persistence.ownerNotices;
-      const eveningLease = required(await persistence.tasks.claim(eveningTask.id));
+      const readSchoolWeek: NonNullable<ExecutorDeps['eveningSchoolWeekReader']> = async ({
+        now,
+      }) =>
+        verifiedSchoolWeek
+          ? {
+              plan: {
+                revision: 'synthetic-school-week',
+                expiresAt: new Date(+now + hour),
+                children: [
+                  {
+                    id: 'synthetic-child',
+                    school: 'google:synthetic-school-calendar',
+                    schoolRevision: 'synthetic-school-rhythm',
+                    days: {
+                      [tomorrow]: { start: `${tomorrow}T08:00:00Z`, end: `${tomorrow}T15:00:00Z` },
+                    },
+                  },
+                ],
+              },
+              grants: {
+                revision: 'synthetic-school-grants',
+                sources: { 'google:synthetic-school-calendar': 'school' },
+              },
+            }
+          : { plan: null, grants: null };
       const evening = () =>
         runEveningLookAhead(
           {
             executionContext: persistence.executionContext,
             ownerContext: persistence.ownerContext,
             schoolCalendarReader: school,
-            schoolWeekReader: async ({ now }) =>
-              verifiedSchoolWeek
-                ? {
-                    plan: {
-                      revision: 'synthetic-school-week',
-                      expiresAt: new Date(+now + hour),
-                      children: [
-                        {
-                          id: 'synthetic-child',
-                          school: 'google:synthetic-school-calendar',
-                          schoolRevision: 'synthetic-school-rhythm',
-                          days: {
-                            [tomorrow]: {
-                              start: `${tomorrow}T08:00:00Z`,
-                              end: `${tomorrow}T15:00:00Z`,
-                            },
-                          },
-                        },
-                      ],
-                    },
-                    grants: {
-                      revision: 'synthetic-school-grants',
-                      sources: { 'google:synthetic-school-calendar': 'school' },
-                    },
-                  }
-                : { plan: null, grants: null },
+            schoolWeekReader: readSchoolWeek,
             composed: {
               readSchedule: async () => savedSchedule,
               prepareWeather: async () => null,
@@ -738,9 +824,36 @@ for (const driver of ['postgres', 'firestore'] as const) {
         );
       expect(await evening()).toBe('evening: no verified findings');
       verifiedSchoolWeek = true;
-      expect(await evening()).toBe('evening: saved');
+      if (store) {
+        const noProvider = (component: string) =>
+          new Proxy(
+            {},
+            {
+              get(_object, method) {
+                throw new Error(`Unexpected ${component} operation: ${String(method)}`);
+              },
+            },
+          );
+        const deps = {
+          db: noProvider('PostgreSQL') as ExecutorDeps['db'],
+          router: noProvider('model router') as ExecutorDeps['router'],
+          dispatcher: noProvider('tool dispatcher') as ExecutorDeps['dispatcher'],
+          persistence,
+          builtInEveningLookAhead: true,
+          eveningSchoolCalendarReader: school,
+          eveningSchoolWeekReader: readSchoolWeek,
+        };
+        expect(await executeTask(deps, eveningTask.id)).toEqual({
+          outcome: 'done',
+          detail: 'evening: saved',
+        });
+        expect(await executeTask(deps, eveningTask.id)).toEqual({ outcome: 'not_claimable' });
+      } else {
+        const eveningLease = required(await persistence.tasks.claim(eveningTask.id));
+        expect(await evening()).toBe('evening: saved');
+        expect(await persistence.tasks.completeTask(eveningLease, { status: 'done' })).toBe(true);
+      }
       expect(await evening()).toBe('evening: already saved');
-      expect(await persistence.tasks.completeTask(eveningLease, { status: 'done' })).toBe(true);
       const publicationKey = `evening-look-ahead:combined:${owner}:${tomorrow}`;
       const savedEvening = store
         ? decodeRecord<typeof messages.$inferSelect>(
@@ -755,11 +868,51 @@ for (const driver of ['postgres', 'firestore'] as const) {
             )[0],
           );
       expect(savedEvening).toMatchObject({ taskId: eveningTask.id });
+      expect(
+        eveningNoModelDispatchEvidence(savedEvening.parts, eveningTask.id, eveningOccurrenceId),
+      ).toBe(store ? 'verified' : 'missing');
+      let observedCallId: string | undefined;
+      const setEveningWitness = store
+        ? async (mode: 'missing' | 'conflicting' | 'observed-call' | 'saved') => {
+            const parts = required(Array.isArray(savedEvening.parts) ? savedEvening.parts : null);
+            const withoutWitness = parts.filter(
+              (part) => part?.type !== 'data-evening-no-model-dispatch',
+            );
+            if (observedCallId) {
+              await store.doc('modelCalls', observedCallId).delete();
+              observedCallId = undefined;
+            }
+            if (mode === 'observed-call') {
+              observedCallId = await new FirestoreModelRoutingRepository(store, owner).recordCall({
+                taskId: eveningTask.id,
+                model: 'synthetic-dispatch-evidence',
+                role: 'draft',
+                inputTokens: 0,
+                outputTokens: 0,
+                costUsd: '0.000000',
+              });
+            }
+            const replacement =
+              mode === 'saved' || mode === 'observed-call'
+                ? parts
+                : mode === 'conflicting'
+                  ? [
+                      ...parts,
+                      eveningNoModelDispatchWitness(eveningTask.id, 'different-occurrence'),
+                    ]
+                  : withoutWitness;
+            await store
+              .doc('messages', savedEvening.id)
+              .update(encodeRecord({ parts: replacement }));
+          }
+        : undefined;
       issued.messages.push(savedEvening.id);
       const eveningReceipt = {
         messageId: savedEvening.id,
         conversationId: savedEvening.conversationId,
         publicationKey,
+        taskId: eveningTask.id,
+        occurrenceId: eveningOccurrenceId,
       };
       const morning = new Date();
       morning.setUTCHours(8, 5, 0, 0);
@@ -1239,6 +1392,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           momentId: recovered.momentId,
           key: recoveryKey,
         },
+        setEveningWitness,
         outage: { messageId: outageId, key: episode.key, held: 'sleep-window' },
         removedOutage: {
           messageId: ackId,
@@ -1255,7 +1409,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
           name: 'Synthetic owner',
           email: ownerEmail,
           timezone: 'UTC',
+          locale: 'en-US',
+          signature: '',
           createdAt: asOf,
+          updatedAt: asOf,
         });
       trace('owner ready');
       expect(await read(owner, asOf)).toEqual(initial);
@@ -1378,7 +1535,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         ],
       });
 
-      const { settleBriefingCost, ...extraDeliveries } = await extendedPublishers();
+      const { settleBriefingCost, setEveningWitness, ...extraDeliveries } =
+        await extendedPublishers();
       const publicationAt = new Date();
       const renewalKey = renewalDigestMomentKey('UTC', publicationAt);
       const recheck = async () => ({ status: 'checked' as const, current: [true, true] });
@@ -1500,7 +1658,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       );
       expect(proactivePublishingCostsView([], briefings)).toMatchObject({
         briefing: { saved: 1, known: 0, partialReportedMicros: 12_000 },
-        evening: { saved: 1, unknown: 1 },
+        evening: store ? { saved: 1, known: 1, provenZero: 1 } : { saved: 1, unknown: 1 },
       });
 
       // The production curiosity admission commits both an owned Chat message and a
@@ -1650,6 +1808,90 @@ for (const driver of ['postgres', 'firestore'] as const) {
       expect(await mailRating()).toBeUndefined();
       expect(await read(owner, reportAt(), 'mail-action')).toEqual({ eligible: 0, dismissed: 0 });
       await setMailHidden(false);
+      let reminderCosts: Parameters<typeof dismissInChat>[0]['reminderCosts'] = null;
+      if (store) {
+        const persistence = createFirestoreExecutionPersistence(store, owner, {
+          provider: 'synthetic',
+          model: 'h3-test',
+          dimensions: 1536,
+          revision: '1',
+        });
+        const schedules = new FirestoreScheduleRepository(store);
+        const scheduleRows = await Promise.all(
+          ['Metered reminder', 'Unmetered reminder'].map((title) =>
+            schedules.ensure({
+              agentId: owner,
+              name: `reminder:${randomUUID()}`,
+              cron: '* * * * *',
+              nextRunAt: new Date(Date.now() - 60_000),
+              taskTemplate: {
+                type: 'scheduled',
+                job: 'reminder.notify',
+                reminderKind: 'once',
+                reminderText: title,
+                conversationId: mailNotice.conversationId,
+              },
+            }),
+          ),
+        );
+        const meteredScheduleId = required(scheduleRows[0]).id;
+        const targetIds = new Set(scheduleRows.map(({ id }) => id));
+        const fired = await runDueSchedules(schedules, 'UTC', { now: new Date() });
+        for (const item of fired) {
+          const task = await persistence.executionContext.getTask(owner, item.taskId);
+          const trigger = task?.trigger as { payload?: { scheduleId?: string } } | null;
+          const scheduleId = trigger?.payload?.scheduleId;
+          if (!scheduleId || !targetIds.has(scheduleId)) continue;
+          const lease = required(await persistence.tasks.claim(item.taskId));
+          const run = () =>
+            runCodeJob(
+              {
+                db: db as NonNullable<typeof db>,
+                router: {} as Parameters<typeof runCodeJob>[0]['router'],
+                persistence,
+              },
+              'reminder.notify',
+              lease,
+            );
+          expect((await run()).summary).toBe('reminder: delivered');
+          expect((await run()).summary).toContain('not delivered');
+          if (scheduleId === meteredScheduleId) {
+            const event = {
+              source: 'model' as const,
+              taskId: item.taskId,
+              usd: 0.004,
+              evidence: { basis: 'token_rate' as const },
+              idempotencyKey: `test-reminder:${item.taskId}`,
+            };
+            await persistence.costs.record(event);
+            await persistence.costs.record(event);
+          }
+          expect(await persistence.tasks.completeTask(lease, { status: 'done' })).toBe(true);
+        }
+        const read = () => firestoreReminderCostPublications(store, owner, reportAt());
+        const rows = await read();
+        expect(rows).toHaveLength(2);
+        expect(await firestoreReminderCostPublications(store, foreign, reportAt())).toEqual([]);
+        const metered = required(rows.find(({ events }) => events.length === 1));
+        const unknown = required(rows.find(({ events }) => events.length === 0));
+        expect(proactivePublishingCostsView([], rows).reminders).toMatchObject({
+          saved: 2,
+          known: 1,
+          unknown: 1,
+          estimatedMicros: 4000,
+          provenZero: 0,
+        });
+        await setHidden(metered.messageId, true);
+        try {
+          expect((await read()).map(({ messageId }) => messageId)).toEqual([unknown.messageId]);
+        } finally {
+          await setHidden(metered.messageId, false);
+        }
+        reminderCosts = {
+          metered: { taskId: metered.taskId, messageId: metered.messageId },
+          unknown: { taskId: unknown.taskId, messageId: unknown.messageId },
+        };
+      }
       trace('saved shipment, recovery, outage and transport controls verified');
       if (process.env.H3_PLAN_REVIEW_BROWSER === '1') {
         if (activityOnly) {
@@ -1767,6 +2009,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
           dismissMail,
           setMailHidden,
           setNewPublicationsHidden,
+          setEveningWitness,
+          reminderCosts,
           commitment: {
             momentId: published.momentId,
             messageId: published.messageId,

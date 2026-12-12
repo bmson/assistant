@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  isPingSuppression,
   LEAVE_TRIP_BUFFER_MS,
   LEAVE_TRIP_FRESH_MS,
   LEAVE_TRIP_PUSH_TEXT,
@@ -348,18 +349,24 @@ export async function runLeaveTripWake(
         });
         const legs =
           result?.legs.filter(({ channel }) => channel !== 'dashboard' && channel !== 'sms') ?? [];
-        outcome = legs.some(({ status }) => status === 'delivered')
-          ? 'push-acknowledged'
-          : legs.some(
-                ({ status, reason }) =>
-                  status === 'held' || reason === 'quiet-hours' || reason === 'daily-cap',
-              )
-            ? 'push-held'
-            : legs.some(({ status }) => status === 'pending')
-              ? 'push-pending'
-              : legs.some(({ status }) => status === 'failed')
-                ? 'push-failed'
-                : 'push-unconfirmed';
+        if (legs.some(({ status }) => status === 'delivered')) {
+          outcome = 'push-acknowledged';
+        } else if (legs.some(({ status }) => status === 'unknown')) {
+          outcome = 'push-unconfirmed';
+        } else if (
+          legs.some(
+            ({ status, reason }) =>
+              status === 'held' || (status === 'skipped' && isPingSuppression(reason)),
+          )
+        ) {
+          outcome = 'push-held';
+        } else if (legs.some(({ status }) => status === 'pending')) {
+          outcome = 'push-pending';
+        } else if (legs.some(({ status }) => status === 'failed')) {
+          outcome = 'push-failed';
+        } else {
+          outcome = 'push-unconfirmed';
+        }
       } catch {
         outcome = 'push-unconfirmed';
       }

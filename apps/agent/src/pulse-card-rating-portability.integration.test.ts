@@ -192,6 +192,9 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       expect(await firestorePulseCardRatings(destination)(range)).toEqual([
         { kind: 'event-lead', verdict: 'useful' },
       ]);
+      expect(await postgresPulseCardRatings(source.db)(range)).toEqual([
+        { kind: 'event-lead', verdict: 'useful' },
+      ]);
       expect(
         await firestorePulseCardRatings(destination)({ ...range, until: deliveredAt }),
       ).toEqual([]);
@@ -213,13 +216,9 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       };
       expect(await sourceRatings.rating(target, changed)).toBeNull();
       expect(await restored.rating(target, changed)).toBeNull();
-      // The receipt was already delivered; hiding it does not change its delivery cohort.
-      expect(await postgresPulseCardRatings(source.db)(range)).toEqual([
-        { kind: 'event-lead', verdict: 'useful' },
-      ]);
-      expect(await firestorePulseCardRatings(destination)(range)).toEqual([
-        { kind: 'event-lead', verdict: 'useful' },
-      ]);
+      // Activity only reports ratings bound to a currently visible saved card.
+      expect(await postgresPulseCardRatings(source.db)(range)).toEqual([]);
+      expect(await firestorePulseCardRatings(destination)(range)).toEqual([]);
 
       const pgErase = createPostgresPrivacyErasureRepository(source.db);
       await pgErase.erase();

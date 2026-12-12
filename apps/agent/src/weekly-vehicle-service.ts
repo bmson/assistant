@@ -20,6 +20,55 @@ import {
 import type { Transaction } from '@google-cloud/firestore';
 import { and, eq, lte } from 'drizzle-orm';
 
+function uniqueBookingLink(rows: readonly VehicleServiceSignal[]) {
+  const links = new Set(rows.flatMap(({ bookingUrl }) => (bookingUrl ? [bookingUrl] : [])));
+  return links.size === 1 ? rows.find(({ bookingUrl }) => bookingUrl !== null) : undefined;
+}
+
+function earlierDueLink(
+  events: readonly VehicleServiceSignal[],
+  booking: VehicleServiceSignal,
+  missed: VehicleServiceSignal,
+) {
+  const due = events.find(
+    ({ revision, status }) => revision < booking.revision && status === 'due',
+  );
+  if (!due) return;
+  const dueRows = events.filter(({ revision }) => revision === due.revision);
+  if (
+    dueRows.some(
+      (row) =>
+        row.status !== 'due' ||
+        row.vehicle !== missed.vehicle ||
+        row.ambiguousLink ||
+        row.validFrom >= booking.validFrom,
+    )
+  )
+    return;
+  const link = uniqueBookingLink(dueRows);
+  if (!link) return;
+
+  // Only a continuous same-appointment history can carry a due reminder's link
+  // across a missed notice that omits its own link.
+  const intervening = events.filter(
+    ({ revision }) => revision > due.revision && revision < missed.revision,
+  );
+  if (
+    intervening.some(
+      (row) =>
+        (row.status !== 'booked' && row.status !== 'rebooked') ||
+        row.vehicle !== missed.vehicle ||
+        !isDeepStrictEqual(row.appointment, missed.appointment) ||
+        row.ambiguousLink ||
+        (row.bookingUrl !== null && row.bookingUrl !== link.bookingUrl) ||
+        row.validFrom <= link.validFrom ||
+        row.validFrom >= missed.validFrom,
+    )
+  )
+    return;
+  return { link, intervening };
+}
+
 function cycleCards(rows: VehicleServiceSignal[]) {
   const cycles = new Map<string, VehicleServiceSignal[]>();
   for (const row of rows) {
@@ -47,10 +96,7 @@ function cycleCards(rows: VehicleServiceSignal[]) {
       )
     )
       return [];
-    const links = new Set(current.flatMap(({ bookingUrl }) => (bookingUrl ? [bookingUrl] : [])));
-    if (links.size !== 1) return [];
-    const linkSource = current.find(({ bookingUrl }) => bookingUrl !== null);
-    if (!linkSource?.bookingUrl) return [];
+    const currentLink = uniqueBookingLink(current);
     let booking: VehicleServiceSignal | undefined;
     if (latest.status === 'missed') {
       const lastBookingRevision = events.find(
@@ -77,13 +123,27 @@ function cycleCards(rows: VehicleServiceSignal[]) {
         return [];
       booking = previousBooking;
     }
+    const fallback =
+      !currentLink && booking && current.every(({ bookingUrl }) => bookingUrl === null)
+        ? earlierDueLink(events, booking, latest)
+        : undefined;
+    const linkSource = currentLink ?? fallback?.link;
+    if (!linkSource?.bookingUrl) return [];
+
     return [
       {
         key: `vehicle-service:${latest.cycleIdentity}`,
         vehicle: latest.vehicle,
         url: linkSource.bookingUrl,
         missed: latest.status === 'missed',
-        sources: [...new Set([latest, linkSource, ...(booking ? [booking] : [])])],
+        sources: [
+          ...new Set([
+            latest,
+            linkSource,
+            ...(booking ? [booking] : []),
+            ...(fallback?.intervening ?? []),
+          ]),
+        ],
       },
     ];
   });
