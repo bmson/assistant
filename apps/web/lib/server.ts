@@ -218,14 +218,11 @@ import {
   createPostgresAuditInvestigationRepository,
   createPostgresCallSessionRepository,
   createPostgresCardFormAdmissionRepository,
-  createPostgresCardRefreshRepository,
   createPostgresCostRepository,
   createPostgresEmailSyncRepository,
   createPostgresEstimatedCostApprovalRepository,
   createPostgresEstimatedCostQuotePreparer,
   createPostgresEstimatedCostTurnParking,
-  createPostgresExecutionPersistence,
-  createPostgresGeneratedCardRepository,
   createPostgresGoogleCalendarConnectionRepository,
   createPostgresHomeWeatherRepository,
   createPostgresHouseholdCalendarConsentRepository,
@@ -257,7 +254,6 @@ import {
   improvementProposals,
   mcpConnections,
   type PostgresAgentResolutionStageObserver,
-  postgresDeliveryNotice,
   postgresDerivedHealth,
   readPostgresBriefingHealth,
   readPostgresSchoolDeadlinePreference,
@@ -777,17 +773,11 @@ export function getEmailObligationRepository(ownerId?: string) {
 }
 
 export function getGeneratedCards() {
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    return getFirestoreChatApplication().getGeneratedCards();
-  }
-  return createPostgresGeneratedCardRepository(getDb());
+  return getFirestoreChatApplication().getGeneratedCards();
 }
 
 export function getCardRefresh() {
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    return getFirestoreChatApplication().getCardRefresh();
-  }
-  return createPostgresCardRefreshRepository(getDb());
+  return getFirestoreChatApplication().getCardRefresh();
 }
 
 export function getRouter(): ModelRouter {
@@ -2582,10 +2572,7 @@ export async function savedOwnerAssistantMessageParts(
   conversationId: string,
   messageId: string,
 ) {
-  const chat =
-    loadConfig().PERSISTENCE_DRIVER === 'firestore'
-      ? new FirestoreApplicationChatPersistence(getFirestoreInstallationStore(), agentId)
-      : createPostgresApplicationChatPersistence(getDb());
+  const chat = new FirestoreApplicationChatPersistence(getFirestoreInstallationStore(), agentId);
   const [row] = (await chat.listMessagesByIds(agentId, conversationId, [messageId])) ?? [];
   return row?.role === 'assistant' &&
     row.origin === 'assistant' &&
@@ -2598,9 +2585,7 @@ export async function savedOwnerAssistantMessageParts(
 export function readOrDecideDeliveryNotice(
   target: import('@assistant/persistence').DeliveryNoticeTarget,
 ) {
-  return loadConfig().PERSISTENCE_DRIVER === 'firestore'
-    ? firestoreDeliveryNotice(getFirestoreInstallationStore(), target)
-    : postgresDeliveryNotice(getDb(), target);
+  return firestoreDeliveryNotice(getFirestoreInstallationStore(), target);
 }
 
 export async function savedInvitationRsvp(
@@ -2608,24 +2593,13 @@ export async function savedInvitationRsvp(
   choice?: InvitationRsvpChoice,
 ) {
   const config = loadConfig();
-  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
-  if (
-    choice &&
-    (config.RESTORE_REHEARSAL ||
-      config.ASSISTANT_RELEASE_WRITES_PAUSED ||
-      (!firestore && config.POSTGRES_SOURCE_WRITES_FENCED))
-  )
-    return null;
-  const ports = firestore
-    ? createFirestoreExecutionPersistence(
-        getFirestoreInstallationStore(),
-        config.FIRESTORE_AGENT_ID,
-        parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
-      )
-    : createPostgresExecutionPersistence(getDb());
-  const owner = firestore
-    ? config.FIRESTORE_AGENT_ID
-    : await assertPostgresInstallationOwner(getDb());
+  if (choice && (config.RESTORE_REHEARSAL || config.ASSISTANT_RELEASE_WRITES_PAUSED)) return null;
+  const ports = createFirestoreExecutionPersistence(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+    parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
+  );
+  const owner = config.FIRESTORE_AGENT_ID;
   const emailAuthorized = Boolean(
     config.ASSISTANT_MODULES?.includes('google') &&
       config.GOOGLE_OAUTH_CLIENT_ID &&
@@ -2638,9 +2612,7 @@ export async function savedInvitationRsvp(
 }
 
 export function getChatApplication() {
-  return loadConfig().PERSISTENCE_DRIVER === 'firestore'
-    ? getFirestoreChatApplication()
-    : getApplication();
+  return getFirestoreChatApplication();
 }
 
 /** Owner graph writes use the selected driver's atomic persistence boundary. */
