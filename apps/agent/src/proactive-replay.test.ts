@@ -2662,6 +2662,13 @@ describe('frozen proactive replay', () => {
             const spec = vehicleReplay;
             const caseId = replayCases.vehicleService.id;
             known.set(spec.from, 'known');
+            // Exercise the same opt-in at mail admission and Weekly Review.
+            const serviceConfig = {
+              ...deps.config,
+              PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED: true,
+              PERSISTENCE_DRIVER: driver,
+              FIRESTORE_AGENT_ID: agentId,
+            };
             const readServiceScore = async () => ({
               ok: true,
               object: {
@@ -2674,6 +2681,7 @@ describe('frozen proactive replay', () => {
             });
             const serviceDeps = {
               ...deps,
+              config: serviceConfig,
               router: { object: readServiceScore } as unknown as EmailSyncDeps['router'],
             };
             const ingestService = async (
@@ -2770,7 +2778,7 @@ Dealer booking link: https://dealer.example.test/other/book`,
               ? new FirestoreScheduleRepository(store)
               : createPostgresScheduleRepository(db);
             const weeklyDeps = {
-              config: { ...loadConfig(), PERSISTENCE_DRIVER: driver, FIRESTORE_AGENT_ID: agentId },
+              config: serviceConfig,
               db,
               firestoreStore: store,
             };
