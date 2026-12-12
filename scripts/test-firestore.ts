@@ -127,6 +127,7 @@ const files = [
   'apps/agent/src/activity-diagnostics.e2e.test.ts',
   'apps/agent/src/firestore-health-monitor.test.ts',
   'apps/agent/src/firestore-reminder-delivery.test.ts',
+  'apps/agent/src/reminder-occurrence-actions.test.ts',
   'apps/agent/src/daily-alert-limit.integration.test.ts',
   'apps/agent/src/pulse-kind-preferences.integration.test.ts',
   'apps/agent/src/firestore-ambient-refresh.test.ts',
