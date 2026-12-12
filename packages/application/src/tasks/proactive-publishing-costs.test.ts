@@ -233,6 +233,29 @@ it('keeps a saved publication visible when its cost evidence is unavailable', ()
   });
 });
 
+it('keeps a metered Morning Briefing retry partial when its saved card claims no dispatch', () => {
+  const retry = {
+    ...publication,
+    noModelDispatch: true,
+    events: [
+      {
+        id: 'prior-attempt',
+        reservationId: null,
+        usd: '0.003000',
+        evidence: { basis: 'token_rate' as const },
+      },
+    ],
+  };
+  expect(proactivePublishingCostsView([], [retry]).briefing).toMatchObject({
+    saved: 1,
+    known: 0,
+    unknown: 1,
+    provenZero: 0,
+    hasPartialAmount: true,
+    partialEstimatedMicros: 3000,
+  });
+});
+
 it('treats an explicit Evening witness as zero only with a finished task and consistent ledger', () => {
   const evening = {
     ...publication,
