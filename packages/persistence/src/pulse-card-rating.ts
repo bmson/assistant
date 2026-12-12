@@ -1,3 +1,4 @@
+import type { PulseMailFeedbackReason, PulseMailFeedbackReceipt } from './pulse-mail-feedback.js';
 import type { Records } from './records.js';
 
 const ratingCardCategories = {
@@ -22,6 +23,7 @@ export type PulseCardRatingChoice = {
   verdict: PulseCardVerdict;
   expectedRevision: number;
   operationId: string;
+  reason?: PulseMailFeedbackReason;
 };
 export type PulseCardRatingTarget = {
   agentId: string;
@@ -30,7 +32,11 @@ export type PulseCardRatingTarget = {
   cardId: string;
 };
 export type PulseCardRatingReceipt = Pick<PulseCardRating, 'revision' | 'verdict'>;
-export type PulseCardRatingResult = { receipt: PulseCardRatingReceipt; conflict: boolean };
+export type PulseCardRatingResult = {
+  receipt: PulseCardRatingReceipt;
+  conflict: boolean;
+  feedback?: PulseMailFeedbackReceipt;
+};
 
 export interface PulseCardRatingRepository {
   rating(
@@ -106,5 +112,43 @@ export function planPulseCardRating(
   return {
     result: { receipt: next, conflict: false },
     update: { ...next, operationId: choice.operationId, ratedAt: now },
+  };
+}
+
+/** One private reason per delivery. Save the verdict and reason in the same transaction. */
+export function planPulseCardRatingWithReason(
+  current: PulseCardRating,
+  choice: PulseCardRatingChoice | undefined,
+  feedback: PulseMailFeedbackReceipt | undefined,
+  now: Date,
+): {
+  result: PulseCardRatingResult;
+  update?: Partial<PulseCardRating>;
+  newFeedback?: PulseMailFeedbackReceipt;
+} {
+  if (
+    choice?.reason &&
+    (choice.verdict !== 'not_useful' ||
+      (!feedback && choice.operationId === current.operationId) ||
+      (feedback &&
+        (feedback.operationId !== choice.operationId || feedback.reason !== choice.reason)))
+  )
+    return {
+      result: {
+        receipt: { verdict: current.verdict, revision: current.revision },
+        conflict: true,
+        ...(feedback ? { feedback } : {}),
+      },
+    };
+  const plan = planPulseCardRating(current, choice, now);
+  const newFeedback =
+    !plan.result.conflict && !feedback && choice?.reason
+      ? { reason: choice.reason, operationId: choice.operationId, savedAt: now }
+      : undefined;
+  const saved = feedback ?? newFeedback;
+  return {
+    ...plan,
+    result: { ...plan.result, ...(saved ? { feedback: saved } : {}) },
+    newFeedback,
   };
 }

@@ -39,6 +39,7 @@ import {
   readPostgresSavedBriefing,
   readPostgresSchoolDeadlinePreference,
   readPostgresSchoolDeadlines,
+  savedPlaces,
   schedules,
   securityIncidentAttention,
   securityIncidents,
@@ -57,13 +58,14 @@ import type {
 } from '@assistant/persistence';
 import {
   alreadyPublishedEveningFindings,
+  birthdayGiftOrderTarget,
   birthdayGiftPart,
   birthdayGiftPlanProposal,
   birthdayGiftPlanSuggestionPart,
   birthdayGiftReceipt,
   birthdayReminderIsCurrent,
   birthdayReminderReceiptField,
-  birthdayShippingAdvanceMomentKey,
+  birthdayStackLeadMomentKey,
   briefingDeliveryFromSource,
   briefingMessageKey,
   briefingSchoolCareIsCurrent,
@@ -90,6 +92,7 @@ import {
   householdHandoffNoticePart,
   householdHandoffPublicationCurrent,
   INVITATION_REMINDER_LIMIT,
+  inactiveEveningWeatherEvidence,
   inactiveSchoolDeadlineIds,
   inMomentHorizon,
   invitationReminderWindowOpen,
@@ -109,6 +112,7 @@ import {
   sameNewsAuthority,
   savedEveningWeatherOccurrences,
   schoolDeadlineMomentKey,
+  validateMorningCalendarLeadKeys,
 } from '@assistant/persistence';
 import {
   and,
@@ -769,6 +773,7 @@ export async function postOwnerNoticeWithDecisionFence(
   store: Db | OwnerNoticeRepository,
   input: OwnerNoticeDecisionFenceInput,
 ): Promise<OwnerNoticeDecisionFenceResult> {
+  const calendarLeadKeys = validateMorningCalendarLeadKeys(input);
   const invitations = input.invitationReminders;
   if (
     invitations &&
@@ -821,7 +826,8 @@ export async function postOwnerNoticeWithDecisionFence(
   const publication = db.transaction(async (tx): Promise<OwnerNoticeDecisionFenceResult> => {
     const gift = input.birthdayGift;
     const thanks = input.giftThankYou;
-    if (gift || thanks) await lockPostgresBirthdayGiftPreferences(tx);
+    if (gift || thanks || input.birthdayReminders?.some(({ stage }) => stage === 'order'))
+      await lockPostgresBirthdayGiftPreferences(tx);
     const currentFence = await lockPostgresPrivacyObservationFence(tx, input.agentId);
     if (currentFence !== input.observationFence)
       throw new Error('Privacy erasure changed during owner notice composition');
@@ -838,6 +844,19 @@ export async function postOwnerNoticeWithDecisionFence(
       const saved = await readPostgresSavedBriefing(tx, input.agentId, input.taskId);
       if (saved) return { status: 'posted', ...saved, replayed: true };
     }
+    // Pulse admission takes the same owner-row lock before writing its receipt.
+    const priorCalendarLeads = calendarLeadKeys.length
+      ? await tx
+          .select({ key: proactiveMoments.momentKey })
+          .from(proactiveMoments)
+          .where(
+            and(
+              eq(proactiveMoments.agentId, input.agentId),
+              eq(proactiveMoments.kind, 'event-lead'),
+              inArray(proactiveMoments.momentKey, calendarLeadKeys),
+            ),
+          )
+      : [];
     const early = input.privateEarlyBriefing;
     if (early) {
       // Health consent changes share the privacy owner lock acquired above.
@@ -862,7 +881,7 @@ export async function postOwnerNoticeWithDecisionFence(
     }
     const reminders = input.birthdayReminders ?? [];
     const inactiveBirthdayReminderKeys: string[] = [];
-    const shippingAdvanceReceipts: Array<{ momentKey: string }> = [];
+    const birthdayLeadReceipts: Array<{ momentKey: string }> = [];
     let birthdayTimeZone: string | undefined;
     if (reminders.length) {
       const [owner] = await tx
@@ -891,13 +910,20 @@ export async function postOwnerNoticeWithDecisionFence(
         if (
           !owner ||
           !contact ||
-          !birthdayReminderIsCurrent(source, rows, contact.name, input.now, owner.timeZone)
+          !birthdayReminderIsCurrent(source, rows, contact.name, input.now, owner.timeZone) ||
+          (source.stage === 'order' &&
+            !(await readPostgresBirthdayGift(
+              tx,
+              input.agentId,
+              birthdayGiftOrderTarget(source),
+              input.now,
+            )))
         ) {
           inactiveBirthdayReminderKeys.push(source.key);
           continue;
         }
-        if (source.stage === 'ship-ahead') {
-          const momentKey = birthdayShippingAdvanceMomentKey(source);
+        const momentKey = birthdayStackLeadMomentKey(source);
+        if (momentKey) {
           const [previous] = await tx
             .select({ id: commitmentDigestMentions.id })
             .from(commitmentDigestMentions)
@@ -908,7 +934,7 @@ export async function postOwnerNoticeWithDecisionFence(
               ),
             );
           if (previous) inactiveBirthdayReminderKeys.push(source.key);
-          else shippingAdvanceReceipts.push({ momentKey });
+          else birthdayLeadReceipts.push({ momentKey });
         }
       }
     }
@@ -1016,7 +1042,29 @@ export async function postOwnerNoticeWithDecisionFence(
     const weather = input.eveningWeather;
     const weatherKeys =
       weather?.occurrences.map((id) => eveningWeatherMomentKey(weather.tomorrow, id)) ?? [];
+    let inactiveWeatherAt: ((at: Date) => string[]) | undefined;
     if (weather && weatherKeys.length) {
+      const { base: calendar } = await readLockedPostgresHouseholdCalendar(
+        tx as unknown as Db,
+        input.agentId,
+      );
+      const venueIds = [...new Set(weather.evidence.map(({ venueId }) => venueId))];
+      const venues = venueIds.length
+        ? await tx
+            .select({ id: savedPlaces.id, revision: savedPlaces.revision })
+            .from(savedPlaces)
+            .where(
+              and(
+                eq(savedPlaces.agentId, input.agentId),
+                inArray(savedPlaces.id, venueIds),
+                isNotNull(savedPlaces.details),
+              ),
+            )
+            .for('share')
+        : [];
+      const activeVenues = new Map(venues.map(({ id, revision }) => [id, revision]));
+      inactiveWeatherAt = (at) =>
+        inactiveEveningWeatherEvidence(weather, input.agentId, calendar, activeVenues, at);
       const [owner] = await tx
         .select({ timezone: agents.timezone })
         .from(agents)
@@ -1510,6 +1558,7 @@ export async function postOwnerNoticeWithDecisionFence(
       inactiveSchoolChildIds.length ||
       inactiveSchoolCareChildIds.length ||
       inactiveMorningCommitmentIds.length ||
+      priorCalendarLeads.length ||
       inactiveBirthdayGift ||
       inactiveGroundedBill ||
       inactiveInvitationReminderKeys.length ||
@@ -1528,6 +1577,9 @@ export async function postOwnerNoticeWithDecisionFence(
         inactiveSecurityIncidents,
         ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
         ...(inactiveMorningCommitmentIds.length ? { inactiveMorningCommitmentIds } : {}),
+        ...(priorCalendarLeads.length
+          ? { inactiveMorningCalendarLeadKeys: priorCalendarLeads.map(({ key }) => key) }
+          : {}),
         ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
       } as const;
 
@@ -1579,6 +1631,7 @@ export async function postOwnerNoticeWithDecisionFence(
       : [];
     // Source reads and suggestion inserts may have waited. Recheck the publication windows.
     const writeAt = new Date();
+    const expiredWeather = inactiveWeatherAt?.(writeAt) ?? [];
     const expiredPreparations = birthdayTimeZone
       ? expiredBirthdayPreparations(reminders, writeAt, birthdayTimeZone)
       : [];
@@ -1623,12 +1676,14 @@ export async function postOwnerNoticeWithDecisionFence(
       expiredEveningDelivery ||
       expiredSchoolIds.length ||
       expiredSchoolCareIds.length ||
-      expiredPreparations.length
+      expiredPreparations.length ||
+      expiredWeather.length
     )
       throw new BriefingPublicationExpired({
         status: 'stale',
         inactiveSuggestionSourceRefs: [],
         inactiveSecurityIncidents: [],
+        ...(expiredWeather.length ? { inactiveWeatherOccurrences: expiredWeather } : {}),
         ...(expiredCommitmentDigests.length
           ? { inactiveMorningCommitmentIds: expiredCommitmentDigests }
           : {}),
@@ -1686,7 +1741,7 @@ export async function postOwnerNoticeWithDecisionFence(
     const digestReceipts = [
       ...(invitations?.items ?? []),
       ...commitmentDigests,
-      ...shippingAdvanceReceipts,
+      ...birthdayLeadReceipts,
     ];
     if (digestReceipts.length) {
       await tx.insert(commitmentDigestMentions).values(
@@ -1700,7 +1755,7 @@ export async function postOwnerNoticeWithDecisionFence(
       );
     }
     for (const source of reminders) {
-      if (source.stage === 'ship-ahead') continue;
+      if (source.stage === 'ship-ahead' || source.stage === 'order') continue;
       await tx
         .update(occasions)
         .set({ [birthdayReminderReceiptField(source.stage)]: source.occurrence })
@@ -1787,6 +1842,14 @@ export async function postOwnerNoticeWithDecisionFence(
           deliveredAt: publicationNow,
         })),
       );
+      const inactiveWeatherOccurrences = inactiveWeatherAt?.(new Date()) ?? [];
+      if (inactiveWeatherOccurrences.length)
+        throw new BriefingPublicationExpired({
+          status: 'stale',
+          inactiveSuggestionSourceRefs: [],
+          inactiveSecurityIncidents: [],
+          inactiveWeatherOccurrences,
+        });
     }
     // The locked task and profile cannot change while appending. Check the
     // server clock again after any writes that could have waited on a lock.

@@ -8,6 +8,28 @@ export const briefingCostReadLimit = 100;
 export const briefingCostMessageReadLimit = 2_000;
 export const briefingModelNotDispatched = 'briefing-model-not-dispatched-v1';
 
+const eveningNoModelDispatchPart = 'data-evening-no-model-dispatch';
+
+export function eveningNoModelDispatchWitness(taskId: string, occurrenceId: string) {
+  return { type: eveningNoModelDispatchPart, data: { taskId, occurrenceId } };
+}
+
+export function eveningNoModelDispatchEvidence(
+  parts: unknown,
+  taskId: string,
+  occurrenceId: string | null,
+): 'verified' | 'missing' | 'conflicting' {
+  if (!Array.isArray(parts)) return 'missing';
+  const witnesses = parts.filter((part) => part?.type === eveningNoModelDispatchPart);
+  if (witnesses.length === 0) return 'missing';
+  return witnesses.length === 1 &&
+    occurrenceId &&
+    witnesses[0].data?.taskId === taskId &&
+    witnesses[0].data?.occurrenceId === occurrenceId
+    ? 'verified'
+    : 'conflicting';
+}
+
 export interface BriefingCostPublication {
   kind: 'morning-briefing' | 'evening-look-ahead';
   publicationKey: string;
@@ -15,8 +37,10 @@ export interface BriefingCostPublication {
   taskId: string;
   cardKeys: string[];
   noModelDispatch: boolean;
+  modelCallObserved?: true;
   canonicalPublication: boolean;
   taskDone: boolean;
+  costEvidenceUnavailable?: true;
   events: { id: string; reservationId: string | null; usd: string; evidence: CostEvidence }[];
   attempts: { id: string; status: string; attemptStartedAt: Date | null }[];
 }

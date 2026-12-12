@@ -357,7 +357,8 @@ struct MessageBubble: View {
                     savedMessageId: message.isDurableLogRow ? message.id : nil,
                     invitationRsvpOpenApprovals: openApprovals,
                     proactiveSourceURLs: proactiveSourceURLs,
-                    securityReviewCardIds: securityReviewCardIds
+                    securityReviewCardIds: securityReviewCardIds,
+                    pulseRatingCardIDs: pulseRatingCardIDs
                 )
             }
 
@@ -376,6 +377,16 @@ struct MessageBubble: View {
                   data["securityReview"]?.objectValue != nil,
                   let id = data["id"]?.string, id.hasPrefix("security-incident:") else { return nil }
             return id
+        })
+    }
+
+    private var pulseRatingCardIDs: Set<String> {
+        guard message.isDurableLogRow else { return [] }
+        return Set(message.parts.compactMap { part in
+            guard part.type == "data-card", let data = part.data?.objectValue,
+                  data["pulseRatingAvailable"]?.boolValue == true,
+                  data["pulseMailSource"]?.string == nil else { return nil }
+            return data["id"]?.string
         })
     }
 
@@ -2685,6 +2696,20 @@ enum WeatherPresentation {
 
 /// Calendar instants use the supplied zone. Date-only events keep their day.
 enum CalendarEventPresentation {
+    struct DayHeading: Hashable {
+        let id: String
+        let title: String
+    }
+
+    static func dayHeading(eventID: String, start: String, timeZone: TimeZone?,
+                           locale: Locale = .autoupdatingCurrent) -> DayHeading {
+        if let date = dateCaption(start, timeZone: timeZone, locale: locale) {
+            return DayHeading(id: date, title: date)
+        }
+        // Without a reliable local day, keep each event and its actions separate.
+        return DayHeading(id: "undated-\(eventID)", title: "Date unavailable")
+    }
+
     static func timestamp(_ value: String) -> Date? {
         ISO8601DateFormatter.assistant.date(from: value)
             ?? AssistantFormatters.internetDateTime.date(from: value)
@@ -2900,6 +2925,7 @@ struct RichResponseCards: View {
     let invitationRsvpOpenApprovals: (() -> Void)?
     let proactiveSourceURLs: [String: URL]
     let securityReviewCardIds: Set<String>
+    let pulseRatingCardIDs: Set<String>
 
     init(cards: [MessageResponseCard], onSend: ((String) -> Void)? = nil,
          onRefresh: ((String, String?) async -> String?)? = nil,
@@ -2909,7 +2935,8 @@ struct RichResponseCards: View {
          deliveryNotice: DeliveryNoticeContext? = nil,
          savedMessageId: String? = nil,
          invitationRsvpOpenApprovals: (() -> Void)? = nil,
-         proactiveSourceURLs: [String: URL] = [:], securityReviewCardIds: Set<String> = []) {
+         proactiveSourceURLs: [String: URL] = [:], securityReviewCardIds: Set<String> = [],
+         pulseRatingCardIDs: Set<String> = []) {
         self.cards = cards
         self.onSend = onSend
         self.onRefresh = onRefresh
@@ -2921,6 +2948,7 @@ struct RichResponseCards: View {
         self.invitationRsvpOpenApprovals = invitationRsvpOpenApprovals
         self.proactiveSourceURLs = proactiveSourceURLs
         self.securityReviewCardIds = securityReviewCardIds
+        self.pulseRatingCardIDs = pulseRatingCardIDs
     }
 
     @Environment(\.shipmentNotificationScroll) private var shipmentNotificationScroll
@@ -3082,27 +3110,29 @@ struct RichResponseCards: View {
     }
 
     private struct EventDayGroup: Identifiable {
-        let date: String
+        let heading: CalendarEventPresentation.DayHeading
         let events: [EventRow]
 
-        var id: String { date.isEmpty ? "undated" : date }
+        var id: String { heading.id }
     }
 
-    /// Multi-day answers read as one card per day rather than a single long
-    /// itinerary: the day owns the card header and only its events live inside.
+    /// Multi-day answers use one paper per confirmed day and a separate paper
+    /// for each event whose local day is unavailable.
     private var eventDayGroups: [EventDayGroup] {
-        var order: [String] = []
-        var byDate: [String: [EventRow]] = [:]
-        for row in eventRows {
-            let key = CalendarEventPresentation.dateCaption(row.start, timeZone: row.timeZone) ?? ""
-            if byDate[key] == nil { order.append(key) }
-            byDate[key, default: []].append(row)
+        var order: [CalendarEventPresentation.DayHeading] = []
+        var byHeading: [CalendarEventPresentation.DayHeading: [EventRow]] = [:]
+        for (index, row) in eventRows.enumerated() {
+            let heading = CalendarEventPresentation.dayHeading(
+                eventID: "\(index):\(row.id)", start: row.start, timeZone: row.timeZone
+            )
+            if byHeading[heading] == nil { order.append(heading) }
+            byHeading[heading, default: []].append(row)
         }
-        return order.map { EventDayGroup(date: $0, events: byDate[$0] ?? []) }
+        return order.map { EventDayGroup(heading: $0, events: byHeading[$0] ?? []) }
     }
 
     private func eventDayCard(_ group: EventDayGroup) -> some View {
-        AssistantGroupedSection(title: group.date.isEmpty ? "Calendar" : group.date,
+        AssistantGroupedSection(title: group.heading.title,
                                 systemImage: "calendar", headerIdentifier: "rich.heading:\(group.id)", padded: false) {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(group.events.enumerated()), id: \.element.id) { index, event in
@@ -4295,6 +4325,12 @@ struct RichResponseCards: View {
             if let context = pulseMailContext, context.cardId == id {
                 PulseMailCardActions(context: context, timeZone: timeZone ?? .current)
                     .id(context.messageId)
+            }
+            if pulseRatingCardIDs.contains(id), let messageId = savedMessageId, let model {
+                SavedPulseRatingAction { choice in
+                    try await model.pulseCardRating(messageId: messageId, cardId: id, choice: choice)
+                }
+                .id("\(messageId)/\(id)")
             }
         }
             }

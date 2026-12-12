@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { leaveTripsEnabled } from '@assistant/config';
 import {
   calendarEventSnapshots,
+  commitmentDigestMentions,
   commitments,
   createPostgresExecutionContextRepository,
   createPostgresPulseAdmissionRepository,
@@ -21,6 +22,7 @@ import type { LeaveTripOccurrence } from '@assistant/persistence';
 import {
   admittedBillEmailEvidence,
   billDueMomentKey,
+  billNoticeDisplay,
   calendarRecoveryFact,
   calendarRecoveryHash,
   commitmentDueMomentKey,
@@ -1026,16 +1028,7 @@ export function mailMoment(
   if (row.billInvoice) {
     const invoice = row.billInvoice;
     const overdue = invoice.dueDate < ownerLocalDay(timeZone, now);
-    const amount = new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: invoice.currency,
-    }).format(invoice.amountMinor / 100);
-    const due = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'UTC',
-      month: 'long',
-      day: 'numeric',
-      year: 'numeric',
-    }).format(new Date(`${invoice.dueDate}T00:00:00Z`));
+    const { amount, due, title, summary } = billNoticeDisplay(invoice);
     const invoiceKey = billDueMomentKey(invoice.identity);
     return {
       kind: 'bill-due',
@@ -1048,8 +1041,8 @@ export function mailMoment(
         id: invoiceKey,
         category: 'email',
         urgencyLabel: overdue ? 'Bill overdue' : 'Bill due',
-        title: `Invoice ${invoice.invoiceId}`,
-        summary: `${amount} due on ${due}.`,
+        title,
+        summary,
         details: [
           { label: 'Source', value: `${invoice.issuer} · ${subject}` },
           { label: 'Next step', value: 'Review the source email for payment details.' },
@@ -1102,17 +1095,7 @@ export function mailMoment(
   };
 }
 
-export function commitmentMoment(
-  row: {
-    id: string;
-    title: string;
-    nextAction: string;
-    dueAt: Date;
-    updatedAt?: Date;
-  },
-  timeZone: string,
-  now: Date,
-): PulseMoment {
+export function commitmentMoment(row: PulseCommitment, timeZone: string, now: Date): PulseMoment {
   const when = ownerDateTime(row.dueAt.toISOString(), timeZone);
   const urgency = timeUrgency(row.dueAt.toISOString(), now, MOMENT_HORIZON_HOURS.interrupt * 60);
   const title = collapseWhitespace(row.title);
@@ -1141,6 +1124,7 @@ export function commitmentMoment(
     },
     priority: 50,
     urgency,
+    sourceConfidence: row.confidence === undefined ? undefined : Number(row.confidence),
   };
 }
 
@@ -1206,8 +1190,8 @@ export function postgresPulseRepository(db: Db): PulseRepository {
         );
       return Number(row?.value ?? 0);
     },
-    async rankingState(agentId, keys) {
-      const [disabledKinds, previous] = await Promise.all([
+    async rankingState(agentId, keys, digestKeys = []) {
+      const [disabledKinds, previous, previousDigests] = await Promise.all([
         createPostgresSettingsRepository(db).getDisabledPulseKinds(agentId),
         keys.length
           ? db
@@ -1220,8 +1204,19 @@ export function postgresPulseRepository(db: Db): PulseRepository {
                 ),
               )
           : [],
+        digestKeys.length
+          ? db
+              .select({ key: commitmentDigestMentions.momentKey })
+              .from(commitmentDigestMentions)
+              .where(
+                and(
+                  eq(commitmentDigestMentions.agentId, agentId),
+                  inArray(commitmentDigestMentions.momentKey, digestKeys),
+                ),
+              )
+          : [],
       ]);
-      return { disabledKinds, saidKeys: previous.map((row) => row.key) };
+      return { disabledKinds, saidKeys: [...previous, ...previousDigests].map((row) => row.key) };
     },
     async eventLeadDisabled(agentId) {
       return (await createPostgresSettingsRepository(db).getDisabledPulseKinds(agentId)).includes(
@@ -1438,6 +1433,7 @@ export function postgresPulseRepository(db: Db): PulseRepository {
           nextAction: commitments.nextAction,
           dueAt: commitments.dueAt,
           updatedAt: commitments.updatedAt,
+          confidence: commitments.confidence,
         })
         .from(commitments)
         .where(

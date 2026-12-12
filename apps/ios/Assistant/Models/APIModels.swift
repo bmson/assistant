@@ -334,6 +334,29 @@ struct PulseMailFeedbackReceipt: Decodable {
     let operationId: String
 }
 
+enum PulseCardVerdict: String, Codable {
+    case useful
+    case notUseful = "not_useful"
+}
+
+struct PulseCardRatingChoice: Encodable {
+    let verdict: PulseCardVerdict
+    let expectedRevision: Int
+    let operationId: String
+    let reason: PulseMailFeedbackReason?
+}
+
+struct PulseCardRatingReadback: Decodable {
+    struct Rating: Decodable {
+        let revision: Int
+        let verdict: PulseCardVerdict?
+    }
+
+    let receipt: Rating
+    let conflict: Bool
+    let feedback: PulseMailFeedbackReceipt?
+}
+
 struct PulseMailCardReadback: Decodable {
     struct State: Decodable {
         enum Status: String, Decodable { case open, snoozed, done }

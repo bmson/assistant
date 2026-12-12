@@ -6,7 +6,7 @@ import {
 } from '@assistant/core/google-calendar-oauth';
 import { assertPostgresInstallationOwner } from '@assistant/db';
 import { assertFirestoreInstallationOwner } from '@assistant/firestore';
-import { GOOGLE_CALENDAR_READ_SCOPE } from '@assistant/persistence';
+import { GOOGLE_CALENDAR_READ_SCOPE, type OutdoorCalendarAuthority } from '@assistant/persistence';
 import {
   fetchOutdoorCalendarPage,
   fetchOutdoorCalendarSource,
@@ -122,6 +122,7 @@ export function outdoorCalendarReader(deps: AgentDeps) {
     const signal = AbortSignal.timeout(CALENDAR_BUDGET_MS);
     type Event = Awaited<ReturnType<typeof fetchOutdoorCalendarPage>>['events'][number] & {
       isAuthorized: () => Promise<boolean>;
+      calendarAuthority: OutdoorCalendarAuthority;
     };
     const events: Event[] = [];
     let complete = true;
@@ -148,6 +149,14 @@ export function outdoorCalendarReader(deps: AgentDeps) {
       }
       const isAuthorized = () =>
         source(AbortSignal.timeout(SOURCE_CHECK_MS)).then(Boolean, () => false);
+      const calendarAuthority = {
+        connectionId,
+        accountSubject: subject,
+        accountEmail: ownerEmail,
+        revision,
+        calendarId: id,
+        purpose,
+      };
       const sourceEvents = new Map<string, Event>();
       try {
         const calendar = await source(signal);
@@ -170,7 +179,7 @@ export function outdoorCalendarReader(deps: AgentDeps) {
           for (const event of page.events) {
             const key = JSON.stringify([event.eventId, event.start]);
             if (!sourceEvents.has(key) || event.visibility) {
-              sourceEvents.set(key, { ...event, isAuthorized });
+              sourceEvents.set(key, { ...event, isAuthorized, calendarAuthority });
             }
           }
           pageToken = page.nextPageToken;

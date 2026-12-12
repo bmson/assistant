@@ -7,6 +7,7 @@ import type {
   ReadPulsePhoneHoldClaims,
 } from '@assistant/persistence';
 import {
+  curiosityNudgePingId,
   eligibleEmailExtraction,
   emailIngestReadable,
   isPingSuppression,
@@ -17,6 +18,7 @@ import {
 } from '@assistant/persistence';
 import type { QueryDocumentSnapshot } from '@google-cloud/firestore';
 import { FirestoreDeviceTokenRepository } from './device-tokens.js';
+import { firestoreCuriosityPublications } from './pulse-deliveries.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
 const MAIL_SCAN_LIMIT = 10_000;
@@ -257,12 +259,12 @@ export function firestorePulsePhoneHoldClaims(store: InstallationStore): ReadPul
             .where('delivered', '==', false)
             .where('createdAt', '>=', since)
             .where('createdAt', '<', until)
-            .select('createdAt', 'reason', 'pulseMomentId')
+            .select('createdAt', 'reason', 'pulseMomentId', 'channel')
             .limit(limit),
         );
         const rows = receipts.docs.map((doc) => ({
           ...decodeRecord<
-            Pick<Records['proactivePings'], 'createdAt' | 'reason' | 'pulseMomentId'>
+            Pick<Records['proactivePings'], 'createdAt' | 'reason' | 'pulseMomentId' | 'channel'>
           >(doc.data()),
           id: doc.id,
         }));
@@ -294,11 +296,23 @@ export function firestorePulsePhoneHoldClaims(store: InstallationStore): ReadPul
           }
         }
 
-        return rows.map(({ id, createdAt, reason, pulseMomentId }) => ({
+        const curiosity =
+          !overflow && rows.some(({ channel }) => channel?.startsWith('curiosity-nudge:'))
+            ? await firestoreCuriosityPublications(tx, store, agentId, since, until)
+            : [];
+        const byPolicy = new Map(
+          curiosity.map(({ policyId, ...moment }) => [documentKey(policyId), moment]),
+        );
+        return rows.map(({ id, createdAt, reason, pulseMomentId, channel }) => ({
           id,
           createdAt,
           reason,
-          moment: (pulseMomentId && moments.get(pulseMomentId)) || null,
+          moment:
+            (pulseMomentId && moments.get(pulseMomentId)) ||
+            (channel?.startsWith('curiosity-nudge:') &&
+            documentKey(curiosityNudgePingId(agentId, channel)) === id
+              ? (byPolicy.get(id) ?? null)
+              : null),
         }));
       },
       { readOnly: true },

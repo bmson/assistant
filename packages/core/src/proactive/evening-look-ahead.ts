@@ -93,8 +93,8 @@ async function publishComposedEvening(
   let mail = observed.find(({ evening }) => evening?.delivery);
   let skipCalendar = false;
   let deadlines = await deps.composed?.readSchoolDeadlines?.(schedule, startedAt).catch(() => null);
+  const readRain = () => weather?.(excludedWeather).catch(() => null);
   for (let attempt = 0; attempt < 8; attempt += 1) {
-    const rain = await weather?.(excludedWeather).catch(() => null);
     const calendar = await (!skipCalendar && deps.calendarReader
       ? eveningCalendarCard(deps.calendarReader, schedule, startedAt, agentId).catch(() => null)
       : null);
@@ -125,30 +125,37 @@ async function publishComposedEvening(
       },
     }));
     const travelPart = await readEveningTravel(deps, agentId, schedule.timeZone, startedAt);
-    const parts = [
-      ...[commitment, calendar, school, mail, rain].flatMap((finding) => finding?.extraParts ?? []),
+    const primaryParts = [commitment, calendar, school, mail].flatMap(
+      (finding) => finding?.extraParts ?? [],
+    );
+    const supportingParts = [
       ...overlaps,
       ...(travelPart ? [travelPart] : []),
       ...care,
       ...deadlineCards,
     ];
-    if (!parts.length) return 'evening: no verified findings';
+    const hasOtherFindings = primaryParts.length > 0 || supportingParts.length > 0;
+    let rain = hasOtherFindings ? null : await readRain();
+    if (!hasOtherFindings && !rain?.extraParts?.length) return 'evening: no verified findings';
     // The evening must independently earn its delivery. Issuing the optional link
     // reads saved permissions only. The signed-in owner opens it to compare times.
     const start = calendarCivilBoundary(schedule.tomorrow, schedule.timeZone);
     const end = calendarCivilBoundary(nextCivilDay(schedule.tomorrow), schedule.timeZone);
-    const link =
-      start !== undefined && end !== undefined && start < end
-        ? await deps.composed
-            ?.householdCalendarLink?.({
-              agentId,
-              use: 'briefing',
-              compareWork: true,
-              timeMin: new Date(start).toISOString(),
-              timeMax: new Date(end).toISOString(),
-            })
-            .catch(() => null)
-        : null;
+    const readLink = deps.composed?.householdCalendarLink;
+    const canReadLink = readLink && start !== undefined && end !== undefined && start < end;
+    const link = canReadLink
+      ? await readLink({
+          agentId,
+          use: 'briefing',
+          compareWork: true,
+          timeMin: new Date(start).toISOString(),
+          timeMax: new Date(end).toISOString(),
+        }).catch(() => null)
+      : null;
+    // Calendar, venue authorization and forecast freshness can change while resolving other findings.
+    if (hasOtherFindings || canReadLink) rain = await readRain();
+    const parts = [...primaryParts, ...(rain?.extraParts ?? []), ...supportingParts];
+    if (!parts.length) return 'evening: no verified findings';
     if (link)
       parts.push({
         type: 'data-card',

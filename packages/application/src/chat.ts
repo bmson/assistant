@@ -30,6 +30,7 @@ import {
   hasEmailBodyBinding,
   isEmailApprovalTool,
   isPulseCardVerdict,
+  isPulseMailFeedbackReason,
   isPulseReviewNotificationCard,
   isSavedNotificationMessageId,
   isSavedNotificationMessageKind,
@@ -315,6 +316,8 @@ export async function pulseCardRating(
     (choice !== undefined &&
       (!choice ||
         !isPulseCardVerdict(choice.verdict) ||
+        (choice.reason !== undefined &&
+          (choice.verdict !== 'not_useful' || !isPulseMailFeedbackReason(choice.reason))) ||
         !Number.isInteger(choice.expectedRevision) ||
         choice.expectedRevision < 0 ||
         choice.expectedRevision >= 2_147_483_647 ||
@@ -334,6 +337,7 @@ export async function pulseCardRating(
       verdict: choice.verdict,
       expectedRevision: choice.expectedRevision,
       operationId: choice.operationId.toLowerCase(),
+      ...(choice.reason ? { reason: choice.reason } : {}),
     },
   );
 }
@@ -1167,6 +1171,15 @@ async function readSavedNotificationMessage(
   if (target.kind === 'topic-watch') {
     const text = watchDashboardMessageText(row.channelMessageId, row.parts);
     return text !== null && text === row.text ? row : undefined;
+  }
+  if (target.kind === 'web-watch-stopped') {
+    const prefix = 'web-watch-stopped:';
+    const key = row.channelMessageId;
+    return key?.startsWith(prefix) &&
+      isSavedNotificationMessageId(target.kind, key.slice(prefix.length)) &&
+      matchesSavedNoticeText(row.parts, row.text)
+      ? row
+      : undefined;
   }
   if (target.kind === 'answer-ready') {
     return row.taskId && row.channelMessageId === `task-final:${row.taskId}` && row.text.trim()

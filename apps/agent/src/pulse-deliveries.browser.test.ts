@@ -26,18 +26,24 @@ import {
   FirestoreApplicationChatPersistence,
   FirestorePulseCardRatingRepository,
   FirestorePulseRepository,
+  firestoreBillNotice,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
   extractBillEmailEvidence,
   notificationDeliveryKey,
   notificationLeg,
+  type PulseCardRatingResult,
   type Records,
 } from '@assistant/persistence';
 import { eq, or } from 'drizzle-orm';
-import { chromium, type Page } from 'playwright';
+import { chromium, type Page, type Request } from 'playwright';
 import { expect, it, vi } from 'vitest';
-import { decodeRecord, encodeRecord } from '../../../packages/firestore/src/store.js';
+import {
+  decodeRecord,
+  encodeRecord,
+  InstallationStore,
+} from '../../../packages/firestore/src/store.js';
 import {
   disposeStore,
   emulatorStore,
@@ -48,11 +54,13 @@ import { policyGatedOutOfBand } from './deps.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 const output = process.env.H3_BROWSER_EVIDENCE_DIR;
+const feedbackAcceptance = process.env.E4_CARD_FEEDBACK_ACCEPTANCE === '1';
 const ownerEmail = 'owner@example.test';
 const space = { provider: 'synthetic', model: 'pulse-test', dimensions: 1536, revision: '1' };
 const hour = 3_600_000;
 const titleMarker = 'Private fixture source marker';
 const deliveryRegion = 'Proactive in-app deliveries';
+const billSnoozeAcceptance = process.env.E4_BILL_SNOOZE_ACCEPTANCE === '1';
 
 async function expectTotals(
   page: Page,
@@ -103,7 +111,9 @@ async function expectPhoneHolds(page: Page, expected: Record<string, string>) {
 
 for (const driver of ['postgres', 'firestore'] as const) {
   it.skipIf(!output || (driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST))(
-    `${driver}: signed-in Activity reports committed Pulse cards and phone policy holds from the disposable store`,
+    feedbackAcceptance
+      ? `${driver}: signed-in saved Pulse card and phone API reopen the same private reason`
+      : `${driver}: signed-in Activity reports committed Pulse cards and phone policy holds from the disposable store`,
     async () => {
       if (!output) throw new Error('Specify an evidence directory to opt into browser acceptance');
       const asOf = Date.now();
@@ -114,16 +124,20 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const workspace = resolve(output, driver);
       await mkdir(workspace, { recursive: true });
       const clockPath = resolve(workspace, 'clock.cjs');
+      const clockValue = resolve(workspace, 'clock-value.txt');
+      await writeFile(clockValue, String(asOf));
       await writeFile(
         clockPath,
         `
 const RealDate = Date;
+const { readFileSync } = require('node:fs');
+const now = () => Number(readFileSync(${JSON.stringify(clockValue)}, 'utf8'));
 globalThis.Date = new Proxy(RealDate, {
   construct(target, args, newTarget) {
-    return Reflect.construct(target, args.length ? args : [${asOf}], newTarget);
+    return Reflect.construct(target, args.length ? args : [now()], newTarget);
   },
   get(target, key, receiver) {
-    return key === 'now' ? () => ${asOf} : Reflect.get(target, key, receiver);
+    return key === 'now' ? now : Reflect.get(target, key, receiver);
   }
 });
 `,
@@ -132,6 +146,7 @@ globalThis.Date = new Proxy(RealDate, {
       const port = Number(process.env.H3_BROWSER_PORT ?? 13927);
       const url = `http://127.0.0.1:${port}`;
       const authSecret = randomUUID() + randomUUID();
+      const mobileToken = randomUUID();
       const log = await open(resolve(workspace, 'next.log'), 'w');
       const web = spawn(
         process.execPath,
@@ -152,7 +167,7 @@ globalThis.Date = new Proxy(RealDate, {
             PATH: process.env.PATH,
             HOME: workspace,
             NODE_ENV: 'development',
-            NODE_OPTIONS: `--require=${clockPath} --import=${resolve('scripts/deny-test-egress.mjs')}`,
+            NODE_OPTIONS: `${feedbackAcceptance ? '' : `--require=${clockPath} `}--import=${resolve('scripts/deny-test-egress.mjs')}`,
             ASSISTANT_TEST_NO_EXTERNAL_CREDENTIALS: '1',
             NEXT_TELEMETRY_DISABLED: '1',
             METADATA_SERVER_DETECTION: 'none',
@@ -166,6 +181,7 @@ globalThis.Date = new Proxy(RealDate, {
             FIRESTORE_EMBEDDING_SPACE: JSON.stringify(space),
             AUTH_URL: url,
             AUTH_SECRET: authSecret,
+            MOBILE_API_TOKEN: mobileToken,
             OWNER_EMAIL: ownerEmail,
             OWNER_AUTH_MODE: 'google',
             AUTH_GOOGLE_ID: 'synthetic.apps.googleusercontent.test',
@@ -348,14 +364,15 @@ globalThis.Date = new Proxy(RealDate, {
         }
         // Warm the normal route before launching Chrome to avoid overlapping
         // the cold webpack compile with browser startup.
-        await fetch(`${url}/tasks`, { signal: AbortSignal.timeout(240_000) });
+        if (!feedbackAcceptance)
+          await fetch(`${url}/tasks`, { signal: AbortSignal.timeout(240_000) });
         const cookie = await createBasic5AuthCookie({
           email: ownerEmail,
           subject: 'h3-synthetic-owner',
           formSessionScope: 'h3-synthetic-owner-session',
           secret: authSecret,
         });
-        if (process.env.H3_RATINGS_ACCEPTANCE === '1') {
+        if (feedbackAcceptance || process.env.H3_RATINGS_ACCEPTANCE === '1') {
           const warmed = await fetch(`${url}/chat/${primary.id}`, {
             headers: { cookie: `${cookie.name}=${cookie.value}` },
             signal: AbortSignal.timeout(300_000),
@@ -374,10 +391,326 @@ globalThis.Date = new Proxy(RealDate, {
           );
           const page = await context.newPage();
           page.setDefaultNavigationTimeout(180_000);
+          if (feedbackAcceptance) {
+            await context.addCookies([{ ...cookie, url, httpOnly: true }]);
+            includeCalendar = true;
+            await run(-2, 'event-lead delivered');
+            const initial = store
+              ? (
+                  await store.collection('pulseCardRatings').where('agentId', '==', agentId).get()
+                ).docs.map((doc) => decodeRecord<Records['pulseCardRatings']>(doc.data()))
+              : await db
+                  .select()
+                  .from(pulseCardRatings)
+                  .where(eq(pulseCardRatings.agentId, agentId));
+            expect(initial).toHaveLength(1);
+            const delivery = initial[0];
+            if (!delivery) throw new Error('No admitted rating delivery');
+            const phoneURL = `${url}/api/mobile/v1/chat/pulse-rating?${new URLSearchParams({
+              conversationId: primary.id,
+              messageId: delivery.messageId,
+              cardId: delivery.cardId,
+            })}`;
+            const headers = {
+              Authorization: `Bearer ${mobileToken}`,
+              'Content-Type': 'application/json',
+            };
+            const phoneRequest = (target: URL | string, options?: RequestInit) =>
+              fetch(target, { signal: AbortSignal.timeout(90_000), ...options });
+            const read = async () => {
+              const response = await phoneRequest(phoneURL, { headers });
+              expect(response.status).toBe(200);
+              return (await response.json()) as PulseCardRatingResult;
+            };
+            expect((await phoneRequest(phoneURL)).status).toBe(401);
+            const wrongCard = new URL(phoneURL);
+            wrongCard.searchParams.set('cardId', 'event-lead:unrelated');
+            expect((await phoneRequest(wrongCard, { headers })).status).toBe(404);
+            const before = await read();
+            expect(before).toEqual({ receipt: { revision: 0, verdict: null }, conflict: false });
+            await page.goto(`${url}/chat/${primary.id}`, { waitUntil: 'domcontentloaded' });
+            const card = page.locator(`[id="message-${delivery.messageId}"] [data-response-card]`);
+            await card.getByRole('button', { name: 'Not useful', exact: true }).click();
+            await card.getByRole('button', { name: 'Cancel', exact: true }).click();
+            expect(await read()).toEqual(before);
+            await card.getByRole('button', { name: 'Not useful', exact: true }).click();
+            await card.getByLabel('Feedback reason').selectOption('wrong_or_outdated');
+            await card.getByRole('button', { name: 'Save feedback' }).click();
+            const confirmed = card.getByText('Reason saved · Wrong or outdated', { exact: true });
+            await confirmed.waitFor();
+            const saved = await read();
+            expect(saved).toMatchObject({
+              receipt: { revision: 1, verdict: 'not_useful' },
+              feedback: { reason: 'wrong_or_outdated', operationId: expect.any(String) },
+            });
+            if (!saved.feedback) throw new Error('Missing canonical feedback receipt');
+            const repeated = await phoneRequest(phoneURL, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                verdict: 'not_useful',
+                expectedRevision: 0,
+                reason: saved.feedback.reason,
+                operationId: saved.feedback.operationId,
+              }),
+            });
+            expect(repeated.status).toBe(200);
+            expect(await repeated.json()).toEqual(saved);
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            await confirmed.waitFor();
+            await card.screenshot({ path: resolve(workspace, 'reason-reopened.png') });
+            await writeFile(
+              resolve(workspace, 'e4-feedback-readback.json'),
+              JSON.stringify(
+                {
+                  driver,
+                  cardId: delivery.cardId,
+                  messageId: delivery.messageId,
+                  before,
+                  saved,
+                },
+                null,
+                2,
+              ),
+            );
+            return;
+          }
           await page.goto(`${url}/tasks`, { timeout: 240_000, waitUntil: 'domcontentloaded' });
           await page.waitForURL('**/api/auth/signin*');
           expect(await page.getByRole('region', { name: deliveryRegion }).count()).toBe(0);
           await context.addCookies([{ ...cookie, url, httpOnly: true }]);
+          if (billSnoozeAcceptance) {
+            await preferences(6);
+            await seedMail('bill-b', 'H3-INVOICE-B');
+            await run(-8, 'bill-due delivered');
+            const ratings = store
+              ? (
+                  await store.collection('pulseCardRatings').where('agentId', '==', agentId).get()
+                ).docs.map((doc) => decodeRecord<Records['pulseCardRatings']>(doc.data()))
+              : await db
+                  .select()
+                  .from(pulseCardRatings)
+                  .where(eq(pulseCardRatings.agentId, agentId));
+            const [invoiceCard] = ratings;
+            if (!invoiceCard || ratings.length !== 1)
+              throw new Error('Expected one saved invoice card');
+            await page.goto(`${url}/chat/${primary.id}`, { waitUntil: 'domcontentloaded' });
+            const billSnoozeCard = page
+              .locator(`[id="message-${invoiceCard.messageId}"] [data-response-card]`)
+              .filter({ hasText: 'Invoice H3-INVOICE-B' });
+            const snoozeButton = billSnoozeCard.getByRole('button', { name: 'Snooze for 1 day' });
+            if (store) {
+              const snoozeTarget = {
+                conversationId: primary.id,
+                messageId: invoiceCard.messageId,
+                cardId: invoiceCard.cardId,
+              };
+              const clock = new InstallationStore(store.db, store.installationId, () => at(0));
+              const read = (choice?: Parameters<typeof firestoreBillNotice>[3]) =>
+                firestoreBillNotice(clock, agentId, snoozeTarget, choice);
+              const messageRef = store.doc('messages', invoiceCard.messageId);
+              const beforeParts = (await messageRef.get()).get('parts');
+              const savedCard = beforeParts.find(
+                (part: { data?: { id?: string } }) => part.data?.id === invoiceCard.cardId,
+              );
+              const providerId = savedCard.data.billSourceURL.split('/').at(-1);
+              const sourceRef = store.doc('emailIngest', providerId);
+              const sourceBefore = (await sourceRef.get()).data();
+              if (!sourceBefore) throw new Error('Missing exact saved invoice source');
+              const approvalsBefore = (await store.collection('approvals').get()).docs.map((doc) =>
+                doc.data(),
+              );
+              expect(await read()).toEqual({
+                version: 0,
+                status: 'active',
+                remainingMs: 0,
+                receipt: null,
+              });
+              const [snoozeRequest] = await Promise.all([
+                page.waitForRequest(
+                  (request) =>
+                    request.method() === 'POST' &&
+                    request.postData()?.includes(invoiceCard.cardId) === true &&
+                    request.postData()?.includes('"operationId"') === true,
+                ),
+                snoozeButton.click(),
+              ]);
+              const actionId = snoozeRequest.headers()['next-action'];
+              expect(actionId).toBeTruthy();
+              const isNoticeRead = (request: Request) =>
+                request.method() === 'POST' &&
+                request.headers()['next-action'] === actionId &&
+                request.postData()?.includes(invoiceCard.cardId) === true &&
+                !request.postData()?.includes('"operationId"');
+              await billSnoozeCard.getByText(/Snoozed until/).waitFor();
+              expect(await billSnoozeCard.getByText('$42.15 due', { exact: false }).count()).toBe(
+                0,
+              );
+              const saved = await read();
+              if (!saved?.receipt) throw new Error('Missing canonical snooze receipt');
+              const { operationId, expectedVersion, snoozedUntil } = saved.receipt;
+              const choice = { operationId, expectedVersion };
+              expect(saved).toMatchObject({
+                status: 'snoozed',
+                version: 1,
+                remainingMs: 24 * hour,
+              });
+              expect(snoozedUntil).toBe(at(24).toISOString());
+              expect(await read(choice)).toEqual(saved);
+              expect(await read({ operationId: randomUUID(), expectedVersion: 0 })).toEqual(saved);
+              expect(
+                await firestoreBillNotice(clock, randomUUID(), snoozeTarget, choice),
+              ).toBeNull();
+              expect(
+                await firestoreBillNotice(
+                  clock,
+                  agentId,
+                  {
+                    ...snoozeTarget,
+                    messageId: randomUUID(),
+                  },
+                  choice,
+                ),
+              ).toBeNull();
+              await page.clock.install({ time: at(26) });
+              await page.reload({ waitUntil: 'domcontentloaded' });
+              await billSnoozeCard.getByText(/Snoozed until/).waitFor();
+              await billSnoozeCard.screenshot({
+                path: resolve(workspace, 'bill-notice-reopened.png'),
+              });
+
+              // Refresh the same synthetic owner's session for the boundary
+              // clock. Keep the browser ahead and the reopened page in place.
+              vi.useFakeTimers({ toFake: ['Date'] });
+              vi.setSystemTime(new Date(+at(24) - 2000));
+              const expiryCookie = await createBasic5AuthCookie({
+                email: ownerEmail,
+                subject: 'h3-synthetic-owner',
+                formSessionScope: 'h3-synthetic-owner-session',
+                secret: authSecret,
+              }).finally(() => vi.useRealTimers());
+              await context.addCookies([{ ...expiryCookie, url, httpOnly: true }]);
+              await page.evaluate(`(() => {
+                document.documentElement.dataset.billExpiryProof = '0';
+                window.addEventListener('focus', () => {
+                  document.documentElement.dataset.billExpiryProof = 'focus';
+                });
+              })()`);
+              expect(await page.evaluate(() => Date.now())).toBeGreaterThan(+at(24));
+              await writeFile(clockValue, String(+at(24) - 2000));
+              const earlyRead = page.waitForResponse((response) =>
+                isNoticeRead(response.request()),
+              );
+              await page.clock.fastForward(24 * hour + 1000);
+              const earlyBody = await (await earlyRead).text();
+              expect(earlyBody).toContain('"remainingMs":2000');
+              expect(earlyBody).toContain(operationId);
+              expect(await billSnoozeCard.getByText(/Snoozed until/).isVisible()).toBe(true);
+
+              // Interrupt the next timer read, then let its automatic retry reach Firestore.
+              let interrupted = false;
+              await page.route(`**/chat/${primary.id}`, async (route) => {
+                if (interrupted || !isNoticeRead(route.request())) return route.fallback();
+                interrupted = true;
+                await route.abort('failed');
+              });
+              await writeFile(clockValue, String(+at(24)));
+              const retryMessage = billSnoozeCard.getByText(
+                'Could not refresh this notice. Retrying…',
+              );
+              await expect
+                .poll(async () => {
+                  await page.clock.fastForward(1000);
+                  return retryMessage.isVisible();
+                })
+                .toBe(true);
+              expect(interrupted).toBe(true);
+              const retryRead = page.waitForResponse(
+                (response) => response.ok() && isNoticeRead(response.request()),
+              );
+              // The failed read has already scheduled its five-second retry.
+              await page.clock.fastForward(5000);
+              const retryBody = await (await retryRead).text();
+              expect(retryBody).toContain('"remainingMs":0');
+              expect(retryBody).toContain(operationId);
+              await snoozeButton.waitFor();
+              await billSnoozeCard.getByRole('link', { name: 'Open bill email' }).waitFor();
+              expect(await billSnoozeCard.getByText(/Snoozed until/).count()).toBe(0);
+              expect(await retryMessage.count()).toBe(0);
+              expect(await page.locator('html').getAttribute('data-bill-expiry-proof')).toBe('0');
+              await billSnoozeCard.screenshot({
+                path: resolve(workspace, 'bill-notice-expired.png'),
+              });
+              const expiry = new InstallationStore(store.db, store.installationId, () => at(24));
+              const current = { ...saved, status: 'active', remainingMs: 0 };
+              expect(await firestoreBillNotice(expiry, agentId, snoozeTarget)).toEqual(current);
+              expect(await firestoreBillNotice(expiry, agentId, snoozeTarget, choice)).toEqual(
+                current,
+              );
+              const newerId = randomUUID();
+              const newerRef = store.doc('emailIngest', newerId);
+              const newer = {
+                ...decodeRecord<Records['emailIngest']>(sourceBefore),
+                id: newerId,
+                channelMessageId: `gmail:${newerId}`,
+                providerMessageId: newerId,
+                providerReceivedAt: at(-1),
+                billEvidence: null,
+              };
+              const secondChoice = { operationId: randomUUID(), expectedVersion: 1 };
+              await newerRef.set(encodeRecord(newer));
+              expect(
+                await firestoreBillNotice(expiry, agentId, snoozeTarget, secondChoice),
+              ).toBeNull();
+              const payment = {
+                ...newer,
+                providerThreadId: 'independent-invoice-receipt-fixture',
+                billEvidence: {
+                  ...decodeRecord<Records['emailIngest']>(sourceBefore).billEvidence,
+                  kind: 'paid-in-full',
+                  evidenceLine:
+                    'Payment received in full for invoice H3-INVOICE-B: USD 42.15. Balance due: USD 0.00.',
+                },
+              };
+              await newerRef.set(encodeRecord(payment));
+              expect(
+                await firestoreBillNotice(expiry, agentId, snoozeTarget, secondChoice),
+              ).toBeNull();
+              await newerRef.delete();
+              expect(await firestoreBillNotice(expiry, agentId, snoozeTarget)).toEqual(current);
+              expect((await sourceRef.get()).data()).toEqual(sourceBefore);
+              expect(
+                (await store.collection('approvals').get()).docs.map((doc) => doc.data()),
+              ).toEqual(approvalsBefore);
+              const afterParts = (await messageRef.get()).get('parts');
+              expect(afterParts).toEqual(
+                beforeParts.map((part: { data?: { id?: string } }) =>
+                  part.data?.id === invoiceCard.cardId
+                    ? { ...part, data: { ...part.data, billNoticeSnooze: saved.receipt } }
+                    : part,
+                ),
+              );
+              await writeFile(
+                resolve(workspace, 'bill-notice-snooze.json'),
+                JSON.stringify(
+                  {
+                    snoozeTarget,
+                    saved,
+                    earlyRemainingMs: 2000,
+                    transientReadRetried: true,
+                    expiredWithoutReloadOrFocus: current,
+                  },
+                  null,
+                  2,
+                ),
+              );
+            } else {
+              await billSnoozeCard.getByRole('link', { name: 'Open bill email' }).waitFor();
+              expect(await snoozeButton.count()).toBe(0);
+            }
+
+            return;
+          }
           await expectTotals(page, url, 0, {});
           if (process.env.H3_RATINGS_ACCEPTANCE === '1') {
             const empty = page.getByRole('region', { name: 'Pulse card usefulness' });
@@ -615,6 +948,16 @@ globalThis.Date = new Proxy(RealDate, {
               waitForVerdict(otherTab, billTitle, 'Not useful', false),
             ]);
             const choose = async (tab: Page, label: string, verdict: string) => {
+              const rating = ratingShell(tab, billTitle);
+              const submission = async () => {
+                await rating.getByRole('button', { name: label, exact: true }).click();
+                if (verdict !== 'not_useful') return;
+                const field = rating.locator('..').getByLabel('Feedback reason');
+                if (await field.isVisible()) {
+                  await field.selectOption('not_relevant');
+                  await rating.locator('..').getByRole('button', { name: 'Save feedback' }).click();
+                }
+              };
               const [response] = await Promise.all([
                 tab.waitForResponse((candidate) => {
                   const sent = candidate.request();
@@ -624,9 +967,7 @@ globalThis.Date = new Proxy(RealDate, {
                     sent.postData()?.includes(`"${verdict}"`) === true
                   );
                 }),
-                ratingShell(tab, billTitle)
-                  .getByRole('button', { name: label, exact: true })
-                  .click(),
+                submission(),
               ]);
               expect(response.ok()).toBe(true);
               await response.body();
@@ -702,11 +1043,27 @@ globalThis.Date = new Proxy(RealDate, {
             const reopened = ratingShell(page, titleMarker);
             await waitForVerdict(page, titleMarker, 'Useful');
             await reopened.getByRole('button', { name: 'Not useful', exact: true }).click();
+            await reopened
+              .locator('..')
+              .getByRole('button', { name: 'Cancel', exact: true })
+              .click();
+            expect(await repository.rating(target)).toMatchObject({
+              receipt: { verdict: 'useful', revision: 1 },
+            });
+            await reopened.getByRole('button', { name: 'Not useful', exact: true }).click();
+            await reopened
+              .locator('..')
+              .getByLabel('Feedback reason')
+              .selectOption('wrong_or_outdated');
+            await reopened.locator('..').getByRole('button', { name: 'Save feedback' }).click();
             await waitForVerdict(page, titleMarker, 'Not useful');
-            expect(await repository.rating(target, originalChoice)).toEqual({
+            expect(await repository.rating(target, originalChoice)).toMatchObject({
               receipt: { verdict: 'not_useful', revision: 2 },
               conflict: true,
+              feedback: { reason: 'wrong_or_outdated', operationId: expect.any(String) },
             });
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            await reopened.locator('..').getByText('Reason saved · Wrong or outdated').waitFor();
             expect(
               (await readRatings()).find(({ messageId }) => messageId === secondBill.messageId),
             ).toEqual(secondBill);

@@ -3061,6 +3061,38 @@ final class APIModelsTests: XCTestCase {
         )
     }
 
+    func testSavedCalendarEventsWithoutZoneKeepSeparateUndatedCards() throws {
+        let message = try JSONDecoder().decode(ChatMessage.self, from: Data("""
+            {"id":"synthetic-calendar-history","role":"assistant","parts":[
+              {"type":"data-card","data":{"kind":"calendar-event","id":"before-midnight","title":"First event",
+                "start":"2026-11-26T07:45:00Z","time":"7:45 AM"}},
+              {"type":"data-card","data":{"kind":"calendar-event","id":"after-midnight","title":"Second event",
+                "start":"2026-11-26T08:15:00Z","time":"8:15 AM","timeZone":"Invalid/Zone"}},
+              {"type":"data-card","data":{"kind":"calendar-event","id":"literal","title":"All-day event",
+                "start":"2026-11-26","allDay":true}}
+            ]}
+            """.utf8))
+        let cards = message.bubbleResponseCardResolution(formRendererAvailable: false).cards
+        let locale = Locale(identifier: "en_US_POSIX")
+        let expected = [("First event", "Time unavailable"), ("Second event", "Time unavailable"),
+                        ("All-day event", "All day")]
+        XCTAssertEqual(cards.count, expected.count)
+        var headings: [CalendarEventPresentation.DayHeading] = []
+        for (card, (expectedTitle, expectedTime)) in zip(cards, expected) {
+            guard case let .event(id, start, time, title, _, _, _, _, _, timeZone) = card else {
+                return XCTFail("Expected a saved calendar event")
+            }
+            XCTAssertNil(timeZone)
+            XCTAssertEqual(title, expectedTitle)
+            XCTAssertEqual(time, expectedTime)
+            headings.append(CalendarEventPresentation.dayHeading(
+                eventID: id, start: start, timeZone: timeZone, locale: locale
+            ))
+        }
+        XCTAssertEqual(headings.map(\.title), ["Date unavailable", "Date unavailable", "Thu, Nov 26, 2026"])
+        XCTAssertEqual(Set(headings).count, 3)
+    }
+
     func testCalendarEventCardCarriesOnlyStructuredDetails() {
         let card = MessagePart(
             type: "data-card",

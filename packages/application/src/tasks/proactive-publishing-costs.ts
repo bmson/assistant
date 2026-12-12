@@ -62,7 +62,10 @@ function publicationCost(publication: BriefingCostPublication) {
     )
       incomplete = true;
   }
-  const noDispatch = publication.noModelDispatch && !dispatched && events.length === 0;
+  const dispatchEvidence = dispatched || publication.modelCallObserved || events.length > 0;
+  if (publication.kind === 'evening-look-ahead' && publication.noModelDispatch && dispatchEvidence)
+    incomplete = true;
+  const noDispatch = publication.noModelDispatch && !dispatchEvidence;
   return {
     hasPricedEvent,
     known: !incomplete && (hasPricedEvent || noDispatch),
@@ -82,14 +85,23 @@ export function proactivePublishingCostsView(
     ...claims,
     ...savedScheduledCardClaims(publications),
   ]);
-  const byTask = new Map<string, BriefingCostPublication | null>();
-  const taskKinds = new Map<string, BriefingCostPublication['kind']>();
+  const byOccurrence = new Map<string, Map<string, BriefingCostPublication>>();
+  const taskBindings = new Map<string, Set<string>>();
+  const childParents = new Map<string, Set<string>>();
   for (const publication of publications) {
-    const previous = byTask.get(publication.taskId);
-    if (previous === undefined) {
-      byTask.set(publication.taskId, publication);
-      taskKinds.set(publication.taskId, publication.kind);
-    } else if (previous?.messageId !== publication.messageId) byTask.set(publication.taskId, null);
+    const { publicationKey, messageId, taskId } = publication;
+    const binding = JSON.stringify([taskId, messageId]);
+    const candidates = byOccurrence.get(publicationKey) ?? new Map();
+    candidates.set(binding, publication);
+    byOccurrence.set(publicationKey, candidates);
+    const taskPublications = taskBindings.get(taskId) ?? new Set();
+    taskPublications.add(JSON.stringify([publicationKey, messageId]));
+    taskBindings.set(taskId, taskPublications);
+    for (const cardKey of publication.cardKeys) {
+      const parents = childParents.get(cardKey) ?? new Set();
+      parents.add(publicationKey);
+      childParents.set(cardKey, parents);
+    }
   }
 
   const empty = () => ({
@@ -105,20 +117,34 @@ export function proactivePublishingCostsView(
   });
   const briefing = empty();
   const evening = empty();
-  const sharedKeys = new Map<string, string | null>();
-  for (const [taskId, publication] of byTask) {
-    const totals = taskKinds.get(taskId) === 'evening-look-ahead' ? evening : briefing;
+  const sharedKeys = new Set<string>();
+  for (const candidates of byOccurrence.values()) {
+    const [publication] = candidates.values();
+    if (!publication) continue;
+    const totals = publication.kind === 'evening-look-ahead' ? evening : briefing;
     totals.saved++;
-    if (!publication?.canonicalPublication) {
+    if (
+      !publication.canonicalPublication ||
+      candidates.size !== 1 ||
+      taskBindings.get(publication.taskId)?.size !== 1
+    ) {
       totals.unknown++;
       continue;
     }
     for (const cardKey of publication.cardKeys) {
-      const parent = sharedKeys.get(cardKey);
-      if (parent === undefined) sharedKeys.set(cardKey, taskId);
-      else if (parent !== taskId) sharedKeys.set(cardKey, null);
+      if (childParents.get(cardKey)?.size === 1) sharedKeys.add(cardKey);
     }
-    const cost = publicationCost(publication);
+    if (publication.costEvidenceUnavailable) {
+      totals.unknown++;
+      continue;
+    }
+    let cost: ReturnType<typeof publicationCost>;
+    try {
+      cost = publicationCost(publication);
+    } catch {
+      totals.unknown++;
+      continue;
+    }
     if (cost.known) {
       totals.known++;
       if (cost.provenZero) totals.provenZero++;
@@ -143,7 +169,7 @@ export function proactivePublishingCostsView(
     const label = proactiveKindLabel(claim.kind);
     const count = byKind.get(label) ?? { saved: 0, shared: 0, unknown: 0 };
     count.saved++;
-    if (sharedKeys.get(claim.momentKey)) count.shared++;
+    if (sharedKeys.has(claim.momentKey)) count.shared++;
     else count.unknown++;
     byKind.set(label, count);
   }

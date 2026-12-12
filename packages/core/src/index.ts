@@ -42,4 +42,8 @@ export {
   parseOccasionCorrection,
   parseOccasionDeletion,
 } from './workflow/occasion-correction.js';
-export { careLeadWindow, weeklyReviewWindow } from './workflow/weekly-review-time.js';
+export {
+  careLeadWindow,
+  weeklyRenewalLeadWindow,
+  weeklyReviewWindow,
+} from './workflow/weekly-review-time.js';

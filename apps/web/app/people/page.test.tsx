@@ -91,7 +91,7 @@ describe.skipIf(!localEmulator)('Firestore people directory with PostgreSQL offl
       store.doc('agents', agentId).set({ id: agentId, name: 'Assistant', timezone: 'UTC' }),
       person(ownerId, 'Private owner', '', 'owner'),
       person(annaId, 'Anna Example', 'daughter', 'confirmed'),
-      person(maxId, 'Max Example', 'colleague', 'unknown'),
+      person(maxId, 'Max Example', 'owner', 'unknown'),
       store.doc('memories', 'anna-fact').set({
         id: 'anna-fact',
         agentId,
@@ -198,6 +198,7 @@ describe.skipIf(!localEmulator)('Firestore people directory with PostgreSQL offl
     expect(html).toContain('Reykjavík');
     expect(html).toContain('Max Example');
     expect(html).toContain('daughter');
+    expect(html).toContain('Relationship to you: Needs review');
     expect(html).toContain('Unverified');
     expect(html).toContain(`href="/people/${annaId}"`);
     expect(html).toContain(`href="/people/${maxId}"`);

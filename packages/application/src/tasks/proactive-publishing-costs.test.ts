@@ -187,3 +187,96 @@ it('keeps the cost of a whole evening and its exact child separate', () => {
     proactivePublishingCostsView([], [evening, { ...evening, messageId: 'other' }]),
   ).toMatchObject({ evening: { saved: 1, known: 0, unknown: 1 } });
 });
+
+it('keeps one evening delivery and withholds conflicting replay costs across task IDs', () => {
+  const event = {
+    id: 'first-attempt',
+    reservationId: null,
+    usd: '0.01',
+    evidence: { basis: 'provider_reported' as const },
+  };
+  const evening = {
+    ...publication,
+    kind: 'evening-look-ahead' as const,
+    publicationKey: 'evening-look-ahead:combined:owner:2026-12-12',
+    cardKeys: ['evening-school-closure:2026-12-12'],
+    events: [event],
+  };
+  const retry = {
+    ...evening,
+    messageId: 'second-message',
+    taskId: 'second-task',
+    events: [{ ...event, id: 'second-attempt' }],
+  };
+  const publications = [evening, retry];
+  expect(
+    new Set(savedScheduledPublicationClaims(publications).map(({ momentKey }) => momentKey)),
+  ).toEqual(new Set([evening.publicationKey, ...evening.cardKeys]));
+  expect(proactivePublishingCostsView([], publications)).toMatchObject({
+    evening: { saved: 1, known: 0, unknown: 1, reportedMicros: 0 },
+    byKind: [{ label: 'School closures', saved: 1, shared: 0, unknown: 1 }],
+  });
+});
+
+it('keeps a saved publication visible when its cost evidence is unavailable', () => {
+  const unavailable = {
+    ...publication,
+    noModelDispatch: true,
+    costEvidenceUnavailable: true as const,
+  };
+  expect(savedScheduledPublicationClaims([unavailable])[0]).toMatchObject({ hasSavedNotice: true });
+  expect(proactivePublishingCostsView([], [unavailable]).briefing).toMatchObject({
+    saved: 1,
+    known: 0,
+    unknown: 1,
+    provenZero: 0,
+  });
+});
+
+it('treats an explicit Evening witness as zero only with a finished task and consistent ledger', () => {
+  const evening = {
+    ...publication,
+    kind: 'evening-look-ahead' as const,
+    noModelDispatch: true,
+    cardKeys: ['evening-school-closure:fixture'],
+  };
+  expect(proactivePublishingCostsView([], [evening])).toMatchObject({
+    evening: { saved: 1, known: 1, unknown: 0, provenZero: 1 },
+    byKind: [{ label: 'School closures', saved: 1, shared: 1, unknown: 0 }],
+  });
+  for (const variant of [
+    { ...evening, noModelDispatch: false },
+    { ...evening, taskDone: false },
+    { ...evening, costEvidenceUnavailable: true as const },
+    { ...evening, modelCallObserved: true as const },
+    {
+      ...evening,
+      attempts: [{ id: 'unresolved', status: 'unknown', attemptStartedAt: new Date() }],
+    },
+  ]) {
+    expect(proactivePublishingCostsView([], [variant]).evening).toMatchObject({
+      saved: 1,
+      known: 0,
+      unknown: 1,
+      provenZero: 0,
+    });
+  }
+  const conflict = {
+    ...evening,
+    events: [
+      {
+        id: 'priced',
+        reservationId: null,
+        usd: '0.003000',
+        evidence: { basis: 'token_rate' as const },
+      },
+    ],
+  };
+  expect(proactivePublishingCostsView([], [conflict]).evening).toMatchObject({
+    known: 0,
+    unknown: 1,
+    provenZero: 0,
+    hasPartialAmount: true,
+    partialEstimatedMicros: 3000,
+  });
+});

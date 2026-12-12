@@ -1,5 +1,9 @@
 import { getPersonDossier, type PersonDossier } from '@assistant/application/people';
-import { eventDateLabel, PERSON_GROUP_LABELS } from '@assistant/application/people-presentation';
+import {
+  eventDateLabel,
+  PERSON_GROUP_LABELS,
+  personRelationshipLabel,
+} from '@assistant/application/people-presentation';
 import type { MemorySnapshot } from '@assistant/application/profile';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import {
@@ -393,9 +397,7 @@ export default async function PersonPage({
         <div className="min-w-0 flex-1">
           <MetaLine
             segments={[
-              contact.relationship
-                ? `Relationship to you: ${contact.relationship}`
-                : 'Relationship to you: not recorded',
+              `Relationship to you: ${personRelationshipLabel(contact) || 'not recorded'}`,
               location ? (
                 <>
                   <MapPin className="size-3.5" aria-hidden="true" />

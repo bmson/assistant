@@ -10,6 +10,7 @@ import { formatDistance, formatDuration } from './route-card';
 
 vi.mock('../pulse-rating-actions', () => ({ pulseCardRatingAction: vi.fn() }));
 vi.mock('../news-feedback-actions', () => ({ newsStoryFeedbackAction: vi.fn() }));
+vi.mock('../bill-notice-actions', () => ({ savedBillNoticeAction: vi.fn() }));
 
 const card = {
   kind: 'route',

@@ -12,13 +12,14 @@ import type {
 } from '@assistant/persistence';
 import {
   alreadyPublishedEveningFindings,
+  birthdayGiftOrderTarget,
   birthdayGiftPart,
   birthdayGiftPlanProposal,
   birthdayGiftPlanSuggestionPart,
   birthdayGiftReceipt,
   birthdayReminderIsCurrent,
   birthdayReminderReceiptField,
-  birthdayShippingAdvanceMomentKey,
+  birthdayStackLeadMomentKey,
   briefingDeliveryFromSource,
   briefingMessageKey,
   briefingSchoolCareIsCurrent,
@@ -45,6 +46,7 @@ import {
   householdHandoffNoticePart,
   householdHandoffPublicationCurrent,
   INVITATION_REMINDER_LIMIT,
+  inactiveEveningWeatherEvidence,
   inactiveSchoolDeadlineIds,
   inMomentHorizon,
   invitationReminderWindowOpen,
@@ -67,6 +69,7 @@ import {
   savedEveningWeatherOccurrences,
   schoolDeadlineMomentKey,
   securityIncidentId,
+  validateMorningCalendarLeadKeys,
 } from '@assistant/persistence';
 import { type DocumentSnapshot, Timestamp, type Transaction } from '@google-cloud/firestore';
 import { readFirestoreBirthdayGift } from './birthday-gift-idea.js';
@@ -517,6 +520,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
   ): Promise<OwnerNoticeDecisionFenceResult> {
     if (input.agentId !== this.agentId)
       throw new Error('Owner notice is outside the configured installation');
+    const calendarLeadKeys = validateMorningCalendarLeadKeys(input);
     const invitations = input.invitationReminders;
     if (
       invitations &&
@@ -574,6 +578,26 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         );
         if (saved) return { status: 'posted', ...saved, replayed: true };
       }
+      // Point reads include absent receipts. A concurrent Pulse admission
+      // writes these same documents, so the briefing cannot commit a stale read.
+      const calendarLeadReceipts = calendarLeadKeys.length
+        ? await tx.getAll(
+            ...calendarLeadKeys.map((key) =>
+              this.store.doc('proactiveMoments', proactiveMomentDocumentId(this.agentId, key)),
+            ),
+          )
+        : [];
+      const inactiveMorningCalendarLeadKeys = calendarLeadKeys.filter((key, index) => {
+        const receipt = calendarLeadReceipts[index];
+        if (!receipt?.exists) return false;
+        if (
+          receipt.get('agentId') !== this.agentId ||
+          receipt.get('momentKey') !== key ||
+          receipt.get('kind') !== 'event-lead'
+        )
+          throw new Error('Calendar lead receipt identity mismatch');
+        return true;
+      });
       const early = input.privateEarlyBriefing;
       if (early) {
         const health = await tx.get(this.store.doc('derivedHealth', this.agentId));
@@ -601,7 +625,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
 
       const reminders = input.birthdayReminders ?? [];
       const inactiveBirthdayReminderKeys: string[] = [];
-      const shippingAdvanceReceipts: Array<{ momentKey: string }> = [];
+      const birthdayLeadReceipts: Array<{ momentKey: string }> = [];
       for (const source of reminders) {
         const [contact, page] = await Promise.all([
           tx.get(this.store.doc('contacts', source.contactId)),
@@ -623,18 +647,26 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           (contact.get('agentId') !== undefined && contact.get('agentId') !== this.agentId) ||
           typeof name !== 'string' ||
           typeof timeZone !== 'string' ||
-          !birthdayReminderIsCurrent(source, rows, name, input.now, timeZone)
+          !birthdayReminderIsCurrent(source, rows, name, input.now, timeZone) ||
+          (source.stage === 'order' &&
+            !(await readFirestoreBirthdayGift(
+              this.store,
+              tx,
+              this.agentId,
+              birthdayGiftOrderTarget(source),
+              input.now,
+            )))
         ) {
           inactiveBirthdayReminderKeys.push(source.key);
           continue;
         }
-        if (source.stage === 'ship-ahead') {
-          const momentKey = birthdayShippingAdvanceMomentKey(source);
+        const momentKey = birthdayStackLeadMomentKey(source);
+        if (momentKey) {
           const prior = await tx.get(
             this.store.doc('commitmentDigestMentions', momentReceiptId(this.agentId, momentKey)),
           );
           if (prior.exists) inactiveBirthdayReminderKeys.push(source.key);
-          else shippingAdvanceReceipts.push({ momentKey });
+          else birthdayLeadReceipts.push({ momentKey });
         }
       }
 
@@ -715,7 +747,32 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         key,
         ref: this.store.doc('proactiveMoments', proactiveMomentDocumentId(this.agentId, key)),
       }));
+      let inactiveWeatherAt: ((at: Date) => string[]) | undefined;
       if (weather && weatherClaims.length) {
+        const { base: calendar } = await readFirestoreHouseholdCalendarInTransaction(
+          tx,
+          this.store,
+          this.agentId,
+        );
+        const venueIds = [...new Set(weather.evidence.map(({ venueId }) => venueId))];
+        const venues = venueIds.length
+          ? await tx.getAll(...venueIds.map((id) => this.store.doc('savedPlaces', id)))
+          : [];
+        const activeVenues = new Map<string, string>();
+        for (const [index, venue] of venues.entries()) {
+          const id = venueIds[index];
+          const revision = venue.get('revision');
+          if (
+            id &&
+            venue.get('id') === id &&
+            venue.get('agentId') === this.agentId &&
+            venue.get('details') != null &&
+            typeof revision === 'string'
+          )
+            activeVenues.set(id, revision);
+        }
+        inactiveWeatherAt = (at) =>
+          inactiveEveningWeatherEvidence(weather, this.agentId, calendar, activeVenues, at);
         const checkedAt = this.store.now();
         const range = eveningWeatherTaskRange(weather, checkedAt);
         const priorTasks = await tx.get(
@@ -885,6 +942,20 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       }
       const inactiveDeliveryKeys: string[] = [];
       const deliveryMoments: Records['proactiveMoments'][] = [];
+      // Imported PostgreSQL receipts can retain UUIDs. Query the exact owner/key
+      // identity and keep the canonical point read for concurrent native writes.
+      const morningDeliveryKeys = [...new Set(input.deliveries?.map(({ momentKey }) => momentKey))];
+      const priorDeliveryKeys = new Set<string>();
+      for (let index = 0; index < morningDeliveryKeys.length; index += 30) {
+        const receipts = await tx.get(
+          this.store
+            .collection('proactiveMoments')
+            .where('agentId', '==', this.agentId)
+            .where('momentKey', 'in', morningDeliveryKeys.slice(index, index + 30))
+            .select('momentKey'),
+        );
+        for (const receipt of receipts.docs) priorDeliveryKeys.add(receipt.get('momentKey'));
+      }
       const deliveries = (input.deliveries ?? []).map((delivery) => ({
         delivery,
         isEvening: false,
@@ -899,10 +970,18 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           tx.get(this.store.doc('emailIngest', delivery.ingestId)),
           isEvening ? null : tx.get(this.store.doc('proactiveMoments', id)),
         ]);
+        if (
+          existing?.exists &&
+          (existing.get('agentId') !== this.agentId ||
+            existing.get('momentKey') !== momentKey ||
+            existing.get('kind') !== 'delivery-today')
+        )
+          throw new Error('Shipment receipt identity mismatch');
         const currentSignal = signal.exists ? parseSignal(decodeRecord(signal.data())) : null;
         const ingest = source.exists ? decodeRecord<Records['emailIngest']>(source.data()) : null;
         if (
           existing?.exists ||
+          (!isEvening && priorDeliveryKeys.has(momentKey)) ||
           !currentSignal ||
           !ingest ||
           (isEvening && !eveningDelivery(delivery, input.evening?.tomorrow ?? ''))
@@ -1173,6 +1252,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       }
       // Recheck the clock after the last source and destination read, before any writes.
       const publicationNow = this.store.now();
+      const inactiveWeatherOccurrences = inactiveWeatherAt?.(publicationNow) ?? [];
       for (const { id, dueAt } of commitmentDigests) {
         if (!inMomentHorizon(dueAt, publicationNow, 'digest'))
           inactiveMorningCommitmentIds.push(id);
@@ -1248,13 +1328,15 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         inactiveDeliveryKeys.length ||
         inactiveBirthdayReminderKeys.length ||
         inactiveMorningCommitmentIds.length ||
+        inactiveMorningCalendarLeadKeys.length ||
         inactiveSchool.length ||
         inactiveSchoolChildIds.length ||
         inactiveSchoolCareChildIds.length ||
         inactiveGroundedBill ||
         inactiveBirthdayGift ||
         inactiveInvitationReminderKeys.size ||
-        inactiveGiftThankYou
+        inactiveGiftThankYou ||
+        inactiveWeatherOccurrences.length
       )
         return {
           ...(inactiveBirthdayReminderKeys.length
@@ -1263,6 +1345,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
           ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
           ...(inactiveMorningCommitmentIds.length ? { inactiveMorningCommitmentIds } : {}),
+          ...(inactiveMorningCalendarLeadKeys.length ? { inactiveMorningCalendarLeadKeys } : {}),
           status: 'stale',
           ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
           ...(inactiveInvitationReminderKeys.size
@@ -1271,6 +1354,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           ...(inactiveSchoolChildIds.length ? { inactiveSchoolChildIds } : {}),
           ...(inactiveSchoolCareChildIds.length ? { inactiveSchoolCareChildIds } : {}),
           ...(inactiveGiftThankYou ? { inactiveGiftThankYou: true } : {}),
+          ...(inactiveWeatherOccurrences.length ? { inactiveWeatherOccurrences } : {}),
           inactiveSuggestionSourceRefs,
           inactiveSchoolDeadlineIds: inactiveSchool,
           inactiveSecurityIncidents,
@@ -1333,7 +1417,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         now: publicationNow,
       });
       for (const source of reminders) {
-        if (source.stage === 'ship-ahead') continue;
+        if (source.stage === 'ship-ahead' || source.stage === 'order') continue;
         tx.update(this.store.doc('occasions', source.occasionId), {
           [birthdayReminderReceiptField(source.stage)]: source.occurrence,
         });
@@ -1349,7 +1433,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       for (const { momentKey } of [
         ...(invitations?.items ?? []),
         ...commitmentDigests,
-        ...shippingAdvanceReceipts,
+        ...birthdayLeadReceipts,
       ]) {
         const id = momentReceiptId(this.agentId, momentKey);
         const row: Records['commitmentDigestMentions'] = {

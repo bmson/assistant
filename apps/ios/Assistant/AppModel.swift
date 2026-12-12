@@ -154,6 +154,7 @@ enum AssistantDestination: Hashable {
     case phoneCalendars
     case person(id: String)
     case estimatedCostApproval(operationID: String)
+    case approvalReview(id: String)
 }
 
 enum PhoneCalendarManualSyncResult {
@@ -1194,6 +1195,21 @@ final class AppModel {
                 }
                 continue
             }
+            if let approvalID = destination.reviewApprovalID {
+                let connection = connectionVersion
+                let refreshed = await refreshOverview(reportFailure: false)
+                guard version == notificationNavigationVersion,
+                      connectionIsCurrent(client, version: connection),
+                      self.bootstrap?.identity.id == bootstrap.identity.id else { continue }
+                if refreshed {
+                    navigationPath = [.route(.approvals), .approvalReview(id: approvalID)]
+                    clearRecoveredError(from: .notification)
+                } else {
+                    errorMessage = "Couldn’t check this approval request."
+                    errorSource = .notification
+                }
+                continue
+            }
             guard destination.route == .chat else {
                 present(destination.route)
                 continue
@@ -1387,7 +1403,7 @@ final class AppModel {
             return view.notificationMessageId == message.id && message.role == .assistant && !message.parts.isEmpty
         case .forwardedMail:
             return view.notificationMessageId == message.id && message.role == .user && !message.textBubbles.isEmpty
-        case .topicWatch, .missionReport, .applicationNotice, .graphCuriosity:
+        case .topicWatch, .webWatchStopped, .missionReport, .applicationNotice, .graphCuriosity:
             return view.notificationMessageId == message.id && message.role == .assistant &&
                 !message.textBubbles.isEmpty
         case .pulseReview:
@@ -3523,6 +3539,20 @@ final class AppModel {
         guard connectionIsCurrent(client, version: version), self.conversationId == conversationId,
               bootstrap?.identity.id == owner else { throw CancellationError() }
         return state
+    }
+
+    func pulseCardRating(messageId: String, cardId: String,
+                         choice: PulseCardRatingChoice?) async throws -> PulseCardRatingReadback? {
+        guard let client, let conversationId, let owner = bootstrap?.identity.id,
+              messages.contains(where: { $0.id == messageId && $0.isDurableLogRow }) else {
+            throw CancellationError()
+        }
+        let version = connectionVersion
+        let result = try await client.pulseCardRating(conversationId: conversationId, messageId: messageId,
+                                                     cardId: cardId, choice: choice)
+        guard connectionIsCurrent(client, version: version), self.conversationId == conversationId,
+              bootstrap?.identity.id == owner else { throw CancellationError() }
+        return result
     }
 
     func savedSecurityCard(messageId: String, cardId: String, apply: Bool) async throws -> SavedSecurityCardState? {
