@@ -12,6 +12,7 @@ import { runBriefing } from '@assistant/core';
 import { getAgent, postOwnerNoticeWithDecisionFence } from '@assistant/core/chat';
 import {
   agents,
+  commitmentDigestMentions,
   commitments,
   conversations,
   createPostgresEmailSyncRepository,
@@ -42,10 +43,12 @@ import {
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
+  momentReceiptId,
   nextCivilDay,
   ownerLocalDay,
   ownerLocalMinutes,
   pulseNoticeMessageId,
+  renewalDigestMomentKey,
   shipmentNoticeKeys,
   TOMORROW_CHECK_SCHEDULE,
   WATCHDOG_OUTAGE_TEXT,
@@ -87,7 +90,7 @@ import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js'
 const ownerEmail = 'h3-fixture@example.test';
 const hour = 3_600_000;
 const activityOnly = process.env.H3_ACTIVITY_READBACK_ONLY === '1';
-const savedDeliveryCount = activityOnly ? 13 : 12;
+const savedDeliveryCount = activityOnly ? 15 : 14;
 const retainedMeeting = 'Synthetic planning meeting';
 const withdrawnBirthday = 'Fixture Cousin’s birthday';
 const withdrawnMeetings = ['Synthetic kickoff', 'Synthetic workshop'];
@@ -112,9 +115,12 @@ async function dismissInChat(input: {
   readStatus: () => Promise<unknown>;
   saveDismissal: () => Promise<unknown>;
   settleBriefingCost: () => Promise<void>;
+  setNewPublicationsHidden: (hidden: boolean) => Promise<void>;
   commitment: { momentId: string; messageId: string; cardId: string };
   extraDeliveries: {
     evening: { messageId: string; conversationId: string; publicationKey: string };
+    renewal: { messageId: string; momentId: string; key: string };
+    closure: { messageId: string; receiptId: string; key: string };
     shipment: { messageId: string; conversationId: string; keys: string[]; savedAt: Date };
     briefing: { taskId: string; messageId: string; lateReservationId: string };
     recovery: { messageId: string; momentId: string; key: string };
@@ -240,6 +246,22 @@ async function dismissInChat(input: {
     await deliveries.getByText('Morning calendar cards · 1 delivered').waitFor();
     await deliveries.getByText('School closures · 1 delivered').waitFor();
     await deliveries.getByText('Evening look-ahead · 1 delivered').waitFor();
+    const publicationLabels = ['Monthly renewals', 'Tracked email work closed'];
+    for (const label of publicationLabels)
+      await deliveries.getByText(`${label} · 1 delivered`, { exact: true }).waitFor();
+    await input.setNewPublicationsHidden(true);
+    try {
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      for (const label of publicationLabels)
+        await deliveries
+          .getByText(`${label} · 0 delivered · 1 record-only`, { exact: true })
+          .waitFor();
+    } finally {
+      await input.setNewPublicationsHidden(false);
+    }
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    for (const label of publicationLabels)
+      await deliveries.getByText(`${label} · 1 delivered`, { exact: true }).waitFor();
     const holds = page.getByRole('region', { name: 'Phone alerts held' });
     await holds.getByRole('heading', { name: 'Watchdog outage' }).waitFor();
     await holds.getByText('Sleep window', { exact: true }).waitFor();
@@ -278,6 +300,17 @@ async function dismissInChat(input: {
       .poll(() => shipmentCost.getByRole('cell').allTextContents())
       .toEqual(['2', '0', '2', '0', '—']);
     await cost.getByText('Partial Briefing totals · $0.012000 provider-reported').waitFor();
+    for (const label of publicationLabels) {
+      const header = cost.getByRole('rowheader', { name: label, exact: true });
+      await header.waitFor();
+      expect(await header.locator('..').getByRole('cell').allTextContents()).toEqual([
+        '1',
+        '0',
+        '0',
+        '1',
+        '—',
+      ]);
+    }
     const priorCost = await cost.textContent();
     await input.settleBriefingCost();
     await page.goto(`${origin}/tasks`, { waitUntil: 'domcontentloaded' });
@@ -1306,6 +1339,105 @@ for (const driver of ['postgres', 'firestore'] as const) {
       });
 
       const { settleBriefingCost, ...extraDeliveries } = await extendedPublishers();
+      const publicationAt = new Date();
+      const renewalKey = renewalDigestMomentKey('UTC', publicationAt);
+      const recheck = async () => ({ status: 'checked' as const, current: [true, true] });
+      const renewalWriter = store
+        ? new FirestorePulseRepository(store, recheck)
+        : createPostgresPulseAdmissionRepository(required(db), recheck);
+      const renewalInput = {
+        agentId: owner,
+        observationFence: await renewalWriter.observationFence(owner),
+        now: publicationAt,
+        pacing: { gapSince: publicationAt, windowSince: publicationAt, dailyCap: 6 },
+        moment: { kind: 'renewal', key: renewalKey, summary: 'Monthly renewals' },
+        notice: { text: 'Monthly renewals', extraParts: [] },
+        renewalDigest: ['a', 'b'].map((marker) => ({
+          text: 'Synthetic subscription reminder',
+          fence: {
+            issuer: 'subscriptions@example.test',
+            subscriptionReference: marker,
+            signalId: randomUUID(),
+            sourceId: randomUUID(),
+            providerMessageId: randomUUID(),
+            revision: marker.repeat(64),
+            renewalDate: '2027-01-21',
+          },
+        })),
+      };
+      // The provider read is covered by the scheduler fixture. This uses the actual atomic writer.
+      const renewal = await renewalWriter.admitNotice(renewalInput);
+      if (renewal.status !== 'persisted')
+        throw new Error(`Renewal fixture did not publish: ${renewal.status}`);
+      expect(renewal.messageId).toBe(pulseNoticeMessageId(owner, renewalKey));
+      expect((await renewalWriter.admitNotice(renewalInput)).status).toBe('already-said');
+      issued.messages.push(renewal.messageId);
+      issued.moments.push(renewal.momentId);
+
+      // The C3 intake fixture drives the actual producer and verifies this group/child shape.
+      const closureKey = `commitment-closed:${'c'.repeat(64)}`;
+      const closureId = pulseNoticeMessageId(owner, closureKey);
+      const closure = {
+        id: closureId,
+        conversationId: notice.conversationId,
+        role: 'assistant',
+        origin: 'assistant',
+        text: 'Reply sent',
+        parts: [
+          {
+            type: 'data-card',
+            data: { kind: 'proactive-alert', id: closureKey, category: 'commitment' },
+          },
+        ],
+        createdAt: publicationAt,
+      };
+      const closureReceipts = [closureKey, `${closureKey}:${commitmentId}`].map((momentKey) => ({
+        id: momentReceiptId(owner, momentKey),
+        agentId: owner,
+        momentKey,
+        messageId: closureId,
+        deliveredAt: publicationAt,
+      }));
+      if (store) {
+        await store.doc('messages', closureId).set(encodeRecord(closure));
+        for (const receipt of closureReceipts)
+          await store.doc('commitmentDigestMentions', receipt.id).set(encodeRecord(receipt));
+      } else {
+        await required(db).insert(messages).values(closure);
+        await required(db).insert(commitmentDigestMentions).values(closureReceipts);
+      }
+      issued.messages.push(closureId);
+      const setNewPublicationsHidden = async (hidden: boolean) => {
+        const change = { hiddenAt: hidden ? new Date() : null };
+        for (const id of [renewal.messageId, closureId]) {
+          if (store) await store.doc('messages', id).update(encodeRecord(change));
+          else await required(db).update(messages).set(change).where(eq(messages.id, id));
+        }
+      };
+      const verifyPublicationClaims = async (asOf: Date, expected: boolean) => {
+        const claims = await readDeliveries(owner, asOf);
+        expect(
+          claims.filter(({ kind }) => kind === 'renewal' || kind === 'commitment-closed'),
+        ).toEqual(
+          expect.arrayContaining([
+            { kind: 'renewal', momentKey: renewalKey, hasSavedNotice: expected },
+            { kind: 'commitment-closed', momentKey: closureKey, hasSavedNotice: expected },
+          ]),
+        );
+        expect(
+          claims.filter(({ kind }) => kind === 'renewal' || kind === 'commitment-closed'),
+        ).toHaveLength(2);
+      };
+      const publicationWindowEnd = new Date(+publicationAt + 24 * hour);
+      await verifyPublicationClaims(publicationWindowEnd, true);
+      await setNewPublicationsHidden(true);
+      await verifyPublicationClaims(publicationWindowEnd, false);
+      await setNewPublicationsHidden(false);
+      const expired = await readDeliveries(owner, new Date(+publicationAt + 24 * hour + 1));
+      expect(
+        expired.filter(({ kind }) => kind === 'renewal' || kind === 'commitment-closed'),
+      ).toEqual([]);
+
       trace('saved shipment, recovery, outage and transport controls verified');
       if (process.env.H3_PLAN_REVIEW_BROWSER === '1') {
         if (activityOnly) {
@@ -1408,8 +1540,17 @@ for (const driver of ['postgres', 'firestore'] as const) {
                   'dismissed',
                 )
               : decideSuggestion(required(db), selected, 'dismissed'),
-          extraDeliveries,
+          extraDeliveries: {
+            ...extraDeliveries,
+            renewal: { messageId: renewal.messageId, momentId: renewal.momentId, key: renewalKey },
+            closure: {
+              messageId: closureId,
+              receiptId: momentReceiptId(owner, closureKey),
+              key: closureKey,
+            },
+          },
           settleBriefingCost,
+          setNewPublicationsHidden,
           commitment: {
             momentId: published.momentId,
             messageId: published.messageId,

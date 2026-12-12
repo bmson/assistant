@@ -13,6 +13,7 @@ import {
   emailIngest,
   maintenanceCursors,
   messages,
+  postgresSavedPulseDeliveryClaims,
   proactiveMoments,
   schedules,
   tasks,
@@ -22,6 +23,7 @@ import {
   createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
+  firestoreSavedPulseDeliveryClaims,
   firestoreWeeklyRenewalSettings,
 } from '@assistant/firestore';
 import { googleModule, installModules, type OwnerNotifier } from '@assistant/modules';
@@ -421,6 +423,16 @@ describe('monthly and weekly renewals through the scheduler', () => {
             ]),
           );
           const januaryDigest = await readDigest();
+          const readActivityClaims = store
+            ? firestoreSavedPulseDeliveryClaims(store)
+            : postgresSavedPulseDeliveryClaims(db);
+          expect(
+            (await readActivityClaims(agentId, new Date(+now + 1))).filter(
+              ({ kind }) => kind === 'renewal',
+            ),
+          ).toEqual([
+            { kind: 'renewal', momentKey: 'renewal:digest:2026-01', hasSavedNotice: true },
+          ]);
           expect(januaryDigest).toHaveLength(1);
           const [january] = januaryDigest;
           expect(january).toMatchObject({
