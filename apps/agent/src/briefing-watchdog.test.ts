@@ -47,6 +47,7 @@ import {
   changeDerivedHealthConsent,
   commitmentDueMomentKey,
   DAILY_BRIEFING,
+  GOOGLE_CALENDAR_READ_SCOPE,
   ownerDerivedHealthScope,
   readDerivedHealth,
   type ScheduleRepository,
@@ -64,6 +65,7 @@ import {
 } from '../../../packages/firestore/src/test-store.js';
 import { readFirestoreBriefingHealth, readPostgresBriefingHealth } from './briefing-watchdog.js';
 import { composeFirestoreAgent, composePostgresAgent, policyGatedOutOfBand } from './deps.js';
+import { deviceSleepBriefing } from './device-sleep-briefing.js';
 import { executorDeps } from './executor-deps.js';
 import { runFirestoreSweep } from './firestore-sweep.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
@@ -864,15 +866,132 @@ describe('Dream owner promises in the saved E1 stack', () => {
   );
 });
 
-async function exerciseAcceptedSleepSummary(fixture: Fixture) {
+const wakeCalendar = {
+  id: 'selected-household@example.test',
+  ignoredId: 'ignored-household@example.test',
+  title: 'Synthetic household library appointment',
+  venue: 'Example library',
+};
+
+async function saveWakeCalendar(
+  persistence: NonNullable<ExecutorDeps['persistence']>,
+  agentId: string,
+  email: string,
+) {
+  const repository = persistence.googleCalendarConnection;
+  if (!repository) throw new Error('Missing Calendar connection repository');
+  const now = new Date();
+  const id = randomUUID();
+  const stateHash = 'a'.repeat(64);
+  await repository.begin(agentId, {
+    id,
+    stateHash,
+    nonce: 'synthetic',
+    verifierEncrypted: 'unused',
+    expiresAt: new Date(+now + HOUR).toISOString(),
+    outcome: 'pending',
+  });
+  const claim = await repository.consume(agentId, id, stateHash, now);
+  if (!claim) throw new Error('Could not claim the synthetic Calendar connection');
+  expect(
+    await repository.finish(
+      agentId,
+      id,
+      claim.revision,
+      'connected',
+      {
+        id,
+        credentialVersion: 0,
+        refreshLease: null,
+        status: 'connected',
+        account: { subject: 'synthetic-calendar-owner', email },
+        scopes: ['openid', 'email', GOOGLE_CALENDAR_READ_SCOPE],
+        refreshTokenEncrypted: 'unused',
+        accessTokenEncrypted: 'unused',
+        connectedAt: now.toISOString(),
+        accessTokenExpiresAt: new Date(+now + HOUR).toISOString(),
+      },
+      now,
+    ),
+  ).toBe(true);
+  const selection = {
+    revision: randomUUID(),
+    choices: [
+      { id: wakeCalendar.id, purpose: 'household' as const },
+      { id: wakeCalendar.ignoredId, purpose: 'ignore' as const },
+    ],
+  };
+  expect(await repository.saveHousehold(agentId, id, null, selection)).toBe(true);
+  expect(await repository.get(agentId)).toMatchObject({
+    connection: { id },
+    household: selection,
+  });
+}
+
+function mockWakeCalendarProvider(
+  ownerEmail: string,
+  assistantEmail: string,
+  eventReads: string[],
+) {
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.origin === 'https://oauth2.googleapis.com' && url.pathname === '/token')
+      return Response.json({ access_token: 'synthetic-calendar-access', expires_in: 3600 });
+    if (url.origin !== 'https://www.googleapis.com')
+      throw new Error('Unexpected outbound request in the Calendar wake fixture');
+    const roster = [wakeCalendar.id, wakeCalendar.ignoredId].map((id) => ({
+      id,
+      summary: 'Synthetic household',
+      accessRole: 'owner',
+      dataOwner: assistantEmail,
+    }));
+    if (url.pathname === '/calendar/v3/users/me/calendarList')
+      return Response.json({ items: roster });
+    const calendar = roster.find(
+      ({ id }) => url.pathname === `/calendar/v3/users/me/calendarList/${encodeURIComponent(id)}`,
+    );
+    if (calendar) return Response.json(calendar);
+    const source = roster.find(
+      ({ id }) => url.pathname === `/calendar/v3/calendars/${encodeURIComponent(id)}/events`,
+    );
+    if (!source) throw new Error(`Unexpected Calendar request: ${url.pathname}`);
+    eventReads.push(source.id);
+    const day = url.searchParams.get('timeMin')?.slice(0, 10);
+    return Response.json({
+      items: [
+        {
+          id: 'wake-calendar-appointment',
+          summary: source.id === wakeCalendar.id ? wakeCalendar.title : 'Ignored appointment',
+          start: { dateTime: `${day}T10:00:00Z` },
+          end: { dateTime: `${day}T10:45:00Z` },
+          status: 'confirmed',
+          location: wakeCalendar.venue,
+          organizer: { email: 'registrar@external.test' },
+          attendees: [{ email: ownerEmail, responseStatus: 'accepted' }],
+        },
+      ],
+    });
+  });
+}
+
+async function exerciseAcceptedSleepSummary(fixture: Fixture, calendarOnly = false) {
   const root = await mkdtemp(join(tmpdir(), 'd12-s27-authority-'));
   const { agentId, repo, store } = fixture;
   let closeRuntime = async () => {};
+  let restoreCalendarProvider = () => {};
+  const eventReads: string[] = [];
   vi.useFakeTimers({ toFake: ['Date'] });
   try {
     const config = {
       ...loadConfig(),
-      ASSISTANT_MODULES: parseAssistantModules('minimal'),
+      ASSISTANT_MODULES: parseAssistantModules(calendarOnly ? 'calendar' : 'minimal'),
+      ...(calendarOnly
+        ? {
+            GOOGLE_OAUTH_CLIENT_ID: 'synthetic-calendar-client',
+            GOOGLE_OAUTH_CLIENT_SECRET: 'synthetic-calendar-secret',
+            BOT_GOOGLE_REFRESH_TOKEN: 'synthetic-calendar-refresh',
+          }
+        : {}),
       ASSISTANT_WORKSPACE_ID: store?.installationId ?? randomUUID(),
       DATABASE_URL: fixture.databaseUrl ?? 'postgres://assistant@127.0.0.1:1/offline',
       PERSISTENCE_DRIVER: store ? ('firestore' as const) : ('postgres' as const),
@@ -890,6 +1009,15 @@ async function exerciseAcceptedSleepSummary(fixture: Fixture) {
       G2_ACTIVATION_DIRECTORY: join(root, 'authority'),
       QUEUE_DRIVER: 'inert' as const,
     };
+    // The real Calendar module captures fetch when the runtime is composed.
+    if (calendarOnly) {
+      const provider = mockWakeCalendarProvider(
+        config.OWNER_EMAIL,
+        config.ASSISTANT_EMAIL,
+        eventReads,
+      );
+      restoreCalendarProvider = () => provider.mockRestore();
+    }
     initializeG2Activation(config);
     const readyActivation = readyG2Activation(config);
     if (!readyActivation) throw new Error('Synthetic G2 authority unavailable');
@@ -938,9 +1066,14 @@ async function exerciseAcceptedSleepSummary(fixture: Fixture) {
       }),
     };
     const composed = executorDeps(deps);
+    const acceptedWake = deviceSleepBriefing(deps, () => new Date()).wakeObservation;
     const run = (taskId: string, overrides?: Partial<ExecutorDeps>) =>
       executeTask(
-        { ...composed, calendarReader: fixture.deps.calendarReader, ...overrides },
+        {
+          ...composed,
+          ...(calendarOnly ? {} : { calendarReader: fixture.deps.calendarReader }),
+          ...overrides,
+        },
         taskId,
       );
     const schedule = await repo.getByName(agentId, DAILY_BRIEFING);
@@ -1019,7 +1152,7 @@ async function exerciseAcceptedSleepSummary(fixture: Fixture) {
       });
     }
 
-    const cases = [
+    const existingCases = [
       'S27',
       'short',
       'stale',
@@ -1031,6 +1164,7 @@ async function exerciseAcceptedSleepSummary(fixture: Fixture) {
       'changed-owner',
       'disabled-schedule',
     ] as const;
+    const cases = calendarOnly ? (['S27', 'withdrawn'] as const) : existingCases;
     for (const [index, scenario] of cases.entries()) {
       const day = new Date(Date.UTC(2026, 7, 25 + index)).toISOString().slice(0, 10);
       const before = new Set(await fixture.occurrenceIds(schedule.id));
@@ -1044,7 +1178,11 @@ async function exerciseAcceptedSleepSummary(fixture: Fixture) {
         sleepEndMin: scenario === 'S27' ? 7 * 60 : null,
         shortNightEnabled: true,
       });
-      await fixture.addNews();
+      if (calendarOnly && index === 0) {
+        if (!runtime.persistence) throw new Error('Missing runtime persistence');
+        await saveWakeCalendar(runtime.persistence, agentId, config.OWNER_EMAIL);
+      }
+      if (!calendarOnly) await fixture.addNews();
       if (scenario !== 'stale') {
         expect(await consent(true, scenario !== 'unconsented')).not.toBeNull();
         if (scenario === 'late') at(day, '06:58');
@@ -1062,6 +1200,10 @@ async function exerciseAcceptedSleepSummary(fixture: Fixture) {
         expect(await repo.setOwnerEnabled(agentId, schedule.id, false)).toBe(true);
       const earlyCases: readonly string[] = ['S27', 'short', 'withdrawn', 'changed-owner'];
       if (earlyCases.includes(scenario)) {
+        if (calendarOnly)
+          expect(await acceptedWake(agentId)).toMatchObject({
+            estimatedWakeAt: new Date(`${day}T06:42:00Z`),
+          });
         await sweep();
         const [taskId] = await added();
         if (!taskId) throw new Error(`No device wake claim for ${scenario}`);
@@ -1107,6 +1249,7 @@ async function exerciseAcceptedSleepSummary(fixture: Fixture) {
           expect(execution).toMatchObject({ outcome: 'sleeping' });
           expect(await fixture.countSaved(taskId)).toBe(0);
           if (scenario === 'withdrawn') {
+            if (calendarOnly) expect(await acceptedWake(agentId)).toBeNull();
             expect(
               await repository.transact(agentId, (state) => ({ result: state?.earlyBriefing })),
             ).toBeUndefined();
@@ -1124,6 +1267,7 @@ async function exerciseAcceptedSleepSummary(fixture: Fixture) {
           const reopened = await fixture.reopen(receipt.conversationId);
           const message = reopened?.messages.find(({ id }) => id === receipt.messageId);
           expect(message?.parts).toBeTruthy();
+          if (calendarOnly) expectWakeCalendarCard(message?.parts);
           expect(+receipt.createdAt - Date.parse(`${day}T06:42:00Z`)).toBe(13 * 60_000);
           expect(JSON.stringify(message)).not.toMatch(
             /Short night|lighter day|moving one flexible item|asleepMinutes/,
@@ -1242,18 +1386,47 @@ async function exerciseAcceptedSleepSummary(fixture: Fixture) {
         const result = await run(taskId);
         expect(result.outcome, result.detail).toBe('done');
         expect(await fixture.savedText(taskId)).not.toContain('Short night, lighter day?');
+        if (calendarOnly) {
+          const receipt = await fixture.getSaved(taskId);
+          if (!receipt) throw new Error('No canonical ordinary Calendar briefing');
+          expect(receipt.createdAt).toEqual(due);
+          const reopened = await fixture.reopen(receipt.conversationId);
+          expectWakeCalendarCard(
+            reopened?.messages.find(({ id }) => id === receipt.messageId)?.parts,
+          );
+        }
       }
       expect(await added()).toHaveLength(1);
       expect(await fixture.countSaved(taskId)).toBe(1);
       expect(await run(taskId)).toMatchObject({ outcome: 'not_claimable' });
       syntheticPhone.mockClear();
     }
+    if (calendarOnly) expect(new Set(eventReads)).toEqual(new Set([wakeCalendar.id]));
   } finally {
+    restoreCalendarProvider();
     vi.useRealTimers();
     await closeRuntime();
     await fixture.close();
     await rm(root, { recursive: true, force: true });
   }
+}
+
+function expectWakeCalendarCard(parts: unknown) {
+  expect(Array.isArray(parts)).toBe(true);
+  const cards = (parts as Array<{ data?: { kind?: string } }>).filter(
+    ({ data }) => data?.kind === 'proactive-alert',
+  );
+  expect(cards).toMatchObject([
+    {
+      type: 'data-card',
+      data: {
+        kind: 'proactive-alert',
+        category: 'calendar',
+        title: wakeCalendar.title,
+        summary: expect.stringContaining(wakeCalendar.venue),
+      },
+    },
+  ]);
 }
 
 describe('S27 from an accepted synthetic summary through the ordinary runtime', () => {
@@ -1264,6 +1437,16 @@ describe('S27 from an accepted synthetic summary through the ordinary runtime', 
     'uses Firestore to save, reopen and check push policy',
     async () => {
       await exerciseAcceptedSleepSummary(await firestoreFixture());
+    },
+    90_000,
+  );
+  it('saves the selected Calendar card after wake or ordinary fallback in PostgreSQL', async () => {
+    await exerciseAcceptedSleepSummary(await postgresFixture(), true);
+  }, 90_000);
+  it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+    'saves the selected Calendar card after wake or ordinary fallback in Firestore',
+    async () => {
+      await exerciseAcceptedSleepSummary(await firestoreFixture(), true);
     },
     90_000,
   );
