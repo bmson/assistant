@@ -21,7 +21,8 @@ private struct FixtureArguments {
         let scenes = ["approvals", "email-review", "email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient", "proactive", "pulse-mail", "household-calendar", "household-sharing", "household-rota", "calendar-recovery", "calendar-race",
                       "noticing-healthy", "noticing-attention", "noticing-unavailable", "noticing-cap", "school-rhythm", "school-rhythm-screen",
                       "phone-health", "phone-health-late", "phone-health-window-only", "phone-health-render-settings",
-                      "phone-health-render-early", "phone-health-render-late", "commitments", "reschedule", "reschedule-reopen", "derived-health", "derived-health-replay"]
+                      "phone-health-render-early", "phone-health-render-late", "commitments", "reschedule", "reschedule-reopen", "derived-health", "derived-health-replay",
+                      "calendar-support"]
         guard let scene = values["--fixture-case"], scenes.contains(scene),
               let theme = values["--fixture-theme"], ["light", "dark"].contains(theme),
               let text = values["--fixture-text-size"], ["default", "AX1", "AX5"].contains(text),
@@ -58,6 +59,7 @@ private struct FixtureRoot: View {
     @State private var session: URLSession?
     @State private var showCommitments = false
     @State private var commitmentsVisible = false
+    @State private var openedCalendarURL: URL?
 
     private var emailIntake: Bool { ["email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient"].contains(arguments.scene) }
     private var spokenEmail: Bool { arguments.scene.hasPrefix("email-talk") }
@@ -145,6 +147,21 @@ private struct FixtureRoot: View {
                         Text(FixtureTransport.state.emailReceipt)
                             .font(.caption2).accessibilityIdentifier("fixture.email.receipt")
                     }
+                } else if arguments.scene == "calendar-support" {
+                    VStack {
+                        if let openedCalendarURL {
+                            Text(openedCalendarURL.absoluteString).accessibilityIdentifier("fixture.calendar.destination")
+                        }
+                        ScrollView {
+                            MessageBubble(message: calendarSupportMessage, userPrompt: nil, isStreaming: false,
+                                openApprovals: {}, runForReal: nil, retry: nil, decideApproval: nil)
+                                .padding(.horizontal, 16)
+                        }
+                    }
+                    .environment(\.openURL, OpenURLAction { url in
+                        openedCalendarURL = url
+                        return .handled
+                    })
                 } else if arguments.scene == "pulse-mail", let model {
                     ScrollView {
                         ForEach(model.messages) { message in
@@ -263,9 +280,24 @@ private struct FixtureRoot: View {
         arguments.scene == "phone-health-render-early" || arguments.scene == "phone-health-render-late"
     }
 
+    private var calendarSupportMessage: ChatMessage {
+        ChatMessage(id: "fixture-saved-calendar-response", role: .assistant, parts: [
+            .init(type: "text", text: "One event spans the repeated hour."),
+            .init(type: "data-card", data: .object([
+                "kind": .string("calendar-event"),
+                "id": .string("fictional-calendar-fold"),
+                "title": .string("Fictional repeated-hour meeting"),
+                "start": .string("2026-11-01T08:30:00Z"),
+                "end": .string("2026-11-01T01:30:00-08:00"),
+                "timeZone": .string("America/Los_Angeles"),
+                "calendarLink": .object(["url": .string("https://calendar.google.com/event?eid=fictional-a13-fold")]),
+            ]))
+        ])
+    }
+
     @MainActor private func prepare() async {
         guard !ready, !failed else { return }
-        if arguments.scene == "proactive" { ready = true; return }
+        if ["proactive", "calendar-support"].contains(arguments.scene) { ready = true; return }
         do {
             let suite = "assistant.fixture.\(arguments.nonce)"
             guard let store = UserDefaults(suiteName: suite) else { throw APIError.invalidResponse }

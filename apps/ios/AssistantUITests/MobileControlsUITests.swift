@@ -14,6 +14,41 @@ final class MobileControlsUITests: XCTestCase {
     private let sourceFact = "The phone calendar was not checked. These synthetic facts are not evidence of live calendar coverage."
     private let actionSummary = "Read both original listings before deciding."
 
+    func testSavedCalendarDetailsExpandBelowProseAndKeepTheEventAction() throws {
+        continueAfterFailure = false
+        deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        try launch(app, fixture: "calendar-support")
+
+        let collapsed = app.buttons["Calendar details"]
+        let event = app.staticTexts["Fictional repeated-hour meeting"]
+        XCTAssertTrue(app.staticTexts["One event spans the repeated hour."].exists)
+        XCTAssertTrue(collapsed.exists)
+        XCTAssertEqual(collapsed.value as? String, "Collapsed")
+        XCTAssertFalse(event.exists)
+        collapsed.tap()
+
+        let expanded = app.buttons["Hide calendar details"]
+        XCTAssertTrue(expanded.waitForExistence(timeout: try waitBudget()))
+        XCTAssertEqual(expanded.value as? String, "Expanded")
+        XCTAssertTrue(event.exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS %@ AND label CONTAINS %@", "GMT-7", "GMT-8"
+        )).firstMatch.exists)
+        let link = app.descendants(matching: .any)["Open Fictional repeated-hour meeting in calendar"].firstMatch
+        try revealTogether([link], surface: app, app: app, fullyVisible: false)
+        link.tap()
+        let receipt = app.staticTexts["fixture.calendar.destination"]
+        XCTAssertTrue(receipt.waitForExistence(timeout: try waitBudget()))
+        XCTAssertEqual(receipt.label, "https://calendar.google.com/event?eid=fictional-a13-fold")
+        try revealTogether([expanded], surface: app, app: app, fullyVisible: false)
+        expanded.tap()
+        XCTAssertEqual(collapsed.value as? String, "Collapsed")
+        XCTAssertFalse(event.exists)
+        try assertTransport(app)
+    }
+
     func testDictatedEmailWordingChoices() throws {
         continueAfterFailure = false
         executionTimeAllowance = 180

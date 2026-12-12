@@ -20,7 +20,9 @@ import {
 import type { BriefingCalendarEvent } from './briefing.js';
 import { calendarEventAnalysisResponse } from './calendar-event-analysis.js';
 import {
+  calendarClockRangeSuffixes,
   calendarSourceDateLabel,
+  calendarSourceInstant,
   calendarSourceInterval,
   calendarWindowMembership,
 } from './calendar-read-window.js';
@@ -1888,7 +1890,8 @@ function compactLocalRange(start: number, end: number, timeZone: string): string
   const endIso = new Date(end).toISOString();
   const startDate = shortDate(startIso, timeZone);
   const endDate = shortDate(endIso, timeZone);
-  return `${startDate} ${compactClock(start, timeZone)}–${endDate === startDate ? '' : `${endDate} `}${compactClock(end, timeZone)}`;
+  const [startOffset, endOffset] = calendarClockRangeSuffixes(start, end, timeZone);
+  return `${startDate} ${compactClock(start, timeZone)}${startOffset}–${endDate === startDate ? '' : `${endDate} `}${compactClock(end, timeZone)}${endOffset}`;
 }
 
 /** Preserve source civil dates and the actual local-day intersection compactly. */
@@ -4271,13 +4274,21 @@ export function verifiedReadResponse(
           // still reads like an answer rather than a dump of record fields.
           const clockStart = clockOnly(rawStart, request.timeZone);
           const clockEnd = clockOnly(rawEnd, request.timeZone);
+          const [startOffset, endOffset] = calendarClockRangeSuffixes(
+            calendarSourceInstant(rawStart),
+            calendarSourceInstant(rawEnd),
+            request.timeZone,
+          );
+          const clockRange = clockStart
+            ? `${clockStart}${startOffset}${clockEnd ? `–${clockEnd}${endOffset}` : ''}`
+            : '';
           const datePrefix = multiDay || dateOnly ? shortDate(rawStart, request.timeZone) : '';
           const spansDates = Boolean(
             rawEnd &&
               eventLocalDay(rawStart, request.timeZone) !== eventLocalDay(rawEnd, request.timeZone),
           );
           const intervalRange = spansDates
-            ? `${intervalDateTime(rawStart, request.timeZone)} – ${intervalDateTime(rawEnd, request.timeZone)}`
+            ? `${intervalDateTime(rawStart, request.timeZone)}${startOffset} – ${intervalDateTime(rawEnd, request.timeZone)}${endOffset}`
             : '';
           const briefingAllDay =
             dateOnly && request.includeCalendarBriefing
@@ -4294,12 +4305,8 @@ export function verifiedReadResponse(
               ? [datePrefix, 'All day'].filter(Boolean).join(' · ')
               : continues
                 ? `Ongoing through ${shortDate(rawEnd, request.timeZone)} ${clockEnd}`
-                : intervalRange ||
-                  [datePrefix, clockStart ? `${clockStart}${clockEnd ? `–${clockEnd}` : ''}` : '']
-                    .filter(Boolean)
-                    .join(' · '));
-          // A window ending on a different day than it started is the one case
-          // the plain clock cannot express on its own.
+                : intervalRange || [datePrefix, clockRange].filter(Boolean).join(' · '));
+          // A window may begin before the requested local day.
           const spanNote =
             allDay && end && end !== start
               ? ` (through ${end})`
@@ -4342,7 +4349,7 @@ export function verifiedReadResponse(
                   : [
                       datePrefix,
                       clockStart
-                        ? `${compactClock(Date.parse(rawStart), request.timeZone ?? 'UTC')}${clockEnd ? `–${compactClock(Date.parse(rawEnd), request.timeZone ?? 'UTC')}` : ''}`
+                        ? `${compactClock(Date.parse(rawStart), request.timeZone ?? 'UTC')}${startOffset}${clockEnd ? `–${compactClock(Date.parse(rawEnd), request.timeZone ?? 'UTC')}${endOffset}` : ''}`
                         : '',
                     ]
                       .filter(Boolean)

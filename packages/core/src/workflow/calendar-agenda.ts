@@ -13,6 +13,7 @@ import {
   parseCalendarUsualDriverPreference,
 } from '@assistant/persistence';
 import type { BriefingCalendarEvent } from './briefing.js';
+import { calendarClockRangeSuffixes, calendarSourceInstant } from './calendar-read-window.js';
 import {
   calendarArrivalLead,
   calendarGroupRelationship,
@@ -371,8 +372,13 @@ function eventTime(event: ResponseCard, zone?: string): string {
     return 'Time unavailable';
   const from = clock(start, zone);
   if (!INSTANT.test(end) || !Number.isFinite(Date.parse(end))) return from;
+  const [startOffset, endOffset] = calendarClockRangeSuffixes(
+    calendarSourceInstant(start),
+    calendarSourceInstant(end),
+    zone,
+  );
   const endDay = dayKey({ ...event, start: end }, zone);
-  return `${from} – ${endDay !== dayKey(event, zone) ? `${dateLabel(endDay).split(' · ')[0]}, ` : ''}${clock(end, zone)}`;
+  return `${from}${startOffset} – ${endDay !== dayKey(event, zone) ? `${dateLabel(endDay).split(' · ')[0]}, ` : ''}${clock(end, zone)}${endOffset}`;
 }
 
 function sourceLocalTime(source: Record<string, unknown>, fallbackZone?: string): string {

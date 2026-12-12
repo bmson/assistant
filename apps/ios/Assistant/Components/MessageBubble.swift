@@ -161,7 +161,7 @@ struct MessageBubble: View {
     @ViewBuilder
     var body: some View {
         // Parse composed cards once for this render pass. The resulting value
-        // is shared by card/prose selection, rendering, and the sources footer;
+        // is shared by card/prose selection and the supporting-card disclosure;
         // each of those paths used to decode the same explicit payload again.
         let resolution = message.bubbleResponseCardResolution(
             formRendererAvailable: cardFormActions != nil,
@@ -229,7 +229,21 @@ struct MessageBubble: View {
                     retractionReason: message.retractionReason
                 )
             } else if !message.text.isEmpty && !usesPrimaryCards(responseCards: responseCards, hasUnavailableCard: hasUnavailableCard) && !message.visibleTextBubbles.isEmpty {
-                messageText(responseCards: responseCards)
+                messageText()
+                if !isStreaming, message.isDurableLogRow, message.hasSupportingResultCards {
+                    let calendarCards = responseCards.filter { card in
+                        switch card {
+                        case .event, .availability: true
+                        default: false
+                        }
+                    }
+                    if !calendarCards.isEmpty {
+                        CardDisclosure(collapsedLabel: "Calendar details", expandedLabel: "Hide calendar details",
+                                       standalone: true, showsBottomCollapse: true) {
+                            RichResponseCards(cards: calendarCards, savedMessageId: message.id)
+                        }
+                    }
+                }
                 if message.role == .assistant, !message.recallSources.isEmpty {
                     recallNote
                 }
@@ -472,7 +486,7 @@ struct MessageBubble: View {
     }
 
     @ViewBuilder
-    private func messageText(responseCards: [MessageResponseCard]) -> some View {
+    private func messageText() -> some View {
         if message.role == .assistant {
             let bubbles = message.visibleTextBubbles
             // A reply split by [break] cues stacks as separate sheets, the way
