@@ -1,7 +1,5 @@
-import { loadConfig } from '@assistant/config';
 import { runFirestoreSettingsMutation } from '@/lib/firestore-settings-mutation';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
-import { getApplication } from '@/lib/server';
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
@@ -21,13 +19,9 @@ export async function POST(
   if (typeof body?.enabled !== 'boolean') {
     return mobileJson({ error: 'enabled must be a boolean' }, { status: 400 });
   }
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    await runFirestoreSettingsMutation((settings) =>
-      settings.setApprovalPolicyEnabled(id, body.enabled as boolean),
-    );
-  } else {
-    await getApplication().setPolicyEnabled(id, body.enabled);
-  }
+  await runFirestoreSettingsMutation((settings) =>
+    settings.setApprovalPolicyEnabled(id, body.enabled as boolean),
+  );
   return mobileJson({ ok: true });
 }
 
@@ -38,10 +32,6 @@ export async function DELETE(
   if (!(await isMobileAuthed(request))) return mobileUnauthorized();
   const { id } = await params;
   if (!UUID_RE.test(id)) return mobileJson({ error: 'invalid policy id' }, { status: 400 });
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    await runFirestoreSettingsMutation((settings) => settings.deleteApprovalPolicy(id));
-  } else {
-    await getApplication().deletePolicy(id);
-  }
+  await runFirestoreSettingsMutation((settings) => settings.deleteApprovalPolicy(id));
   return mobileJson({ ok: true });
 }

@@ -93,22 +93,6 @@ describe.skipIf(!localEmulator)(
       ).toBe(401);
     });
 
-    it('retains the PostgreSQL application delete path for signed-in mobile clients', async () => {
-      vi.stubEnv('PERSISTENCE_DRIVER', 'postgres');
-      resetConfigForTest();
-      const deleteReminder = vi.fn().mockResolvedValue(true);
-      mocks.application.mockReturnValue({ deleteReminder });
-      const response = await DELETE(request(), { params: Promise.resolve({ id: reminderId }) });
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ ok: true });
-      expect(deleteReminder).toHaveBeenCalledWith(reminderId);
-      vi.stubEnv('PERSISTENCE_DRIVER', 'firestore');
-      resetConfigForTest();
-      mocks.application.mockImplementation(() => {
-        throw new Error('PostgreSQL application must not be opened');
-      });
-    });
-
     it('cancels only the owner reminder and its queued delivery task', async () => {
       await Promise.all([
         putReminder(reminderId),

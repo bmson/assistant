@@ -5,19 +5,12 @@ import {
   todayPhoneCalendar,
   todayWindow,
 } from '@assistant/application/today';
-import { loadConfig } from '@assistant/config';
 import {
   assertFirestoreInstallationOwner,
   assertPrivacyErasureFenceUnchanged,
   readPrivacyErasureFence,
 } from '@assistant/firestore';
-import {
-  getDb,
-  getFirestoreInstallationStore,
-  getPhoneCalendarPorts,
-  getTodayPorts,
-  postgresPrivacyObservationFence,
-} from '@/lib/server';
+import { getFirestoreInstallationStore, getPhoneCalendarPorts, getTodayPorts } from '@/lib/server';
 import {
   authenticateMobileBearer,
   mobileJson,
@@ -40,11 +33,9 @@ function bounded<Row>(state: TodaySourceState, rows: Row[]) {
 
 async function readDay(ownerId: string) {
   const now = new Date();
-  const store =
-    loadConfig().PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
-  const fence = store ? await readPrivacyErasureFence(store, ownerId) : null;
-  const postgresFence = store ? null : await postgresPrivacyObservationFence(getDb(), ownerId);
-  if (store) await assertFirestoreInstallationOwner(store, ownerId);
+  const store = getFirestoreInstallationStore();
+  const fence = await readPrivacyErasureFence(store, ownerId);
+  await assertFirestoreInstallationOwner(store, ownerId);
   const ports = await getTodayPorts(ownerId);
   const window = todayWindow(now, ports.timeZone);
   const [googleCalendar, occasions, commitments] = await Promise.allSettled([
@@ -83,12 +74,8 @@ async function readDay(ownerId: string) {
   })().catch(() => unavailable);
   const latest = await getPhoneCalendarPorts();
   if (latest.agentId !== ownerId) throw new Error('Today owner changed');
-  if (store) {
-    await assertFirestoreInstallationOwner(store, ownerId);
-    await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
-  } else if ((await postgresPrivacyObservationFence(getDb(), ownerId)) !== postgresFence) {
-    throw new Error('Privacy erasure changed during the read');
-  }
+  await assertFirestoreInstallationOwner(store, ownerId);
+  await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
   const generatedAt = new Date();
   if (latest.timeZone !== window.timeZone || generatedAt.getTime() >= Date.parse(window.timeMax))
     return null;

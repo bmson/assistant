@@ -119,7 +119,7 @@ Handlers that were SQL, Gated, or Degraded in the 2026-09-23 snapshot, and what 
 | `live/scoreboard` GET                     | Now admitted by the proxy; reads only the agent timezone                                                                                                             |
 | `memory/people/[id]` GET (occasions)      | `view=occasions` returns confirmed saved dates for the selected person to the signed-in owner.                                                                       |
 
-`activity` POST and `activity/[id]` POST return 503 in Firestore mode only for an action name outside the supported set; PostgreSQL rejects the same input with 400.
+`activity` POST and `activity/[id]` POST reject an action name outside the supported set with 400. The iPhone route handlers have no PostgreSQL branch ([retirement stage 2a](postgres-retirement.md)).
 
 ## Web API (`/api`)
 

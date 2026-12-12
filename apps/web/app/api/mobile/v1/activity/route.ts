@@ -1,4 +1,4 @@
-import { archiveOldActivity, archiveOldActivityWithRepository } from '@assistant/application/tasks';
+import { archiveOldActivityWithRepository } from '@assistant/application/tasks';
 import { loadConfig } from '@assistant/config';
 import {
   createInstallationStore,
@@ -9,7 +9,7 @@ import {
   TaskDiscoveryInputError,
 } from '@assistant/persistence';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
-import { getDb } from '@/lib/server';
+
 import { discoverTaskActivity } from '@/lib/task-activity';
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
@@ -59,16 +59,6 @@ export async function POST(request: Request): Promise<Response> {
     operationId?: unknown;
   } | null;
   const staleAttention = body?.action === 'clear-stale-attention';
-  if (
-    config.PERSISTENCE_DRIVER === 'firestore' &&
-    body?.action !== 'archive-old' &&
-    !staleAttention
-  ) {
-    return mobileJson(
-      { error: 'Activity editing is unavailable in Firestore mode.' },
-      { status: 503 },
-    );
-  }
   if (!body || (body.action !== 'archive-old' && !staleAttention)) {
     return mobileJson({ error: 'Unsupported Activity action' }, { status: 400 });
   }
@@ -82,29 +72,25 @@ export async function POST(request: Request): Promise<Response> {
       { status: 400 },
     );
   }
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const store = createInstallationStore({
-      projectId: config.GCP_PROJECT,
-      installationId: config.ASSISTANT_WORKSPACE_ID,
-      databaseId: config.FIRESTORE_DATABASE_ID,
-    });
-    try {
-      const progress = await archiveOldActivityWithRepository(
-        new FirestoreTaskActivityCommandRepository(store),
-        config.FIRESTORE_AGENT_ID,
-        30,
-        body.operationId as string | undefined,
-        scope,
-      );
-      return mobileJson({ ok: true, ...progress });
-    } catch (error) {
-      if (error instanceof ArchiveActivityOperationNotFoundError)
-        return mobileJson({ error: error.message, code: 'not_found' }, { status: 404 });
-      throw error;
-    } finally {
-      await store.db.terminate();
-    }
+  const store = createInstallationStore({
+    projectId: config.GCP_PROJECT,
+    installationId: config.ASSISTANT_WORKSPACE_ID,
+    databaseId: config.FIRESTORE_DATABASE_ID,
+  });
+  try {
+    const progress = await archiveOldActivityWithRepository(
+      new FirestoreTaskActivityCommandRepository(store),
+      config.FIRESTORE_AGENT_ID,
+      30,
+      body.operationId as string | undefined,
+      scope,
+    );
+    return mobileJson({ ok: true, ...progress });
+  } catch (error) {
+    if (error instanceof ArchiveActivityOperationNotFoundError)
+      return mobileJson({ error: error.message, code: 'not_found' }, { status: 404 });
+    throw error;
+  } finally {
+    await store.db.terminate();
   }
-  const progress = await archiveOldActivity(getDb(), 30, scope);
-  return mobileJson({ ok: true, ...progress });
 }

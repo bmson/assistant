@@ -8,7 +8,7 @@ import { isModuleEnabled, loadConfig } from '@assistant/config';
 import { redirect } from 'next/navigation';
 import { isAuthed } from '@/auth';
 import { getFirestoreDocumentStores } from '@/lib/firestore-documents';
-import { getApplication, getWorkspace } from '@/lib/server';
+import { getWorkspace } from '@/lib/server';
 
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // Cloud Run request cap is 32MB — stay under it
 
@@ -67,9 +67,7 @@ export async function POST(req: Request) {
 
   const bytes = Buffer.from(await file.arrayBuffer());
   const input = { name: file.name, title: String(form.get('title') ?? ''), mime: file.type, bytes };
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore')
-    await uploadDocument(getFirestoreDocumentStores(), getWorkspace(), input);
-  else await getApplication().uploadDocument(input);
+  await uploadDocument(getFirestoreDocumentStores(), getWorkspace(), input);
 
   if (req.headers.get('accept')?.includes('application/json'))
     return Response.json({ redirectTo: '/documents' });

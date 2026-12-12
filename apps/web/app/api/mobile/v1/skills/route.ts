@@ -1,7 +1,6 @@
-import { loadConfig } from '@assistant/config';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
 import { writeFirestoreMobileSkill } from '@/lib/mobile-skill-write';
-import { getApplication } from '@/lib/server';
+
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
@@ -32,19 +31,13 @@ export async function POST(request: Request): Promise<Response> {
   if (!mutationBody.ok) return mutationBody.response;
   const input = skillInput(mutationBody.value);
   if ('error' in input) return mobileJson({ error: input.error }, { status: 400 });
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    try {
-      await writeFirestoreMobileSkill(input);
-      return mobileJson({ ok: true }, { status: 201 });
-    } catch (error) {
-      return mobileJson(
-        { error: error instanceof Error ? error.message : 'Skill could not be saved.' },
-        { status: 409 },
-      );
-    }
+  try {
+    await writeFirestoreMobileSkill(input);
+    return mobileJson({ ok: true }, { status: 201 });
+  } catch (error) {
+    return mobileJson(
+      { error: error instanceof Error ? error.message : 'Skill could not be saved.' },
+      { status: 409 },
+    );
   }
-  const result = await getApplication().addSkill(input);
-  return result.error
-    ? mobileJson({ error: result.error }, { status: 409 })
-    : mobileJson({ ok: true }, { status: 201 });
 }

@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { getPersonDossier, type PersonRelation } from '@assistant/application/people';
+import type { PersonRelation } from '@assistant/application/people';
 import { groupPersonRelationships } from '@assistant/application/people-relationship-review';
 import { resetConfigForTest } from '@assistant/config';
 import { createInstallationStore, rotateFirestoreOwnerEditorEpoch } from '@assistant/firestore';
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getFirestorePersonDossier } from '@/lib/firestore-people';
-import { assertPostgresInstallationOwner, getDb } from '@/lib/server';
 import { GET as getCard } from '../../../people/[id]/route.js';
 import { POST as postAnniversary, GET as reopenAnniversary } from './contact-anniversary/route.js';
 import { POST as postRelationship } from './contact-relationship/route.js';
@@ -210,27 +209,6 @@ afterEach(() => {
 });
 
 describe('selected Contacts anniversaries and normalized relationships', () => {
-  it('verifies scope, reimport and distinct People identities on PostgreSQL', async () => {
-    vi.stubEnv('PERSISTENCE_DRIVER', 'postgres');
-    resetConfigForTest();
-    const db = getDb();
-    auth.ownerId = await assertPostgresInstallationOwner(db);
-    const { rotatePostgresOwnerEditorEpoch } = await import('@assistant/db');
-    await rotatePostgresOwnerEditorEpoch(db, auth.ownerId, true);
-    const [left, right, peer] = [randomUUID(), randomUUID(), randomUUID()];
-    const sql = db.$client;
-    await sql`insert into contacts (id, name, trust) values
-      (${left}, 'Parker Reed', 'known'), (${right}, 'Parker Reed', 'known'), (${peer}, 'Taylor Reed', 'known')`;
-    // The test runner drops this disposable database, including graph evidence.
-    await exercise(
-      left,
-      right,
-      peer,
-      () => sql`update contacts set relationship = 'Neighbor' where id = ${left}`,
-      async (id) => (await getPersonDossier(db, id))?.relations ?? [],
-    );
-  });
-
   it.skipIf(!/^(?:127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? ''))(
     'verifies scope, reimport and distinct People identities on Firestore',
     async () => {

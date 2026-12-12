@@ -6,7 +6,7 @@ import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import { createInstallationStore, FirestoreSkillMutationRepository } from '@assistant/firestore';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
 import { writeFirestoreMobileSkill } from '@/lib/mobile-skill-write';
-import { getApplication } from '@/lib/server';
+
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
@@ -69,21 +69,15 @@ export async function PATCH(
   if (!mutationBody.ok) return mutationBody.response;
   const input = skillInput(mutationBody.value);
   if ('error' in input) return mobileJson({ error: input.error }, { status: 400 });
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    try {
-      await writeFirestoreMobileSkill(input, id);
-      return mobileJson({ ok: true });
-    } catch (error) {
-      return mobileJson(
-        { error: error instanceof Error ? error.message : 'Skill could not be updated.' },
-        { status: 409 },
-      );
-    }
+  try {
+    await writeFirestoreMobileSkill(input, id);
+    return mobileJson({ ok: true });
+  } catch (error) {
+    return mobileJson(
+      { error: error instanceof Error ? error.message : 'Skill could not be updated.' },
+      { status: 409 },
+    );
   }
-  const result = await getApplication().editSkill(id, input);
-  return result.error
-    ? mobileJson({ error: result.error }, { status: 409 })
-    : mobileJson({ ok: true });
 }
 
 export async function POST(
@@ -99,12 +93,7 @@ export async function POST(
   if (typeof body?.deprecated !== 'boolean') {
     return mobileJson({ error: 'deprecated must be a boolean' }, { status: 400 });
   }
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore')
-    return firestoreMutation(id, body.deprecated);
-  if (!(await getApplication().setSkillDeprecated(id, body.deprecated))) {
-    return mobileJson({ error: 'Skill not found.' }, { status: 409 });
-  }
-  return mobileJson({ ok: true });
+  return firestoreMutation(id, body.deprecated);
 }
 
 export async function DELETE(
@@ -114,9 +103,5 @@ export async function DELETE(
   if (!(await isMobileAuthed(request))) return mobileUnauthorized();
   const { id } = await params;
   if (!UUID_RE.test(id)) return mobileJson({ error: 'invalid skill id' }, { status: 400 });
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') return firestoreMutation(id);
-  if (!(await getApplication().deleteSkill(id))) {
-    return mobileJson({ error: 'Skill not found.' }, { status: 409 });
-  }
-  return mobileJson({ ok: true });
+  return firestoreMutation(id);
 }

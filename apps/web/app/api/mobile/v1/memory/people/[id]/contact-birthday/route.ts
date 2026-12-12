@@ -8,13 +8,7 @@ import {
 } from '@assistant/firestore';
 import { type ContactBirthdayImport, validBirthdayDate } from '@assistant/persistence';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
-import {
-  assertPostgresInstallationOwner,
-  createPostgresFamilyOccasionWriter,
-  createPostgresProfilePeopleReadRepository,
-  getDb,
-  getFirestoreInstallationStore,
-} from '@/lib/server';
+import { getFirestoreInstallationStore } from '@/lib/server';
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
@@ -26,27 +20,16 @@ async function execute(input: ContactBirthdayImport) {
   const config = loadConfig();
   const problems = validateAgentPersistenceConfig(config);
   if (problems.length) throw new Error(problems.join('; '));
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const store = getFirestoreInstallationStore();
-    const ownerId = config.FIRESTORE_AGENT_ID;
-    const fence = await readPrivacyErasureFence(store, ownerId);
-    const result = await importSelectedContactBirthday(
-      new FirestoreProfilePeopleReadRepository(store, ownerId),
-      new FirestoreProfileOccasionCommandRepository(store, ownerId),
-      input,
-    );
-    await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
-    return mobileJson(result);
-  }
-  const db = getDb();
-  const ownerId = await assertPostgresInstallationOwner(db);
-  return mobileJson(
-    await importSelectedContactBirthday(
-      createPostgresProfilePeopleReadRepository(db, ownerId),
-      createPostgresFamilyOccasionWriter(db, ownerId),
-      input,
-    ),
+  const store = getFirestoreInstallationStore();
+  const ownerId = config.FIRESTORE_AGENT_ID;
+  const fence = await readPrivacyErasureFence(store, ownerId);
+  const result = await importSelectedContactBirthday(
+    new FirestoreProfilePeopleReadRepository(store, ownerId),
+    new FirestoreProfileOccasionCommandRepository(store, ownerId),
+    input,
   );
+  await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
+  return mobileJson(result);
 }
 
 export async function POST(request: Request, { params }: Context): Promise<Response> {

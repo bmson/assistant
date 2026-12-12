@@ -2,21 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   loadConfig: vi.fn(),
-  getDb: vi.fn(),
   getStore: vi.fn(),
   authenticated: vi.fn(),
   loadLibrary: vi.fn(),
-  listMemoryLibrary: vi.fn(),
-  listMemoryLibraryFilters: vi.fn(),
 }));
 
 vi.mock('@assistant/config', () => ({ loadConfig: mocks.loadConfig }));
-vi.mock('@assistant/application/profile', () => ({
-  listMemoryLibrary: mocks.listMemoryLibrary,
-  listMemoryLibraryFilters: mocks.listMemoryLibraryFilters,
-}));
 vi.mock('@/lib/server', () => ({
-  getDb: mocks.getDb,
   getFirestoreInstallationStore: mocks.getStore,
 }));
 vi.mock('@/lib/firestore-knowledge', () => ({
@@ -126,26 +118,6 @@ describe('mobile memory library diagnostic integration (synthetic, database-free
     expect(lines.join('\n')).not.toContain('private query and owner content');
     expect(lines.join('\n')).not.toContain('synthetic-query');
     expect(lines.join('\n')).not.toContain('client-supplied-id');
-  });
-
-  it('emits at most three failure records when both independent list reads reject', async () => {
-    const failure = new Error('synthetic sibling read failure');
-    mocks.authenticated.mockResolvedValue(true);
-    mocks.loadConfig.mockReturnValue({ PERSISTENCE_DRIVER: 'postgres' });
-    mocks.getDb.mockReturnValue({});
-    mocks.listMemoryLibrary.mockRejectedValue(failure);
-    mocks.listMemoryLibraryFilters.mockRejectedValue(failure);
-    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
-
-    await expect(
-      GET(new Request('https://example.invalid/api/mobile/v1/memory/library')),
-    ).rejects.toBe(failure);
-
-    const lines = info.mock.calls.map(([line]) => String(line));
-    const events = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
-    expect(events).toHaveLength(3);
-    expect(events.map((event) => event.phase).sort()).toEqual(['filters', 'list', 'overall']);
-    expect(lines.join('\n')).not.toContain('synthetic sibling read failure');
   });
 
   it('keeps authentication failures on the existing 401 response path', async () => {

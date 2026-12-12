@@ -3,7 +3,7 @@ import { resetConfigForTest } from '@assistant/config';
 import { createInstallationStore } from '@assistant/firestore';
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getDb, getEmailObligationRepository } from '@/lib/server';
+import { getEmailObligationRepository } from '@/lib/server';
 import { GET as getEmail, POST as postEmail } from './contact-email/route.js';
 import { GET, POST } from './contact-phone/route.js';
 import { GET as getProfile } from './route.js';
@@ -249,48 +249,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
   resetConfigForTest();
   auth.mockReset();
-});
-
-describe('PostgreSQL Contacts field routes', () => {
-  it.each(['phone', 'email'] as const)(
-    'reopens %s saves and detects equivalent values',
-    async (kind) => {
-      vi.stubEnv('PERSISTENCE_DRIVER', 'postgres');
-      resetConfigForTest();
-      const sql = getDb().$client;
-      const [left, right] = [randomUUID(), randomUUID()];
-      try {
-        await sql`insert into contacts (id, name, trust) values (${left}, 'Sam Vale', 'known')`;
-        await sql`insert into contacts (id, name, trust, phones, emails) values (${right}, 'Sam Vale', 'known', ARRAY['+1 (202) 555-0109'], ARRAY['WORK@EXAMPLE.TEST'])`;
-        if (kind === 'phone')
-          await exercise(
-            left,
-            right,
-            async (id) => {
-              const [contact] = await sql<
-                { phones: string[] }[]
-              >`select phones from contacts where id = ${id}`;
-              return contact?.phones ?? [];
-            },
-            async () => sql`update contacts set relationship = 'Neighbor' where id = ${left}`,
-          );
-        else
-          await exerciseEmail(
-            left,
-            right,
-            (receipt) =>
-              sql`update contacts set phone_import_receipts = ${JSON.stringify([receipt])}::jsonb, phones = ARRAY['+12025550104'] where id = ${left}`,
-            async (id) =>
-              (await sql<{ emails: string[] }[]>`select emails from contacts where id = ${id}`)[0]
-                ?.emails ?? [],
-            () => sql`update contacts set relationship = 'Friend' where id = ${left}`,
-            () => getEmailObligationRepository().contactTrust(),
-          );
-      } finally {
-        await sql`delete from contacts where id in (${left}, ${right})`;
-      }
-    },
-  );
 });
 
 describe.skipIf(!localEmulator)('Firestore Contacts field routes', () => {

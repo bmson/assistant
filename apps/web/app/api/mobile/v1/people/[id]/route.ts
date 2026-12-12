@@ -1,11 +1,7 @@
 import { GRAPH_EXTRACTION_VERSION } from '@assistant/application/knowledge-graph';
-import {
-  getPersonDossier,
-  nextOccasionWithinLead,
-  personSummaryFromStoredRow,
-} from '@assistant/application/people';
+import { nextOccasionWithinLead, personSummaryFromStoredRow } from '@assistant/application/people';
 import { projectPersonGraph } from '@assistant/application/people-graph-projection';
-import { toPersonCardView, toPersonCardViewFromParts } from '@assistant/application/people-view';
+import { toPersonCardViewFromParts } from '@assistant/application/people-view';
 import {
   loadConfig,
   parseFirestoreEmbeddingSpace,
@@ -20,7 +16,7 @@ import {
   readPrivacyErasureFence,
 } from '@assistant/firestore';
 import { readPeopleLastContactLabels } from '@/lib/people-last-contact';
-import { getDb, getFirestoreInstallationStore } from '@/lib/server';
+import { getFirestoreInstallationStore } from '@/lib/server';
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
@@ -48,63 +44,57 @@ export async function GET(
   }
   const now = new Date();
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    const store = getFirestoreInstallationStore();
-    const fence = await readPrivacyErasureFence(store, config.FIRESTORE_AGENT_ID);
-    const contact = await getFirestorePersonDetail(store, config.FIRESTORE_AGENT_ID, id);
-    if (!contact) return mobileJson({ error: 'person not found' }, { status: 404 });
-    const rows = await getFirestoreMobilePeopleDirectory(
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  const store = getFirestoreInstallationStore();
+  const fence = await readPrivacyErasureFence(store, config.FIRESTORE_AGENT_ID);
+  const contact = await getFirestorePersonDetail(store, config.FIRESTORE_AGENT_ID, id);
+  if (!contact) return mobileJson({ error: 'person not found' }, { status: 404 });
+  const rows = await getFirestoreMobilePeopleDirectory(
+    store,
+    config.FIRESTORE_AGENT_ID,
+    now,
+    GRAPH_EXTRACTION_VERSION,
+  );
+  const row = rows.find((candidate) => candidate.contact.id === id);
+  if (!row) throw new Error('Person detail exceeds the directory projection bound');
+  const [temporal, graph] = await Promise.all([
+    getFirestorePersonTemporalDetails(store, config.FIRESTORE_AGENT_ID, id, now),
+    getFirestorePersonGraph(
       store,
       config.FIRESTORE_AGENT_ID,
-      now,
+      id,
       GRAPH_EXTRACTION_VERSION,
-    );
-    const row = rows.find((candidate) => candidate.contact.id === id);
-    if (!row) throw new Error('Person detail exceeds the directory projection bound');
-    const [temporal, graph] = await Promise.all([
-      getFirestorePersonTemporalDetails(store, config.FIRESTORE_AGENT_ID, id, now),
-      getFirestorePersonGraph(
-        store,
-        config.FIRESTORE_AGENT_ID,
-        id,
-        GRAPH_EXTRACTION_VERSION,
-        now,
-        parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
-      ),
-    ]);
-    if (!temporal || !graph) throw new Error('Person detail changed during read');
-    const current = await getFirestorePersonDetail(store, config.FIRESTORE_AGENT_ID, id);
-    if (
-      !current ||
-      current.name !== row.contact.name ||
-      current.relationship !== row.contact.relationship ||
-      current.trust !== row.contact.trust
-    )
-      throw new Error('Person detail contact changed during read');
-    const labels = await readPeopleLastContactLabels(now);
-    await assertPrivacyErasureFenceUnchanged(store, config.FIRESTORE_AGENT_ID, fence);
-    const projected = projectPersonGraph(contact.name, graph.edges);
-    const summary = personSummaryFromStoredRow(row, now);
-    summary.location = projected.location;
-    return mobileJson({
-      ...toPersonCardViewFromParts(
-        {
-          summary,
-          origins: projected.origins,
-          relations: projected.relations,
-          connections: projected.connections,
-          events: temporal.events,
-          upcomingOccasion: nextOccasionWithinLead(temporal.occasions, now),
-        },
-        now,
-      ),
-      lastContact: labels.get(id) ?? null,
-    });
-  }
-  const dossier = await getPersonDossier(getDb(), id, { now });
-  if (!dossier) return mobileJson({ error: 'person not found' }, { status: 404 });
+      now,
+      parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
+    ),
+  ]);
+  if (!temporal || !graph) throw new Error('Person detail changed during read');
+  const current = await getFirestorePersonDetail(store, config.FIRESTORE_AGENT_ID, id);
+  if (
+    !current ||
+    current.name !== row.contact.name ||
+    current.relationship !== row.contact.relationship ||
+    current.trust !== row.contact.trust
+  )
+    throw new Error('Person detail contact changed during read');
   const labels = await readPeopleLastContactLabels(now);
-  return mobileJson({ ...toPersonCardView(dossier, now), lastContact: labels.get(id) ?? null });
+  await assertPrivacyErasureFenceUnchanged(store, config.FIRESTORE_AGENT_ID, fence);
+  const projected = projectPersonGraph(contact.name, graph.edges);
+  const summary = personSummaryFromStoredRow(row, now);
+  summary.location = projected.location;
+  return mobileJson({
+    ...toPersonCardViewFromParts(
+      {
+        summary,
+        origins: projected.origins,
+        relations: projected.relations,
+        connections: projected.connections,
+        events: temporal.events,
+        upcomingOccasion: nextOccasionWithinLead(temporal.occasions, now),
+      },
+      now,
+    ),
+    lastContact: labels.get(id) ?? null,
+  });
 }

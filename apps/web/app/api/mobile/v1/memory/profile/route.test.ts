@@ -11,11 +11,16 @@ vi.mock('@assistant/application/profile', () => ({
   organizeMemoryNow: vi.fn(),
   purgeProfileVoiceSamples: vi.fn(),
   recompileProfileCard: vi.fn(),
-  updateVoiceProfile: mocks.updateVoice,
+}));
+vi.mock('@assistant/firestore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@assistant/firestore')>()),
+  createInstallationStore: () => ({ db: { terminate: async () => undefined } }),
+  FirestoreVoiceProfileRepository: class {
+    update = mocks.updateVoice;
+  },
 }));
 vi.mock('@/lib/server', () => ({
   getApplication: () => ({ forgetLongTermMemory: mocks.forget }),
-  getDb: () => ({}),
   getWorkspace: () => ({}),
 }));
 vi.mock('@/mobile-auth', () => ({

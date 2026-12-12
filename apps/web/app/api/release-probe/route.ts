@@ -1,13 +1,12 @@
 import { loadConfig } from '@assistant/config';
 import { createCloudRunAgentReadinessSource } from '@/lib/agent-readiness-source';
-import { getCapabilityDiagnostics } from '@/lib/capabilities';
 
 export const dynamic = 'force-dynamic';
 
 /**
- * Secret-safe release canary: this follows the selected storage composition's
- * actual web-to-agent readiness path. It returns no
- * provider names, configuration values, or diagnostic details.
+ * Secret-safe release canary: this follows the actual web-to-agent readiness
+ * path. It returns no provider names, configuration values, or diagnostic
+ * details.
  */
 export async function GET(request: Request): Promise<Response> {
   let ready = false;
@@ -35,7 +34,6 @@ export async function GET(request: Request): Promise<Response> {
       if (
         !writesPaused ||
         config.MCP_OAUTH_ENABLED !== false ||
-        config.PERSISTENCE_DRIVER !== 'firestore' ||
         process.env.ASSISTANT_RELEASE_API_CONTRACT !== '3' ||
         process.env.ASSISTANT_RELEASE_WORKFLOW_RUN_ATTEMPT !== '1' ||
         !run ||
@@ -56,27 +54,21 @@ export async function GET(request: Request): Promise<Response> {
         mcpOAuthEnabled: false,
       };
     }
-    if (config.PERSISTENCE_DRIVER === 'firestore') {
-      const agent = await createCloudRunAgentReadinessSource(
-        config,
-        undefined,
-        candidateTag,
-        expectedRelease !== undefined,
-      ).read(config.FIRESTORE_AGENT_ID);
+    const agent = await createCloudRunAgentReadinessSource(
+      config,
+      undefined,
+      candidateTag,
+      expectedRelease !== undefined,
+    ).read(config.FIRESTORE_AGENT_ID);
+    ready = typeof agent === 'object' && agent !== null && 'ready' in agent && agent.ready === true;
+    if (ready && expectedRelease) {
+      const release = (agent as { release?: unknown }).release;
       ready =
-        typeof agent === 'object' && agent !== null && 'ready' in agent && agent.ready === true;
-      if (ready && expectedRelease) {
-        const release = (agent as { release?: unknown }).release;
-        ready =
-          typeof release === 'object' &&
-          release !== null &&
-          Object.entries(expectedRelease).every(
-            ([key, value]) => (release as Record<string, unknown>)[key] === value,
-          );
-      }
-    } else {
-      const capabilities = await getCapabilityDiagnostics();
-      ready = capabilities.statusAvailable;
+        typeof release === 'object' &&
+        release !== null &&
+        Object.entries(expectedRelease).every(
+          ([key, value]) => (release as Record<string, unknown>)[key] === value,
+        );
     }
   } catch {
     ready = false;

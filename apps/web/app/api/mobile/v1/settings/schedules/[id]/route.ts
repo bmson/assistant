@@ -1,7 +1,6 @@
-import { loadConfig } from '@assistant/config';
 import { runFirestoreSettingsMutation } from '@/lib/firestore-settings-mutation';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
-import { getApplication } from '@/lib/server';
+
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
@@ -21,12 +20,8 @@ export async function POST(
   if (typeof body?.enabled !== 'boolean') {
     return mobileJson({ error: 'enabled must be a boolean' }, { status: 400 });
   }
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    await runFirestoreSettingsMutation((settings) =>
-      settings.setRecurringJobEnabled(id, body.enabled as boolean),
-    );
-  } else {
-    await getApplication().setScheduleEnabled(id, body.enabled);
-  }
+  await runFirestoreSettingsMutation((settings) =>
+    settings.setRecurringJobEnabled(id, body.enabled as boolean),
+  );
   return mobileJson({ ok: true });
 }
