@@ -34,6 +34,7 @@ vi.mock('@/lib/server', () => ({
   weeklyAuditSettings: async () => null,
   weeklyCommitmentAuditSettings: async () => null,
   weeklyShipmentAuditSettings: async () => null,
+  weeklySchoolAuditSettings: async () => null,
   getWorkspaceSettings: async () => ({
     policies: [],
     agent: { timezone: 'UTC' },

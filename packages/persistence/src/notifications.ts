@@ -74,6 +74,7 @@ export function validateMorningCalendarLeadKeys(input: OwnerNoticeDecisionFenceI
 }
 
 export interface OwnerNoticeDecisionFenceInput {
+  schoolAuditAttempt?: string;
   agentId: string;
   text: string;
   taskId?: string;
