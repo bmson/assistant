@@ -189,6 +189,7 @@ async function reportAmbiguous(
     });
     if (committed.kind === 'not_ambiguous') return { recorded: false, applicationIds: [] };
     const delivery = await deps.notifyOwner({
+      purpose: 'application-confirmation-review',
       taskId: committed.taskId,
       text: `An authenticated confirmation from ${committed.from} matched ${committed.applicationIds.length} application watches; I changed nothing and it needs your review.`,
       deliveryKey: notificationDeliveryKey(
@@ -247,6 +248,7 @@ async function reportAmbiguous(
     );
   }
   const delivery = await deps.notifyOwner({
+    purpose: 'application-confirmation-review',
     taskId: task.id,
     text: `An authenticated confirmation from ${input.from.toLowerCase()} matched ${matches.length} application watches; I changed nothing and it needs your review.`,
     deliveryKey: notificationDeliveryKey(
@@ -716,7 +718,7 @@ export async function executeApplicationConfirmationTask(
       text: copy.notice,
       ...(savedMessageTarget
         ? { conversationId: savedMessageTarget.conversationId, savedMessageTarget }
-        : {}),
+        : { purpose: 'application-confirmation-review' as const }),
       deliveryKey: notificationDeliveryKey('application-confirmation-result', claimed.id, status),
       ...(noticeFence ? { applicationConfirmationNoticeFence: noticeFence } : {}),
     })
