@@ -3,8 +3,10 @@ import { googleCalendarTokenRequest as googleTokenRequest } from '@assistant/cor
 import { decryptStoredCredential, encryptStoredCredential } from '@assistant/core/mcp-secrets';
 import {
   emptyHouseholdMailConsent,
+  extractSchoolFormDeadline,
   type HouseholdMailConsent,
   type HouseholdMailConsentRepository,
+  householdSchoolMailUse,
 } from '@assistant/persistence';
 import { OAuth2Client } from 'google-auth-library';
 import { z } from 'zod';
@@ -35,6 +37,14 @@ type Identity = { sub?: string; email?: string; email_verified?: boolean; nonce?
 type CountView =
   | { state: 'off' | 'unavailable' }
   | { state: 'active'; unread: number; reference: string };
+
+/** Server-verified, temporary access for the participant's explicit action on one open message. */
+export interface OpenHouseholdSchoolMessage {
+  account: { subject: string; email: string };
+  id: string;
+  readLabelIds(): Promise<readonly string[]>;
+  readSenderLines(): Promise<readonly string[]>;
+}
 
 export function createHouseholdMailConsentService({
   ownerId,
@@ -93,6 +103,10 @@ export function createHouseholdMailConsentService({
   };
   const canUse = (participant: Participant | null | undefined) =>
     participant?.credential && participant.grant?.audience === audience ? participant.grant : null;
+  const schoolGrant = (participant: Participant | null | undefined) =>
+    participant?.credential && participant.schoolSharing?.audience === audience
+      ? participant.schoolSharing
+      : null;
   const readSession = async (cookie: string) => {
     const session = open('session', cookie, boundSession);
     const record = await read();
@@ -155,6 +169,14 @@ export function createHouseholdMailConsentService({
     await verifyMailbox(token.access_token, record, participant.email);
     return (path: string) => get(path, token.access_token, record);
   }
+  async function verifyLabel(record: HouseholdMailConsent, participant: Participant, id: string) {
+    const exact = label.parse(
+      await (await metadata(record, participant))(
+        `/labels/${encodeURIComponent(id)}?fields=id,name,type`,
+      ),
+    );
+    if (id !== exact.id) throw new Error('Label changed.');
+  }
   function beginFlow(record: HouseholdMailConsent, intent: 'share' | 'withdraw') {
     const flow = {
       intent,
@@ -190,6 +212,7 @@ export function createHouseholdMailConsentService({
   }
   async function withdraw(record: HouseholdMailConsent, participant: Participant) {
     const updated = { ...participant, generation: randomUUID(), credential: null, grant: null };
+    delete updated.schoolSharing;
     await save(record, { ...record, participant: updated });
     return session(updated);
   }
@@ -326,12 +349,7 @@ export function createHouseholdMailConsentService({
       if (revision !== record.revision) throw new Error('Mail permission changed.');
       if (action === 'off') return withdraw(record, participant);
       const id = labelId.parse(selected);
-      const exact = label.parse(
-        await (await metadata(record, participant))(
-          `/labels/${encodeURIComponent(id)}?fields=id,name,type`,
-        ),
-      );
-      if (id !== exact.id) throw new Error('Label changed.');
+      await verifyLabel(record, participant, id);
       await save(record, {
         ...record,
         participant: {
@@ -346,6 +364,88 @@ export function createHouseholdMailConsentService({
         },
       });
       return cookie;
+    },
+    async approveSchoolSharing(cookie: string, revision: string, selected: unknown, use: unknown) {
+      const { record, participant } = await readSession(cookie);
+      if (revision !== record.revision) throw new Error('Mail permission changed.');
+      const id = labelId.parse(selected);
+      const approvedUse = householdSchoolMailUse.parse(use);
+      await verifyLabel(record, participant, id);
+      await save(record, {
+        ...record,
+        participant: {
+          ...participant,
+          schoolSharing: { labelId: id, audience, use: approvedUse, forms: [] },
+        },
+      });
+    },
+    async revokeSchoolSharing(cookie: string, revision: string) {
+      const { record, participant } = await readSession(cookie);
+      if (revision !== record.revision) throw new Error('Mail permission changed.');
+      const updated = { ...participant };
+      delete updated.schoolSharing;
+      await save(record, { ...record, participant: updated });
+    },
+    async admitSchoolForm(cookie: string, revision: string, message: OpenHouseholdSchoolMessage) {
+      const { record, participant } = await readSession(cookie);
+      const grant = schoolGrant(participant);
+      if (
+        revision !== record.revision ||
+        !grant ||
+        message.account.subject !== participant.subject ||
+        email.safeParse(message.account.email).data !== participant.email ||
+        !/^[A-Za-z0-9_-]{1,256}$/u.test(message.id)
+      )
+        return false;
+
+      const onSelectedLabel = async () => {
+        await current(record);
+        const labels = await message.readLabelIds();
+        return (
+          labels.includes(grant.labelId) && !labels.includes('SPAM') && !labels.includes('TRASH')
+        );
+      };
+      if (!(await onSelectedLabel())) return false;
+      await current(record);
+      const lines = await message.readSenderLines();
+      const evidence = z.array(z.string().max(2000)).max(200).safeParse(lines);
+      const deadline = evidence.success ? extractSchoolFormDeadline(evidence.data) : null;
+      if (!deadline || !(await onSelectedLabel())) return false;
+
+      const source = createHmac('sha256', secret)
+        .update(JSON.stringify([boundary, participant.generation, grant.labelId, message.id]))
+        .digest('hex');
+      const prior = grant.forms.find((form) => form.source === source);
+      if (prior) {
+        await current(record);
+        return prior.formName === deadline.formName && prior.cutoffDate === deadline.iso;
+      }
+      if (grant.forms.length >= 50) return false;
+      await save(record, {
+        ...record,
+        participant: {
+          ...participant,
+          schoolSharing: {
+            ...grant,
+            forms: [
+              ...grant.forms,
+              { source, formName: deadline.formName, cutoffDate: deadline.iso },
+            ],
+          },
+        },
+      });
+      return true;
+    },
+    async schoolForms() {
+      const record = await read();
+      const grant = schoolGrant(record?.participant);
+      return (
+        grant?.forms.map(({ formName, cutoffDate }) => ({
+          formName,
+          cutoffDate,
+          source: 'participant-shared' as const,
+        })) ?? null
+      );
     },
     async count(): Promise<CountView> {
       try {

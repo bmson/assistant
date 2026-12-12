@@ -223,6 +223,10 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
           ],
         });
       }
+      if (path === '/labels/Label_456') {
+        expect(endpoint.searchParams.get('fields')).toBe('id,name,type');
+        return Response.json({ id: 'Label_456', type: 'user', name: 'School' });
+      }
       expect(path).toBe('/labels/Label_123');
       if (endpoint.searchParams.get('fields') === 'id,name,type')
         return Response.json({ id: 'Label_123', type: 'user', name: '<Household>' });
@@ -432,6 +436,127 @@ describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (dr
     expect(await (await ownerCall('count')).json()).toEqual({ state: 'unavailable' });
     expect(calls).toEqual(['refresh_token']);
     failRefresh = false;
+
+    calls.length = 0;
+    // The authenticated G4 session is real application flow. The opened message is
+    // a synthetic server-side capability, with no mailbox list or owner-sync input.
+    const school = await householdMailRuntime();
+    if (!school) throw new Error('Missing school-sharing runtime');
+    const schoolUse = 'school-deadline-review';
+    const schoolLabel = 'Label_456';
+    const message = {
+      account: { subject: `subject-for-${adult}`, email: adult },
+      id: 'provider-private-message',
+      readLabelIds: vi.fn(async () => [schoolLabel]),
+      readSenderLines: vi.fn(async () => [
+        'The school art show is next week.',
+        'Submit the art order form by 2030-02-18.',
+        marker,
+      ]),
+    };
+    const schoolSession = session
+      .split('; ')
+      .find((cookie) => cookie.startsWith('household_mail_session='))
+      ?.slice('household_mail_session='.length);
+    if (!schoolSession) throw new Error('Missing authenticated participant session');
+    const currentRevision = async () => revisionOf(await settings(session));
+    const approveSchool = async () =>
+      school.approveSchoolSharing(schoolSession, await currentRevision(), schoolLabel, schoolUse);
+    const submitSchool = async (selected: Parameters<typeof school.admitSchoolForm>[2] = message) =>
+      school.admitSchoolForm(schoolSession, await currentRevision(), selected);
+    expect(await school.schoolForms()).toBeNull();
+    expect(await submitSchool()).toBe(false);
+    expect(message.readLabelIds).not.toHaveBeenCalled();
+    await expect(
+      school.approveSchoolSharing(
+        schoolSession,
+        await currentRevision(),
+        schoolLabel,
+        'owner-settings',
+      ),
+    ).rejects.toThrow();
+    await expect(
+      school.approveSchoolSharing('', await currentRevision(), schoolLabel, schoolUse),
+    ).rejects.toThrow();
+    expect(calls).toEqual([]);
+    await approveSchool();
+    expect(calls).toEqual(['refresh_token', '/profile', '/labels/Label_456']);
+    calls.length = 0;
+    expect(
+      await submitSchool({
+        ...message,
+        account: { ...message.account, subject: 'wrong-participant' },
+      }),
+    ).toBe(false);
+    expect(message.readLabelIds).not.toHaveBeenCalled();
+    const previousRevision = await currentRevision();
+    expect(await school.admitSchoolForm(schoolSession, randomUUID(), message)).toBe(false);
+    expect(message.readLabelIds).not.toHaveBeenCalled();
+    expect(await submitSchool({ ...message, readLabelIds: async () => ['Label_123'] })).toBe(false);
+    expect(message.readSenderLines).not.toHaveBeenCalled();
+    expect(
+      await submitSchool({
+        ...message,
+        readSenderLines: async () => ['The school payment form is due sometime.'],
+      }),
+    ).toBe(false);
+    expect(await school.schoolForms()).toEqual([]);
+    message.readLabelIds.mockResolvedValueOnce([schoolLabel]).mockResolvedValueOnce([]);
+    expect(await submitSchool()).toBe(false);
+    expect(await school.schoolForms()).toEqual([]);
+    expect(await submitSchool()).toBe(true);
+    expect(await school.admitSchoolForm(schoolSession, previousRevision, message)).toBe(false);
+    expect(await submitSchool()).toBe(true);
+    const reopenedSchool = await householdMailRuntime();
+    expect(await reopenedSchool?.schoolForms()).toEqual([
+      { formName: 'art order form', cutoffDate: '2030-02-18', source: 'participant-shared' },
+    ]);
+    const savedSchool = (await repository.read(ownerId))?.participant?.schoolSharing;
+    expect(savedSchool?.forms).toHaveLength(1);
+    for (const privateValue of [marker, message.id, 'Submit the art order form', adult])
+      expect(JSON.stringify(savedSchool)).not.toContain(privateValue);
+    expect(calls).toEqual([]);
+
+    const permissionRevision = await currentRevision();
+    const atSave = Promise.withResolvers<void>();
+    const releaseSave = Promise.withResolvers<void>();
+    const labelsBeforeSave = vi
+      .fn(async () => [schoolLabel])
+      .mockResolvedValueOnce([schoolLabel])
+      .mockImplementationOnce(async () => {
+        atSave.resolve();
+        await releaseSave.promise;
+        return [schoolLabel];
+      });
+    const inFlightSchool = school.admitSchoolForm(schoolSession, permissionRevision, {
+      ...message,
+      id: 'different-private-message',
+      readLabelIds: labelsBeforeSave,
+      readSenderLines: async () => [
+        'The school art show is next week.',
+        'Submit the ticket order form by 2030-02-19.',
+      ],
+    });
+    const staleAdmission = expect(inFlightSchool).rejects.toThrow('Mail permission changed');
+    await Promise.race([
+      atSave.promise,
+      inFlightSchool.then(() => {
+        throw new Error('Did not reach the save boundary');
+      }),
+    ]);
+    try {
+      await school.revokeSchoolSharing(schoolSession, permissionRevision);
+    } finally {
+      releaseSave.resolve();
+    }
+    await staleAdmission;
+    expect(await reopenedSchool?.schoolForms()).toBeNull();
+    expect((await repository.read(ownerId))?.participant?.schoolSharing).toBeUndefined();
+    message.readLabelIds.mockClear();
+    expect(await submitSchool()).toBe(false);
+    expect(message.readLabelIds).not.toHaveBeenCalled();
+    expect(await ownerPanel()).toContain('View shared count');
+    expect(calls).toEqual([]);
 
     await invite(replacement);
     const nextInvitation =
