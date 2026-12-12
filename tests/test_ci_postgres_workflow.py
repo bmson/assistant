@@ -17,7 +17,7 @@ def job_block(name: str) -> str:
     return match.group(1)
 
 
-for name in ("verify", "firestore", "build-smoke"):
+for name in ("verify", "firestore-shard", "build-smoke"):
     block = job_block(name)
     assert "services:" not in block, f"{name} still uses a pre-checkout service"
     checkout = block.index("actions/checkout@")
@@ -45,9 +45,13 @@ assert "--shard=" not in verify, "file sharding reorders serial projects"
 for step in ("Typecheck workspace packages", "Qualify PostgreSQL native", "Verify isolated snapshot"):
     step_block = verify[verify.index(step) :][:400]
     assert "if: matrix.shard == 'rest'" in step_block, f"{step} must run on one shard only"
-firestore = job_block("firestore")
-assert "postgres://assistant:assistant@localhost:5432/assistant_test" in firestore
-assert "127.0.0.1:8789" in firestore
+firestore_shards = job_block("firestore-shard")
+assert "postgres://assistant:assistant@localhost:5432/assistant_test" in firestore_shards
+assert "127.0.0.1:8789" in firestore_shards
+firestore_check = job_block("firestore")
+assert "needs: firestore-shard" in firestore_check
+assert "if: ${{ always() }}" in firestore_check
+assert 'test "$SHARD_RESULT" = success' in firestore_check
 build = job_block("build-smoke")
 assert "postgres://assistant:assistant@localhost:5432/assistant" in build
 
