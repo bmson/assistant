@@ -3472,6 +3472,16 @@ export function cardsReplaceProse(cards: Raw[]): boolean {
       );
     });
   if (cards.some((card) => containsForm(recs(rec(card.spec)?.blocks)))) return false;
+  // Saved catch-up cards from before accompaniesProse only summarize the digest.
+  if (
+    cards.some(
+      (card) =>
+        card.kind === 'proactive-alert' &&
+        card.category === 'activity' &&
+        str(card.id).startsWith('sweep-recovery:'),
+    )
+  )
+    return false;
   // Prose may carry context that no card redraws. Replace it only when every
   // card is grounded in lookup evidence; one answer-derived/accompanying card
   // means the message still has wording to preserve.

@@ -5,7 +5,7 @@
     "packages/config/src/index.ts": "b11c59c79d5737d982666d36f84000e4eef67b8801e98b3ef32ef580beca7b6c",
     "apps/agent/src/deps.ts": "7381bc7411e4afc491057ab0c61ac1503698fc0be77686e27f73d920006f34ae",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "44950557733d75fabca1e58502ed364948e3bb95e1731ffc8af4b86f7feee65f",
+    "apps/web/lib/server.ts": "f964854448cb17ae91caa7ca92626485877a9fa0f71c7468cb0efad942192749",
     "apps/web/proxy.ts": "e309e2c841292521cceaccf706fd411b565272f9d67a4d5ce54ba7d06aa7d25c",
     "packages/db/drizzle/meta/_journal.json": "89d02000bec1d8b1e15ca9bd16748af2291f2af90ef5820d63bce1d374aff434",
     "infra/gcp/release-contracts.json": "5726030513595468bda31652a04bcdfc6af46427eda1e29b2ba7fb29db1539d5"

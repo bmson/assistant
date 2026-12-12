@@ -73,7 +73,10 @@ function connectFixture(
   session.mockResolvedValue({ user: { email: 'owner@example.test' } });
 }
 
-for (const driver of ['postgres', 'firestore'] as const) {
+// The web's relationship cadence reads Firestore only (PostgreSQL retirement 2b).
+// The PostgreSQL branches left in this file go in stage 4.
+const drivers: readonly ('postgres' | 'firestore')[] = ['firestore'];
+for (const driver of drivers) {
   it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
     `confirms an exact encounter and withdraws it with Calendar unavailable on ${driver}`,
     async () => {
