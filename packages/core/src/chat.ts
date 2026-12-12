@@ -62,6 +62,7 @@ import {
   birthdayGiftReceipt,
   birthdayReminderIsCurrent,
   birthdayReminderReceiptField,
+  birthdayShippingAdvanceMomentKey,
   briefingDeliveryFromSource,
   briefingMessageKey,
   briefingSchoolCareIsCurrent,
@@ -859,6 +860,7 @@ export async function postOwnerNoticeWithDecisionFence(
     }
     const reminders = input.birthdayReminders ?? [];
     const inactiveBirthdayReminderKeys: string[] = [];
+    const shippingAdvanceReceipts: Array<{ momentKey: string }> = [];
     let birthdayTimeZone: string | undefined;
     if (reminders.length) {
       const [owner] = await tx
@@ -888,8 +890,24 @@ export async function postOwnerNoticeWithDecisionFence(
           !owner ||
           !contact ||
           !birthdayReminderIsCurrent(source, rows, contact.name, input.now, owner.timeZone)
-        )
+        ) {
           inactiveBirthdayReminderKeys.push(source.key);
+          continue;
+        }
+        if (source.stage === 'ship-ahead') {
+          const momentKey = birthdayShippingAdvanceMomentKey(source);
+          const [previous] = await tx
+            .select({ id: commitmentDigestMentions.id })
+            .from(commitmentDigestMentions)
+            .where(
+              and(
+                eq(commitmentDigestMentions.agentId, input.agentId),
+                eq(commitmentDigestMentions.momentKey, momentKey),
+              ),
+            );
+          if (previous) inactiveBirthdayReminderKeys.push(source.key);
+          else shippingAdvanceReceipts.push({ momentKey });
+        }
       }
     }
 
@@ -1656,7 +1674,11 @@ export async function postOwnerNoticeWithDecisionFence(
         cursor: message.id,
         updatedAt: writeAt,
       });
-    const digestReceipts = [...(invitations?.items ?? []), ...commitmentDigests];
+    const digestReceipts = [
+      ...(invitations?.items ?? []),
+      ...commitmentDigests,
+      ...shippingAdvanceReceipts,
+    ];
     if (digestReceipts.length) {
       await tx.insert(commitmentDigestMentions).values(
         digestReceipts.map(({ momentKey }) => ({
@@ -1669,6 +1691,7 @@ export async function postOwnerNoticeWithDecisionFence(
       );
     }
     for (const source of reminders) {
+      if (source.stage === 'ship-ahead') continue;
       await tx
         .update(occasions)
         .set({ [birthdayReminderReceiptField(source.stage)]: source.occurrence })

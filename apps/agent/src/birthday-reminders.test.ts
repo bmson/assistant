@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { resetConfigForTest } from '@assistant/config';
 import { runBriefing } from '@assistant/core';
 import { maybeFireWakeBrief, runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
   agents,
   assertPostgresInstallationOwner,
+  commitmentDigestMentions,
   contacts,
   createPostgresExecutionPersistence,
   createPostgresFamilyOccasionWriter,
@@ -19,7 +21,12 @@ import {
   FirestoreProfileOccasionCommandRepository,
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
-import { DAILY_BRIEFING, type Records, shippingLeadRevision } from '@assistant/persistence';
+import {
+  DAILY_BRIEFING,
+  momentReceiptId,
+  type Records,
+  shippingLeadRevision,
+} from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { decodeRecord } from '../../../packages/firestore/src/store.js';
@@ -34,7 +41,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
   it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
     `saves scheduled birthday cards once and fences stale sources on ${driver}`,
     async () => {
-      let now = new Date('2030-11-30T15:45:00Z');
+      let now = new Date('2030-11-27T15:45:00Z');
       const isolated = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
       const store = isolated ? null : emulatorStore(() => now);
       const db = isolated?.db ?? (undefined as unknown as Db);
@@ -218,6 +225,62 @@ for (const driver of ['postgres', 'firestore'] as const) {
           shippingLeadDays: 14,
           leadDays: 0,
         });
+        vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
+        resetConfigForTest();
+        expect((await brief(await fire('2030-11-27T15:45:00Z'))).outcome).toEqual({
+          kind: 'quiet',
+        });
+        const withdrawnAdvance = await seed('Withdrawn Shipping Fixture', 12, 15, 14);
+        const advance = await fire('2030-11-28T15:45:00Z');
+        const advanceNotice = await item(
+          await brief(advance, () => update(withdrawnAdvance.id, { shippingLeadDays: 13 })),
+          'Ship by December 1 · Casey Fixture’s birthday',
+          'Your saved shipping deadline is in three days.',
+        );
+        expect(JSON.stringify((await read(advanceNotice.id))?.parts)).not.toContain(
+          'Withdrawn Shipping Fixture',
+        );
+        const momentKey = `gift-ship-by:advance:${decemberBirthday.id}:2030-12-15`;
+        const receiptId = momentReceiptId(agentId, momentKey);
+        const receipt = store
+          ? decodeRecord<Records['commitmentDigestMentions']>(
+              (await store.doc('commitmentDigestMentions', receiptId).get()).data(),
+            )
+          : (
+              await db
+                .select()
+                .from(commitmentDigestMentions)
+                .where(eq(commitmentDigestMentions.id, receiptId))
+            )[0];
+        expect(receipt).toMatchObject({
+          id: receiptId,
+          agentId,
+          momentKey,
+          messageId: advanceNotice.id,
+          deliveredAt: now,
+        });
+        expect((await brief(advance)).outcome).toEqual({
+          kind: 'delivered',
+          messageId: advanceNotice.id,
+        });
+        const sameStage = (
+          await persistence.tasks.createTask({
+            agentId,
+            type: 'scheduled',
+            trust: 'assistant',
+            trigger: advance.trigger,
+          })
+        ).task;
+        expect((await brief(sameStage)).outcome).toEqual({ kind: 'quiet' });
+        expect((await reopenBirthday())?.shipReminderOccurrence ?? null).toBeNull();
+        expect(draft).not.toHaveBeenCalled();
+        expect(notifyOwner).not.toHaveBeenCalled();
+        vi.unstubAllEnvs();
+        resetConfigForTest();
+        expect((await brief(await fire('2030-11-29T15:45:00Z'))).outcome).toEqual({
+          kind: 'quiet',
+        });
+
         await seed('Morgan Fixture', 12, 16, null);
         const collision = await seed('Alex Fixture', 12, 20, 1);
         const newYear = await seed('New Year Fixture', 1, 1, null);
@@ -469,6 +532,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
           }),
         );
       } finally {
+        vi.unstubAllEnvs();
+        resetConfigForTest();
         vi.useRealTimers();
         if (store) await disposeStore(store);
         await isolated?.close();
