@@ -9,6 +9,7 @@ import {
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { postgresApplicationConfirmationNoticeIsCurrent } from './application-confirmation-notice-fence.js';
 import type { Db } from './client.js';
+import { postgresConfirmedCareCurrent } from './household-calendar-consent.js';
 import { lockPostgresPrivacyObservationFence } from './privacy-erasure-repository.js';
 import {
   conversations,
@@ -124,7 +125,7 @@ export function createPostgresMessageRepository(db: Db, publicationTime?: Date):
           )
             throw new EmailObserverEffectFenceRejectedError();
         }
-        if (input.weeklyCareFences?.length) {
+        if (input.weeklyCareFences?.length || input.weeklyCaregiverFences?.length) {
           const [parent] = await tx
             .select({ agentId: conversations.agentId })
             .from(conversations)
@@ -132,11 +133,15 @@ export function createPostgresMessageRepository(db: Db, publicationTime?: Date):
           if (!parent || input.role !== 'assistant' || input.origin !== 'assistant')
             throw new WeeklyCarePlanChanged();
           await lockPostgresPrivacyObservationFence(tx as unknown as Db, parent.agentId);
-          for (const binding of input.weeklyCareFences) {
+          for (const binding of input.weeklyCareFences ?? []) {
             if (
               binding.ownerId !== parent.agentId ||
               !(await postgresWeeklyCareCurrent(tx as unknown as Db, binding, new Date()))
             )
+              throw new WeeklyCarePlanChanged();
+          }
+          for (const binding of input.weeklyCaregiverFences ?? []) {
+            if (!(await postgresConfirmedCareCurrent(tx, parent.agentId, binding)))
               throw new WeeklyCarePlanChanged();
           }
         }
@@ -144,6 +149,7 @@ export function createPostgresMessageRepository(db: Db, publicationTime?: Date):
           notificationOutboxFence: _notificationOutboxFence,
           applicationConfirmationNoticeFence: _applicationConfirmationNoticeFence,
           weeklyCareFences: _weeklyCareFences,
+          weeklyCaregiverFences: _weeklyCaregiverFences,
           ...messageInput
         } = input;
         const values = publicationTime

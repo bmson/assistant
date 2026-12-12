@@ -1501,7 +1501,7 @@ async function runSteps(deps: ExecutorDeps, task: TaskLease): Promise<ExecuteRes
       request.origin === 'owner' &&
       request.taskId === task.id &&
       request.text === originalRequest;
-    let careFences: import('@assistant/persistence').WeeklyCarePlanFence[] | undefined;
+    let assessment: import('../proactive/care-coverage.js').CareCoverageWitness | undefined;
     const result =
       current &&
       (await deps
@@ -1513,7 +1513,7 @@ async function runSteps(deps: ExecutorDeps, task: TaskLease): Promise<ExecuteRes
             now: new Date(),
           },
           (witness) => {
-            careFences = witness.carePlanFences;
+            assessment = witness;
           },
         )
         .catch(() => undefined));
@@ -1521,7 +1521,8 @@ async function runSteps(deps: ExecutorDeps, task: TaskLease): Promise<ExecuteRes
     return stageFinalResponse(deps, lease, state, rc.window, {
       text,
       progress: 'Weekly school and care read finished.',
-      weeklyCareFences: careFences?.length ? careFences : undefined,
+      weeklyCareFences: assessment?.carePlanFences,
+      weeklyCaregiverFences: assessment?.caregiverFences?.map(({ source }) => source),
       terminalStatus: 'done',
       outcome: 'done',
     });
