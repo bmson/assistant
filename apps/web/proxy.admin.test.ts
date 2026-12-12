@@ -47,6 +47,19 @@ describe.each(['firestore', 'postgres'])('mobile administration in %s mode', (dr
     }
   });
 
+  it('admits only the Firestore POST to the separate renewal audit consent route', () => {
+    config.PERSISTENCE_DRIVER = driver;
+    const url = 'https://assistant.test/api/weekly-renewal-audit';
+    if (driver === 'firestore') {
+      expect(proxy(new NextRequest(url, { method: 'POST' })).headers.get('x-middleware-next')).toBe(
+        '1',
+      );
+      expect(proxy(new NextRequest(url)).status).toBe(405);
+    } else {
+      expect(proxy(new NextRequest(url, { method: 'POST' })).status).toBe(404);
+    }
+  });
+
   it('admits the exact Costs page GET and cap-action POST to existing owner checks', () => {
     config.PERSISTENCE_DRIVER = driver;
     for (const path of ['/costs', '/costs?period=2026-10']) {

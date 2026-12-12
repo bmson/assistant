@@ -68,7 +68,7 @@ it('describes the same commitment lead window that Pulse audits', () => {
   );
 });
 
-it('ranks school publication misses with the other families and keeps their totals', () => {
+it('ranks school and renewal publication misses with the other families and keeps their totals', () => {
   const calendar = report('calendar', undefined, [
     miss('cal', '2026-10-28T09:00:00Z', 'source-read'),
   ]);
@@ -83,13 +83,17 @@ it('ranks school publication misses with the other families and keeps their tota
     miss('school-later', '2026-10-30T09:00:00Z', 'delivery'),
     miss('school-sixth', '2026-10-31T09:00:00Z', 'delivery'),
   ]);
+  const renewal = report('renewal', 'renewal', [
+    miss('renewal-first', '2026-10-28T08:00:00Z', 'delivery'),
+  ]);
   const markup = renderToStaticMarkup(
-    <WeeklyMissedSignalReports reports={[calendar, shipment, commitment, school]} />,
+    <WeeklyMissedSignalReports reports={[calendar, shipment, commitment, school, renewal]} />,
   );
   expect(
     Array.from(markup.matchAll(/data-ranked-occurrence-key="([^"]+)"/g), ([, key]) => key),
-  ).toEqual(['school-earlier', 'cal', 'ship', 'commit', 'school-later']);
-  expect(markup).toContain('6 confirmed misses across audited sources');
+  ).toEqual(['renewal-first', 'school-earlier', 'cal', 'ship', 'commit']);
+  expect(markup).toContain('7 confirmed misses across audited sources');
+  expect(markup).toContain('Renewal reminder could not be saved');
   expect(markup).toContain('School-form reminder could not be saved');
   for (const family of [calendar, shipment, commitment])
     expect([family.misses, family.unresolved]).toEqual([1, 1]);

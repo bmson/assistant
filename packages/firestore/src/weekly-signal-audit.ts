@@ -16,6 +16,7 @@ import {
 } from '@assistant/persistence';
 import { readFirestoreSavedBriefing } from './briefing-watchdog.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
+import { firestoreRenewalAuditAllowed } from './renewal-audit-authority.js';
 import { FirestoreScheduleRepository } from './schedules.js';
 import {
   decodeRecord,
@@ -201,6 +202,11 @@ export function createFirestoreWeeklySignalAudit(
           !(task.get('lockedUntil')?.toMillis() > store.now().getTime())
         )
           return false;
+        if (
+          report.family === 'renewal' &&
+          !(await firestoreRenewalAuditAllowed(store, tx, lease.agentId, authority.grant))
+        )
+          return false;
         const title = weeklyAuditDefinition(report.family).titlePrefix + report.startDate;
         const existing = await tx.get(
           store
@@ -265,6 +271,11 @@ export function createFirestoreWeeklySignalAudit(
             authority.grant.family !== 'commitment' &&
             authority.grant.pulseScheduleId &&
             authority.grant.accountId !== accountKey)
+        )
+          return [];
+        if (
+          family === 'renewal' &&
+          !(await firestoreRenewalAuditAllowed(store, tx, agentId, authority.grant))
         )
           return [];
         const reports = await tx.get(

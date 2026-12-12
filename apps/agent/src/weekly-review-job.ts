@@ -70,6 +70,14 @@ import {
 import { holidayShippingAuthority, readHolidayShipping } from './weekly-holiday-shipping.js';
 import { weeklyOnCallFindings } from './weekly-on-call.js';
 import {
+  appendRenewalAudit,
+  appendRenewalAuditRollback,
+  renewalAuditContext,
+  renewalAuditResult,
+  renewalPublicationContext,
+  startRenewalAudit,
+} from './weekly-renewal-audit.js';
+import {
   firestoreWeeklyRenewals,
   postgresWeeklyRenewals,
   retainWeeklyRenewals,
@@ -289,6 +297,16 @@ export async function weeklyReviewJob(
   const renewalOwner = { agentId, timeZone };
   const grantKey = weeklyRenewalGrantKey(agentId, weeklySchedule?.id ?? scheduleId);
   const renewalReads = !lead && mayReadRenewalMail?.();
+  const publicationDay = ownerLocalDay(timeZone, now);
+  const auditAttempt =
+    store &&
+    renewalOnly &&
+    renewalReads &&
+    !deps.config.RESTORE_REHEARSAL &&
+    !deps.config.ASSISTANT_RELEASE_WRITES_PAUSED
+      ? await startRenewalAudit(store, task, scheduleId, grantKey, publicationDay).catch(() => null)
+      : null;
+  let rejectedRenewals: readonly WeeklyRenewal[] = [];
   const observedRenewals = renewalReads
     ? await (store
         ? firestoreWeeklyRenewals(store, renewalOwner, grantKey, now)
@@ -794,6 +812,7 @@ export async function weeklyReviewJob(
 
   const publication = store
     ? store.db.runTransaction(async (tx) => {
+        rejectedRenewals = [];
         const ownerRef = store.doc('agents', agentId);
         const scheduleRef = store.doc('schedules', scheduleId);
         const cursorRef = store.doc('maintenanceCursors', cursor);
@@ -919,6 +938,21 @@ export async function weeklyReviewJob(
           candidate.decision.messageId || service.length
             ? await notices.prepareNoticeInTransaction(tx, task.id)
             : null;
+        const auditContext = auditAttempt
+          ? renewalPublicationContext(
+              await renewalAuditContext(store, tx, task),
+              scheduleId,
+              grantKey,
+              publicationDay,
+            )
+          : null;
+        const audit =
+          auditContext &&
+          auditContext.authority.grant.revision ===
+            auditAttempt?.context.authority.grant.revision &&
+          auditContext.authority.grant.renewalGrantRevision === currentRenewals?.grant
+            ? auditContext
+            : null;
         at = clock();
         if (renewalDayChanged(at)) throw new WeeklyReviewEvidenceExpired();
         if (windowFor(timeZone, at)?.scope !== scope) return null;
@@ -940,6 +974,7 @@ export async function weeklyReviewJob(
         if (next.messageId) {
           if (!destination) throw new Error('Weekly review conversation unavailable');
           assertWriteCurrent(draft, bindings, at);
+          if (audit) rejectedRenewals = draft.renewals;
           notices.appendNoticeInTransaction(tx, destination, {
             id: next.messageId,
             text,
@@ -972,6 +1007,32 @@ export async function weeklyReviewJob(
               cursor: next.messageId,
               updatedAt: at,
             });
+          }
+        }
+        if (audit && auditAttempt && next.messageId && draft.renewals.length) {
+          const saved = renewalAuditResult(
+            audit,
+            publicationDay,
+            auditAttempt.attempt,
+            'saved',
+            at,
+            draft.renewals,
+            next.messageId,
+          );
+          appendRenewalAudit(store, tx, audit, saved.key, saved.evidence);
+          const held = renewals
+            .filter(({ day }) => day === publicationDay)
+            .slice(draft.renewals.length, draft.renewals.length + 30);
+          if (held.length) {
+            const result = renewalAuditResult(
+              audit,
+              publicationDay,
+              auditAttempt.attempt,
+              'held-capacity',
+              at,
+              held,
+            );
+            appendRenewalAudit(store, tx, audit, result.key, result.evidence);
           }
         }
         for (const candidate of vehicle) {
@@ -1222,7 +1283,26 @@ export async function weeklyReviewJob(
             });
         return next;
       });
-  const decision = await publication.catch((error: unknown) => {
+  const decision = await publication.catch(async (error: unknown) => {
+    // Firestore explicitly rejected the atomic write. An ambiguous outcome stays unresolved.
+    if (
+      store &&
+      auditAttempt &&
+      rejectedRenewals.length &&
+      error &&
+      typeof error === 'object' &&
+      'code' in error &&
+      (error.code === 3 || error.code === 9)
+    ) {
+      await appendRenewalAuditRollback(
+        store,
+        task,
+        auditAttempt.context,
+        publicationDay,
+        auditAttempt.attempt,
+        rejectedRenewals,
+      ).catch(() => undefined);
+    }
     if (!(error instanceof WeeklyReviewEvidenceExpired)) throw error;
     rejectedWrite = true;
     return null;
