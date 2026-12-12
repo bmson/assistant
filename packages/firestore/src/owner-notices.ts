@@ -46,8 +46,8 @@ import {
   householdHandoffNoticePart,
   householdHandoffPublicationCurrent,
   INVITATION_REMINDER_LIMIT,
-  inactiveEveningWeatherEvidence,
   inactiveSchoolDeadlineIds,
+  inactiveWeatherEvidence,
   inMomentHorizon,
   invitationReminderWindowOpen,
   matchesApplicationConfirmationNoticeLineage,
@@ -530,6 +530,11 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
     if (input.agentId !== this.agentId)
       throw new Error('Owner notice is outside the configured installation');
     const calendarLeadKeys = validateMorningCalendarLeadKeys(input);
+    if (
+      input.morningWeather &&
+      (!input.taskId || !input.deduplicateBriefing || input.eveningWeather)
+    )
+      throw new Error('Invalid morning weather publication');
     const invitations = input.invitationReminders;
     if (
       invitations &&
@@ -753,6 +758,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         }
       }
       const weather = input.eveningWeather;
+      const weatherEvidence = weather ?? input.morningWeather;
       const weatherKeys =
         weather?.occurrences.map((id) => eveningWeatherMomentKey(weather.tomorrow, id)) ?? [];
       const weatherClaims = weatherKeys.map((key) => ({
@@ -760,13 +766,13 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         ref: this.store.doc('proactiveMoments', proactiveMomentDocumentId(this.agentId, key)),
       }));
       let inactiveWeatherAt: ((at: Date) => string[]) | undefined;
-      if (weather && weatherClaims.length) {
+      if (weatherEvidence?.occurrences.length) {
         const { base: calendar } = await readFirestoreHouseholdCalendarInTransaction(
           tx,
           this.store,
           this.agentId,
         );
-        const venueIds = [...new Set(weather.evidence.map(({ venueId }) => venueId))];
+        const venueIds = [...new Set(weatherEvidence.evidence.map(({ venueId }) => venueId))];
         const venues = venueIds.length
           ? await tx.getAll(...venueIds.map((id) => this.store.doc('savedPlaces', id)))
           : [];
@@ -783,8 +789,15 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           )
             activeVenues.set(id, revision);
         }
+        const morning = input.morningWeather;
         inactiveWeatherAt = (at) =>
-          inactiveEveningWeatherEvidence(weather, this.agentId, calendar, activeVenues, at);
+          morning &&
+          (owner.timezone !== morning.timeZone ||
+            ownerLocalDay(morning.timeZone, at) !== morning.day)
+            ? [...morning.occurrences]
+            : inactiveWeatherEvidence(weatherEvidence, this.agentId, calendar, activeVenues, at);
+      }
+      if (weather && weatherClaims.length) {
         const checkedAt = this.store.now();
         const range = eveningWeatherTaskRange(weather, checkedAt);
         const priorTasks = await tx.get(

@@ -133,6 +133,8 @@ export interface PulseBillMailQuery {
   now: Date;
   ingestedBy: Date;
   dueThrough: string;
+  /** Discover candidates for the separately deduped due-day stack stage. */
+  dueDayOnly?: true;
   minImportance: number;
   limit: number;
 }
@@ -155,7 +157,9 @@ export function pulseBillMailCandidate(
   const invoice = admittedBillEmailEvidence(row);
   if (
     invoice?.kind !== 'invoice' ||
-    invoice.dueDate > input.dueThrough ||
+    (input.dueDayOnly
+      ? invoice.dueDate !== input.dueThrough
+      : invoice.dueDate > input.dueThrough) ||
     !row.actionable ||
     !Number.isFinite(row.importance) ||
     row.importance < input.minImportance ||

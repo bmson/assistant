@@ -1,5 +1,5 @@
 import { revalidatePath } from 'next/cache';
-import { authMode, isAuthed, requireOwner } from '@/auth';
+import { authMode, requireOwner } from '@/auth';
 import { householdMailRuntime, householdSchoolAddonConfig } from '@/lib/household-mail-runtime';
 import { btn, SectionHeading } from '@/lib/ui';
 import { HouseholdMailCount } from './household-mail-count';
@@ -20,11 +20,6 @@ export async function HouseholdMailSharing() {
   if (service === null) return null;
   const settings = await service?.ownerSettings().catch(() => null);
   const schoolAddon = householdSchoolAddonConfig();
-  const schoolForms =
-    service && (await isAuthed()) ? await service.schoolForms().catch(() => undefined) : undefined;
-  const distinctSchoolForms = new Map(
-    schoolForms?.map((form) => [JSON.stringify([form.formName, form.cutoffDate]), form]),
-  );
   return (
     <section id="household-mail-sharing" className="grid gap-4">
       <SectionHeading title="Household mail sharing" />
@@ -37,25 +32,16 @@ export async function HouseholdMailSharing() {
       ) : (
         <p>{settings ? 'Household mail sharing is off.' : 'Couldn’t verify sharing.'}</p>
       )}
-      {(schoolAddon || schoolForms) && (
+      {(schoolAddon || settings?.schoolEnabled) && (
         <div>
           <h3>School form deadlines</h3>
-          {schoolForms?.length ? (
-            <ul>
-              {Array.from(distinctSchoolForms, ([key, { formName, cutoffDate }]) => (
-                <li key={key}>
-                  {formName} · Due <time dateTime={cutoffDate}>{cutoffDate}</time> ·
-                  Participant-shared
-                </li>
-              ))}
-            </ul>
+          {settings?.schoolEnabled ? (
+            <HouseholdMailCount kind="school" />
           ) : (
             <p>
-              {schoolForms === null
+              {settings
                 ? 'School deadline sharing is off.'
-                : schoolForms === undefined
-                  ? 'Couldn’t verify school deadline sharing.'
-                  : 'No school deadlines shared.'}
+                : 'Couldn’t verify school deadline sharing.'}
             </p>
           )}
         </div>

@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 import {
   type BriefingDelivery,
+  type BriefingSchoolCarePublication,
+  type BriefingSchoolPickupPublication,
+  briefingSchoolCareIsCurrent,
+  briefingSchoolPickupIsCurrent,
+  type EveningWeatherEvidence,
   eligibleRankedPromise,
   type GroundedBill,
   horizonUrgency,
@@ -20,13 +25,14 @@ import {
   verifiedPersonalCommitment,
 } from './calendar-relationship.js';
 import { hasVerifiedEventStart } from './outdoor-event-weather.js';
+import type { WeatherImpactItem } from './weather-impact.js';
 
 export const MORNING_STACK_TARGET = 3;
 const text = (value: string) => truncateAtBoundary(collapseWhitespace(value), 180);
 
 function moment(
   id: string,
-  category: 'calendar' | 'commitment' | 'email',
+  category: 'calendar' | 'commitment' | 'email' | 'school' | 'weather',
   due: number,
   title: string,
   why: string,
@@ -60,8 +66,81 @@ function withDeliveryDate(shipment: ReturnType<typeof moment>, deliveryDate: str
   return shipment;
 }
 
+type SchoolCareFinding = {
+  item: { title: string; detail: string; date: string };
+  source: BriefingSchoolCarePublication;
+};
+
+function schoolMomentId(kind: 'pickup' | 'care', identity: readonly string[]) {
+  const digest = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+  return `morning-school-${kind}:${digest}`;
+}
+
+export function morningSchoolPickupKey(row: BriefingSchoolPickupPublication) {
+  return schoolMomentId('pickup', [
+    row.ownerId,
+    row.childId,
+    row.ownerDay,
+    row.source.calendarId,
+    row.source.eventId,
+    row.source.revision,
+    row.pickupAt,
+  ]);
+}
+
+export function morningSchoolCareKey({ item, source }: SchoolCareFinding) {
+  return schoolMomentId('care', [
+    source.plan.ownerId,
+    source.plan.childId,
+    source.ownerDay,
+    source.plan.revision,
+    source.endsAt,
+    item.title,
+    item.detail,
+  ]);
+}
+
+export function schoolPickupDisplay(row: BriefingSchoolPickupPublication) {
+  const time = new Intl.DateTimeFormat('en-US', {
+    timeZone: row.timeZone,
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  }).format(new Date(row.pickupAt));
+  return {
+    title: `Early dismissal · pickup at ${time}`,
+    detail: collapseWhitespace(row.childLabel).slice(0, 80),
+    date: row.date,
+    pickupAt: row.pickupAt,
+    schoolOccurrence: row.source,
+  };
+}
+
 export function morningCommitmentKey(row: Records['commitments']) {
   return `morning-commitment:${row.id}:${row.dueAt?.getTime()}`;
+}
+
+export interface RankedMorningWeather {
+  item: WeatherImpactItem;
+  evidence: EveningWeatherEvidence;
+  source: BriefingCalendarEvent;
+}
+
+function weatherCalendarFacts(event: BriefingCalendarEvent) {
+  return JSON.stringify([
+    event.calendarId,
+    event.eventId,
+    Date.parse(event.start),
+    Date.parse(event.end),
+    event.status,
+    collapseWhitespace(event.summary),
+    collapseWhitespace(event.location ?? ''),
+    collapseWhitespace(event.description ?? ''),
+  ]);
+}
+
+export function morningWeatherCardId(day: string, occurrence: string) {
+  return `weather-impact:morning:${day}:${occurrence}`;
 }
 
 export function selectMorningStack(input: {
@@ -75,6 +154,9 @@ export function selectMorningStack(input: {
   calendar: readonly EventSalience[];
   calendarLeadKeys: ReadonlyMap<BriefingCalendarEvent, string>;
   alreadyLedCalendar: ReadonlySet<string>;
+  schoolPickups: readonly BriefingSchoolPickupPublication[];
+  schoolCare: readonly SchoolCareFinding[];
+  morningWeather: readonly RankedMorningWeather[];
   displayEvent: (event: BriefingCalendarEvent) => BriefingCalendarEvent;
 }) {
   const { now, timeZone } = input;
@@ -157,8 +239,14 @@ export function selectMorningStack(input: {
   const sharedSubject = input.rankingV2
     ? corroboratedSubjectOverlaps(calendar.map(({ event }) => event))
     : new Set();
+  const weatherSources = new Set(
+    input.morningWeather.map(({ source }) => weatherCalendarFacts(source)),
+  );
   const unsaidEvents = calendar.flatMap(({ event }) =>
-    input.alreadyLedCalendar.has(input.calendarLeadKeys.get(event) ?? '') ? [] : [event],
+    input.alreadyLedCalendar.has(input.calendarLeadKeys.get(event) ?? '') ||
+    (!sharedSubject.has(event) && weatherSources.has(weatherCalendarFacts(event)))
+      ? []
+      : [event],
   );
   const calendarMoments = canonicalOccurrenceGroups(unsaidEvents).flatMap((group) => {
     const event = group.sort((a, b) =>
@@ -192,7 +280,104 @@ export function selectMorningStack(input: {
     ];
   });
 
-  const ranked = [...invoice, ...shipments, ...commitments, ...calendarMoments].sort((a, b) => {
+  const schoolPickups = input.schoolPickups
+    .filter((row) => briefingSchoolPickupIsCurrent(row, timeZone, now))
+    .map((row) => {
+      const { title, detail, ...source } = schoolPickupDisplay(row);
+      const due = new Date(row.pickupAt);
+      const candidate = moment(
+        morningSchoolPickupKey(row),
+        'school',
+        +due,
+        title,
+        detail,
+        'Check today’s pickup plan.',
+        row.timeZone,
+        scoreEligibleMoment('school-day-change', {
+          urgency: horizonUrgency(due, now, 'digest'),
+          confidence: 1,
+          novelty: 1,
+          preference: 1,
+        }),
+      );
+      return {
+        ...candidate,
+        part: { ...candidate.part, data: { ...candidate.part.data, ...source } },
+      };
+    });
+  const schoolCare = input.schoolCare
+    .filter(({ source }) => briefingSchoolCareIsCurrent(source, timeZone, now))
+    .map(({ item, source }) => {
+      const due = new Date(source.endsAt);
+      const candidate = moment(
+        morningSchoolCareKey({ item, source }),
+        'school',
+        +due,
+        text(item.title),
+        text(item.detail),
+        'Check the saved care plan.',
+        source.schoolTimeZone,
+        scoreEligibleMoment('break-coverage', {
+          urgency: horizonUrgency(due, now, 'digest'),
+          confidence: 1,
+          novelty: 1,
+          preference: 1,
+        }),
+      );
+      return {
+        ...candidate,
+        part: {
+          ...candidate.part,
+          data: {
+            ...candidate.part.data,
+            schoolCareOccurrence: {
+              date: source.schoolDay,
+              revision: source.plan.revision,
+              endsAt: source.endsAt,
+            },
+          },
+        },
+      };
+    });
+  const weatherMoments = input.morningWeather.map(({ item, evidence }) => {
+    const startsAt = new Date(evidence.eventStartsAt);
+    const candidate = moment(
+      morningWeatherCardId(today, evidence.occurrence),
+      'weather',
+      +startsAt,
+      text(item.title),
+      text(item.meta ?? ''),
+      text(item.detail ?? 'Check the organizer’s rain plan.'),
+      item.weatherImpact.timeZone,
+      scoreEligibleMoment('weather-impact', {
+        urgency: horizonUrgency(startsAt, now, 'digest'),
+        confidence: 1,
+        novelty: 1,
+        preference: 1,
+      }),
+    );
+    return {
+      ...candidate,
+      part: {
+        ...candidate.part,
+        data: {
+          ...candidate.part.data,
+          weatherImpact: item.weatherImpact,
+          startsAt: startsAt.toISOString(),
+        },
+      },
+    };
+  });
+
+  const ranked = [
+    ...invoice,
+    ...shipments,
+    ...commitments,
+    ...calendarMoments,
+    ...schoolPickups,
+    ...schoolCare,
+    ...weatherMoments,
+  ].sort((a, b) => {
     // A verified invoice due this morning and an explicit current Dream nomination
     // retain their reserved places. The remaining seven-card capacity uses common scoring.
     if (a.due < 0 || b.due < 0)
@@ -203,13 +388,14 @@ export function selectMorningStack(input: {
       a.part.data.id.localeCompare(b.part.data.id)
     );
   });
-  const selected = [
-    ...new Map(
-      ranked
-        .filter((candidate) => !input.rankingV2 || candidate.score > 0)
-        .map((candidate) => [candidate.part.data.id, candidate]),
-    ).values(),
-  ].slice(0, MAX_MORNING_STACK_CARDS);
+  const seen = new Set<string>();
+  const selected = ranked
+    .filter(({ score, part }) => {
+      if ((input.rankingV2 && score <= 0) || seen.has(part.data.id)) return false;
+      seen.add(part.data.id);
+      return true;
+    })
+    .slice(0, MAX_MORNING_STACK_CARDS);
   return {
     cards: selected.map(({ part }) => part),
     calendarLeadKeys: selected.flatMap(({ calendarLeadKey }) =>

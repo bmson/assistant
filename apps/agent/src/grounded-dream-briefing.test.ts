@@ -971,6 +971,128 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               next: { taskId: next.task.id, ...next.receipt, momentKeys: [nextKey] },
             }),
           );
+          promiseDraft = false;
+          const stageAdvanceBill = async (day: number) => {
+            const advanceDay = day - 3;
+            setClock(`2027-01-${advanceDay}T14:00:00Z`);
+            const invoice = await admit(
+              `Invoice ALDER-${day}: USD 24.00 is due on January ${day}, 2027.`,
+            );
+            setClock(`2027-01-${advanceDay}T15:45:00Z`);
+            await briefing();
+            setClock(`2027-01-${advanceDay}T19:00:00Z`);
+            const { task } = await persistence.tasks.createTask({
+              agentId,
+              type: 'scheduled',
+              trust: 'assistant',
+              trigger: { source: 'schedule', payload: { job: 'pulse.check' } },
+            });
+            const result = await executeTask(
+              {
+                ...executor,
+                notifyOwner: undefined,
+                emailThreadReader: async ({ threadId }) =>
+                  threadId === `thread-${invoice.providerMessageId}`
+                    ? {
+                        threadId,
+                        latestMessageId: invoice.providerMessageId,
+                        latestReceivedAt: invoice.time,
+                      }
+                    : null,
+              },
+              task.id,
+            );
+            expect(result.outcome, result.detail).toBe('done');
+            expect(result.detail).toContain('bill-due');
+            const key = billDueMomentKey(invoice.fact.identity);
+            const dueDayKey = `${key}:due-day:2027-01-${day}`;
+            const notices = (await noticeRows()).filter((message) => message.taskId === task.id);
+            expect(notices).toHaveLength(1);
+            expect(notices[0]?.parts).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({ data: expect.objectContaining({ id: key }) }),
+              ]),
+            );
+            const ledger = await billLedger(key);
+            expect(ledger).toEqual([
+              expect.objectContaining({ kind: 'bill-due', deliveredAt: clock, pinged: false }),
+            ]);
+            expect(await billLedger(dueDayKey)).toEqual([]);
+            return { key, dueDayKey, taskId: task.id, notices, ledger };
+          };
+          const unpaidAdvance = await stageAdvanceBill(27);
+          const paidAdvance = await stageAdvanceBill(28);
+          setClock('2027-01-26T15:45:00Z');
+          await briefing();
+          expect(await billLedger(unpaidAdvance.dueDayKey)).toEqual([]);
+
+          setClock('2027-01-27T08:30:00Z');
+          nominations = [1];
+          await dream(2);
+          setClock('2027-01-27T15:45:00Z');
+          const dueDay = await briefing();
+          if (!dueDay.receipt) throw new Error('Missing due-day briefing receipt');
+          const dueView = await getChatConversationView(chat, dueDay.receipt.conversationId, {
+            now: clock,
+          });
+          const dueMessage = dueView?.messages.find(({ id }) => id === dueDay.receipt?.messageId);
+          expect(dueMessage?.parts).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                data: expect.objectContaining({
+                  id: unpaidAdvance.dueDayKey,
+                  title: 'Invoice ALDER-27',
+                  summary: `$24.00 due today · ${ISSUER}`,
+                }),
+              }),
+            ]),
+          );
+          const dueLedger = await billLedger(unpaidAdvance.dueDayKey);
+          expect(dueLedger).toEqual([
+            expect.objectContaining({ kind: 'bill-due', deliveredAt: clock, pinged: false }),
+          ]);
+          expect(await billLedger(unpaidAdvance.key)).toEqual(unpaidAdvance.ledger);
+          expect(
+            await runBriefing(executor, {
+              agentId,
+              now: clock,
+              taskId: dueDay.task.id,
+              trigger: dueDay.task.trigger,
+            }),
+          ).toMatchObject({ outcome: { kind: 'delivered', messageId: dueDay.receipt.messageId } });
+          expect(await billLedger(unpaidAdvance.dueDayKey)).toEqual(dueLedger);
+
+          setClock('2027-01-28T08:30:00Z');
+          await dream(2);
+          setClock('2027-01-28T14:00:00Z');
+          await admit(
+            'Payment received in full for invoice ALDER-28: USD 24.00. Balance due: USD 0.00.',
+          );
+          setClock('2027-01-28T15:45:00Z');
+          const afterPayment = await briefing();
+          expect(await billLedger(paidAdvance.dueDayKey)).toEqual([]);
+          expect(await billLedger(paidAdvance.key)).toEqual(paidAdvance.ledger);
+          const afterPaymentMessage = (await noticeRows()).find(
+            ({ id }) => id === afterPayment.receipt?.messageId,
+          );
+          expect(JSON.stringify(afterPaymentMessage?.parts ?? [])).not.toContain(
+            'Invoice ALDER-28',
+          );
+          console.info(
+            'D1_BILL_STAGE_READBACK',
+            JSON.stringify({
+              driver,
+              advance: unpaidAdvance,
+              dueDay: {
+                taskId: dueDay.task.id,
+                publication: dueDay.receipt,
+                dueLedger,
+                message: dueMessage,
+              },
+              paidAdvance,
+              afterPayment: afterPayment.receipt,
+            }),
+          );
         } finally {
           vi.useRealTimers();
           if (store) await disposeStore(store);

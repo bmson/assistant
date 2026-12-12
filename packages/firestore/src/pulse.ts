@@ -41,6 +41,7 @@ import {
   pulseNoticeMessageId,
   RENEWAL_LEDGER_LIMIT,
   type Records,
+  renewalNoModelDispatchWitness,
   type SuggestionRecord,
   securityIncidentId,
   tripPackMayPublish,
@@ -126,6 +127,11 @@ export class FirestorePulseRepository implements PulseRepository {
   constructor(
     readonly store: InstallationStore,
     private readonly recheckRenewal?: PulseRenewalRecheck<Transaction>,
+    private readonly renewalExecution?: {
+      taskId: string;
+      occurrenceId: string;
+      leaseToken: string;
+    },
   ) {
     this.packs = new FirestoreSituationPackReadRepository(store);
   }
@@ -384,7 +390,7 @@ export class FirestorePulseRepository implements PulseRepository {
       .where('agentId', '==', agentId)
       .where('actionable', '==', true)
       .where('billEvidence.kind', '==', 'invoice')
-      .where('billEvidence.dueDate', '<=', input.dueThrough)
+      .where('billEvidence.dueDate', input.dueDayOnly ? '==' : '<=', input.dueThrough)
       .orderBy('billEvidence.dueDate', 'desc')
       .limit(PULSE_BILL_DISCOVERY_LIMIT)
       .get();
@@ -397,7 +403,11 @@ export class FirestorePulseRepository implements PulseRepository {
       const candidate = pulseBillMailCandidate(row, input);
       if (!candidate) continue;
       if (
-        await this.momentAlreadyAdmitted(agentId, billDueMomentKey(candidate.billInvoice.identity))
+        !input.dueDayOnly &&
+        (await this.momentAlreadyAdmitted(
+          agentId,
+          billDueMomentKey(candidate.billInvoice.identity),
+        ))
       )
         continue;
       if ((await this.billStatus(agentId, candidate.billInvoice, input.now)).kind !== 'due')
@@ -701,6 +711,7 @@ export class FirestorePulseRepository implements PulseRepository {
         }
         publishedTrip = publishedLeaveTrip(leaveTrip, input.leaveTripSource, randomUUID());
       }
+      let renewalWitness: ReturnType<typeof renewalNoModelDispatchWitness> | undefined;
       let resolutionPart: ReturnType<typeof pulseMailResolutionPart> = null;
       let notice = input.notice;
       let summary = input.moment.summary;
@@ -735,6 +746,26 @@ export class FirestorePulseRepository implements PulseRepository {
         if (batch.status !== 'ready') return batch;
         notice = batch.notice;
         summary = batch.summary;
+        const execution = this.renewalExecution;
+        if (execution && input.taskId === execution.taskId && input.moment.kind === 'renewal') {
+          const task = await tx.get(this.store.doc('tasks', execution.taskId));
+          const lockedUntil = decodeRecord<{ lockedUntil?: Date }>(task.data() ?? {}).lockedUntil;
+          if (
+            task.get('id') === execution.taskId &&
+            task.get('agentId') === input.agentId &&
+            task.get('type') === 'scheduled' &&
+            task.get('trigger.payload.job') === 'renewal.digest' &&
+            task.get('externalEventId') === execution.occurrenceId &&
+            task.get('status') === 'running' &&
+            task.get('leaseToken') === execution.leaseToken &&
+            lockedUntil instanceof Date &&
+            lockedUntil > this.store.now()
+          )
+            renewalWitness = renewalNoModelDispatchWitness(
+              execution.taskId,
+              execution.occurrenceId,
+            );
+        }
       }
       if (input.bookingSource) {
         const source = input.bookingSource;
@@ -1014,6 +1045,7 @@ export class FirestorePulseRepository implements PulseRepository {
         now: input.now,
         extraParts: [
           ...notice.extraParts,
+          ...(renewalWitness ? [renewalWitness] : []),
           ...(resolutionPart ? [resolutionPart] : []),
           ...(suggestion
             ? [

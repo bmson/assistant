@@ -76,18 +76,35 @@ export async function renewalDigestJob(deps: AgentDeps, task: TaskRow, now: Date
           ...base,
           timeZone: timezone,
         });
-      const admission = new FirestorePulseRepository(store, (tx, current, fence, at) =>
-        recheckRenewals(
-          {
-            mayReadMail: async (id) =>
-              id === agentId && permitted((await tx.get(schedule)).data(), current.timeZone),
-            signals: { list: (query) => listFirestoreSignals(store, query, tx) },
-            source: (id, sourceId) => readFirestoreRenewalSource(store, id, sourceId, tx),
-          },
-          current,
-          fence,
-          at,
-        ),
+      // Older or resumed executions have no complete no-dispatch witness.
+      const firstExecution =
+        task.externalEventId &&
+        task.leaseToken &&
+        task.queueGeneration === 0 &&
+        task.attempt === 0 &&
+        task.reclaimCount === 0 &&
+        task.plan === null &&
+        task.state &&
+        typeof task.state === 'object' &&
+        !Array.isArray(task.state) &&
+        Object.keys(task.state).length === 0
+          ? { taskId: task.id, leaseToken: task.leaseToken, occurrenceId: task.externalEventId }
+          : undefined;
+      const admission = new FirestorePulseRepository(
+        store,
+        (tx, current, fence, at) =>
+          recheckRenewals(
+            {
+              mayReadMail: async (id) =>
+                id === agentId && permitted((await tx.get(schedule)).data(), current.timeZone),
+              signals: { list: (query) => listFirestoreSignals(store, query, tx) },
+              source: (id, sourceId) => readFirestoreRenewalSource(store, id, sourceId, tx),
+            },
+            current,
+            fence,
+            at,
+          ),
+        firstExecution,
       );
       return runRenewalDigest(
         {

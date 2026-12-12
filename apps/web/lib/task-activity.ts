@@ -49,6 +49,7 @@ import {
   firestorePulsePhoneHoldClaims,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
+import { firestoreWatchActivity } from '@assistant/firestore/watch-activity';
 import type {
   ActivityArchiveScope,
   PendingChecklistCancellationInput,
@@ -304,6 +305,16 @@ export async function getActivityPulseCardRatings(asOf: Date) {
       id,
       asOf,
     );
+  } catch {
+    return null;
+  }
+}
+
+/** Watch effects retain a latest disposition independently of the Pulse report. */
+export async function getActivityWatchTelemetry(asOf: Date) {
+  try {
+    const { id } = await getAgentIdentity();
+    return id ? await firestoreWatchActivity(getFirestoreInstallationStore(), id, asOf) : null;
   } catch {
     return null;
   }
