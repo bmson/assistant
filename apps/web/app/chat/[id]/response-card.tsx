@@ -72,6 +72,7 @@ import type { ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import { ConfirmCalendarEncounter } from '@/app/people/reconnect-encounter';
+import { ownerCardTimeLabel, savedCardInstant } from '@/lib/saved-card-time';
 import { chip, focusRing, microLabelClass } from '@/lib/ui';
 import {
   CalendarHouseholdComparison,
@@ -93,7 +94,6 @@ import { NewsStoryFeedback } from './news-story-feedback';
 import { PulseCardRating } from './pulse-card-rating';
 import { PulseMailActions } from './pulse-mail-actions';
 import { RouteCard } from './route-card';
-import { ownerCardTimeLabel, savedCardInstant } from './saved-card-time';
 import { savedMailDateLabel } from './saved-mail-date';
 import { ScoreboardCard } from './scoreboard-card';
 import { SecurityCardAction } from './security-card-action';
