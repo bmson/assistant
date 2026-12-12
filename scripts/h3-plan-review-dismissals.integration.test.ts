@@ -52,6 +52,7 @@ import {
   firestorePulsePhoneHoldClaims,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
+import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
 import { firestoreReminderCostPublications } from '@assistant/firestore/reminder-cost-publications';
 import {
   curiosityMessageId,
@@ -59,9 +60,11 @@ import {
   eveningNoModelDispatchWitness,
   momentReceiptId,
   nextCivilDay,
+  notificationLeg,
   ownerLocalDay,
   ownerLocalMinutes,
   pulseNoticeMessageId,
+  RENEWAL_DIGEST_SCHEDULE,
   renewalDigestMomentKey,
   savedScheduledPublicationClaims,
   shipmentNoticeKeys,
@@ -73,6 +76,7 @@ import type { ApnsClient } from '@assistant/tools/modules/push';
 import { eq } from 'drizzle-orm';
 import { chromium } from 'playwright';
 import { expect, it, vi } from 'vitest';
+import { policyGatedOutOfBand } from '../apps/agent/src/deps.js';
 import {
   publishFirestoreSweepRecovery,
   publishPostgresSweepRecovery,
@@ -102,6 +106,7 @@ import {
 import { decodeRecord, encodeRecord } from '../packages/firestore/src/store.js';
 import { type EmailSyncDeps, processMessage } from '../packages/modules/src/google/email-sync.js';
 import { notifyOwnerByPush } from '../packages/modules/src/push/channel.js';
+import { recordWatchFire } from '../packages/modules/src/watches/fire.js';
 import {
   basic5IsolatedWebEnvironment,
   createBasic5AuthCookie,
@@ -110,6 +115,12 @@ import {
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 const ownerEmail = 'h3-fixture@example.test';
+const embeddingSpace = {
+  provider: 'synthetic',
+  model: 'h3-fixture',
+  dimensions: 1536,
+  revision: '1',
+};
 const hour = 3_600_000;
 const activityOnly = process.env.H3_ACTIVITY_READBACK_ONLY === '1';
 const savedDeliveryCount = activityOnly ? 17 : 16;
@@ -140,6 +151,12 @@ async function dismissInChat(input: {
   dismissMail: () => Promise<void>;
   setMailHidden: (hidden: boolean) => Promise<void>;
   setNewPublicationsHidden: (hidden: boolean) => Promise<void>;
+  pulseCosts: {
+    taskId: string;
+    messageIds: string[];
+    renewalTaskId: string;
+    renewalMessageId: string;
+  } | null;
   reminderCosts: {
     metered: { taskId: string; messageId: string };
     unknown: { taskId: string; messageId: string };
@@ -265,6 +282,7 @@ async function dismissInChat(input: {
     const anonymousBody = await anonymous.text();
     expect(anonymousBody).not.toContain('Plan needs review suggestions');
     expect(anonymousBody).not.toContain('Proactive Chat deliveries');
+    expect(anonymousBody).not.toContain('Watch activity');
     if (input.storeId) {
       const anonymousCosts = await fetch(`${origin}/costs`, { redirect: 'manual' });
       expect(await anonymousCosts.text()).not.toContain('Proactive publishing model cost');
@@ -279,6 +297,28 @@ async function dismissInChat(input: {
     const activity = page.getByRole('region', { name: 'Plan needs review suggestions' });
     await page.goto(`${origin}/tasks`, { timeout: 120_000 });
     await activity.getByText(/0 of 2 dismissed/).waitFor();
+    if (input.storeId) {
+      const watchActivity = page.getByRole('region', { name: 'Watch activity' });
+      const cells = (kind: string) =>
+        watchActivity
+          .getByRole('rowheader', { name: kind, exact: true })
+          .locator('..')
+          .getByRole('cell')
+          .allTextContents();
+      const evidence = process.env.H3_PLAN_REVIEW_EVIDENCE;
+      await expect.poll(() => cells('Email')).toEqual(['1', '1', '0', 'Quiet hours · 1']);
+      await expect.poll(() => cells('Website')).toEqual(['2', '1', '1', 'None recorded']);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await expect.poll(() => cells('Email')).toEqual(['1', '1', '0', 'Quiet hours · 1']);
+      await expect.poll(() => cells('Website')).toEqual(['2', '1', '1', 'None recorded']);
+      if (evidence) {
+        await watchActivity.screenshot({ path: resolve(evidence, 'firestore-watch-activity.png') });
+        await writeFile(
+          resolve(evidence, 'firestore-watch-activity.txt'),
+          (await watchActivity.textContent()) ?? '',
+        );
+      }
+    }
     const deliveries = page.getByRole('region', { name: 'Proactive in-app deliveries' });
     expect(await deliveries.textContent()).toContain(`${savedDeliveryCount} saved Chat deliveries`);
     await deliveries.getByText(/Commitments due · 1 delivered/).waitFor();
@@ -419,10 +459,11 @@ async function dismissInChat(input: {
       for (const title of [...withdrawnMeetings, withdrawnBirthday]) {
         expect(await savedBriefing.getByText(title, { exact: true }).count()).toBe(0);
       }
-      await page
-        .getByText(/Scheduled checks resumed after a gap/)
-        .first()
-        .waitFor();
+      const recoveryNotice = page.locator(
+        `[id="message-${input.extraDeliveries.recovery.messageId}"]`,
+      );
+      await recoveryNotice.getByText('Catch-up', { exact: true }).waitFor();
+      await recoveryNotice.getByText(/Scheduled checks resumed after a gap/).waitFor();
       await page.getByText(WATCHDOG_OUTAGE_TEXT.sweep, { exact: true }).first().waitFor();
 
       const dismiss = page
@@ -493,6 +534,55 @@ async function dismissInChat(input: {
           cost.getByRole('row', { name: 'School closures' }).getByRole('cell').allTextContents(),
         )
         .toEqual(['1', '0', '1', '0', '—']);
+      if (input.pulseCosts) {
+        await expect
+          .poll(() =>
+            cost
+              .getByRole('row', { name: 'Pulse review executions' })
+              .getByRole('cell')
+              .allTextContents(),
+          )
+          .toEqual(['1', '1', '0', '0', '$0.006000']);
+        await expect
+          .poll(() =>
+            cost
+              .getByRole('rowheader', { name: 'Monthly renewals', exact: true })
+              .locator('..')
+              .getByRole('cell')
+              .allTextContents(),
+          )
+          .toEqual(['1', '1', '0', '0', '$0.000000']);
+        await expect
+          .poll(() =>
+            cost
+              .getByRole('rowheader', { name: 'Commitments due', exact: true })
+              .locator('..')
+              .getByRole('cell')
+              .allTextContents(),
+          )
+          .toEqual(['1', '0', '1', '0', '—']);
+        await expect
+          .poll(() =>
+            cost
+              .getByRole('rowheader', { name: 'Mail actions', exact: true })
+              .locator('..')
+              .getByRole('cell')
+              .allTextContents(),
+          )
+          .toEqual(['1', '0', '1', '0', '—']);
+        if (evidence)
+          await writeFile(
+            resolve(evidence, 'firestore-pulse-renewal-costs.json'),
+            JSON.stringify(
+              {
+                publications: input.pulseCosts,
+                costs: await cost.textContent(),
+              },
+              null,
+              2,
+            ),
+          );
+      }
       if (input.reminderCosts) {
         const row = cost.getByRole('row', { name: 'Scheduled reminders' });
         await expect
@@ -660,12 +750,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
       return publish(required(candidate), now);
     }
 
-    async function publish(candidate: PulseMoment, now: Date) {
+    async function publish(candidate: PulseMoment, now: Date, taskId?: string) {
       const outcome = await persistNextPulseMoment(pulse, {
         agentId: owner,
         timeZone: 'UTC',
         now,
         candidates: [candidate],
+        ...(taskId ? { taskId } : {}),
         rankingDedupeV2: false,
         observationFence: store
           ? await new FirestorePulseRepository(store).observationFence(owner)
@@ -699,12 +790,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
     async function extendedPublishers() {
       if (db) await db.update(agents).set({ timezone: 'UTC' }).where(eq(agents.id, owner));
       const persistence = store
-        ? createFirestoreExecutionPersistence(store, owner, {
-            provider: 'synthetic',
-            model: 'h3-fixture',
-            dimensions: 1536,
-            revision: '1',
-          })
+        ? createFirestoreExecutionPersistence(store, owner, embeddingSpace)
         : {
             ...createPostgresExecutionPersistence(required(db)),
             emailSync: createPostgresEmailSyncRepository(required(db), owner),
@@ -1508,7 +1594,45 @@ for (const driver of ['postgres', 'firestore'] as const) {
       expect((await publish(commitment, secondAt)).notice).toBeNull();
       if (store) await store.doc('commitments', commitmentId).set(encodeRecord(source));
       else await required(db).insert(commitments).values(source);
-      const published = required((await publish(commitment, secondAt)).notice);
+      const costPersistence =
+        store &&
+        createFirestoreExecutionPersistence(store, owner, {
+          provider: 'synthetic',
+          model: 'h3-test',
+          dimensions: 1536,
+          revision: '1',
+        });
+      const costSchedules = store && new FirestoreScheduleRepository(store);
+      const createCostExecution = async (name: string, job: string, at: Date) => {
+        const schedule = await required(costSchedules || null).ensure({
+          agentId: owner,
+          name,
+          cron: '* * * * *',
+          nextRunAt: at,
+          taskTemplate: { type: 'scheduled', job },
+        });
+        const occurrenceId = `schedule:${schedule.id}:${at.toISOString()}`;
+        const tasks = required(costPersistence || null).tasks;
+        const { task } = await tasks.createTask({
+          agentId: owner,
+          type: 'scheduled',
+          trust: 'assistant',
+          title: name,
+          externalEventId: occurrenceId,
+          trigger: {
+            source: 'schedule',
+            externalEventId: occurrenceId,
+            payload: { job, scheduleId: schedule.id, occurrenceId, schedule: name },
+          },
+        });
+        return { task: required(await tasks.claim(task.id)), occurrenceId };
+      };
+      const pulseCostExecution = costPersistence
+        ? await createCostExecution('Synthetic Pulse job', 'pulse.check', new Date())
+        : null;
+      const published = required(
+        (await publish(commitment, secondAt, pulseCostExecution?.task.id)).notice,
+      );
       const replay = await publish(commitment, secondAt);
       expect(replay.notice).toBeNull();
       expect(replay.alreadySaidKeys).toEqual([commitment.key]);
@@ -1540,11 +1664,25 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const publicationAt = new Date();
       const renewalKey = renewalDigestMomentKey('UTC', publicationAt);
       const recheck = async () => ({ status: 'checked' as const, current: [true, true] });
+      const renewalExecution = store
+        ? await createCostExecution(RENEWAL_DIGEST_SCHEDULE.name, 'renewal.digest', publicationAt)
+        : null;
       const renewalWriter = store
-        ? new FirestorePulseRepository(store, recheck)
+        ? new FirestorePulseRepository(
+            store,
+            recheck,
+            renewalExecution
+              ? {
+                  taskId: renewalExecution.task.id,
+                  occurrenceId: renewalExecution.occurrenceId,
+                  leaseToken: required(renewalExecution.task.leaseToken),
+                }
+              : undefined,
+          )
         : createPostgresPulseAdmissionRepository(required(db), recheck);
       const renewalInput = {
         agentId: owner,
+        ...(renewalExecution ? { taskId: renewalExecution.task.id } : {}),
         observationFence: await renewalWriter.observationFence(owner),
         now: publicationAt,
         pacing: { gapSince: publicationAt, windowSince: publicationAt, dailyCap: 6 },
@@ -1571,6 +1709,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
       expect((await renewalWriter.admitNotice(renewalInput)).status).toBe('already-said');
       issued.messages.push(renewal.messageId);
       issued.moments.push(renewal.momentId);
+      if (renewalExecution && costPersistence)
+        expect(
+          await costPersistence.tasks.completeTask(renewalExecution.task, { status: 'done' }),
+        ).toBe(true);
 
       // The C3 intake fixture drives the actual producer and verifies this group/child shape.
       const closureKey = `commitment-closed:${'c'.repeat(64)}`;
@@ -1736,6 +1878,155 @@ for (const driver of ['postgres', 'firestore'] as const) {
       await setHidden(curiosity.messageId, false);
       await verifyCuriosity(true);
 
+      if (store) {
+        const { firestoreWatchActivity } = await import('@assistant/firestore/watch-activity');
+        const { watches, messages, nudgePolicy } = createFirestoreExecutionPersistence(
+          store,
+          owner,
+          embeddingSpace,
+        );
+        const now = new Date();
+        const empty = await firestoreWatchActivity(store, owner, reportAt());
+        expect(empty.map(({ produced, delivered }) => [produced, delivered])).toEqual([
+          [0, 0],
+          [0, 0],
+        ]);
+        const createWatch = (kind: 'email' | 'web') =>
+          watches.create({
+            agentId: owner,
+            conversationId: notice.conversationId,
+            kind,
+            tier: 'notify',
+            name: `Synthetic ${kind} watch`,
+            match: {},
+            maxFires: null,
+            expiresAt: new Date(+now + hour),
+          });
+        // Use the production gate for the quiet-hours receipt. The website control
+        // instead exercises a failed synthetic transport after saving Chat.
+        const inner = vi.fn(async () => notificationLeg('push', 'failed', 'provider-unavailable'));
+        const gated = policyGatedOutOfBand(
+          required(nudgePolicy),
+          async () => ({ id: owner, timezone: 'UTC' }),
+          {
+            notifyOwner: inner,
+            notifyApprovals: async () => undefined,
+          },
+        );
+        const publish = (watch: Awaited<ReturnType<typeof createWatch>>, triggerRef: string) =>
+          recordWatchFire(
+            {
+              watches,
+              messages,
+              notifyOwner: watch.kind === 'email' ? gated.notifyOwner : inner,
+            },
+            watch,
+            { triggerRef, text: watch.name, channelMessageId: triggerRef },
+            now,
+          );
+        const email = await createWatch('email');
+        const website = await createWatch('web');
+        const mailTrigger = 'gmail:synthetic-activity-email';
+        const webTrigger = 'web:synthetic-activity-website';
+        const mail = await publish(email, mailTrigger);
+        const web = await publish(website, webTrigger);
+        expect(mail.recorded).toBe(true);
+        expect(web.recorded).toBe(true);
+        expect(inner).toHaveBeenCalledTimes(1);
+        expect(await publish(email, mailTrigger)).toMatchObject({
+          recorded: false,
+          fireId: mail.fireId,
+        });
+        expect(await publish(website, webTrigger)).toMatchObject({
+          recorded: false,
+          fireId: web.fireId,
+        });
+        // An admitted occurrence can exist before outbox delivery.
+        const pending = await watches.recordFire({
+          agentId: owner,
+          watchId: website.id,
+          triggerRef: 'web:synthetic-unpublished',
+          summary: 'Undrained watch match',
+          excerpt: '',
+          now,
+        });
+        expect(pending.recorded).toBe(true);
+        const mailEffects = await watches.fireEffectsForFire(owner, required(mail.fireId));
+        const webEffects = await watches.fireEffectsForFire(owner, required(web.fireId));
+        const dashboard = required(mailEffects.find(({ kind }) => kind === 'dashboard_notice'));
+        const { messageId } = dashboard.result as { messageId: string };
+        expect(messageId).toBeTruthy();
+        expect(mailEffects).toContainEqual(
+          expect.objectContaining({
+            kind: 'owner_notification',
+            result: notificationLeg('out-of-band', 'held', 'quiet-hours'),
+          }),
+        );
+        expect(webEffects).toContainEqual(
+          expect.objectContaining({
+            kind: 'owner_notification',
+            result: notificationLeg('push', 'failed', 'provider-unavailable'),
+          }),
+        );
+        const totals = await firestoreWatchActivity(store, owner, reportAt());
+        expect(totals).toEqual([
+          {
+            kind: 'email',
+            produced: 1,
+            delivered: 1,
+            holds: { 'quiet-hours': 1, 'sleep-window': 0, 'daily-cap': 0 },
+          },
+          {
+            kind: 'web',
+            produced: 2,
+            delivered: 1,
+            holds: { 'quiet-hours': 0, 'sleep-window': 0, 'daily-cap': 0 },
+          },
+        ]);
+        expect(await firestoreWatchActivity(store, foreign, reportAt())).toEqual(empty);
+        expect(await firestoreWatchActivity(store, owner, new Date(+now + 24 * hour))).toEqual(
+          totals,
+        );
+        expect(await firestoreWatchActivity(store, owner, new Date(+now + 24 * hour + 1))).toEqual(
+          empty,
+        );
+        const conversation = store.doc('conversations', notice.conversationId);
+        await conversation.update({ agentId: foreign });
+        try {
+          const [foreignClaim] = await firestoreWatchActivity(store, owner, reportAt());
+          expect(foreignClaim).toMatchObject({
+            produced: 1,
+            delivered: 0,
+            holds: { 'quiet-hours': 0 },
+          });
+        } finally {
+          await conversation.update({ agentId: owner });
+        }
+        await setHidden(messageId, true);
+        const [hidden] = await firestoreWatchActivity(store, owner, reportAt());
+        expect(hidden).toMatchObject({ produced: 1, delivered: 0, holds: { 'quiet-hours': 0 } });
+        await setHidden(messageId, false);
+        expect(await firestoreWatchActivity(store, owner, reportAt())).toEqual(totals);
+        const evidence = process.env.H3_PLAN_REVIEW_EVIDENCE;
+        if (evidence)
+          await writeFile(
+            resolve(evidence, 'firestore-watch-receipts.json'),
+            JSON.stringify(
+              {
+                window: { startInclusive: now, expiresAfter: new Date(+now + 24 * hour) },
+                mailFireId: mail.fireId,
+                websiteFireId: web.fireId,
+                pendingFireId: pending.fireId,
+                mailEffects,
+                webEffects,
+                totals,
+              },
+              null,
+              2,
+            ),
+          );
+      }
+
       const mailAt = new Date();
       const mail = mailMoment(
         {
@@ -1751,6 +2042,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       );
       const mailNotice = await pulse.admitNotice({
         agentId: owner,
+        ...(pulseCostExecution ? { taskId: pulseCostExecution.task.id } : {}),
         observationFence: question.observationFence,
         moment: { key: mail.key, kind: mail.kind, summary: mail.text },
         now: mailAt,
@@ -1808,6 +2100,56 @@ for (const driver of ['postgres', 'firestore'] as const) {
       expect(await mailRating()).toBeUndefined();
       expect(await read(owner, reportAt(), 'mail-action')).toEqual({ eligible: 0, dismissed: 0 });
       await setMailHidden(false);
+      let pulseCosts: Parameters<typeof dismissInChat>[0]['pulseCosts'] = null;
+      if (store && pulseCostExecution && costPersistence && renewalExecution) {
+        const taskId = pulseCostExecution.task.id;
+        const event = {
+          source: 'model' as const,
+          taskId,
+          usd: 0.006,
+          evidence: { basis: 'token_rate' as const },
+          idempotencyKey: `test-pulse:${taskId}`,
+        };
+        await costPersistence.costs.record(event);
+        await costPersistence.costs.record(event);
+        expect(
+          await costPersistence.tasks.completeTask(pulseCostExecution.task, { status: 'done' }),
+        ).toBe(true);
+        const readCosts = () => firestorePulseCostPublications(store, owner, reportAt());
+        const { claims, publications } = await readCosts();
+        expect(proactivePublishingCostsView(claims, publications)).toMatchObject({
+          pulseExecutions: { saved: 1, known: 1, estimatedMicros: 6_000 },
+          renewals: { saved: 1, known: 1, provenZero: 1 },
+          byKind: expect.arrayContaining([
+            { label: 'Commitments due', saved: 1, shared: 1, unknown: 0 },
+            { label: 'Mail actions', saved: 1, shared: 1, unknown: 0 },
+          ]),
+        });
+        expect(await firestorePulseCostPublications(store, foreign, reportAt())).toEqual({
+          claims: [],
+          publications: [],
+        });
+        await setMailHidden(true);
+        try {
+          const hidden = await readCosts();
+          expect(hidden.claims.some(({ momentKey }) => momentKey === mail.key)).toBe(false);
+          expect(
+            proactivePublishingCostsView(hidden.claims, hidden.publications).pulseExecutions,
+          ).toMatchObject({
+            saved: 1,
+            known: 1,
+            estimatedMicros: 6000,
+          });
+        } finally {
+          await setMailHidden(false);
+        }
+        pulseCosts = {
+          taskId,
+          messageIds: [published.messageId, mailNotice.messageId],
+          renewalTaskId: renewalExecution.task.id,
+          renewalMessageId: renewal.messageId,
+        };
+      }
       let reminderCosts: Parameters<typeof dismissInChat>[0]['reminderCosts'] = null;
       if (store) {
         const persistence = createFirestoreExecutionPersistence(store, owner, {
@@ -2011,6 +2353,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           setNewPublicationsHidden,
           setEveningWitness,
           reminderCosts,
+          pulseCosts,
           commitment: {
             momentId: published.momentId,
             messageId: published.messageId,

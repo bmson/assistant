@@ -7,6 +7,7 @@ import {
   firestoreBriefingCostPublications,
   getFirestoreMobileCosts,
 } from '@assistant/firestore';
+import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
 import { firestoreReminderCostPublications } from '@assistant/firestore/reminder-cost-publications';
 import { COST_BASIS_LABELS, costBasis } from '@assistant/persistence';
 import Link from 'next/link';
@@ -58,19 +59,26 @@ export default async function CostsPage() {
     try {
       dashboard = await getFirestoreMobileCosts(store, config.FIRESTORE_AGENT_ID);
       const asOf = new Date();
-      const [briefings, reminders] = await Promise.allSettled([
+      const [briefings, reminders, pulse] = await Promise.allSettled([
         firestoreBriefingCostPublications(store)(config.FIRESTORE_AGENT_ID, asOf),
         firestoreReminderCostPublications(store, config.FIRESTORE_AGENT_ID, asOf),
+        firestorePulseCostPublications(store, config.FIRESTORE_AGENT_ID, asOf),
       ]);
       if (briefings.status === 'rejected') missingPublicationKinds.push('Briefings');
       if (reminders.status === 'rejected') missingPublicationKinds.push('Scheduled reminders');
-      if (briefings.status === 'fulfilled' || reminders.status === 'fulfilled') {
+      if (pulse.status === 'rejected') missingPublicationKinds.push('Pulse and monthly renewals');
+      if (
+        briefings.status === 'fulfilled' ||
+        reminders.status === 'fulfilled' ||
+        pulse.status === 'fulfilled'
+      ) {
         try {
           publishingCosts = proactivePublishingCostsView(
-            [],
+            pulse.status === 'fulfilled' ? pulse.value.claims : [],
             [
               ...(briefings.status === 'fulfilled' ? briefings.value : []),
               ...(reminders.status === 'fulfilled' ? reminders.value : []),
+              ...(pulse.status === 'fulfilled' ? pulse.value.publications : []),
             ],
           );
         } catch {

@@ -1,4 +1,5 @@
 import { type ActivityFilter, terminalTaskStatuses } from '@assistant/application/tasks';
+import { loadConfig } from '@assistant/config';
 import {
   CalendarClock,
   CircleCheck,
@@ -18,6 +19,7 @@ import {
   getActivityProactivePublications,
   getActivityPulseCardRatings,
   getActivityPulsePhoneHolds,
+  getActivityWatchTelemetry,
   listTaskActivity,
 } from '@/lib/task-activity';
 import {
@@ -38,6 +40,7 @@ import { archiveTask, restoreTask } from './actions';
 import { ProactivePublishingCosts } from './proactive-publications';
 import { SecurityNoticeReview } from './security-notice-review';
 import { SpendingActivityReview } from './spending-activity-review';
+import { WatchActivity } from './watch-activity';
 
 export const metadata = { title: 'Activity' };
 
@@ -99,18 +102,21 @@ export default async function TasksPage({
     : 'all';
   const now = new Date();
   const showPulseActivity = !archived && filter === 'all';
+  const showWatchActivity = showPulseActivity && loadConfig().PERSISTENCE_DRIVER === 'firestore';
   const [
     { items: rows, archivedCount },
     planReview,
     proactivePublications,
     pulsePhoneHolds,
     pulseCardRatings,
+    watchActivity,
   ] = await Promise.all([
     listTaskActivity({ archived, filter }),
     showPulseActivity ? getActivityPlanReviewDismissals(now) : null,
     showPulseActivity ? getActivityProactivePublications(now) : null,
     showPulseActivity ? getActivityPulsePhoneHolds(now) : null,
     showPulseActivity ? getActivityPulseCardRatings(now) : null,
+    showWatchActivity ? getActivityWatchTelemetry(now) : null,
   ]);
   const pulseDeliveries = proactivePublications?.deliveries ?? null;
   const reviewOwnerId =
@@ -266,6 +272,8 @@ export default async function TasksPage({
           ) : null}
         </section>
       ) : null}
+      {showWatchActivity ? <WatchActivity totals={watchActivity} /> : null}
+
       {showPulseActivity ? (
         <section
           aria-labelledby="pulse-card-usefulness"

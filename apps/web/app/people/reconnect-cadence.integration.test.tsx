@@ -36,7 +36,10 @@ function post(personId: string, choice: unknown, expected: unknown, source = ori
   );
 }
 
-for (const driver of ['postgres', 'firestore'] as const) {
+// The web's relationship cadence reads Firestore only (PostgreSQL retirement 2b).
+// The PostgreSQL branches left in this file go in stage 4.
+const drivers: readonly ('postgres' | 'firestore')[] = ['firestore'];
+for (const driver of drivers) {
   it.skipIf(driver === 'firestore' && !/^(localhost|127\.0\.0\.1):\d+$/.test(host))(
     `saves via People and reads the bounded mail-only evidence on ${driver}`,
     async () => {

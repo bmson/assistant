@@ -32,7 +32,10 @@ const post = (body: unknown, source = origin) =>
     }),
   );
 
-for (const driver of ['postgres', 'firestore'] as const) {
+// The web's relationship cadence reads Firestore only (PostgreSQL retirement 2b).
+// The PostgreSQL branches left in this file go in stage 4.
+const drivers: readonly ('postgres' | 'firestore')[] = ['firestore'];
+for (const driver of drivers) {
   it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
     `reads back signed-in reconnect decisions on ${driver}`,
     async () => {
