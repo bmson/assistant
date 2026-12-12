@@ -62,7 +62,10 @@ function publicationCost(publication: BriefingCostPublication) {
     )
       incomplete = true;
   }
-  const noDispatch = publication.noModelDispatch && !dispatched && events.length === 0;
+  const dispatchEvidence = dispatched || publication.modelCallObserved || events.length > 0;
+  if (publication.kind === 'evening-look-ahead' && publication.noModelDispatch && dispatchEvidence)
+    incomplete = true;
+  const noDispatch = publication.noModelDispatch && !dispatchEvidence;
   return {
     hasPricedEvent,
     known: !incomplete && (hasPricedEvent || noDispatch),
