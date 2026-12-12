@@ -6,7 +6,14 @@ import {
 } from '@assistant/persistence';
 import { and, eq, gte, isNull, lt, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
-import { conversations, costEvents, costReservations, messages, tasks } from './schema.js';
+import {
+  conversations,
+  costEvents,
+  costReservations,
+  messages,
+  modelCalls,
+  tasks,
+} from './schema.js';
 
 export function postgresBriefingCostPublications(db: Db): ReadBriefingCostPublications {
   return (agentId, asOf) =>
@@ -41,7 +48,7 @@ export function postgresBriefingCostPublications(db: Db): ReadBriefingCostPublic
         });
         return Promise.all(
           publications.map(async (publication) => {
-            const [events, attempts] = await Promise.all([
+            const [events, attempts, calls] = await Promise.all([
               tx
                 .select({
                   id: costEvents.id,
@@ -69,8 +76,20 @@ export function postgresBriefingCostPublications(db: Db): ReadBriefingCostPublic
                   ),
                 )
                 .limit(briefingCostReadLimit + 1),
+              publication.noModelDispatch
+                ? tx
+                    .select({ id: modelCalls.id })
+                    .from(modelCalls)
+                    .where(eq(modelCalls.taskId, publication.taskId))
+                    .limit(1)
+                : undefined,
             ]);
-            return { ...publication, events, attempts };
+            return {
+              ...publication,
+              ...(calls?.length ? { modelCallObserved: true as const } : {}),
+              events,
+              attempts,
+            };
           }),
         );
       },

@@ -63,8 +63,7 @@ function publicationCost(publication: ProactiveCostPublication) {
       incomplete = true;
   }
   const dispatchEvidence = dispatched || publication.modelCallObserved || events.length > 0;
-  if (publication.kind === 'evening-look-ahead' && publication.noModelDispatch && dispatchEvidence)
-    incomplete = true;
+  if (publication.noModelDispatch && dispatchEvidence) incomplete = true;
   const noDispatch = publication.noModelDispatch && !dispatchEvidence;
   return {
     hasPricedEvent,

@@ -18,6 +18,7 @@ import {
   conversations,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
+  createPostgresModelRoutingRepository,
   createPostgresNotificationOutboxRepository,
   createPostgresPulseAdmissionRepository,
   createPostgresPulseCardRatingRepository,
@@ -54,6 +55,7 @@ import {
 } from '@assistant/firestore';
 import { firestoreReminderCostPublications } from '@assistant/firestore/reminder-cost-publications';
 import {
+  briefingModelNotDispatched,
   curiosityMessageId,
   eveningNoModelDispatchEvidence,
   eveningNoModelDispatchWitness,
@@ -110,6 +112,12 @@ import {
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 const ownerEmail = 'h3-fixture@example.test';
+const embeddingSpace = {
+  provider: 'synthetic',
+  model: 'h3-fixture',
+  dimensions: 1536,
+  revision: '1',
+};
 const hour = 3_600_000;
 const activityOnly = process.env.H3_ACTIVITY_READBACK_ONLY === '1';
 const savedDeliveryCount = activityOnly ? 17 : 16;
@@ -699,12 +707,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
     async function extendedPublishers() {
       if (db) await db.update(agents).set({ timezone: 'UTC' }).where(eq(agents.id, owner));
       const persistence = store
-        ? createFirestoreExecutionPersistence(store, owner, {
-            provider: 'synthetic',
-            model: 'h3-fixture',
-            dimensions: 1536,
-            revision: '1',
-          })
+        ? createFirestoreExecutionPersistence(store, owner, embeddingSpace)
         : {
             ...createPostgresExecutionPersistence(required(db)),
             emailSync: createPostgresEmailSyncRepository(required(db), owner),
@@ -1640,6 +1643,110 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const readBriefings = store
         ? firestoreBriefingCostPublications(store)
         : postgresBriefingCostPublications(required(db));
+      const checkDispatchEvidence = async () => {
+        const persistence = store
+          ? createFirestoreExecutionPersistence(store, owner, embeddingSpace)
+          : createPostgresExecutionPersistence(required(db));
+        const scheduleId = randomUUID();
+        const now = new Date();
+        const occurrenceId = `schedule:${scheduleId}:${now.toISOString()}`;
+        if (store)
+          await store.doc('schedules', scheduleId).set(
+            encodeRecord({
+              id: scheduleId,
+              agentId: owner,
+              name: 'daily-briefing',
+              cron: '0 8 * * *',
+              taskTemplate: { job: 'briefing.compose' },
+              enabled: true,
+              nextRunAt: new Date(+now + 24 * hour),
+              lastRunAt: null,
+              createdAt: now,
+              updatedAt: now,
+            }),
+          );
+        const { task } = await persistence.tasks.createTask({
+          agentId: owner,
+          type: 'scheduled',
+          trust: 'assistant',
+          title: 'Synthetic retry with a deterministic morning briefing',
+          externalEventId: occurrenceId,
+          trigger: {
+            source: 'schedule',
+            externalEventId: occurrenceId,
+            payload: {
+              job: 'briefing.compose',
+              schedule: 'daily-briefing',
+              scheduleId,
+              occurrenceId,
+            },
+          },
+        });
+        const lease = required(await persistence.tasks.claim(task.id));
+        const posted = await postOwnerNoticeWithDecisionFence(
+          store ? required(persistence.ownerNotices) : required(db),
+          {
+            agentId: owner,
+            text: 'Synthetic deterministic briefing',
+            taskId: task.id,
+            deduplicateBriefing: true,
+            extraParts: [
+              {
+                type: 'data-card',
+                data: {
+                  id: `briefing-${task.id}`,
+                  kind: 'briefing',
+                  modelDispatch: briefingModelNotDispatched,
+                },
+              },
+            ],
+            now,
+            observationFence: await pulse.observationFence(owner),
+            suggestionSourceRefs: [],
+            requiredSuggestionSourceRefs: [],
+            securityIncidents: [],
+          },
+        );
+        if (posted.status !== 'posted') throw new Error('Missing synthetic briefing');
+        const messageId = required(posted.messageId);
+        try {
+          expect(await persistence.tasks.completeTask(lease, { status: 'done' })).toBe(true);
+          const read = async () =>
+            required(
+              (await readBriefings(owner, reportAt())).find((row) => row.messageId === messageId),
+            );
+          expect(proactivePublishingCostsView([], [await read()]).briefing).toMatchObject({
+            saved: 1,
+            known: 1,
+            provenZero: 1,
+          });
+          const routing = store
+            ? new FirestoreModelRoutingRepository(store, owner)
+            : createPostgresModelRoutingRepository(required(db));
+          await routing.recordCall({
+            taskId: task.id,
+            model: 'synthetic-prior-attempt',
+            role: 'draft',
+            inputTokens: 1,
+            outputTokens: 0,
+            costUsd: '0.000000',
+          });
+          const publication = await read();
+          expect(publication).toMatchObject({ modelCallObserved: true, events: [], attempts: [] });
+          expect(proactivePublishingCostsView([], [publication]).briefing).toMatchObject({
+            saved: 1,
+            known: 0,
+            unknown: 1,
+            provenZero: 0,
+          });
+        } finally {
+          if (store) {
+            await store.doc('messages', messageId).delete();
+            await store.doc('schedules', scheduleId).delete();
+          } else await required(db).delete(messages).where(eq(messages.id, messageId));
+        }
+      };
+      await checkDispatchEvidence();
       const briefings = await readBriefings(owner, reportAt());
       expect(briefings.map(({ messageId }) => messageId).sort()).toEqual(
         [extraDeliveries.briefing.messageId, extraDeliveries.evening.messageId].sort(),
