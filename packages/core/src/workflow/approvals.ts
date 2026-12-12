@@ -121,7 +121,13 @@ export async function renotifyStalledApprovals(
   store: Db | ApprovalNoticeStore,
   notifyApproval?: (
     task: TaskRow,
-    notices: Array<{ taskId: string; shortCode: string; summary: string; toolName?: string }>,
+    notices: Array<{
+      taskId: string;
+      approvalId: string;
+      shortCode: string;
+      summary: string;
+      toolName?: string;
+    }>,
   ) => Promise<void>,
   opts: { olderThanMinutes?: number; batch?: number } = {},
 ): Promise<number> {
@@ -141,6 +147,7 @@ export async function renotifyStalledApprovals(
           task,
           missingOwner.map((approval) => ({
             taskId: task.id,
+            approvalId: approval.id,
             shortCode: approval.shortCode,
             summary: approval.summary,
             toolName: approval.toolName,

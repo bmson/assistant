@@ -118,7 +118,11 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore approval mainte
     const operation = randomUUID();
     const current = await parkedApproval(operation);
     const legacy = await parkedApproval();
-    expect(await renotifyStalledApprovals(approvalStore)).toBe(2);
+    const notify = vi.fn(async () => {});
+    expect(await renotifyStalledApprovals(approvalStore, notify)).toBe(2);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ id: current.taskId }), [
+      expect.objectContaining({ taskId: current.taskId, approvalId: current.approvalId }),
+    ]);
     const view = await getChatConversationView(chat, conversation.id, {});
     expect(view?.messages).toHaveLength(2);
     const currentReply = view?.messages.find(

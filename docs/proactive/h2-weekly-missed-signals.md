@@ -29,3 +29,11 @@ Enable the shipment audit to use verified owner-admitted delivery dates already 
 ## Rehearsal and remaining scope
 
 The prospective rehearsal uses synthetic accounts and provider responses, advances the worker’s clock through a week, and uses the normal scheduler and evidence adapters on both disposable stores. With `H2_PROSPECTIVE_BROWSER=1` and `H2_PROSPECTIVE_PROOF_DIR`, it also enrolls and withdraws through ordinary signed-in Settings and reopens the report through the normal owner link. Prior preview and restored-report evidence stays separate. An authentic owner-week still needs explicit enrollment and contemporaneous evidence from the real installation.
+
+## Owner-authored school forms on Firestore
+
+The Firestore Settings grant covers only verified owner-authored school forms. It binds the current Daily Briefing and built-in Evening Look-ahead schedules. The collector reads admitted C2 date projections three owner-local civil days before cutoff and checks linked message metadata. Contact-authored, participant-shared, legacy, superseded, and hidden sources do not enter the audit. The collector stores opaque occurrence and source revision references. It makes no mailbox requests.
+
+Daily Briefing uses the cutoff two civil days ahead. The evening check uses the next civil day. Each invocation records a separate attempt when the exact source is available. The Firestore publisher records a saved receipt with the notice and school moment in the same transaction. The producer can also record an explicit reminder opt-out or a definite atomic write rejection. The receipt identifies the attempt across lease renewals. A later exact save wins. Both phases must have witnessed attempts and consistent dispositions to classify a quiet opportunity or a confirmed publication miss. A missing phase, interrupted retry, source revision change, or mixed dispositions remains unresolved.
+
+Monday filing is advisory and uses the existing owner-only Improvements link and shared top-five policy. The school denominator is partial. Withdrawal fences evidence writes, filing, and readback. Fresh enrollment receives a new grant revision. The synthetic school week does not fulfill the original requirement for an authorized operating week in the owner's installation.

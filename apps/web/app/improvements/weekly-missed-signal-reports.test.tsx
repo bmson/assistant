@@ -67,3 +67,30 @@ it('describes the same commitment lead window that Pulse audits', () => {
     `Commitment alerts in the ${PULSE_COMMITMENT_HORIZON_HOURS} hours before their deadlines.`,
   );
 });
+
+it('ranks school publication misses with the other families and keeps their totals', () => {
+  const calendar = report('calendar', undefined, [
+    miss('cal', '2026-10-28T09:00:00Z', 'source-read'),
+  ]);
+  const shipment = report('shipment', 'shipment', [
+    miss('ship', '2026-10-28T11:00:00Z', 'delivery'),
+  ]);
+  const commitment = report('commitment', 'commitment', [
+    miss('commit', '2026-10-30T09:00:00Z', 'selection'),
+  ]);
+  const school = report('school', 'school', [
+    miss('school-earlier', '2026-10-28T08:00:00Z', 'delivery'),
+    miss('school-later', '2026-10-30T09:00:00Z', 'delivery'),
+    miss('school-sixth', '2026-10-31T09:00:00Z', 'delivery'),
+  ]);
+  const markup = renderToStaticMarkup(
+    <WeeklyMissedSignalReports reports={[calendar, shipment, commitment, school]} />,
+  );
+  expect(
+    Array.from(markup.matchAll(/data-ranked-occurrence-key="([^"]+)"/g), ([, key]) => key),
+  ).toEqual(['school-earlier', 'cal', 'ship', 'commit', 'school-later']);
+  expect(markup).toContain('6 confirmed misses across audited sources');
+  expect(markup).toContain('School-form reminder could not be saved');
+  for (const family of [calendar, shipment, commitment])
+    expect([family.misses, family.unresolved]).toEqual([1, 1]);
+});

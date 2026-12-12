@@ -151,6 +151,8 @@ struct RootView: View {
                                     PhoneCalendarsView()
                                 case let .estimatedCostApproval(operationID):
                                     EstimatedCostReviewScreen(operationID: operationID)
+                                case let .approvalReview(id):
+                                    ApprovalsView(reviewID: id)
                                 }
                             }
                     }

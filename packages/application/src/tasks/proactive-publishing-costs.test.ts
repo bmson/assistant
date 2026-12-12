@@ -232,3 +232,51 @@ it('keeps a saved publication visible when its cost evidence is unavailable', ()
     provenZero: 0,
   });
 });
+
+it('treats an explicit Evening witness as zero only with a finished task and consistent ledger', () => {
+  const evening = {
+    ...publication,
+    kind: 'evening-look-ahead' as const,
+    noModelDispatch: true,
+    cardKeys: ['evening-school-closure:fixture'],
+  };
+  expect(proactivePublishingCostsView([], [evening])).toMatchObject({
+    evening: { saved: 1, known: 1, unknown: 0, provenZero: 1 },
+    byKind: [{ label: 'School closures', saved: 1, shared: 1, unknown: 0 }],
+  });
+  for (const variant of [
+    { ...evening, noModelDispatch: false },
+    { ...evening, taskDone: false },
+    { ...evening, costEvidenceUnavailable: true as const },
+    { ...evening, modelCallObserved: true as const },
+    {
+      ...evening,
+      attempts: [{ id: 'unresolved', status: 'unknown', attemptStartedAt: new Date() }],
+    },
+  ]) {
+    expect(proactivePublishingCostsView([], [variant]).evening).toMatchObject({
+      saved: 1,
+      known: 0,
+      unknown: 1,
+      provenZero: 0,
+    });
+  }
+  const conflict = {
+    ...evening,
+    events: [
+      {
+        id: 'priced',
+        reservationId: null,
+        usd: '0.003000',
+        evidence: { basis: 'token_rate' as const },
+      },
+    ],
+  };
+  expect(proactivePublishingCostsView([], [conflict]).evening).toMatchObject({
+    known: 0,
+    unknown: 1,
+    provenZero: 0,
+    hasPartialAmount: true,
+    partialEstimatedMicros: 3000,
+  });
+});
