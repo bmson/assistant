@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { careLeadWindow, nextRun } from '@assistant/core';
+import { careLeadWindow, nextRun, weeklyRenewalLeadWindow } from '@assistant/core';
 import {
   assertPrivacyErasureInactiveInTransaction,
   type InstallationStore,
@@ -13,6 +13,7 @@ import {
   WEATHER_IMPACT_EVENING_SCHEDULE,
   WEEKLY_RECONNECT_SCHEDULE,
   WEEKLY_RECONNECT_TEMPLATE_KEY,
+  WEEKLY_RENEWAL_LEAD_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
   WEEKLY_REVIEW_TEMPLATE_KEY,
 } from '@assistant/persistence';
@@ -62,6 +63,18 @@ export function ensureWeeklyReviewSchedule(store: InstallationStore, agentId: st
   });
 }
 
+export function ensureWeeklyRenewalLeadSchedule(
+  store: InstallationStore,
+  agentId: string,
+  now: Date,
+) {
+  return ensureSeededSchedule(store, agentId, WEEKLY_RENEWAL_LEAD_SCHEDULE, {
+    enabled: true,
+    key: `assistant.schedule.${WEEKLY_RENEWAL_LEAD_SCHEDULE.name}`,
+    now,
+  });
+}
+
 export function ensureWeeklyReconnectSchedule(
   store: InstallationStore,
   agentId: string,
@@ -99,7 +112,9 @@ async function ensureSeededSchedule(
     const due =
       enabled && definition.name === CARE_LEAD_SCHEDULE.name
         ? careLeadWindow(timeZone, now)?.dueAt
-        : undefined;
+        : enabled && definition.name === WEEKLY_RENEWAL_LEAD_SCHEDULE.name
+          ? weeklyRenewalLeadWindow(timeZone, now)?.dueAt
+          : undefined;
     const row: Records['schedules'] = {
       id,
       agentId,

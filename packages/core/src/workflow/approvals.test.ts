@@ -140,17 +140,26 @@ describe('renotifyStalledApprovals (integration)', () => {
     if (!dbUp) return ctx.skip();
     const origin = { clientOperationId: randomUUID(), triggerMessageId: randomUUID() };
     const fixture = await insertSilentParkedApproval(10, origin);
-    const notified: Array<{ taskId: string; shortCode: string }> = [];
+    const notified: Array<{ taskId: string; approvalId: string; shortCode: string }> = [];
     const notify = async (
       task: TaskRow,
-      notices: Array<{ taskId: string; shortCode: string; summary: string }>,
+      notices: Array<{ taskId: string; approvalId: string; shortCode: string }>,
     ) => {
-      for (const notice of notices) notified.push({ taskId: task.id, shortCode: notice.shortCode });
+      for (const notice of notices)
+        notified.push({
+          taskId: task.id,
+          approvalId: notice.approvalId,
+          shortCode: notice.shortCode,
+        });
     };
 
     const first = await renotifyStalledApprovals(db, notify);
     expect(first).toBeGreaterThanOrEqual(1);
-    expect(notified).toContainEqual({ taskId: fixture.taskId, shortCode: fixture.shortCode });
+    expect(notified).toContainEqual({
+      taskId: fixture.taskId,
+      approvalId: fixture.approvalId,
+      shortCode: fixture.shortCode,
+    });
 
     // The dashboard conversation got the standard approval notice with parts.
     const rows = await db

@@ -14,6 +14,7 @@ import {
 // These server actions are exercised with signed-in stores in the integration suite.
 vi.mock('../pulse-rating-actions', () => ({ pulseCardRatingAction: vi.fn() }));
 vi.mock('../news-feedback-actions', () => ({ newsStoryFeedbackAction: vi.fn() }));
+vi.mock('../bill-notice-actions', () => ({ savedBillNoticeAction: vi.fn() }));
 
 describe('saved Drive modification time', () => {
   function render(modifiedTime: string | undefined, timeZone = 'America/Los_Angeles') {

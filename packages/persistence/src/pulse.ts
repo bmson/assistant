@@ -43,6 +43,7 @@ export function commitmentInterruptIsCurrent(
       current.dueAt.getTime() === expected.dueAt.getTime() &&
       current.title === expected.title &&
       current.nextAction === expected.nextAction &&
+      (expected.confidence === undefined || current.confidence === expected.confidence) &&
       (!expected.updatedAt || current.updatedAt?.getTime() === expected.updatedAt.getTime()) &&
       commitmentIsActive(current, now) &&
       inMomentHorizon(current.dueAt, now, 'interrupt'),
@@ -237,6 +238,8 @@ export function tripPackMayPublish(
 
 export interface PulseCommitment {
   updatedAt?: Date;
+  /** Older persisted commitments can predate the recorded confidence. */
+  confidence?: string;
   id: string;
   title: string;
   nextAction: string;

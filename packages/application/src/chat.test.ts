@@ -122,6 +122,43 @@ describe('notification chat read', () => {
     ).toBeNull();
   });
 
+  it('opens a stopped-watch notice only with the committed marker in the owner chat', async () => {
+    const messageId = '00000000-0000-4000-8000-000000000041';
+    const agentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const text = 'The fictional rehearsal watch stopped.';
+    const saved = {
+      ...row(messageId, text, [{ type: 'text', text }], '2026-12-01T09:00:00Z'),
+      channelMessageId: 'web-watch-stopped:00000000-0000-4000-8000-000000000043',
+    };
+    const { store } = hydrationStore();
+    const listMessagesByIds = vi.fn().mockResolvedValue([saved]);
+    Object.assign(store, {
+      getConversation: vi.fn().mockResolvedValue({ id: saved.conversationId, isPrimary: false }),
+      markConversationRead: vi.fn(),
+      listMessages: vi.fn().mockResolvedValue({ messages: [], hasMore: false }),
+      listMessagesByIds,
+      countActiveTasks: vi.fn().mockResolvedValue(0),
+      listEnabledModels: vi.fn().mockResolvedValue([]),
+    });
+    const target = {
+      kind: 'web-watch-stopped' as const,
+      agentId,
+      conversationId: saved.conversationId,
+      messageId,
+    };
+    const open = (savedMessageTarget = target) =>
+      getChatConversationView(store, saved.conversationId, { savedMessageTarget });
+    expect((await open())?.notificationMessageId).toBe(messageId);
+    expect(await open({ ...target, agentId: 'other-owner' })).toBeNull();
+    listMessagesByIds
+      .mockResolvedValueOnce([{ ...saved, channelMessageId: 'web-watch-stopped:invalid' }])
+      .mockResolvedValueOnce([{ ...saved, parts: [{ type: 'text', text: 'Different notice' }] }])
+      .mockResolvedValueOnce([]);
+    expect(await open()).toBeNull();
+    expect(await open()).toBeNull();
+    expect(await open()).toBeNull();
+  });
+
   it('does not open a gift-only briefing after its private suggestion becomes unavailable', async () => {
     const messageId = '00000000-0000-4000-8000-000000000041';
     const agentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';

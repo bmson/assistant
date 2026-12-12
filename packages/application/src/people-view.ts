@@ -28,6 +28,7 @@ import {
   PERSON_GROUP_LABELS,
   type PersonGroup,
   personInitials,
+  personRelationshipLabel,
   relationSpanLabel,
 } from './people-presentation.js';
 
@@ -117,7 +118,7 @@ export function toPersonSummaryView(person: PersonSummary, now: Date): PersonSum
     id: person.id,
     name: person.name,
     initials: personInitials(person.name),
-    relationship: person.relationship,
+    relationship: personRelationshipLabel(person),
     group: person.group,
     groupLabel: groupLabelFor(person.group),
     trust: person.trust,
@@ -153,7 +154,7 @@ export function toPersonCardViewFromParts(
     id: summary.id,
     name: summary.name,
     initials: personInitials(summary.name),
-    relationship: summary.relationship,
+    relationship: personRelationshipLabel(summary),
     group: summary.group,
     groupLabel: groupLabelFor(summary.group),
     trust: summary.trust,

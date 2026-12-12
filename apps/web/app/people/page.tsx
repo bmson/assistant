@@ -8,6 +8,7 @@ import {
   PERSON_GROUP_LABELS,
   PERSON_GROUPS,
   type PersonGroup,
+  personRelationshipLabel,
 } from '@assistant/application/people-presentation';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import {
@@ -308,9 +309,7 @@ export default async function PeoplePage({
                           </span>
                           <MetaLine
                             segments={[
-                              person.relationship
-                                ? `Relationship to you: ${person.relationship}`
-                                : 'Relationship to you: not recorded',
+                              `Relationship to you: ${personRelationshipLabel(person) || 'not recorded'}`,
                               person.location ? (
                                 <>
                                   <MapPin className="size-3" aria-hidden="true" />

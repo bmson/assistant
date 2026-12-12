@@ -2,10 +2,10 @@
   "format": 1,
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
-    "packages/config/src/index.ts": "f8d8b2a49e17369c24de782e27eeae2c931b6256dd16647aab030ceec717c524",
+    "packages/config/src/index.ts": "b11c59c79d5737d982666d36f84000e4eef67b8801e98b3ef32ef580beca7b6c",
     "apps/agent/src/deps.ts": "7381bc7411e4afc491057ab0c61ac1503698fc0be77686e27f73d920006f34ae",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "ff96b7fbfc590035ff36c7a7f1eb8b475980b3fb7476a7c2133f344551721b7b",
+    "apps/web/lib/server.ts": "e322414a8808b263b3fc20c98a779724fdf3877da49439c21b1798110e8d7287",
     "apps/web/proxy.ts": "e309e2c841292521cceaccf706fd411b565272f9d67a4d5ce54ba7d06aa7d25c",
     "packages/db/drizzle/meta/_journal.json": "89d02000bec1d8b1e15ca9bd16748af2291f2af90ef5820d63bce1d374aff434",
     "infra/gcp/release-contracts.json": "5726030513595468bda31652a04bcdfc6af46427eda1e29b2ba7fb29db1539d5"
@@ -135,7 +135,7 @@
     },
     "apps/web/app/api/household-mail-sharing/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "4db8c3a59aaf64ad863d00a47bb453514510235b18e7e317dde4dcc2d1160579"
+      "sha256": "ac474b7126b497d8f4e338f437857d2aa789ebbc00e7f6fc6d8caa7709757227"
     },
     "apps/web/app/api/import/upload/route.ts": {
       "methods": ["POST"],

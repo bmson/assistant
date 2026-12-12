@@ -21,6 +21,8 @@ import { householdMailRuntime } from './household-mail-runtime';
 const fixture = vi.hoisted(() => ({
   fetcher: vi.fn(),
   verifyIdentity: vi.fn(),
+  verifyAddonToken: vi.fn(),
+  fetchAddon: vi.fn(),
   now: vi.fn(),
   authMode: 'passkey',
   owner: vi.fn(),
@@ -46,6 +48,20 @@ vi.mock('@assistant/application/household-mail-consent', async (importOriginal) 
         fetcher: fixture.fetcher,
         verifyIdentity: fixture.verifyIdentity,
         now: fixture.now,
+      }),
+  };
+});
+vi.mock('@assistant/application/household-school-gmail-addon', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@assistant/application/household-school-gmail-addon')>();
+  return {
+    ...actual,
+    respondToHouseholdSchoolAddon: (
+      ...args: Parameters<typeof actual.respondToHouseholdSchoolAddon>
+    ) =>
+      actual.respondToHouseholdSchoolAddon(args[0], args[1], args[2], args[3], {
+        verify: fixture.verifyAddonToken,
+        fetcher: fixture.fetchAddon,
       }),
   };
 });
@@ -225,6 +241,10 @@ describe.each(drivers)('G4 household mail on %s', (driver) => {
             { id: 'Label_123', type: 'user', name: '<Household>' },
           ],
         });
+      }
+      if (path === '/labels/Label_456') {
+        expect(endpoint.searchParams.get('fields')).toBe('id,name,type');
+        return Response.json({ id: 'Label_456', type: 'user', name: 'School' });
       }
       expect(path).toBe('/labels/Label_123');
       if (endpoint.searchParams.get('fields') === 'id,name,type')
@@ -435,6 +455,302 @@ describe.each(drivers)('G4 household mail on %s', (driver) => {
     expect(await (await ownerCall('count')).json()).toEqual({ state: 'unavailable' });
     expect(calls).toEqual(['refresh_token']);
     failRefresh = false;
+
+    calls.length = 0;
+    // The authenticated G4 session is real application flow. The opened message is
+    // a synthetic server-side capability, with no mailbox list or owner-sync input.
+    const school = await householdMailRuntime();
+    if (!school) throw new Error('Missing school-sharing runtime');
+    const schoolUse = 'school-deadline-review';
+    const schoolLabel = 'Label_456';
+    const message = {
+      account: { subject: `subject-for-${adult}`, email: adult },
+      id: 'provider-private-message',
+      readLabelIds: vi.fn(async () => [schoolLabel]),
+      readSenderLines: vi.fn(async () => [
+        'The school art show is next week.',
+        'Submit the art order form by 2030-02-18.',
+        marker,
+      ]),
+    };
+    const schoolSession = session
+      .split('; ')
+      .find((cookie) => cookie.startsWith('household_mail_session='))
+      ?.slice('household_mail_session='.length);
+    if (!schoolSession) throw new Error('Missing authenticated participant session');
+    const currentRevision = async () => revisionOf(await settings(session));
+    const approveSchool = async () =>
+      school.approveSchoolSharing(schoolSession, await currentRevision(), schoolLabel, schoolUse);
+    const submitSchool = async (selected: Parameters<typeof school.admitSchoolForm>[2] = message) =>
+      school.admitSchoolForm(schoolSession, await currentRevision(), selected);
+    expect(await school.schoolForms()).toBeNull();
+    expect(await submitSchool()).toBe(false);
+    expect(message.readLabelIds).not.toHaveBeenCalled();
+    await expect(
+      school.approveSchoolSharing(
+        schoolSession,
+        await currentRevision(),
+        schoolLabel,
+        'owner-settings',
+      ),
+    ).rejects.toThrow();
+    await expect(
+      school.approveSchoolSharing('', await currentRevision(), schoolLabel, schoolUse),
+    ).rejects.toThrow();
+    expect(calls).toEqual([]);
+    await approveSchool();
+    expect(calls).toEqual(['refresh_token', '/profile', '/labels/Label_456']);
+    calls.length = 0;
+    expect(
+      await submitSchool({
+        ...message,
+        account: { ...message.account, subject: 'wrong-participant' },
+      }),
+    ).toBe(false);
+    expect(message.readLabelIds).not.toHaveBeenCalled();
+    const previousRevision = await currentRevision();
+    expect(await school.admitSchoolForm(schoolSession, randomUUID(), message)).toBe(false);
+    expect(message.readLabelIds).not.toHaveBeenCalled();
+    expect(await submitSchool({ ...message, readLabelIds: async () => ['Label_123'] })).toBe(false);
+    expect(message.readSenderLines).not.toHaveBeenCalled();
+    expect(
+      await submitSchool({
+        ...message,
+        readSenderLines: async () => ['The school payment form is due sometime.'],
+      }),
+    ).toBe(false);
+    expect(await school.schoolForms()).toEqual([]);
+    message.readLabelIds.mockResolvedValueOnce([schoolLabel]).mockResolvedValueOnce([]);
+    expect(await submitSchool()).toBe(false);
+    expect(await school.schoolForms()).toEqual([]);
+    expect(await submitSchool()).toBe(true);
+    expect(await school.admitSchoolForm(schoolSession, previousRevision, message)).toBe(false);
+    expect(await submitSchool()).toBe(true);
+    const reopenedSchool = await householdMailRuntime();
+    expect(await reopenedSchool?.schoolForms()).toEqual([
+      { formName: 'art order form', cutoffDate: '2030-02-18', source: 'participant-shared' },
+    ]);
+    const savedSchool = (await repository.read(ownerId))?.participant?.schoolSharing;
+    expect(savedSchool?.forms).toHaveLength(1);
+    for (const privateValue of [marker, message.id, 'Submit the art order form', adult])
+      expect(JSON.stringify(savedSchool)).not.toContain(privateValue);
+    expect(calls).toEqual([]);
+
+    const permissionRevision = await currentRevision();
+    const atSave = Promise.withResolvers<void>();
+    const releaseSave = Promise.withResolvers<void>();
+    const labelsBeforeSave = vi
+      .fn(async () => [schoolLabel])
+      .mockResolvedValueOnce([schoolLabel])
+      .mockImplementationOnce(async () => {
+        atSave.resolve();
+        await releaseSave.promise;
+        return [schoolLabel];
+      });
+    const inFlightSchool = school.admitSchoolForm(schoolSession, permissionRevision, {
+      ...message,
+      id: 'different-private-message',
+      readLabelIds: labelsBeforeSave,
+      readSenderLines: async () => [
+        'The school art show is next week.',
+        'Submit the ticket order form by 2030-02-19.',
+      ],
+    });
+    const staleAdmission = expect(inFlightSchool).rejects.toThrow('Mail permission changed');
+    await Promise.race([
+      atSave.promise,
+      inFlightSchool.then(() => {
+        throw new Error('Did not reach the save boundary');
+      }),
+    ]);
+    try {
+      await school.revokeSchoolSharing(schoolSession, permissionRevision);
+    } finally {
+      releaseSave.resolve();
+    }
+    await staleAdmission;
+    expect(await reopenedSchool?.schoolForms()).toBeNull();
+    expect((await repository.read(ownerId))?.participant?.schoolSharing).toBeUndefined();
+    message.readLabelIds.mockClear();
+    expect(await submitSchool()).toBe(false);
+    expect(message.readLabelIds).not.toHaveBeenCalled();
+    expect(await ownerPanel()).toContain('View shared count');
+    expect(calls).toEqual([]);
+
+    const addonClient = 'synthetic-addon.apps.googleusercontent.com';
+    const addonPrincipal = 'school-fixture@synthetic.iam.gserviceaccount.com';
+    let addOnMessage = 'msg-f:fixture-school-form';
+    const requestAddon = (
+      ref?: string,
+      {
+        caller = 'system-token',
+        actor = 'participant-id-token',
+        bearer = 'participant-access-token',
+        id = addOnMessage,
+      } = {},
+    ) =>
+      POST(
+        new Request(url, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${caller}`, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            commonEventObject: {
+              hostApp: 'GMAIL',
+              ...(ref && { parameters: { shareSchoolForm: ref } }),
+            },
+            authorizationEventObject: { userIdToken: actor, userOAuthToken: bearer },
+            gmail: { messageId: id, accessToken: 'current-message-token' },
+          }),
+        }),
+      );
+    expect((await requestAddon()).status).toBe(404);
+    setRuntime({
+      GOOGLE_HOUSEHOLD_SCHOOL_ADDON_CLIENT_ID: addonClient,
+      GOOGLE_HOUSEHOLD_SCHOOL_ADDON_SERVICE_ACCOUNT: addonPrincipal,
+    });
+    fixture.verifyAddonToken.mockImplementation(async (id, audience) => {
+      if (id === 'system-token' && audience === url)
+        return { email: addonPrincipal, email_verified: true };
+      if (audience !== addonClient) return undefined;
+      if (id === 'participant-id-token' || id === 'owner-id-token') {
+        const address = id === 'participant-id-token' ? adult : owner;
+        return { sub: `subject-for-${address}`, email: address, email_verified: true };
+      }
+    });
+    const addonReads: string[] = [];
+    let openedLabels = [schoolLabel];
+    let changeOnSave: (() => Promise<void>) | undefined;
+    const privateBody =
+      'This school message contains information beyond the form.\nSubmit the concert permission form by 2030-02-20.\n' +
+      marker;
+    fixture.fetchAddon.mockImplementation(async (input, init) => {
+      const endpoint = new URL(String(input));
+      const headers = new Headers(init?.headers);
+      const wrongBearer = headers.get('authorization') === 'Bearer wrong-mailbox-token';
+      if (endpoint.href === 'https://openidconnect.googleapis.com/v1/userinfo') {
+        addonReads.push('identity');
+        const address = wrongBearer ? replacement : adult;
+        return Response.json({
+          sub: `subject-for-${address}`,
+          email: address,
+          email_verified: true,
+        });
+      }
+      expect(endpoint.origin).toBe('https://gmail.googleapis.com');
+      expect(decodeURIComponent(endpoint.pathname)).toBe(
+        `/gmail/v1/users/me/messages/${addOnMessage}`,
+      );
+      expect(headers.get('authorization')).toBe('Bearer participant-access-token');
+      expect(headers.get('x-goog-gmail-access-token')).toBe('current-message-token');
+      const format = endpoint.searchParams.get('format');
+      if (format === 'minimal') {
+        expect(endpoint.searchParams.get('fields')).toBe('id,labelIds');
+        const afterContent = addonReads.at(-1) === 'body';
+        addonReads.push('labels');
+        if (afterContent) await changeOnSave?.();
+        return Response.json({ id: addOnMessage, labelIds: openedLabels });
+      }
+      expect(format).toBe('full');
+      expect(endpoint.searchParams.get('fields')).not.toMatch(
+        /snippet|attachment|thread|headers\(value/,
+      );
+      addonReads.push('body');
+      return Response.json({
+        id: addOnMessage,
+        payload: {
+          mimeType: 'text/plain',
+          body: { data: Buffer.from(privateBody).toString('base64url') },
+        },
+      });
+    });
+    const schoolSettingsAction = async (action: string, use = schoolUse) =>
+      POST(
+        request({ action, revision: await currentRevision(), label: schoolLabel, use }, session),
+      );
+    const getAction = async () => {
+      const card = await requestAddon();
+      expect(card.status).toBe(200);
+      const payload = await card.json();
+      const onClick =
+        payload.action.navigations[0].pushCard.sections[0].widgets[1].buttonList.buttons[0].onClick
+          .action;
+      expect(onClick.function).toBe(url);
+      expect(onClick.parameters[0].key).toBe('shareSchoolForm');
+      return String(onClick.parameters[0].value);
+    };
+    const beforeOptIn = await requestAddon();
+    expect(await beforeOptIn.text()).not.toContain('shareSchoolForm');
+    expect((await requestAddon(undefined, { caller: 'untrusted-system' })).status).toBe(401);
+    expect(await (await POST(request({ action: 'labels' }, session))).text()).toContain(
+      'School label',
+    );
+    expect((await schoolSettingsAction('approve-school', 'owner-settings')).status).toBe(409);
+    expect((await schoolSettingsAction('approve-school')).status).toBe(303);
+    expect(await settings(session)).toContain('School deadline review is on.');
+    const action = await getAction();
+    expect(addonReads).toEqual([]);
+    expect(await (await requestAddon(action, { id: 'msg-f:another-message' })).text()).toContain(
+      'was not shared',
+    );
+    expect(await (await requestAddon(action, { actor: 'owner-id-token' })).text()).toContain(
+      'was not shared',
+    );
+    expect(addonReads).toEqual([]);
+    expect((await requestAddon(action, { bearer: 'wrong-mailbox-token' })).status).toBe(409);
+    expect(addonReads.splice(0)).toEqual(['identity']);
+    openedLabels = ['Label_123'];
+    expect(await (await requestAddon(action)).text()).toContain('was not shared');
+    expect(addonReads.splice(0)).toEqual(['identity', 'labels']);
+    openedLabels = [schoolLabel];
+    const admitted = await requestAddon(action);
+    expect(admitted.headers.get('cache-control')).toBe('no-store');
+    expect(await admitted.text()).toContain('Form deadline shared.');
+    expect(addonReads.splice(0)).toEqual(['identity', 'labels', 'body', 'labels']);
+    const schoolPanel = await ownerPanel();
+    expect(schoolPanel).toContain('concert permission form');
+    expect(schoolPanel).toContain('2030-02-20');
+    expect(schoolPanel).toContain('Participant-shared');
+    for (const privateValue of [
+      marker,
+      addOnMessage,
+      'current-message-token',
+      'participant-access-token',
+    ])
+      expect(schoolPanel).not.toContain(privateValue);
+    authed = false;
+    expect(await ownerPanel()).not.toContain('concert permission form');
+    authed = true;
+
+    const boundaryReached = Promise.withResolvers<void>();
+    const allowCommit = Promise.withResolvers<void>();
+    changeOnSave = async () => {
+      boundaryReached.resolve();
+      await allowCommit.promise;
+    };
+    // A fresh action has the current revision. Revoke after the body has
+    // been read and the final label verification has started, before saving.
+    addOnMessage = 'msg-f:fixture-pending-form';
+    const beforeWithdrawal = await getAction();
+    const pendingAdmission = requestAddon(beforeWithdrawal);
+    await Promise.race([
+      boundaryReached.promise,
+      pendingAdmission.then(() => {
+        throw new Error('Add-on did not reach save boundary');
+      }),
+    ]);
+    try {
+      expect((await schoolSettingsAction('revoke-school')).status).toBe(303);
+    } finally {
+      allowCommit.resolve();
+    }
+    expect((await pendingAdmission).status).toBe(409);
+    expect(addonReads.splice(0)).toEqual(['identity', 'labels', 'body', 'labels']);
+    expect(await (await requestAddon(beforeWithdrawal)).text()).toContain('was not shared');
+    expect(addonReads).toEqual([]);
+    const revokedPanel = await ownerPanel();
+    expect(revokedPanel).not.toContain('concert permission form');
+    expect(revokedPanel).toContain('School deadline sharing is off.');
+    expect(revokedPanel).toContain('View shared count');
 
     await invite(replacement);
     const nextInvitation =

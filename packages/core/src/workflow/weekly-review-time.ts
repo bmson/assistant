@@ -1,4 +1,9 @@
-import { CARE_LEAD_SCHEDULE, ownerLocalDay, WEEKLY_REVIEW_SCHEDULE } from '@assistant/persistence';
+import {
+  CARE_LEAD_SCHEDULE,
+  ownerLocalDay,
+  WEEKLY_RENEWAL_LEAD_SCHEDULE,
+  WEEKLY_REVIEW_SCHEDULE,
+} from '@assistant/persistence';
 import { calendarCivilBoundary } from './calendar-read-window.js';
 import { nextRun } from './schedule-time.js';
 
@@ -6,6 +11,20 @@ function addDays(date: string, days: number): string {
   const instant = new Date(`${date}T00:00:00Z`);
   instant.setUTCDate(instant.getUTCDate() + days);
   return instant.toISOString().slice(0, 10);
+}
+
+/** A supplemental renewal occurrence is eligible only on its own civil date. */
+export function weeklyRenewalLeadWindow(timeZone: string, now: Date) {
+  const day = ownerLocalDay(timeZone, now);
+  const weekday = new Date(`${day}T00:00:00Z`).getUTCDay();
+  if (!weekday) return null;
+  const start = calendarCivilBoundary(day, timeZone);
+  const end = calendarCivilBoundary(addDays(day, 1), timeZone);
+  if (start === undefined || end === undefined) return null;
+  const dueAt = nextRun(WEEKLY_RENEWAL_LEAD_SCHEDULE.cron, timeZone, new Date(start - 1));
+  if (+dueAt >= end || dueAt > now) return null;
+  const monday = addDays(day, 1 - weekday);
+  return { dueAt, monday, lastDay: addDays(monday, 6), start: new Date(start), end: new Date(end) };
 }
 
 /** The morning Stack slot remains eligible through the end of the same local day. */

@@ -5,6 +5,7 @@ import { requireOwner } from '@/auth';
 import {
   changeWeeklyAuditSettings,
   changeWeeklyCommitmentAuditSettings,
+  changeWeeklySchoolAuditSettings,
   changeWeeklyShipmentAuditSettings,
 } from '@/lib/server';
 
@@ -81,6 +82,32 @@ export async function saveWeeklyShipmentAudit(
       return 'The shipment audit settings changed. Refresh Settings and try again.';
   } catch {
     return 'The shipment audit could not be updated. Refresh Settings and try again.';
+  }
+  revalidatePath('/settings');
+  revalidatePath('/improvements/weekly');
+  return null;
+}
+
+export async function saveWeeklySchoolAudit(
+  _: string | null,
+  form: FormData,
+): Promise<string | null> {
+  await requireOwner();
+  const revision = form.get('revision');
+  const intent = form.get('intent');
+  if (typeof revision !== 'string') return 'Refresh Settings and try again.';
+  if (intent !== 'withdraw' && (intent !== 'enable' || form.get('consent') !== 'yes'))
+    return 'Confirm your consent to audit verified owner-authored school-form reminders.';
+  try {
+    if (
+      !(await changeWeeklySchoolAuditSettings({
+        revision: revision || null,
+        enabled: intent === 'enable',
+      }))
+    )
+      return 'The school-form audit settings changed. Refresh Settings and try again.';
+  } catch {
+    return 'The school-form audit could not be updated. Refresh Settings and try again.';
   }
   revalidatePath('/settings');
   revalidatePath('/improvements/weekly');

@@ -38,7 +38,7 @@ import {
   type SavedPlacesRepository,
 } from '@assistant/persistence';
 import { leaveTripCalendar } from '@assistant/tools/modules/google';
-import type { ApnsClient } from '@assistant/tools/modules/push';
+import { AmbiguousApnsDeliveryError, type ApnsClient } from '@assistant/tools/modules/push';
 import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -88,6 +88,7 @@ async function fixture(driver: 'postgres' | 'firestore') {
         connection: createFirestoreGoogleCalendarConnectionRepository(store),
         pulse: new FirestorePulseRepository(store),
       }),
+      readMessage: async (id: string) => (await store.doc('messages', id).get()).data(),
       settings: new FirestoreSettingsRepository(store, agentId),
       outbox: new FirestoreNotificationOutboxRepository(store, agentId),
       readOutbox: async () =>
@@ -131,6 +132,8 @@ async function fixture(driver: 'postgres' | 'firestore') {
       connection: createPostgresGoogleCalendarConnectionRepository(db),
       pulse: createPostgresPulseAdmissionRepository(db),
     }),
+    readMessage: async (id: string) =>
+      (await db.select().from(messages).where(eq(messages.id, id)))[0],
     settings: createPostgresSettingsRepository(db),
     outbox: createPostgresNotificationOutboxRepository(db),
     readOutbox: () =>
@@ -897,6 +900,91 @@ describe.each([
           'leave-by',
           'leave-by',
         ]);
+
+        // Reopen the exact card and receipt from two newly published occurrences.
+        raw.location = venueLabel;
+        listedDevices.splice(2);
+        const overnight = { sleepStartMin: 18 * 60, sleepEndMin: 7 * 60 };
+        for (const ambiguous of [false, true]) {
+          const leaveAt = new Date(ambiguous ? '2026-12-03T02:21:00Z' : '2026-12-03T01:20:00Z');
+          const eventStart = new Date(+leaveAt + (durationSeconds + 10 * 60) * 1000);
+          raw.start.dateTime = eventStart.toISOString();
+          raw.end.dateTime = new Date(+eventStart + 60 * 60_000).toISOString();
+          vi.setSystemTime(leaveAt);
+          expect(
+            await state.settings.updateSleepWindow(
+              agentId,
+              ambiguous ? { sleepStartMin: null, sleepEndMin: null } : overnight,
+            ),
+          ).toBe(true);
+          if (ambiguous) {
+            transport.mockImplementationOnce(async () => {
+              // The next device sees authoritative suppression after this dispatch.
+              await state.settings.updateSleepWindow(agentId, overnight);
+              throw new AmbiguousApnsDeliveryError('Synthetic provider ambiguity');
+            });
+          }
+          const earlier = await trip(trips, agentId);
+          const savedTrip = await saveLeaveTrip(ports, {
+            ...setup,
+            expectedGrantId: earlier.plan.grantId,
+            expectedStart: eventStart.toISOString(),
+          });
+          expect(savedTrip.record).toBeDefined();
+          const attempts = transport.mock.calls.length;
+          expect(await wake()).toBe('published');
+          expect(transport).toHaveBeenCalledTimes(attempts + (ambiguous ? 1 : 0));
+
+          const persisted = await trip(state.bundle().trips, agentId);
+          const key = notificationOutboxDeliveryKey(agentId, leaveTripPushKey(persisted));
+          const target = notify.mock.lastCall?.[0].savedMessageTarget;
+          if (!target) throw new Error('Leave notice has no saved message target');
+          expect(await state.readMessage(target.messageId)).toMatchObject({
+            id: target.messageId,
+            conversationId: target.conversationId,
+            parts: expect.arrayContaining([
+              expect.objectContaining({
+                type: 'data-card',
+                data: expect.objectContaining({
+                  title: raw.summary,
+                  startsAt: eventStart.toISOString(),
+                  urgencyLabel: 'Leave by',
+                }),
+              }),
+            ]),
+          });
+          const receipts = (await state.readOutbox()).filter((row) => row.deliveryKey === key);
+          expect(receipts).toHaveLength(2);
+          expect(receipts).toContainEqual(
+            expect.objectContaining({ status: 'skipped', result: { reason: 'sleep-window' } }),
+          );
+          if (ambiguous)
+            expect(receipts).toContainEqual(
+              expect.objectContaining({
+                status: 'unknown',
+                result: { reason: 'provider-outcome-unknown' },
+              }),
+            );
+          else
+            expect(receipts).toEqual(
+              expect.arrayContaining(
+                listedDevices.map(({ token }) =>
+                  expect.objectContaining({
+                    legKey: `push:${pushDeviceKey(token)}`,
+                    status: 'skipped',
+                    result: { reason: 'sleep-window' },
+                  }),
+                ),
+              ),
+            );
+          expect(persisted).toMatchObject({
+            status: 'published',
+            nextWakeAt: null,
+            leaveBy: leaveAt.toISOString(),
+            plan: savedTrip.record?.plan,
+            outcome: ambiguous ? 'push-unconfirmed' : 'push-held',
+          });
+        }
       } finally {
         await state.close();
       }

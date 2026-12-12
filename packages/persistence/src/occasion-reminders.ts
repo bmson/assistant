@@ -23,7 +23,7 @@ export interface BirthdayReminder {
   contactName: string;
   occurrence: string;
   due: string;
-  stage: 'ship-ahead' | 'ship' | 'prepare' | 'wish';
+  stage: 'order' | 'ship-ahead' | 'ship' | 'prepare' | 'wish';
   shipBy?: string;
 }
 
@@ -46,7 +46,7 @@ export function expiredBirthdayPreparations(
   timeZone: string,
 ): string[] {
   const preparations = reminders.filter(
-    ({ stage }) => stage === 'prepare' || stage === 'ship-ahead',
+    ({ stage }) => stage === 'prepare' || stage === 'ship-ahead' || stage === 'order',
   );
   if (!preparations.length) return [];
   const today = birthdayLocalDay(now, timeZone);
@@ -87,7 +87,7 @@ export function birthdayReminders(
   contactName: string,
   now: Date,
   timeZone: string,
-  includeShipAhead = false,
+  includeStackLeads = false,
 ): BirthdayReminder[] {
   const row = confirmedBirthday(rows);
   if (!row || !contactName.trim()) return [];
@@ -110,24 +110,34 @@ export function birthdayReminders(
     };
     if (shipBy === today) add('ship');
     if (
-      includeShipAhead &&
+      includeStackLeads &&
       shipBy &&
       row.shipReminderOccurrence !== occurrence &&
       isoDate(new Date(Date.parse(`${shipBy}T00:00:00Z`) - shipAheadDays * dayMs)) === today
     )
       add('ship-ahead', shipBy);
+    if (
+      includeStackLeads &&
+      (!shipBy || shipBy >= today) &&
+      isoDate(new Date(+date - 10 * dayMs)) === today
+    )
+      add('order', shipBy ?? undefined);
     if (isoDate(new Date(+date - dayMs)) === today) add('prepare');
     if (occurrence === today) add('wish');
   }
   return result;
 }
 
-export function birthdayShippingAdvanceMomentKey(source: BirthdayReminder): string {
-  return `gift-ship-by:advance:${source.occasionId}:${source.occurrence}`;
+export function birthdayStackLeadMomentKey(source: BirthdayReminder): string | null {
+  if (source.stage === 'ship-ahead')
+    return `gift-ship-by:advance:${source.occasionId}:${source.occurrence}`;
+  if (source.stage === 'order')
+    return `occasion-lead:gift-order:${source.occasionId}:${source.occurrence}`;
+  return null;
 }
 
 export function birthdayReminderReceiptField(
-  stage: Exclude<BirthdayReminder['stage'], 'ship-ahead'>,
+  stage: Exclude<BirthdayReminder['stage'], 'ship-ahead' | 'order'>,
 ) {
   switch (stage) {
     case 'ship':
@@ -147,11 +157,12 @@ export function birthdayReminderIsCurrent(
   timeZone: string,
 ): boolean {
   const row = confirmedBirthday(rows);
+  const { stage } = source;
+  const stackLead = stage === 'ship-ahead' || stage === 'order';
   return (
     !!row &&
-    (source.stage === 'ship-ahead' ||
-      row[birthdayReminderReceiptField(source.stage)] !== source.occurrence) &&
-    birthdayReminders(rows, contactName, now, timeZone, source.stage === 'ship-ahead').some(
+    (stackLead || row[birthdayReminderReceiptField(stage)] !== source.occurrence) &&
+    birthdayReminders(rows, contactName, now, timeZone, stackLead).some(
       (current) =>
         current.key === source.key &&
         current.contactName === source.contactName &&

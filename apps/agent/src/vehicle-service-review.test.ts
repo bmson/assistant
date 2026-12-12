@@ -48,7 +48,7 @@ describe('D9 vehicle-service Sunday review', () => {
   for (const driver of ['postgres', 'firestore'] as const) {
     it
       .skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
-      .each(['maintenance-due', 'missed-recovery'] as const)(
+      .each(['maintenance-due', 'missed-recovery', 'missed-with-reminder-link'] as const)(
       `publishes one %s card and ledger entry on ${driver}`,
       async (scenario) => {
         let clock = new Date('2026-12-11T17:00:00Z');
@@ -186,11 +186,30 @@ describe('D9 vehicle-service Sunday review', () => {
           await admit('AMBIGUOUS', 1, [currentLink, oldLink], 17);
           await admit('UNRELATED', 1, ['https://unrelated.example.test/book'], 18);
 
+          const withdraw = async (id: string) => {
+            const ingest = await persistence.emailSync?.ingestRecord(id);
+            if (!ingest) throw new Error('Missing withdrawn intake');
+            const withdrawnId = store
+              ? (await store.doc('emailIngest', ingest.id).get()).get('admittedSourceId')
+              : (await db.select().from(emailIngest).where(eq(emailIngest.id, ingest.id)))[0]
+                  ?.admittedSourceId;
+            if (typeof withdrawnId !== 'string')
+              throw new Error('Missing withdrawn canonical message');
+            if (store) await store.doc('messages', withdrawnId).delete();
+            else await db.delete(messages).where(eq(messages.id, withdrawnId));
+          };
+
           let booked: string | undefined;
           let missed: string | undefined;
-          if (scenario === 'missed-recovery') {
+          if (scenario !== 'maintenance-due') {
             booked = await admit(vehicleReplay.cycle, 3, [], 17, 'booked');
-            missed = await admit(vehicleReplay.cycle, 4, [currentLink], 18, 'missed');
+            missed = await admit(
+              vehicleReplay.cycle,
+              4,
+              scenario === 'missed-recovery' ? [currentLink] : [],
+              18,
+              'missed',
+            );
             await admit('SYN-CYCLE', 1, [], 19, 'rebooked', rebooking);
 
             await admit('PAST-ONLY', 1, [currentLink], 17, 'booked');
@@ -204,17 +223,25 @@ describe('D9 vehicle-service Sunday review', () => {
             await admit('WRONG-OCCURRENCE', 3, [currentLink], 18, 'missed');
 
             await admit('WITHDRAWN', 1, [], 17, 'booked');
-            const withdrawn = await admit('WITHDRAWN', 2, [currentLink], 18, 'missed');
-            const ingest = await persistence.emailSync?.ingestRecord(withdrawn);
-            if (!ingest) throw new Error('Missing withdrawn intake');
-            const withdrawnId = store
-              ? (await store.doc('emailIngest', ingest.id).get()).get('admittedSourceId')
-              : (await db.select().from(emailIngest).where(eq(emailIngest.id, ingest.id)))[0]
-                  ?.admittedSourceId;
-            if (typeof withdrawnId !== 'string')
-              throw new Error('Missing withdrawn canonical message');
-            if (store) await store.doc('messages', withdrawnId).delete();
-            else await db.delete(messages).where(eq(messages.id, withdrawnId));
+            await withdraw(await admit('WITHDRAWN', 2, [currentLink], 18, 'missed'));
+          }
+          if (scenario === 'missed-with-reminder-link') {
+            await admit('SUPERSEDED-LINK', 1, [oldLink], 13);
+            await admit('SUPERSEDED-LINK', 2, [], 14);
+            await admit('SUPERSEDED-LINK', 3, [], 17, 'booked');
+            await admit('SUPERSEDED-LINK', 4, [], 18, 'missed');
+
+            await admit('LINK-CHANGED-AT-BOOKING', 1, [currentLink], 14);
+            await admit('LINK-CHANGED-AT-BOOKING', 2, [oldLink], 17, 'booked');
+            await admit('LINK-CHANGED-AT-BOOKING', 3, [], 18, 'missed');
+
+            await admit('AMBIGUOUS-MISSED-LINK', 1, [currentLink], 14);
+            await admit('AMBIGUOUS-MISSED-LINK', 2, [], 17, 'booked');
+            await admit('AMBIGUOUS-MISSED-LINK', 3, [currentLink, oldLink], 18, 'missed');
+
+            await withdraw(await admit('WITHDRAWN-REMINDER-LINK', 1, [currentLink], 14));
+            await admit('WITHDRAWN-REMINDER-LINK', 2, [], 17, 'booked');
+            await admit('WITHDRAWN-REMINDER-LINK', 3, [], 18, 'missed');
           }
 
           const repo = store
@@ -286,7 +313,7 @@ describe('D9 vehicle-service Sunday review', () => {
                 id: expect.stringMatching(/^vehicle-service:/),
                 title: 'IONIQ 5 maintenance due',
                 detail:
-                  scenario === 'missed-recovery'
+                  scenario !== 'maintenance-due'
                     ? 'The dealer reported that the service appointment was missed.'
                     : 'A dealer reminder says this service is due.',
                 link: { label: 'Book dealer service', url: currentLink },
@@ -312,7 +339,7 @@ describe('D9 vehicle-service Sunday review', () => {
             }),
           ]);
           expect(notices).not.toHaveBeenCalled();
-          if (booked && missed) {
+          if (scenario === 'missed-recovery' && booked && missed) {
             const [booking, missedAppointment] = await Promise.all(
               [booked, missed].map((id) => persistence.emailSync?.ingestRecord(id)),
             );

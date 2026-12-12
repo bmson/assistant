@@ -25,6 +25,7 @@ import {
 import { feedsModule, installOwnerWebModules } from '@assistant/modules/owner-web';
 import {
   calendarDigestChangeInHorizon,
+  isBuiltInTomorrowCheck,
   type NewsBriefingRequest,
   type NewsBriefingResult,
   sameNewsAuthority,
@@ -32,7 +33,9 @@ import {
   savedNewsSearchScope,
   supportedWeeklyAuditPulse,
   syntheticTextReceiptSource,
+  TOMORROW_CHECK_SCHEDULE,
   WEEKLY_COMMITMENT_SOURCE,
+  WEEKLY_OWNER_SCHOOL_SOURCE,
   WEEKLY_SHIPMENT_SOURCE,
   type WeeklyAuditFamily,
   weeklyPulseAccountKey,
@@ -3401,6 +3404,7 @@ async function weeklyAuditSettingsPorts(family?: WeeklyAuditFamily) {
     config,
     accountKey,
     briefing: () => scheduleRepository.getByName(agentId, 'daily-briefing'),
+    evening: () => scheduleRepository.getByName(agentId, TOMORROW_CHECK_SCHEDULE.name),
     pulse: () => scheduleRepository.getByName(agentId, 'pulse').then(supportedWeeklyAuditPulse),
   };
 }
@@ -3537,6 +3541,75 @@ export async function changeWeeklyShipmentAuditSettings(input: {
       briefingScheduleId: schedule.id,
       enrolledAt: now.toISOString(),
       timeZone: settings.agent.timezone,
+    },
+    now,
+  );
+}
+
+export async function weeklySchoolAuditSettings() {
+  if (loadConfig().PERSISTENCE_DRIVER !== 'firestore') return null;
+  const { agentId, repository, briefing, evening } = await weeklyAuditSettingsPorts('school');
+  const [revision, grant, morning, night] = await Promise.all([
+    repository.revision(agentId),
+    repository.current(agentId),
+    briefing(),
+    evening(),
+  ]);
+  return {
+    revision,
+    enabled: Boolean(grant),
+    available: Boolean(
+      morning?.enabled &&
+        !morning.seedReviewRequired &&
+        night?.enabled &&
+        !night.seedReviewRequired &&
+        isBuiltInTomorrowCheck(night.name, night.taskTemplate),
+    ),
+  };
+}
+
+export async function changeWeeklySchoolAuditSettings(input: {
+  revision: string | null;
+  enabled: boolean;
+}) {
+  const config = loadConfig();
+  if (
+    config.PERSISTENCE_DRIVER !== 'firestore' ||
+    config.RESTORE_REHEARSAL ||
+    config.ASSISTANT_RELEASE_WRITES_PAUSED
+  )
+    return false;
+  const { agentId, repository, briefing, evening } = await weeklyAuditSettingsPorts('school');
+  const now = new Date();
+  if (!input.enabled) return repository.change(agentId, input.revision, null, now);
+  const [morning, night, current, settings] = await Promise.all([
+    briefing(),
+    evening(),
+    repository.current(agentId),
+    getWorkspaceSettings(),
+  ]);
+  if (
+    current ||
+    !morning?.enabled ||
+    morning.seedReviewRequired ||
+    (morning.taskTemplate as { job?: string } | null)?.job !== 'briefing.compose' ||
+    !night?.enabled ||
+    night.seedReviewRequired ||
+    !isBuiltInTomorrowCheck(night.name, night.taskTemplate)
+  )
+    return false;
+  return repository.change(
+    agentId,
+    input.revision,
+    {
+      family: 'school',
+      revision: randomUUID(),
+      accountId: WEEKLY_OWNER_SCHOOL_SOURCE,
+      calendarId: WEEKLY_OWNER_SCHOOL_SOURCE,
+      briefingScheduleId: morning.id,
+      eveningScheduleId: night.id,
+      timeZone: settings.agent.timezone,
+      enrolledAt: now.toISOString(),
     },
     now,
   );

@@ -172,3 +172,22 @@ export function emailBillStatus(
 export function billDueMomentKey(identity: string): string {
   return `bill-due:${identity}`;
 }
+
+export function billNoticeDisplay(invoice: Extract<BillEmailEvidence, { kind: 'invoice' }>) {
+  const amount = new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: invoice.currency,
+  }).format(invoice.amountMinor / 100);
+  const due = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'UTC',
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(new Date(`${invoice.dueDate}T00:00:00Z`));
+  return {
+    amount,
+    due,
+    title: `Invoice ${invoice.invoiceId}`,
+    summary: `${amount} due on ${due}.`,
+  };
+}

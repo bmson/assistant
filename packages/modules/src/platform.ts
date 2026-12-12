@@ -94,6 +94,7 @@ export interface OwnerNotifier {
   notifyApprovals(
     approvals: ReadonlyArray<{
       taskId: string;
+      approvalId?: string;
       /** Stable owner-notice batch identity. */
       deliveryKey?: string;
       /** See notifyOwner.conversationId. */
