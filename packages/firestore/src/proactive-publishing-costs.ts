@@ -86,31 +86,41 @@ export function firestoreBriefingCostPublications(
                   .limit(briefingCostReadLimit + 1),
               ),
             ]);
-            if (events.size > briefingCostReadLimit || attempts.size > briefingCostReadLimit)
-              throw new Error('Briefing execution cost read exceeded its bound');
-            return {
+            const unavailable = {
               ...publication,
-              events: events.docs.flatMap((doc) => {
-                const row = decodeRecord<Records['costEvents']>(doc.data());
-                if (
-                  row.taskId !== task.id ||
-                  typeof row.id !== 'string' ||
-                  doc.id !== documentKey(row.id)
-                )
-                  throw new Error('Invalid Briefing cost event identity');
-                return row.source === 'model' ? [row] : [];
-              }),
-              attempts: attempts.docs.flatMap((doc) => {
-                const row = decodeRecord<Records['costReservations']>(doc.data());
-                if (
-                  row.taskId !== task.id ||
-                  typeof row.id !== 'string' ||
-                  doc.id !== documentKey(row.id)
-                )
-                  throw new Error('Invalid Briefing cost reservation identity');
-                return row.source === 'model' && row.reservationKind !== 'escrow' ? [row] : [];
-              }),
+              costEvidenceUnavailable: true as const,
+              events: [],
+              attempts: [],
             };
+            if (events.size > briefingCostReadLimit || attempts.size > briefingCostReadLimit)
+              return unavailable;
+            try {
+              return {
+                ...publication,
+                events: events.docs.flatMap((doc) => {
+                  const row = decodeRecord<Records['costEvents']>(doc.data());
+                  if (
+                    row.taskId !== task.id ||
+                    typeof row.id !== 'string' ||
+                    doc.id !== documentKey(row.id)
+                  )
+                    throw new Error('Invalid Briefing cost event identity');
+                  return row.source === 'model' ? [row] : [];
+                }),
+                attempts: attempts.docs.flatMap((doc) => {
+                  const row = decodeRecord<Records['costReservations']>(doc.data());
+                  if (
+                    row.taskId !== task.id ||
+                    typeof row.id !== 'string' ||
+                    doc.id !== documentKey(row.id)
+                  )
+                    throw new Error('Invalid Briefing cost reservation identity');
+                  return row.source === 'model' && row.reservationKind !== 'escrow' ? [row] : [];
+                }),
+              };
+            } catch {
+              return unavailable;
+            }
           }),
         );
         return result.filter((entry) => entry !== null);
