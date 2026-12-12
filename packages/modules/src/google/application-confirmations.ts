@@ -768,6 +768,7 @@ export async function reapExpiredApplicationWatches(
       : undefined;
     await deps
       .notifyOwner({
+        urgency: 'ambient',
         text,
         ...(savedMessageTarget
           ? { conversationId: savedMessageTarget.conversationId, savedMessageTarget }
