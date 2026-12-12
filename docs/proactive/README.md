@@ -4,7 +4,7 @@ Engineering companion to the proactive-assistant plan. It gives a coding agent w
 
 The product plan itself (goals, priorities, decisions, the owner's real-data benchmark) is kept privately by the owner. **This repository is public: nothing in these documents, in fixtures, or in commit messages may contain the owner's personal data.** Use the synthetic household in [golden-signals.md](golden-signals.md).
 
-Local vehicle review uses `PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED`. It records authenticated direct dealer mail and displays one booking link for a currently due service or an explicitly missed appointment. The owner opens the link.
+Local vehicle review uses `PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED`. It records authenticated direct dealer mail and displays one booking link for a currently due service or an explicitly missed appointment. A missed notice that omits a link can retain the latest verified due reminder's link for the same service cycle when the intervening appointment and link evidence agree. The owner opens the link.
 
 ## Documents
 
