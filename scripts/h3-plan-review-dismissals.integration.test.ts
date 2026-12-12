@@ -18,6 +18,7 @@ import {
   conversations,
   createPostgresEmailSyncRepository,
   createPostgresExecutionPersistence,
+  createPostgresModelRoutingRepository,
   createPostgresNotificationOutboxRepository,
   createPostgresPulseAdmissionRepository,
   createPostgresPulseCardRatingRepository,
@@ -55,6 +56,7 @@ import {
 import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
 import { firestoreReminderCostPublications } from '@assistant/firestore/reminder-cost-publications';
 import {
+  briefingModelNotDispatched,
   curiosityMessageId,
   eveningNoModelDispatchEvidence,
   eveningNoModelDispatchWitness,
@@ -103,7 +105,11 @@ import {
   persistNextPulseMoment,
   situationChangeMoment,
 } from '../packages/core/src/proactive/pulse.js';
-import { decodeRecord, encodeRecord } from '../packages/firestore/src/store.js';
+import {
+  decodeRecord,
+  encodeRecord,
+  proactiveMomentDocumentId,
+} from '../packages/firestore/src/store.js';
 import { type EmailSyncDeps, processMessage } from '../packages/modules/src/google/email-sync.js';
 import { notifyOwnerByPush } from '../packages/modules/src/push/channel.js';
 import { recordWatchFire } from '../packages/modules/src/watches/fire.js';
@@ -123,7 +129,7 @@ const embeddingSpace = {
 };
 const hour = 3_600_000;
 const activityOnly = process.env.H3_ACTIVITY_READBACK_ONLY === '1';
-const savedDeliveryCount = activityOnly ? 17 : 16;
+const baselineSavedDeliveryCount = activityOnly ? 17 : 16;
 const retainedMeeting = 'Synthetic planning meeting';
 const withdrawnBirthday = 'Fixture Cousin’s birthday';
 const withdrawnMeetings = ['Synthetic kickoff', 'Synthetic workshop'];
@@ -147,7 +153,7 @@ async function dismissInChat(input: {
   targetToken?: string;
   readStatus: () => Promise<unknown>;
   saveDismissal: () => Promise<unknown>;
-  settleBriefingCost: () => Promise<void>;
+  settleBriefingCost: () => Promise<boolean>;
   dismissMail: () => Promise<void>;
   setMailHidden: (hidden: boolean) => Promise<void>;
   setNewPublicationsHidden: (hidden: boolean) => Promise<void>;
@@ -184,6 +190,8 @@ async function dismissInChat(input: {
     removedOutage: { messageId: string; key: string; providerCalls: number };
   };
 }) {
+  const savedDeliveryCount =
+    baselineSavedDeliveryCount + (input.storeId ? 1 : 0) + (input.reminderCosts ? 2 : 0);
   const port = await new Promise<number>((resolvePort, reject) => {
     const server = createServer().once('error', reject);
     server.listen(0, '127.0.0.1', () => {
@@ -321,7 +329,9 @@ async function dismissInChat(input: {
     }
     const deliveries = page.getByRole('region', { name: 'Proactive in-app deliveries' });
     expect(await deliveries.textContent()).toContain(`${savedDeliveryCount} saved Chat deliveries`);
-    await deliveries.getByText(/Commitments due · 1 delivered/).waitFor();
+    await deliveries
+      .getByText(`Commitments due · ${input.storeId ? 2 : 1} delivered`, { exact: true })
+      .waitFor();
     await deliveries.getByText(/Plan needs review · 3 delivered/).waitFor();
     await deliveries.getByText(/Other proactive kinds · 0 delivered · 1 record-only/).waitFor();
     await deliveries.getByText('Delivery expected today · 2 delivered').waitFor();
@@ -329,6 +339,8 @@ async function dismissInChat(input: {
     await deliveries.getByText('Morning calendar cards · 1 delivered').waitFor();
     await deliveries.getByText('School closures · 1 delivered').waitFor();
     await deliveries.getByText('Evening look-ahead · 1 delivered').waitFor();
+    if (input.reminderCosts)
+      await deliveries.getByText('Scheduled reminders · 2 delivered', { exact: true }).waitFor();
     const publicationLabels = ['Monthly renewals', 'Tracked email work closed'];
     await deliveries.getByText('Curiosity questions · 1 delivered', { exact: true }).waitFor();
     await activity.getByText('Mail actions · 0 of 1 dismissed', { exact: true }).waitFor();
@@ -405,20 +417,34 @@ async function dismissInChat(input: {
     for (const label of [...publicationLabels, 'Curiosity questions', 'Mail actions']) {
       const header = cost.getByRole('rowheader', { name: label, exact: true });
       await header.waitFor();
-      expect(await header.locator('..').getByRole('cell').allTextContents()).toEqual([
-        '1',
-        '0',
-        '0',
-        '1',
-        '—',
-      ]);
+      const expected =
+        input.pulseCosts && label === 'Monthly renewals'
+          ? ['1', '1', '0', '0', '$0.000000']
+          : input.pulseCosts && label === 'Mail actions'
+            ? ['1', '0', '1', '0', '—']
+            : ['1', '0', '0', '1', '—'];
+      expect(await header.locator('..').getByRole('cell').allTextContents()).toEqual(expected);
+    }
+    if (input.reminderCosts) {
+      await expect
+        .poll(() =>
+          cost
+            .getByRole('row', { name: 'Scheduled reminders' })
+            .getByRole('cell')
+            .allTextContents(),
+        )
+        .toEqual(['2', '1', '0', '1', '$0.004000']);
     }
     const priorCost = await cost.textContent();
-    await input.settleBriefingCost();
+    const dispatchEvidenceDisagrees = await input.settleBriefingCost();
     await page.goto(`${origin}/tasks`, { waitUntil: 'domcontentloaded' });
     await expect
       .poll(() => briefingCost.getByRole('cell').allTextContents())
-      .toEqual(['1', '1', '0', '0', '$0.017000']);
+      .toEqual(
+        dispatchEvidenceDisagrees ? ['1', '0', '0', '1', '—'] : ['1', '1', '0', '0', '$0.017000'],
+      );
+    if (dispatchEvidenceDisagrees)
+      await cost.getByText('Partial Briefing totals · $0.014000 provider-reported').waitFor();
 
     let saved: unknown;
     let postStatus: number | null = null;
@@ -1105,6 +1131,54 @@ for (const driver of ['postgres', 'firestore'] as const) {
           softPct: 80,
         });
       }
+      const { commitmentDueMomentKey } = await import('@assistant/persistence');
+      const rankedPromiseId = randomUUID();
+      const rankedPromiseDueAt = new Date(+morning - 30 * 60_000);
+      const rankedPromiseKey = commitmentDueMomentKey(rankedPromiseId, rankedPromiseDueAt);
+      const rankedPromiseCardId = `morning-commitment:${rankedPromiseId}:${+rankedPromiseDueAt}`;
+      if (store) {
+        const sourceChat = randomUUID();
+        const sourceMessage = randomUUID();
+        await store.doc('conversations', sourceChat).create(
+          encodeRecord({
+            id: sourceChat,
+            agentId: owner,
+            channel: 'chat',
+            trust: 'owner',
+            metadata: {},
+            createdAt: receivedAt,
+            updatedAt: receivedAt,
+          }),
+        );
+        await store.doc('messages', sourceMessage).create(
+          encodeRecord({
+            id: sourceMessage,
+            conversationId: sourceChat,
+            role: 'user',
+            origin: 'owner',
+            text: 'I will send the synthetic status update.',
+            parts: [],
+            createdAt: receivedAt,
+          }),
+        );
+        await store.doc('commitments', rankedPromiseId).create(
+          encodeRecord({
+            id: rankedPromiseId,
+            agentId: owner,
+            conversationId: sourceChat,
+            sourceMessageId: sourceMessage,
+            sourceOccurrenceKey: `v1:${owner}:${sourceChat}:promise:${sourceMessage}`,
+            kind: 'promise',
+            title: 'Send the synthetic status update',
+            nextAction: 'Write the update',
+            status: 'open',
+            confidence: '1.0',
+            dueAt: rankedPromiseDueAt,
+            createdAt: receivedAt,
+            updatedAt: receivedAt,
+          }),
+        );
+      }
       const meetings = [...withdrawnMeetings, retainedMeeting].map((summary, index) => ({
         eventId: `synthetic-meeting-${index}`,
         calendarId: `synthetic-calendar-${index}`,
@@ -1191,7 +1265,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         );
       const result = await briefing();
       expect(result.outcome).toMatchObject({ kind: 'delivered' });
-      expect(result.morningStackCount).toBe(3);
+      expect(result.morningStackCount).toBe(store ? 4 : 3);
       expect(result.composedFallback).toBe(true);
       const sourceIds = meetings.map(({ calendarId }) => calendarId);
       expect(calendarReads).toEqual([
@@ -1235,6 +1309,38 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const actual = { usd: 0.002, evidence: { basis: 'provider_reported' as const } };
         await ledger.reconcile(attempt.reservationId, actual);
         await ledger.reconcile(attempt.reservationId, actual);
+        const readCosts = store
+          ? firestoreBriefingCostPublications(store)
+          : postgresBriefingCostPublications(required(db));
+        const publication = required(
+          (await readCosts(owner, new Date(Date.now() + 1))).find(
+            ({ taskId }) => taskId === briefingTask.id,
+          ),
+        );
+        expect(publication.attempts).toContainEqual(
+          expect.objectContaining({ id: attempt.reservationId, status: 'reconciled' }),
+        );
+        expect(
+          publication.events.filter(({ reservationId }) => reservationId === attempt.reservationId),
+        ).toHaveLength(1);
+        const totals = proactivePublishingCostsView([], [publication]).briefing;
+        if (publication.noModelDispatch) {
+          // The final deterministic fallback can follow an earlier model attempt.
+          expect(totals).toMatchObject({
+            known: 0,
+            unknown: 1,
+            partialReportedMicros: 14_000,
+            partialEstimatedMicros: 3_000,
+          });
+        } else {
+          expect(totals).toMatchObject({
+            known: 1,
+            unknown: 0,
+            reportedMicros: 14_000,
+            estimatedMicros: 3_000,
+          });
+        }
+        return publication.noModelDispatch;
       };
 
       const savedMessages = store
@@ -1273,6 +1379,165 @@ for (const driver of ['postgres', 'firestore'] as const) {
           label: 'Delivery expected today',
         }),
       );
+      const publishedParts = shipmentMessage.parts as Array<{
+        type: string;
+        data?: { kind?: string; id?: string; timeZone?: string; morningStackCount?: number };
+      }>;
+      const envelopeOffset = publishedParts[0]?.type === 'text' ? 1 : 0;
+      const envelopePart = required(publishedParts[envelopeOffset]);
+      const count = required(envelopePart.data?.morningStackCount);
+      const rankedParts = publishedParts.slice(envelopeOffset + 1, envelopeOffset + 1 + count);
+      expect(envelopePart).toMatchObject({
+        type: 'data-card',
+        data: { kind: 'briefing', id: `briefing-${briefingTask.id}`, timeZone: 'UTC' },
+      });
+      expect(count).toBe(result.morningStackCount);
+      expect(rankedParts).toHaveLength(count);
+      for (const part of rankedParts)
+        expect(part).toMatchObject({ type: 'data-card', data: { kind: 'proactive-alert' } });
+
+      if (store) {
+        const receiptRef = store.doc(
+          'proactiveMoments',
+          proactiveMomentDocumentId(owner, rankedPromiseKey),
+        );
+        const receipt = required((await receiptRef.get()).data());
+        expect(decodeRecord(receipt)).toMatchObject({
+          agentId: owner,
+          momentKey: rankedPromiseKey,
+          kind: 'commitment-due',
+          deliveredAt: shipmentMessage.createdAt,
+        });
+        expect(shipmentMessage.parts).toContainEqual(
+          expect.objectContaining({
+            type: 'data-card',
+            data: expect.objectContaining({ id: rankedPromiseCardId }),
+          }),
+        );
+        const now = () => new Date(Date.now() + 1);
+        const ratedClaim = async (asOf: Date) =>
+          (await readDeliveries(owner, asOf)).filter(
+            ({ momentKey }) => momentKey === rankedPromiseKey,
+          );
+        const expected = {
+          kind: 'commitment-due',
+          momentKey: rankedPromiseKey,
+          hasSavedNotice: true,
+        };
+        expect(await ratedClaim(now())).toContainEqual(expected);
+        expect(await ratedClaim(justOutside)).toEqual([]);
+        const messageRef = store.doc('messages', shipmentMessage.id);
+        const trailingBillKey = `bill-due:${'b'.repeat(64)}`;
+        const trailingBill = store.doc(
+          'proactiveMoments',
+          proactiveMomentDocumentId(owner, trailingBillKey),
+        );
+        const independentAlert = {
+          type: 'data-card',
+          data: { kind: 'proactive-alert', category: 'email', id: trailingBillKey },
+        };
+        const trailingBillOnly = {
+          kind: 'bill-due',
+          momentKey: trailingBillKey,
+          hasSavedNotice: false,
+        };
+        const assertTrailingBillIsUnverified = async () => {
+          const claims = await readDeliveries(owner, now());
+          expect(claims.filter(({ momentKey }) => momentKey === trailingBillKey)).toEqual([
+            trailingBillOnly,
+          ]);
+        };
+        const saveParts = async (parts: unknown[]) => messageRef.update(encodeRecord({ parts }));
+        await trailingBill.create(
+          encodeRecord({
+            id: proactiveMomentDocumentId(owner, trailingBillKey),
+            agentId: owner,
+            kind: 'bill-due',
+            momentKey: trailingBillKey,
+            deliveredAt: shipmentMessage.createdAt,
+            pinged: false,
+            summary: 'Fictional independent alert outside the ranked slice',
+          }),
+        );
+        const malformedParts = (change: Record<string, unknown>) =>
+          publishedParts.map((part, index) =>
+            index === envelopeOffset ? { ...part, data: { ...part.data, ...change } } : part,
+          );
+        const otherEnvelope = {
+          ...envelopePart,
+          data: { ...envelopePart.data, id: 'briefing-foreign' },
+        };
+        try {
+          await saveParts([...publishedParts, independentAlert]);
+          await assertTrailingBillIsUnverified();
+          expect(await ratedClaim(now())).toContainEqual(expected);
+
+          const missingCount = malformedParts({ morningStackCount: null });
+          for (const parts of [
+            [
+              ...missingCount.slice(0, envelopeOffset),
+              otherEnvelope,
+              ...missingCount.slice(envelopeOffset),
+              independentAlert,
+            ],
+            [
+              ...publishedParts,
+              { ...envelopePart, data: { ...envelopePart.data, morningStackCount: 0 } },
+              independentAlert,
+            ],
+            [...malformedParts({ morningStackCount: 8 }), independentAlert],
+            [...malformedParts({ morningStackCount: 0 }), independentAlert],
+          ]) {
+            await saveParts(parts);
+            await assertTrailingBillIsUnverified();
+            expect(await ratedClaim(now())).toEqual([{ ...expected, hasSavedNotice: false }]);
+          }
+        } finally {
+          await saveParts(publishedParts);
+          await trailingBill.delete();
+        }
+        await messageRef.update(encodeRecord({ hiddenAt: new Date() }));
+        try {
+          expect(await ratedClaim(now())).toEqual([{ ...expected, hasSavedNotice: false }]);
+        } finally {
+          await messageRef.update({ hiddenAt: null });
+        }
+        await receiptRef.update({ agentId: foreign });
+        try {
+          expect(await ratedClaim(now())).toEqual([{ ...expected, hasSavedNotice: false }]);
+        } finally {
+          await receiptRef.set(receipt);
+        }
+        expect(await ratedClaim(now())).toContainEqual(expected);
+        const evidence = process.env.H3_PLAN_REVIEW_EVIDENCE;
+        if (evidence)
+          await writeFile(
+            resolve(evidence, 'ranked-morning-commitment.json'),
+            JSON.stringify(
+              {
+                messageId: shipmentMessage.id,
+                taskId: briefingTask.id,
+                rankedPromiseCardId,
+                envelopeOffset,
+                savedRankedCount: count,
+                rankedCardIds: rankedParts.map(({ data }) => data?.id),
+                controls: [
+                  'trailing independent bill with its own receipt',
+                  'count on foreign envelope',
+                  'duplicate exact envelope',
+                  'count over seven',
+                  'zero count',
+                  'hidden card',
+                  'foreign receipt',
+                ],
+                receipt: decodeRecord(receipt),
+                claim: expected,
+              },
+              null,
+              2,
+            ),
+          );
+      }
       issued.messages.push(shipmentMessage.id);
 
       const noticeAt = new Date();
@@ -1782,6 +2047,110 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const readBriefings = store
         ? firestoreBriefingCostPublications(store)
         : postgresBriefingCostPublications(required(db));
+      const checkDispatchEvidence = async () => {
+        const persistence = store
+          ? createFirestoreExecutionPersistence(store, owner, embeddingSpace)
+          : createPostgresExecutionPersistence(required(db));
+        const scheduleId = randomUUID();
+        const now = new Date();
+        const occurrenceId = `schedule:${scheduleId}:${now.toISOString()}`;
+        if (store)
+          await store.doc('schedules', scheduleId).set(
+            encodeRecord({
+              id: scheduleId,
+              agentId: owner,
+              name: 'daily-briefing',
+              cron: '0 8 * * *',
+              taskTemplate: { job: 'briefing.compose' },
+              enabled: true,
+              nextRunAt: new Date(+now + 24 * hour),
+              lastRunAt: null,
+              createdAt: now,
+              updatedAt: now,
+            }),
+          );
+        const { task } = await persistence.tasks.createTask({
+          agentId: owner,
+          type: 'scheduled',
+          trust: 'assistant',
+          title: 'Synthetic retry with a deterministic morning briefing',
+          externalEventId: occurrenceId,
+          trigger: {
+            source: 'schedule',
+            externalEventId: occurrenceId,
+            payload: {
+              job: 'briefing.compose',
+              schedule: 'daily-briefing',
+              scheduleId,
+              occurrenceId,
+            },
+          },
+        });
+        const lease = required(await persistence.tasks.claim(task.id));
+        const posted = await postOwnerNoticeWithDecisionFence(
+          store ? required(persistence.ownerNotices) : required(db),
+          {
+            agentId: owner,
+            text: 'Synthetic deterministic briefing',
+            taskId: task.id,
+            deduplicateBriefing: true,
+            extraParts: [
+              {
+                type: 'data-card',
+                data: {
+                  id: `briefing-${task.id}`,
+                  kind: 'briefing',
+                  modelDispatch: briefingModelNotDispatched,
+                },
+              },
+            ],
+            now,
+            observationFence: await pulse.observationFence(owner),
+            suggestionSourceRefs: [],
+            requiredSuggestionSourceRefs: [],
+            securityIncidents: [],
+          },
+        );
+        if (posted.status !== 'posted') throw new Error('Missing synthetic briefing');
+        const messageId = required(posted.messageId);
+        try {
+          expect(await persistence.tasks.completeTask(lease, { status: 'done' })).toBe(true);
+          const read = async () =>
+            required(
+              (await readBriefings(owner, reportAt())).find((row) => row.messageId === messageId),
+            );
+          expect(proactivePublishingCostsView([], [await read()]).briefing).toMatchObject({
+            saved: 1,
+            known: 1,
+            provenZero: 1,
+          });
+          const routing = store
+            ? new FirestoreModelRoutingRepository(store, owner)
+            : createPostgresModelRoutingRepository(required(db));
+          await routing.recordCall({
+            taskId: task.id,
+            model: 'synthetic-prior-attempt',
+            role: 'draft',
+            inputTokens: 1,
+            outputTokens: 0,
+            costUsd: '0.000000',
+          });
+          const publication = await read();
+          expect(publication).toMatchObject({ modelCallObserved: true, events: [], attempts: [] });
+          expect(proactivePublishingCostsView([], [publication]).briefing).toMatchObject({
+            saved: 1,
+            known: 0,
+            unknown: 1,
+            provenZero: 0,
+          });
+        } finally {
+          if (store) {
+            await store.doc('messages', messageId).delete();
+            await store.doc('schedules', scheduleId).delete();
+          } else await required(db).delete(messages).where(eq(messages.id, messageId));
+        }
+      };
+      await checkDispatchEvidence();
       const briefings = await readBriefings(owner, reportAt());
       expect(briefings.map(({ messageId }) => messageId).sort()).toEqual(
         [extraDeliveries.briefing.messageId, extraDeliveries.evening.messageId].sort(),

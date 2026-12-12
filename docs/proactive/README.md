@@ -82,6 +82,8 @@ E7’s Open items view shows commitments explicitly linked by the owner from Ope
 
 E4 invoice Snooze is in review for Firestore web Chat. The [saved-card action](target-design.md) defers a current invoice notice without changing payment state.
 
+E4’s saved booking proposal opens a separate review for the personal primary calendar. The reviewed event keeps the saved title and start time, includes no attendees, and checks the booking revision again before creating the event.
+
 The D7 signed transaction import requires an owner-authorized source for one account. The morning briefing saves private notices for posted payroll from the selected originator and for settled purchases above an optional owner-set threshold. The local OFX gateway accepts qualifying exports directly from the institution. [Source setup and receipt contract](payroll-source.md)
 
 The D7 monthly renewal schedule starts disabled. After owner opt-in it runs at 09:00 local time on the first of each month and saves one digest of eligible source-linked items in Notifications.
@@ -115,7 +117,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | A10 | Retire `morning-brief` in Firestore                                    | 0     | S    | —          | in review                                                                    |
 | A11 | Email pipeline: verify #910, census, stall alert                       | 0     | M    | —          | in review (both mail modes, census and stall alerts)                         |
 | A12 | Isolate QA from production; purge QA data                              | 1     | M    | —          | in review (disposable smoke and synthetic cleanup preview)                   |
-| A13 | Owner time zone in every card                                          | 0     | S    | —          | in review (generated and spending displays)                                  |
+| A13 | Owner time zone in every card                                          | 0     | S    | —          | in review (saved chat clocks and Provider Billing freshness)                 |
 | A14 | Brief calendar answers                                                 | 1     | M    | —          | in review (inline iPhone calendar sync)                                      |
 | A15 | Each turn answers its own message                                      | 0     | M    | —          | in review (originating turns and independent read requests)                  |
 | A16 | Weather plausibility                                                   | 0     | S    | —          | in review (daily, current and hourly snow evidence)                          |
@@ -132,7 +134,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | anniversary reader bridge and operator admission in review                   |
 | C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (typed mail notices, gift arrivals and Security intake)            |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | in progress (appointment and bounded sent-reply closure)                     |
-| C4  | People cleanup                                                         | 1     | M    | —          | in review (legacy relationship labels; owner cohort evidence open)           |
+| C4  | People cleanup                                                         | 1     | M    | —          | in review (private self entry and family recall; owner evidence open)        |
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)                    |
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | Selected household school sources and attribution in Settings                |
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | Sunday and morning care reconcile time away, rota and caregiver coverage     |
@@ -151,7 +153,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8 / G2    | in review (overnight push retry checks, wake briefing, sleep options)        |
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (birthday pack and trip reschedule)                                |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | in review (shared invoice and owner-promise admission)                       |
-| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Shipment and Calendar receipts; ranked school. [Wake](g2-derived-health.md)  |
+| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked school, rain and birthdays in review. [Wake](g2-derived-health.md)    |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics, monthly digest; weekly renewal lead in review              |
 | E4  | Card actions                                                           | 3     | M    | —          | in review (saved actions and reasons on rated Pulse cards)                   |
@@ -173,5 +175,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar sharing](g4-household-consent.md); confirmed care in review        |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | local settings and weekly audit verified, actual week open                   |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Activity landed. Briefings, holds and linked feedback in review.       |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Activity and cost readbacks landed. More delivery kinds in review.     |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
+
+H3 Activity verifies ranked Morning Briefing weather, commitment and invoice deliveries from the saved card and its occurrence evidence. Firestore also counts birthday gift-order and ship-ahead cards when the publication receipt names the exact saved briefing. Ranked school pickup and care entries remain record-only where the occurrence cannot be verified. The briefing retains its publication cost.

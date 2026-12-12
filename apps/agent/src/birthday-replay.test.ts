@@ -27,6 +27,7 @@ import {
   briefingCursorName,
   DAILY_BRIEFING,
   notificationLeg,
+  ownerLocalDay,
   type Records,
   readBriefingWatchdogRecord,
   scheduledBriefingIdentity,
@@ -34,6 +35,7 @@ import {
 } from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
+import { postOwnerNoticeWithDecisionFence } from '../../../packages/core/src/chat.js';
 import { decodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { ensureWeeklyReviewSchedule } from './awareness-schedule.js';
@@ -42,6 +44,14 @@ import { executorDeps } from './executor-deps.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 import { birthdayReplay, birthdayReplayCase } from './proactive-replay-cases.js';
 import { type ReplayTick, scoreReplayCase, writeReplayEvidence } from './proactive-replay-score.js';
+
+vi.mock('../../../packages/core/src/chat.js', async (original) => {
+  const chat = await original<typeof import('../../../packages/core/src/chat.js')>();
+  return {
+    ...chat,
+    postOwnerNoticeWithDecisionFence: vi.fn(chat.postOwnerNoticeWithDecisionFence),
+  };
+});
 
 const zone = 'America/Los_Angeles';
 const relative = 'Fixture Grandparent';
@@ -84,15 +94,26 @@ type SavedItem = {
   title: string;
   detail?: string;
   source?: { occasionId?: string; occurrence?: string; due?: string; key?: string };
+  ranked?: { occasionId: string; stage: string; occurrence: string; due: string };
 };
 const cardItems = (parts: unknown) =>
   (
     parts as Array<{
       type: string;
-      data?: { sections?: Array<{ items?: SavedItem[] }> };
+      data?: {
+        sections?: Array<{ items?: SavedItem[] }>;
+        kind?: string;
+        title?: string;
+        summary?: string;
+        occasionReminder?: SavedItem['ranked'];
+      };
     }> | null
-  )?.flatMap(({ type, data }) =>
-    type === 'data-card' ? (data?.sections ?? []).flatMap(({ items }) => items ?? []) : [],
+  )?.flatMap<SavedItem>(({ type, data }) =>
+    type !== 'data-card'
+      ? []
+      : data?.kind === 'proactive-alert' && data.title && data.occasionReminder
+        ? [{ title: data.title, detail: data.summary, ranked: data.occasionReminder }]
+        : (data?.sections ?? []).flatMap(({ items }) => items ?? []),
   ) ?? [];
 
 const stageFor = ({ title }: SavedItem): Stage =>
@@ -190,17 +211,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
           persistence,
           outOfBandNotifier: { notifyOwner: push, notifyApprovals: push },
         };
-        let beforeDraft: (() => Promise<void>) | undefined;
-        vi.spyOn(agent.router, 'object').mockImplementation(async () => {
-          const hook = beforeDraft;
-          beforeDraft = undefined;
-          await hook?.();
-          return {
-            ok: true,
-            modelId: 'synthetic',
-            object: { lead: 'Your morning briefing' },
-          } as never;
-        });
+        vi.spyOn(agent.router, 'object').mockImplementation(
+          async () =>
+            ({
+              ok: true,
+              modelId: 'synthetic',
+              object: { lead: 'Your morning briefing' },
+            }) as never,
+        );
         vi.useFakeTimers({ toFake: ['Date'] });
         const setClock = (time: string) => {
           now = new Date(time);
@@ -441,6 +459,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
             kind: stageKinds[stage],
             exactSource:
               item.title.includes(relative) &&
+              (!item.ranked ||
+                (item.ranked.occasionId === saved.id &&
+                  item.ranked.occurrence === birthday &&
+                  item.ranked.stage === stage &&
+                  item.ranked.due === ownerLocalDay(zone, new Date(at)))) &&
               before[stage] !== birthday &&
               after[stage] === birthday,
             groundedCard:
@@ -581,16 +604,32 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const withdrawn = await seed('Fixture Withdrawn', 1, 15, 14);
         const controlAt = '2032-01-01T15:45:00.000Z';
         const controlTask = await queue(controlAt, daily.name, daily.id);
-        let changedBeforePublication = false;
-        beforeDraft = async () => {
+        const writerBoundary = vi.mocked(postOwnerNoticeWithDecisionFence);
+        const publish = writerBoundary.getMockImplementation();
+        if (!publish) throw new Error('Missing normal briefing publisher');
+        let withdrawnAtPublication = false;
+        writerBoundary.mockImplementationOnce(async (publisher, input) => {
+          expect(input.taskId).toBe(controlTask.id);
+          expect(input.birthdayReminders?.map(({ occasionId }) => occasionId)).toEqual(
+            expect.arrayContaining([corrected.id, withdrawn.id]),
+          );
           await change(corrected.id, { day: 16, updatedAt: now });
           await change(withdrawn.id, {
             ownerConfirmed: false,
             originTrust: 'assistant',
             updatedAt: now,
           });
-          changedBeforePublication = true;
-        };
+          const result = await publish(publisher, input);
+          expect(result).toMatchObject({
+            status: 'stale',
+            inactiveBirthdayReminderKeys: expect.arrayContaining([
+              `${corrected.id}:2032-01-15:ship`,
+              `${withdrawn.id}:2032-01-15:ship`,
+            ]),
+          });
+          withdrawnAtPublication = true;
+          return result;
+        });
         dailyReceipts.push(
           await dailyRun(
             controlTask,
@@ -599,8 +638,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
             'authority or date changed',
           ),
         );
-        if (!changedBeforePublication) await beforeDraft?.();
-        controls.correctionAppliedDuringDraft = changedBeforePublication;
+        expect(withdrawnAtPublication).toBe(true);
+        controls.correctionAppliedAtPublication = withdrawnAtPublication;
         const correctedReadback = await readOccasion(corrected.id);
         const withdrawnReadback = await readOccasion(withdrawn.id);
         controls.correction = { correctedReadback, withdrawnReadback };

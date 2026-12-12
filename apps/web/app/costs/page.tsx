@@ -2,13 +2,7 @@ import { classifyDailyBudgetHolds, getCostsDashboard } from '@assistant/applicat
 import { billingCoverageProjection } from '@assistant/application/provider-billing';
 import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
-import {
-  createInstallationStore,
-  firestoreBriefingCostPublications,
-  getFirestoreMobileCosts,
-} from '@assistant/firestore';
-import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
-import { firestoreReminderCostPublications } from '@assistant/firestore/reminder-cost-publications';
+import { createInstallationStore, getFirestoreMobileCosts } from '@assistant/firestore';
 import { COST_BASIS_LABELS, costBasis } from '@assistant/persistence';
 import Link from 'next/link';
 import { AutoRefresh } from '@/app/auto-refresh';
@@ -20,6 +14,7 @@ import { ProactivePublishingCosts } from '@/app/tasks/proactive-publications';
 import { requireOwner } from '@/auth';
 import { getOwnerEstimatedCostOverview } from '@/lib/estimated-cost-overview';
 import { formatDateTime, formatUsd, truncate } from '@/lib/format';
+import { readFirestoreProactivePublicationEvidence } from '@/lib/proactive-publication-evidence';
 import { getBillingOverview, getDb } from '@/lib/server';
 import { cardShellClass, InfoGrid, InfoItem, PageHeader, PageShell } from '@/lib/ui';
 import { taskTypeLabel } from '@/lib/views';
@@ -47,7 +42,7 @@ export default async function CostsPage() {
   const firestore = config.PERSISTENCE_DRIVER === 'firestore';
   let dashboard: Awaited<ReturnType<typeof getCostsDashboard>>;
   let publishingCosts: ReturnType<typeof proactivePublishingCostsView> | null = null;
-  const missingPublicationKinds: string[] = [];
+  let missingPublicationKinds: string[] = [];
   if (firestore) {
     const problems = validateAgentPersistenceConfig(config);
     if (problems.length) throw new Error(problems.join('; '));
@@ -58,29 +53,16 @@ export default async function CostsPage() {
     });
     try {
       dashboard = await getFirestoreMobileCosts(store, config.FIRESTORE_AGENT_ID);
-      const asOf = new Date();
-      const [briefings, reminders, pulse] = await Promise.allSettled([
-        firestoreBriefingCostPublications(store)(config.FIRESTORE_AGENT_ID, asOf),
-        firestoreReminderCostPublications(store, config.FIRESTORE_AGENT_ID, asOf),
-        firestorePulseCostPublications(store, config.FIRESTORE_AGENT_ID, asOf),
-      ]);
-      if (briefings.status === 'rejected') missingPublicationKinds.push('Briefings');
-      if (reminders.status === 'rejected') missingPublicationKinds.push('Scheduled reminders');
-      if (pulse.status === 'rejected') missingPublicationKinds.push('Pulse and monthly renewals');
-      if (
-        briefings.status === 'fulfilled' ||
-        reminders.status === 'fulfilled' ||
-        pulse.status === 'fulfilled'
-      ) {
+      const { publications, pulseClaims, missingKinds } =
+        await readFirestoreProactivePublicationEvidence(
+          store,
+          config.FIRESTORE_AGENT_ID,
+          new Date(),
+        );
+      missingPublicationKinds = missingKinds;
+      if (publications) {
         try {
-          publishingCosts = proactivePublishingCostsView(
-            pulse.status === 'fulfilled' ? pulse.value.claims : [],
-            [
-              ...(briefings.status === 'fulfilled' ? briefings.value : []),
-              ...(reminders.status === 'fulfilled' ? reminders.value : []),
-              ...(pulse.status === 'fulfilled' ? pulse.value.publications : []),
-            ],
-          );
+          publishingCosts = proactivePublishingCostsView(pulseClaims, publications);
         } catch {
           publishingCosts = null;
         }
@@ -143,7 +125,7 @@ export default async function CostsPage() {
       ) : null}
 
       <BillingCoverageSummary coverage={billingCoverage} />
-      <ProviderBillingCards reports={billing} />
+      <ProviderBillingCards reports={billing} ownerTimeZone={tz} />
 
       {/* Burn vs caps */}
       <section className="mt-8 grid gap-4 sm:grid-cols-2">

@@ -12,6 +12,8 @@ const ports = vi.hoisted(() => ({
   person: vi.fn(),
   pgRead: vi.fn(),
   pgOwner: vi.fn(),
+  pgSelf: vi.fn(),
+  fsSelf: vi.fn(),
   pgEditor: vi.fn(),
   recoveryPartition: vi.fn(),
   fsPeople: vi.fn(),
@@ -54,6 +56,7 @@ vi.mock('@assistant/application/people', async (original) => ({
 }));
 vi.mock('@/lib/server', () => ({
   assertPostgresInstallationOwner: ports.pgOwner,
+  createPostgresProfilePeopleReadRepository: () => ({ getOwnerContact: ports.pgSelf }),
   getFirestoreInstallationStore: ports.getStore,
   withPostgresMemoryBrowseRead: ports.pgRead,
   readPostgresOwnerEditorViewInputs: ports.pgEditor,
@@ -72,6 +75,9 @@ vi.mock('@assistant/firestore', async (original) => ({
   assertPrivacyErasureFenceUnchanged: ports.fsAfter,
   readFirestoreOwnerEditorIssuanceContext: ports.fsContext,
   firestoreOwnerEditorViewSnapshot: ports.fsSnapshot,
+  FirestoreProfilePeopleReadRepository: class {
+    getOwnerContact = ports.fsSelf;
+  },
 }));
 
 import Person from './[id]/page';
@@ -87,7 +93,11 @@ const context = {
   epoch: '44444444-4444-4444-8444-444444444444',
   privacyGeneration: 'fixture-generation',
 };
-const leased = Object.freeze({ fixture: 'same-leased-db' });
+const savepoint = Object.freeze({ fixture: 'optional-self-savepoint' });
+const leased = Object.freeze({
+  fixture: 'same-leased-db',
+  transaction: (read: (tx: typeof savepoint) => unknown) => read(savepoint),
+});
 const fence = Object.freeze({ fixture: 'same-fence-token' });
 const visualData = createProductVisualData(false);
 const displayedRevision = 'a'.repeat(64);
@@ -157,6 +167,8 @@ beforeEach(() => {
     return value;
   });
   ports.pgOwner.mockResolvedValue(ownerId);
+  ports.pgSelf.mockResolvedValue(null);
+  ports.fsSelf.mockResolvedValue(null);
   ports.recoveryPartition.mockReturnValue('offline-recovery-partition');
   ports.people.mockImplementation(async (db) => {
     expect(db).toBe(leased);
@@ -340,6 +352,31 @@ describe('actual page + real issuance builder composition, named reader/fence po
     expect(html).toContain(`?q=${encodeURIComponent(contact.name)}`);
     expect(html).not.toContain('Edit details');
     expect(html).not.toContain('method="post"');
+  });
+  it.each(['postgres', 'firestore'] as const)(
+    'keeps the %s directory and editor available if only the self lookup fails',
+    async (driver) => {
+      ports.driver = driver;
+      const self = driver === 'postgres' ? ports.pgSelf : ports.fsSelf;
+      self.mockRejectedValueOnce(new Error('Synthetic optional self-read failure'));
+      const html = renderToStaticMarkup(await directory());
+      expect(self).toHaveBeenCalledOnce();
+      expect(html).toContain(contact.name);
+      expect(html).toContain('Add person');
+      expect(html).not.toContain('?self=1');
+      expect(html).not.toContain('Could not load this view');
+      expect(ports.trace.at(-1)).toBe(driver === 'postgres' ? 'pg-after' : 'fs-after');
+    },
+  );
+  it('discards an already loaded directory if the final privacy fence fails after a self lookup failure', async () => {
+    ports.driver = 'firestore';
+    ports.fsSelf.mockRejectedValueOnce(new Error('Synthetic optional self-read failure'));
+    ports.fsAfter.mockRejectedValueOnce(new Error('Synthetic privacy fence changed'));
+    const html = renderToStaticMarkup(await directory());
+    expect(ports.fsAfter).toHaveBeenCalledOnce();
+    expect(html).toContain('Could not load this view');
+    expect(html).not.toContain(contact.name);
+    expect(html).not.toContain('?self=1');
   });
   it('Saved-notes entry carries person-note intent through People search and the exact person dossier', async () => {
     const directoryHtml = renderToStaticMarkup(await noteIntentDirectory());

@@ -5,7 +5,7 @@ import { getPersonDossier } from '@assistant/application/people';
 import { projectPersonGraph } from '@assistant/application/people-graph-projection';
 import { personRelationshipLabel } from '@assistant/application/people-presentation';
 import { groupPersonRelationships } from '@assistant/application/people-relationship-review';
-import { updatePersonIdentity } from '@assistant/application/profile';
+import { forgetMemory, updatePersonIdentity } from '@assistant/application/profile';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { executeTask, type ModelRouter } from '@assistant/core';
 import {
@@ -38,6 +38,7 @@ import {
 import { assertAllocatedTestTarget } from '@assistant/db/test-target';
 import {
   createFirestoreExecutionPersistence,
+  createFirestoreProfileMemoryCommandPersistence,
   createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
   FirestoreOwnerKnowledgeGraphFactRepository,
@@ -70,10 +71,16 @@ const SPACE: EmbeddingSpace = {
 };
 const recallQuestion = 'Who is my daughter?';
 const confirmedOwnerNote = 'My daughter is Avery Quinn.';
+const secondDaughterNote = 'Robin Shaw is also my daughter.';
+const sameNameRecallNote = 'The other Avery Quinn is my coworker.';
 const embed = async (values: string[]) =>
   values.map((value) => {
     // Keep this confirmed source distinguishable when unrelated fixtures share vector scores.
-    const matchesDaughter = value === recallQuestion || value.includes(confirmedOwnerNote);
+    const matchesDaughter =
+      value === recallQuestion ||
+      [confirmedOwnerNote, secondDaughterNote, sameNameRecallNote].some((note) =>
+        value.includes(note),
+      );
     return [Number(matchesDaughter), Number(!matchesDaughter), ...Array(1534).fill(0)];
   });
 const modelId = 'synthetic/c4';
@@ -325,6 +332,7 @@ function routerFor(
   let steps = 0;
   let extractionRan = false;
   let confirmedInContext = false;
+  let secondDaughterInContext = false;
   const router = {
     embed,
     embeddingSpace: async () => SPACE,
@@ -407,8 +415,10 @@ function routerFor(
       const messages = JSON.stringify(input.messages ?? []);
       const step = steps++;
       if (step === 0) await onFirstStep?.();
-      if (mode === 'recall' && step > 0 && messages.includes(confirmedText))
-        confirmedInContext = true;
+      if (mode === 'recall' && step > 0) {
+        confirmedInContext ||= messages.includes(confirmedText);
+        secondDaughterInContext ||= messages.includes(secondDaughterNote);
+      }
       const calls =
         mode === 'save'
           ? saveInputs.map((fact) => ({
@@ -432,15 +442,20 @@ function routerFor(
             ? ''
             : mode === 'save'
               ? 'I’ve reviewed the notes.'
-              : confirmedInContext
-                ? `Your daughter is ${daughterName}.`
-                : 'I could not verify who your daughter is.',
+              : confirmedInContext && secondDaughterInContext
+                ? 'I found two saved daughters. Which one did you mean?'
+                : confirmedInContext
+                  ? `Your daughter is ${daughterName}.`
+                  : 'I could not verify who your daughter is.',
         toolCalls: step === 0 ? calls : [],
         finishReason: step === 0 ? 'tool-calls' : 'stop',
       };
     },
   } as unknown as ModelRouter;
-  return { router, evidence: () => ({ steps, extractionRan, confirmedInContext }) };
+  return {
+    router,
+    evidence: () => ({ steps, extractionRan, confirmedInContext, secondDaughterInContext }),
+  };
 }
 
 const unavailableDb = new Proxy(
@@ -1312,6 +1327,117 @@ for (const driver of ['postgres', 'firestore'] as const) {
         );
         expect(recall.confirmedInContext).toBe(true);
         expect(evidence.reopenedAnswer).toBe('Your daughter is Avery Quinn.');
+
+        const secondDaughter = await saveRelationship({
+          ...graphInput,
+          subject: { ...graphInput.subject, label: 'Robin Shaw', contactId: robinShawId },
+          object: { ...graphInput.object, id: before.confirmed.objectEntityId },
+          note: secondDaughterNote,
+        });
+        if (!secondDaughter.memoryId || !secondDaughter.relationId)
+          throw new Error('Missing second confirmed family claim');
+        const secondMemoryId = secondDaughter.memoryId;
+        const decoyId = randomUUID();
+        const [decoyEmbedding] = await embed([sameNameRecallNote]);
+        if (!decoyEmbedding) throw new Error('Missing namesake vector');
+        const decoy = {
+          ...historicalMemory,
+          id: decoyId,
+          content: sameNameRecallNote,
+          contentHash: createHash('sha256').update(sameNameRecallNote).digest('hex'),
+          embedding: decoyEmbedding,
+          subjectContactId: lookalikeId,
+          ownerConfirmed: true,
+        };
+        seededMemoryIds.push(secondMemoryId, decoyId);
+        if (store) {
+          expect(await new FirestoreMemoryRepository(store, SPACE).save(decoy)).toBe(true);
+        } else {
+          await db.insert(memories).values(decoy);
+        }
+        await reopen();
+
+        async function recallFamily() {
+          const result = await turn(recallQuestion, routerFor('recall', confirmedText));
+          const calls = await getPersistence().executionEvidence.taskEvidence({
+            agentId,
+            taskId: result.taskId,
+          });
+          const toolResult = calls.find(({ toolName }) => toolName === 'memory.recall')?.result;
+          expect(toolResult).toMatchObject({ memories: expect.any(Array) });
+          const returned = (
+            toolResult as {
+              memories: {
+                id: string;
+                subjectContactId: string | null;
+                content: string;
+                unconfirmed: boolean;
+              }[];
+            }
+          ).memories;
+          return { result, returned };
+        }
+        const multiple = await recallFamily();
+        expect(multiple.returned).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              id: memoryId,
+              subjectContactId: daughterId,
+              unconfirmed: false,
+            }),
+            expect.objectContaining({
+              id: secondMemoryId,
+              subjectContactId: robinShawId,
+              unconfirmed: false,
+            }),
+            expect.objectContaining({
+              id: decoyId,
+              subjectContactId: lookalikeId,
+              content: sameNameRecallNote,
+            }),
+          ]),
+        );
+        expect(multiple.result.secondDaughterInContext).toBe(true);
+        expect(multiple.result.messages).toContainEqual({
+          role: 'assistant',
+          text: 'I found two saved daughters. Which one did you mean?',
+        });
+
+        await forgetMemory(
+          store ? createFirestoreProfileMemoryCommandPersistence(store, SPACE) : db,
+          secondMemoryId,
+        );
+        await reopen();
+        const afterRemoval = await recallFamily();
+        expect(afterRemoval.result.conversationId).not.toBe(multiple.result.conversationId);
+        expect(afterRemoval.returned.some(({ id }) => id === secondMemoryId)).toBe(false);
+        expect(afterRemoval.result.secondDaughterInContext).toBe(false);
+        expect(afterRemoval.result.messages).toContainEqual({
+          role: 'assistant',
+          text: 'Your daughter is Avery Quinn.',
+        });
+        expect(afterRemoval.returned).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ id: memoryId, subjectContactId: daughterId }),
+            expect.objectContaining({ id: decoyId, subjectContactId: lookalikeId }),
+          ]),
+        );
+        const reopenedPeople = await readback();
+        expect(reopenedPeople.contacts).toEqual(savedClaims.contacts);
+        expect(reopenedPeople.confirmed).toEqual(savedClaims.confirmed);
+        const reopenedRelations = await personRelationships(robinShawId);
+        expect(reopenedRelations.some(({ id }) => id === secondDaughter.relationId)).toBe(false);
+        console.log(
+          'C4_FAMILY_RECALL_EVIDENCE',
+          JSON.stringify({
+            driver,
+            firstDaughter: { contactId: daughterId, sourceId: memoryId },
+            secondDaughter: { contactId: robinShawId, sourceId: secondMemoryId },
+            namesake: { contactId: lookalikeId, sourceId: decoyId },
+            beforeRemoval: multiple.result,
+            afterRemoval: afterRemoval.result,
+          }),
+        );
       } finally {
         if (store) await disposeStore(store);
         else {

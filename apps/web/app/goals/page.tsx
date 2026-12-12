@@ -2,7 +2,6 @@ import {
   type GoalDashboardItem,
   type GoalSnapshot,
   type GoalsDashboard,
-  listGoalsDashboard,
   listGoalsDashboardWithRepository,
 } from '@assistant/application/goals';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
@@ -12,7 +11,7 @@ import { GoalCard, type GoalView, type ResearchAssignmentSummary } from '@/app/g
 import { GoalCreateForm } from '@/app/goals/goal-create-form';
 import { requireOwner } from '@/auth';
 import { relativeTime } from '@/lib/format';
-import { getDb, getFirestoreInstallationStore } from '@/lib/server';
+import { getFirestoreInstallationStore } from '@/lib/server';
 import { btn, EmptyState, PageHeader, PageShell, SectionHeading } from '@/lib/ui';
 import { ActionMenu, SubmitButton } from '@/lib/ui-client';
 import { statusLabel } from '@/lib/views';
@@ -194,19 +193,14 @@ export default async function GoalsPage({
   const archived = view === 'archived';
   const now = new Date();
   const config = loadConfig();
-  let dashboard: GoalsDashboard;
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    dashboard = await listGoalsDashboardWithRepository(
-      new FirestoreGoalReadRepository(getFirestoreInstallationStore(), config.FIRESTORE_AGENT_ID),
-      config.FIRESTORE_AGENT_ID,
-      archived,
-      now,
-    );
-  } else {
-    dashboard = await listGoalsDashboard(getDb(), archived, now);
-  }
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  const dashboard: GoalsDashboard = await listGoalsDashboardWithRepository(
+    new FirestoreGoalReadRepository(getFirestoreInstallationStore(), config.FIRESTORE_AGENT_ID),
+    config.FIRESTORE_AGENT_ID,
+    archived,
+    now,
+  );
   const { items, archivedCount } = dashboard;
   const rows = items.map((item) => item.goal);
   const automationByGoalId = new Map<string, { enabled: boolean; nextRunAt: Date | null }>();

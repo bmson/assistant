@@ -68,6 +68,7 @@
     "auth:owner-gmail": "tsx scripts/auth-owner-gmail.ts",
     "cost-approvals:enable": "tsx scripts/enable-cost-approvals.ts",
     "voice:ingest": "tsx scripts/ingest-voice.ts",
+    "smoke:agent": "tsx scripts/agent-smoke.ts",
     "smoke:mobile": "tsx scripts/mobile-smoke.ts",
     "setup:wizard": "tsx scripts/wizard.ts",
     "test:questions": "pnpm test packages/tools/src/question-regression packages/application/src/chat-budget-reply.test.ts",

@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { resetConfigForTest } from '@assistant/config';
-import { createInstallationStore } from '@assistant/firestore';
+import {
+  createFirestoreExecutionPersistence,
+  createInstallationStore,
+  FirestoreReminderRepository,
+  FirestoreScheduleRepository,
+} from '@assistant/firestore';
+import { briefingCostReadLimit } from '@assistant/persistence';
 import { Timestamp } from '@google-cloud/firestore';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -28,6 +34,10 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
     vi.stubEnv('ASSISTANT_WORKSPACE_ID', installationId);
     vi.stubEnv('FIRESTORE_DATABASE_ID', '(default)');
     vi.stubEnv('FIRESTORE_AGENT_ID', agentId);
+    vi.stubEnv(
+      'FIRESTORE_EMBEDDING_SPACE',
+      '{"provider":"vertex","model":"activity-test","dimensions":1536,"revision":"1"}',
+    );
     vi.stubEnv('LLM_PROVIDER', 'vertex');
     vi.stubEnv('ASSISTANT_MODULES', 'minimal');
     vi.stubEnv('QUEUE_DRIVER', 'local');
@@ -58,7 +68,9 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
       ...overrides,
     });
     await Promise.all([
-      store.doc('agents', agentId).set({ id: agentId, timezone: 'America/Los_Angeles' }),
+      store
+        .doc('agents', agentId)
+        .set({ id: agentId, name: 'Fixture owner', timezone: 'America/Los_Angeles' }),
       store.doc('tasks', taskId).set(task(taskId)),
       store
         .doc('tasks', oldTaskId)
@@ -140,6 +152,115 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
       actions: [{ id: 'activity-tool', completed: true }],
     });
     expect(await activity.getTaskActivityDetail(foreignTaskId)).toBeNull();
+  });
+
+  it('counts one saved reminder in Activity and separates its publication cost', async () => {
+    const conversationId = randomUUID();
+    const now = new Date();
+    await store.doc('conversations', conversationId).set({
+      id: conversationId,
+      agentId,
+      channel: 'chat',
+      trust: 'owner',
+      createdAt: now,
+      updatedAt: now,
+    });
+    const reminder = await new FirestoreScheduleRepository(store).ensure({
+      agentId,
+      name: `reminder:${randomUUID()}`,
+      cron: '* * * * *',
+      enabled: true,
+      nextRunAt: now,
+      taskTemplate: {
+        type: 'scheduled',
+        job: 'reminder.notify',
+        reminderKind: 'once',
+        reminderText: 'Synthetic reminder',
+        conversationId,
+      },
+    });
+    const occurrenceId = `schedule:${reminder.id}:${now.toISOString()}`;
+    const runtime = createFirestoreExecutionPersistence(store, agentId, {
+      provider: 'synthetic',
+      model: 'activity-test',
+      revision: '1',
+      dimensions: 1536,
+    });
+    const { task } = await runtime.tasks.createTask({
+      agentId,
+      type: 'scheduled',
+      trust: 'assistant',
+      title: 'Synthetic reminder',
+      externalEventId: occurrenceId,
+      trigger: {
+        source: 'schedule',
+        externalEventId: occurrenceId,
+        payload: { job: 'reminder.notify', scheduleId: reminder.id, occurrenceId },
+      },
+    });
+    const lease = await runtime.tasks.claim(task.id);
+    if (!lease) throw new Error('Synthetic reminder task was not claimed');
+    const delivery = {
+      agentId,
+      reminderId: reminder.id,
+      occurrenceId,
+      lease,
+      message: {
+        conversationId,
+        taskId: task.id,
+        role: 'assistant' as const,
+        origin: 'assistant' as const,
+        text: 'Synthetic reminder',
+        parts: [
+          {
+            type: 'data-card',
+            data: {
+              id: `reminder-fired:${task.id}`,
+              kind: 'proactive-alert',
+              category: 'commitment',
+              title: 'Synthetic reminder',
+            },
+          },
+        ],
+      },
+    };
+    const writer = new FirestoreReminderRepository(store);
+    const saved = await writer.deliver(delivery);
+    if (!saved) throw new Error('Synthetic reminder message was not saved');
+    expect(await writer.deliver(delivery)).toBeNull();
+    await runtime.costs.record({
+      source: 'model',
+      taskId: task.id,
+      usd: 0.004,
+      evidence: { basis: 'token_rate' },
+      idempotencyKey: `activity-test:${task.id}`,
+    });
+    expect(await runtime.tasks.completeTask(lease, { status: 'done' })).toBe(true);
+
+    const asOf = new Date(Date.now() + 1000);
+    const report = await activity.getActivityProactivePublications(asOf);
+    expect(report.deliveries).toMatchObject({
+      delivered: 1,
+      byKind: [{ label: 'Scheduled reminders', delivered: 1, recordOnly: 0 }],
+    });
+    expect(report.publishingCosts?.reminders).toMatchObject({
+      saved: 1,
+      known: 1,
+      estimatedMicros: 4000,
+    });
+    await store.doc('messages', saved).update({ hiddenAt: now });
+    expect((await activity.getActivityProactivePublications(asOf)).deliveries?.delivered).toBe(0);
+
+    const excess = store.db.batch();
+    for (let index = 0; index < briefingCostReadLimit; index++)
+      excess.create(store.doc('reminderDeliveries', `overflow-${index}`), { createdAt: now });
+    await excess.commit();
+    expect(await activity.getActivityProactivePublications(asOf)).toMatchObject({
+      deliveries: { delivered: 0 },
+      publishingCosts: { briefing: { saved: 0 } },
+      scheduledCoverageUnavailable: true,
+      missingPublicationKinds: ['Scheduled reminders'],
+    });
   });
 
   it('pages equal-time and nanosecond audit entries without loss or repeats', async () => {

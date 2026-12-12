@@ -6,20 +6,42 @@ import { NextRequest } from 'next/server';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { listFirestorePeopleDirectory } from '@/lib/firestore-people';
+import { assertAllocatedTestTarget } from '../../../../scripts/test-target.js';
 
 const mocks = vi.hoisted(() => ({
   owner: vi.fn(),
   db: vi.fn(),
-  pgBrowse: vi.fn(() => {
+  beforePostgresSelfRead:
+    vi.fn<
+      (
+        db: Parameters<typeof import('@/lib/server').createPostgresProfilePeopleReadRepository>[0],
+      ) => Promise<void>
+    >(),
+  pgBrowse: vi.fn<typeof import('@/lib/server').withPostgresMemoryBrowseRead>(() => {
     throw new Error('Unexpected PostgreSQL browse fallback');
   }),
 }));
 vi.mock('@/auth', () => ({ requireOwner: mocks.owner }));
-vi.mock('@/lib/server', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/server')>()),
-  getDb: mocks.db,
-  withPostgresMemoryBrowseRead: mocks.pgBrowse,
-}));
+vi.mock('@/lib/server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/server')>();
+  return {
+    ...actual,
+    getDb: mocks.db,
+    withPostgresMemoryBrowseRead: mocks.pgBrowse,
+    createPostgresProfilePeopleReadRepository: (
+      ...args: Parameters<typeof actual.createPostgresProfilePeopleReadRepository>
+    ) => {
+      const reads = actual.createPostgresProfilePeopleReadRepository(...args);
+      return {
+        ...reads,
+        async getOwnerContact() {
+          await mocks.beforePostgresSelfRead(args[0]);
+          return reads.getOwnerContact();
+        },
+      };
+    },
+  };
+});
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), unstable_cache: (run: unknown) => run }));
 // The client controls call useRouter, which needs a mounted App Router.
 vi.mock('next/navigation', async (importOriginal) => ({
@@ -35,6 +57,7 @@ describe.skipIf(!localEmulator)('Firestore people directory with PostgreSQL offl
   const foreignInstallationId = `web-people-foreign-${randomUUID()}`;
   const agentId = randomUUID();
   const foreignAgentId = randomUUID();
+  const foreignContactId = randomUUID();
   const ownerId = randomUUID();
   const annaId = randomUUID();
   const maxId = randomUUID();
@@ -154,8 +177,8 @@ describe.skipIf(!localEmulator)('Firestore people directory with PostgreSQL offl
         validUntil: null,
       }),
       foreignStore.doc('agents', foreignAgentId).set({ id: foreignAgentId, name: 'Foreign' }),
-      foreignStore.doc('contacts', 'foreign').set({
-        id: 'foreign',
+      foreignStore.doc('contacts', foreignContactId).set({
+        id: foreignContactId,
         name: 'Foreign private person',
         relationship: 'friend',
         trust: 'confirmed',
@@ -176,12 +199,18 @@ describe.skipIf(!localEmulator)('Firestore people directory with PostgreSQL offl
   });
 
   const params = (q?: string) => ({ searchParams: Promise.resolve(q ? { q } : {}) });
+  const selfParams = (id: string) => ({
+    params: Promise.resolve({ id }),
+    searchParams: Promise.resolve({ self: '1' }),
+  });
 
   it('admits directory reads and blocks Server Actions through the Firestore proxy', async () => {
     const { proxy } = await import('../../proxy.js');
     const request = (path: string, method = 'GET') =>
       new NextRequest(`http://localhost${path}`, { method });
     expect(proxy(request('/people')).status).toBe(200);
+    expect(proxy(request(`/people/${ownerId}?self=1`)).status).toBe(200);
+    expect(proxy(request(`/people/${ownerId}?self=1`, 'POST')).status).toBe(405);
     expect(proxy(request('/people', 'POST')).status).toBe(405);
     expect(proxy(request('/people', 'DELETE')).status).toBe(405);
     expect(proxy(request('/people/anna')).status).toBe(307);
@@ -202,9 +231,32 @@ describe.skipIf(!localEmulator)('Firestore people directory with PostgreSQL offl
     expect(html).toContain('Unverified');
     expect(html).toContain(`href="/people/${annaId}"`);
     expect(html).toContain(`href="/people/${maxId}"`);
-    expect(html).not.toContain('Private owner');
+    expect(html).toContain('Private owner');
+    expect(html).toContain(`href="/people/${ownerId}?self=1"`);
     expect(html).not.toContain(`href="/people/${ownerId}"`);
     expect(html).not.toContain('Foreign private person');
+  });
+
+  it('opens the canonical private self entry and excludes it from new person-note selection', async () => {
+    const { default: dossier } = await import('./[id]/page');
+    const html = renderToStaticMarkup(await page.default(params('you')));
+    expect(html).toContain(`href="/people/${ownerId}?self=1"`);
+    const detail = renderToStaticMarkup(await dossier(selfParams(ownerId)));
+    expect(detail).toContain('Private owner');
+    expect(detail).not.toContain('Edit details');
+    await expect(dossier(selfParams(maxId))).rejects.toThrow('404');
+    await expect(dossier(selfParams(foreignContactId))).rejects.toThrow('404');
+    mocks.owner.mockRejectedValueOnce(new Error('owner authentication required'));
+    await expect(dossier(selfParams(ownerId))).rejects.toThrow('owner authentication required');
+    const picker = renderToStaticMarkup(
+      await page.default({
+        searchParams: Promise.resolve({ addNote: '1' }),
+      }),
+    );
+    expect(picker).not.toContain(`/people/${ownerId}?self=1`);
+    expect(
+      (await listFirestorePeopleDirectory(store, agentId, now)).some(({ id }) => id === ownerId),
+    ).toBe(false);
   });
 
   it('adds a person through the shared Server Action in Firestore', async () => {
@@ -268,6 +320,8 @@ describe.skipIf(!localEmulator)('Firestore people directory with PostgreSQL offl
     ]) {
       expect(html).not.toContain(canary);
     }
+    const { default: dossier } = await import('./[id]/page');
+    await expect(dossier(selfParams(ownerId))).rejects.toThrow('404');
   }
 
   it('shows unavailable without private data for configured owner mismatch or ambiguity', async () => {
@@ -296,3 +350,81 @@ describe.skipIf(!localEmulator)('Firestore people directory with PostgreSQL offl
     }
   });
 });
+
+it.skipIf(!process.env.ASSISTANT_TEST_TARGET_TOKEN)(
+  'opens the verified private self entry on PostgreSQL without making it a contact target',
+  async () => {
+    const databaseUrl = process.env.DATABASE_URL;
+    assertAllocatedTestTarget({
+      databaseUrl,
+      testDatabaseUrl: process.env.TEST_DATABASE_URL,
+      token: process.env.ASSISTANT_TEST_TARGET_TOKEN,
+      kind: 'standard',
+    });
+    vi.stubEnv('PERSISTENCE_DRIVER', 'postgres');
+    resetConfigForTest();
+    const server = await vi.importActual<typeof import('@/lib/server')>('@/lib/server');
+    mocks.owner.mockResolvedValue({ user: { email: 'owner@example.test' } });
+    mocks.db.mockImplementation(server.getDb);
+    mocks.pgBrowse.mockImplementation(server.withPostgresMemoryBrowseRead);
+    try {
+      const canonical = await server.withPostgresMemoryBrowseRead(async (db) =>
+        server
+          .createPostgresProfilePeopleReadRepository(
+            db,
+            await server.assertPostgresInstallationOwner(db),
+          )
+          .getOwnerContact(),
+      );
+      if (!canonical) throw new Error('Missing seeded canonical owner');
+      const { default: people } = await import('./page.js');
+      const { default: dossier } = await import('./[id]/page');
+      const html = renderToStaticMarkup(await people({ searchParams: Promise.resolve({}) }));
+      expect(html).toContain(`href="/people/${canonical.id}?self=1"`);
+      expect(html).not.toContain(`href="/people/${canonical.id}"`);
+      const self = await dossier({
+        params: Promise.resolve({ id: canonical.id }),
+        searchParams: Promise.resolve({ self: '1' }),
+      });
+      const detail = renderToStaticMarkup(self);
+      expect(detail).toContain(canonical.name);
+      expect(detail).not.toContain('Edit details');
+      const { createPersonAction, updateContactIdentityAction } = await import(
+        '@/app/profile/actions'
+      );
+      expect(
+        await updateContactIdentityAction(
+          canonical.id,
+          'Renamed fixture',
+          '',
+          canonical.identityRevision ?? undefined,
+          'friend',
+        ),
+      ).toMatchObject({ code: 'not_found' });
+      const otherPerson = await createPersonAction({
+        name: 'C4 ordinary directory fixture',
+        relationship: 'friend',
+        aliases: '',
+      });
+      expect(otherPerson.contactId).toEqual(expect.any(String));
+      mocks.beforePostgresSelfRead.mockImplementationOnce(async (tx) => {
+        await tx.execute('select 1 / 0');
+      });
+      const recovered = renderToStaticMarkup(await people({ searchParams: Promise.resolve({}) }));
+      expect(recovered).toContain('C4 ordinary directory fixture');
+      expect(recovered).not.toContain('?self=1');
+      expect(recovered).not.toContain('Could not load this view');
+    } finally {
+      try {
+        await server.getDb().$client.end();
+      } finally {
+        mocks.owner.mockReset();
+        mocks.db.mockReset();
+        mocks.pgBrowse.mockReset();
+        mocks.beforePostgresSelfRead.mockReset();
+        vi.unstubAllEnvs();
+        resetConfigForTest();
+      }
+    }
+  },
+);
