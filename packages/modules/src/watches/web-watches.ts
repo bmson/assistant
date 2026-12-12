@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { WatchRow } from '@assistant/db';
+import type { SavedMessageNotificationTarget } from '@assistant/persistence';
+import { isSavedNotificationMessageId, notificationDeliveryKey } from '@assistant/persistence';
 import {
   extractWebText,
   fetchPublicWebPage,
@@ -75,13 +77,20 @@ export async function pollDueWebWatches(
   const now = opts.now ?? new Date();
   const fetchPage = opts.fetch ?? defaultFetch;
   const batch = opts.batch ?? DEFAULT_BATCH;
+  // Page changes and a stopped watch are both background status updates.
+  const ambient: WebWatchDeps = {
+    ...deps,
+    notifyOwner: (input) => deps.notifyOwner({ ...input, urgency: 'ambient' }),
+  };
 
   const claimed = await deps.watches.claimDueWeb(now, batch, DEFAULT_INTERVAL_SECONDS);
 
   let fired = 0;
   for (let i = 0; i < claimed.length; i += CONCURRENCY) {
     const chunk = claimed.slice(i, i + CONCURRENCY);
-    const results = await Promise.all(chunk.map((watch) => pollOne(deps, watch, fetchPage, now)));
+    const results = await Promise.all(
+      chunk.map((watch) => pollOne(ambient, watch, fetchPage, now)),
+    );
     fired += results.filter(Boolean).length;
   }
   return fired;
@@ -178,9 +187,17 @@ async function handleFetchFailure(
       expectedNextPollAt: watch.nextPollAt as Date,
     });
     if (!expired) return false;
+    const text = `Your "${watch.name}" web watch keeps failing to load ${match.url}, so I've stopped it. Re-create it if you still want it.`;
+    const savedMessageTarget = await saveStoppedWatchNotice(deps, watch, text).catch((error) => {
+      console.error('web watch failure notice persistence failed', error);
+    });
     await deps
       .notifyOwner({
-        text: `Your "${watch.name}" web watch keeps failing to load ${match.url}, so I've stopped it. Re-create it if you still want it.`,
+        text,
+        deliveryKey: notificationDeliveryKey('web-watch-stopped', watch.id),
+        ...(savedMessageTarget
+          ? { conversationId: savedMessageTarget.conversationId, savedMessageTarget }
+          : {}),
       })
       .catch((notifyErr) => console.error('web watch failure notice failed', notifyErr));
     return false;
@@ -192,4 +209,34 @@ async function handleFetchFailure(
     expectedNextPollAt: watch.nextPollAt as Date,
   });
   return false;
+}
+
+async function saveStoppedWatchNotice(
+  deps: WebWatchDeps,
+  { id, agentId, conversationId }: WatchRow,
+  text: string,
+): Promise<SavedMessageNotificationTarget | undefined> {
+  const kind = 'web-watch-stopped';
+  if (!conversationId || !isSavedNotificationMessageId(kind, conversationId)) return;
+  const channelMessageId = `web-watch-stopped:${id}`;
+  const parts = [{ type: 'text', text }];
+  // A lost append response can still leave a committed, reopenable notice.
+  await deps.messages
+    .append({
+      conversationId,
+      role: 'assistant',
+      origin: 'assistant',
+      channelMessageId,
+      parts,
+      text,
+    })
+    .catch((error) => console.error('web watch failure notice append did not confirm', error));
+  const messageId = await deps.messages.readVisibleNoticeId?.({
+    agentId,
+    conversationId,
+    channelMessageId,
+    text,
+  });
+  if (messageId && isSavedNotificationMessageId(kind, messageId))
+    return { kind, agentId, conversationId, messageId };
 }

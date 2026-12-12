@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { GRAPH_EXTRACTION_VERSION } from '@assistant/application/knowledge-graph';
+import { getPersonDossier } from '@assistant/application/people';
 import { resetConfigForTest } from '@assistant/config';
 import {
   createInstallationStore,
@@ -10,11 +11,12 @@ import { FieldValue } from '@google-cloud/firestore';
 import { NextRequest } from 'next/server';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { assertAllocatedTestTarget } from '../../../../../scripts/test-target.js';
 
 const mocks = vi.hoisted(() => ({
   owner: vi.fn(),
   db: vi.fn(),
-  pgBrowse: vi.fn(() => {
+  pgBrowse: vi.fn<typeof import('@/lib/server').withPostgresMemoryBrowseRead>(() => {
     throw new Error('Unexpected PostgreSQL browse fallback');
   }),
 }));
@@ -313,6 +315,32 @@ describe.skipIf(!localEmulator)('Firestore person detail with PostgreSQL offline
     expect(mocks.pgBrowse).not.toHaveBeenCalled();
   });
 
+  it('marks a legacy owner label as needing review until the signed-in owner corrects it', async () => {
+    const legacyId = randomUUID();
+    await person(legacyId, 'Taylor Fixture', { relationship: ' Owner ' });
+    const { updateContactIdentityAction } = await import('@/app/profile/actions');
+    const html = renderToStaticMarkup(await page.default(params(legacyId)));
+    expect(html).toContain('Relationship to you: Needs review');
+    expect((await store.doc('contacts', legacyId).get()).get('relationship')).toBe(' Owner ');
+    const contact = await getFirestorePersonDetail(store, agentId, legacyId);
+    expect(contact?.identityRevision).toMatch(/^[a-f0-9]{64}$/);
+    expect(
+      await updateContactIdentityAction(
+        legacyId,
+        'Taylor Fixture',
+        '',
+        contact?.identityRevision,
+        'co-op owner',
+      ),
+    ).toEqual({});
+    const reopened = renderToStaticMarkup(await page.default(params(legacyId)));
+    expect(reopened).toContain('Relationship to you: co-op owner');
+    expect(reopened).not.toContain('Relationship to you: Needs review');
+    expect((await getFirestorePersonDetail(store, agentId, legacyId))?.relationship).toBe(
+      'co-op owner',
+    );
+  });
+
   it('keeps the legacy delete Server Action behavior and renders a privacy-safe missing page', async () => {
     const { deleteContactAction } = await import('@/app/profile/actions');
     const doomedId = randomUUID();
@@ -407,3 +435,74 @@ describe.skipIf(!localEmulator)('Firestore person detail with PostgreSQL offline
     }
   });
 });
+
+it.skipIf(!process.env.ASSISTANT_TEST_TARGET_TOKEN)(
+  'reopens a signed-in PostgreSQL dossier after explicit repair of a legacy owner label',
+  async () => {
+    const databaseUrl = process.env.DATABASE_URL;
+    if (!databaseUrl) throw new Error('Missing disposable database URL');
+    assertAllocatedTestTarget({
+      databaseUrl,
+      testDatabaseUrl: process.env.TEST_DATABASE_URL,
+      token: process.env.ASSISTANT_TEST_TARGET_TOKEN,
+      kind: 'standard',
+    });
+    vi.stubEnv('PERSISTENCE_DRIVER', 'postgres');
+    resetConfigForTest();
+    const server = await vi.importActual<typeof import('@/lib/server')>('@/lib/server');
+    const name = 'Morgan Fixture';
+    mocks.owner.mockResolvedValue({ user: { email: 'owner@example.test' } });
+    mocks.db.mockImplementation(server.getDb);
+    mocks.pgBrowse.mockImplementation(server.withPostgresMemoryBrowseRead);
+    try {
+      const { default: personPage } = await import('./page.js');
+      const { createPersonAction, updateContactIdentityAction } = await import(
+        '@/app/profile/actions'
+      );
+      const { contactId: id } = await createPersonAction({
+        name,
+        relationship: 'OWNER',
+        aliases: '',
+      });
+      if (!id) throw new Error('Missing synthetic People contact');
+      const canonicalContact = () =>
+        server.withPostgresMemoryBrowseRead(
+          async (db) => (await getPersonDossier(db, id))?.profile.contact,
+        );
+      const params = { params: Promise.resolve({ id }) };
+      expect(renderToStaticMarkup(await personPage(params))).toContain(
+        'Relationship to you: Needs review',
+      );
+      const displayed = await canonicalContact();
+      expect(displayed?.relationship).toBe('OWNER');
+      if (!displayed?.identityRevision) throw new Error('Missing signed-in review revision');
+      expect(
+        await updateContactIdentityAction(
+          id,
+          name,
+          '',
+          displayed.identityRevision,
+          'family friend',
+        ),
+      ).toEqual({});
+      const reopened = renderToStaticMarkup(await personPage(params));
+      expect(reopened).toContain('Relationship to you: family friend');
+      expect(reopened).not.toContain('Relationship to you: Needs review');
+      expect(await canonicalContact()).toMatchObject({
+        id,
+        relationship: 'family friend',
+        trust: 'known',
+      });
+    } finally {
+      try {
+        await server.getDb().$client.end();
+      } finally {
+        mocks.owner.mockReset();
+        mocks.db.mockReset();
+        mocks.pgBrowse.mockReset();
+        vi.unstubAllEnvs();
+        resetConfigForTest();
+      }
+    }
+  },
+);

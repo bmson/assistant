@@ -53,6 +53,7 @@
     "./provider-billing": "./src/provider-billing.ts",
     "./public-web": "./src/public-web.ts",
     "./audit-investigation": "./src/audit-investigation.ts",
+    "./household-school-gmail-addon": "./src/household-school-gmail-addon.ts",
     "./http-body": "./src/http-body.ts",
     "./owner-editor-wire": "./src/owner-editor-wire.ts",
     "./owner-editor": "./src/owner-editor.ts",

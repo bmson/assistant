@@ -10,6 +10,7 @@ import type { SmsDeliveryAccounting } from './sms-segments.js';
 export type OwnerNoticePurpose =
   | 'answer-ready'
   | 'task-attention'
+  | 'application-confirmation-review'
   | 'leave-now'
   | 'leave-by'
   | 'watchdog-outage'
@@ -35,6 +36,7 @@ export type SavedNotificationMessageKind =
   | 'briefing'
   | 'reminder'
   | 'topic-watch'
+  | 'web-watch-stopped'
   | 'pulse-review'
   | 'mission-report'
   | 'application-notice'
@@ -49,6 +51,7 @@ export function isSavedNotificationMessageKind(
     value === 'briefing' ||
     value === 'reminder' ||
     value === 'topic-watch' ||
+    value === 'web-watch-stopped' ||
     value === 'pulse-review' ||
     value === 'mission-report' ||
     value === 'application-notice' ||

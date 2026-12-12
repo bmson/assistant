@@ -1,6 +1,10 @@
 import { savedBriefingMatches } from './briefing.js';
 import type { BriefingDelivery } from './briefing-delivery.js';
 import { commitmentIsActive } from './commitment-maintenance.js';
+import {
+  GOOGLE_CALENDAR_READ_SCOPE,
+  type GoogleCalendarConnectionState,
+} from './google-calendar-connection.js';
 import { ownerLocalDay } from './nudge-policy.js';
 import {
   isOwnerContextFixtureConversationMetadata,
@@ -126,6 +130,57 @@ export interface EveningWeatherFence extends EveningScheduleFence {
   weatherScheduleId: string;
   weatherCron: string;
   occurrences: readonly string[];
+  evidence: readonly EveningWeatherEvidence[];
+}
+
+export interface OutdoorCalendarAuthority {
+  connectionId: string;
+  accountSubject: string;
+  accountEmail: string;
+  revision: string;
+  calendarId: string;
+  purpose: string;
+}
+
+export interface EveningWeatherEvidence {
+  occurrence: string;
+  calendar: OutdoorCalendarAuthority;
+  venueId: string;
+  venueRevision: string;
+  forecastExpiresAt: number;
+  eventStartsAt: number;
+}
+
+export function inactiveEveningWeatherEvidence(
+  fence: EveningWeatherFence,
+  ownerId: string,
+  state: GoogleCalendarConnectionState | null,
+  venues: ReadonlyMap<string, string>,
+  now: Date,
+): string[] {
+  const evidence = new Map(fence.evidence.map((item) => [item.occurrence, item]));
+  return fence.occurrences.filter((id) => {
+    const item = evidence.get(id);
+    const authority = item?.calendar;
+    const connection = state?.connection;
+    return !(
+      item &&
+      authority &&
+      state?.ownerId === ownerId &&
+      connection?.status === 'connected' &&
+      connection.id === authority.connectionId &&
+      connection.account.subject === authority.accountSubject &&
+      connection.account.email.toLowerCase() === authority.accountEmail &&
+      connection.scopes.includes(GOOGLE_CALENDAR_READ_SCOPE) &&
+      state.household?.revision === authority.revision &&
+      state.household.choices.some(
+        ({ id, purpose }) => id === authority.calendarId && purpose === authority.purpose,
+      ) &&
+      venues.get(item.venueId) === item.venueRevision &&
+      now.getTime() <= item.forecastExpiresAt &&
+      now.getTime() < item.eventStartsAt
+    );
+  });
 }
 
 export function eveningWeatherMomentKey(date: string, occurrence: string): string {

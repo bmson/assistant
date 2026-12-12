@@ -8,6 +8,7 @@ import {
   watches,
   watchFires,
 } from '@assistant/db';
+import type { SavedMessageNotificationTarget } from '@assistant/persistence';
 import { and, eq, inArray, like } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { WatchFireDeps } from './fire.js';
@@ -23,6 +24,7 @@ let db: Db;
 let dbUp = false;
 let agentId: string;
 const notices: string[] = [];
+const savedNoticeTargets: SavedMessageNotificationTarget[] = [];
 let deps: WatchFireDeps;
 
 /** A fetch whose pages and failures the test controls. */
@@ -89,8 +91,9 @@ beforeAll(async () => {
     deps = {
       watches: createPostgresWatchRepository(db),
       messages: createPostgresMessageRepository(db),
-      notifyOwner: async ({ text }) => {
+      notifyOwner: async ({ text, savedMessageTarget }) => {
         notices.push(text);
+        if (savedMessageTarget) savedNoticeTargets.push(savedMessageTarget);
       },
     };
     dbUp = true;
@@ -262,5 +265,17 @@ describe('web watch polling', () => {
     expect(s.fires).toBe(0);
     const failureNotices = notices.slice(before).filter((n) => n.includes('keeps failing'));
     expect(failureNotices.length).toBe(1);
+    const target = savedNoticeTargets.find((row) => row.conversationId === watch.conversationId);
+    const [saved] = await db
+      .select()
+      .from(messages)
+      .where(eq(messages.channelMessageId, `web-watch-stopped:${watch.id}`));
+    expect(saved?.text).toBe(failureNotices[0]);
+    expect(target).toEqual({
+      kind: 'web-watch-stopped',
+      agentId,
+      conversationId: watch.conversationId,
+      messageId: saved?.id,
+    });
   });
 });

@@ -23,6 +23,7 @@ enum SavedNotificationMessageKind: String, Sendable {
     case briefing
     case reminder
     case topicWatch = "topic-watch"
+    case webWatchStopped = "web-watch-stopped"
     case pulseReview = "pulse-review"
     case missionReport = "mission-report"
     case applicationNotice = "application-notice"

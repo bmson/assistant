@@ -3,6 +3,7 @@ import {
   type GoalOccurrenceGuard,
   isBuiltInTomorrowCheck,
   isCareLeadSchedule,
+  isWeeklyRenewalLeadSchedule,
   isWeeklyReviewSchedule,
   newsSearchFromTemplate,
   REPAIR_POLL_INTERVAL_MS,
@@ -18,7 +19,11 @@ import { isCodeJobEnabled } from '../memory/jobs.js';
 import type { AutonomyGrant } from './autonomy.js';
 import { deriveTaskTitle, type TaskType } from './machine.js';
 import { nextRun, startOfZonedDay, zonedParts } from './schedule-time.js';
-import { careLeadWindow, weeklyReviewWindow } from './weekly-review-time.js';
+import {
+  careLeadWindow,
+  weeklyRenewalLeadWindow,
+  weeklyReviewWindow,
+} from './weekly-review-time.js';
 
 export interface ScheduledTaskTemplate {
   type?: TaskType;
@@ -63,7 +68,11 @@ export async function runScheduleBatch(
   const batch = scheduleBatch(options.batch);
   for (const row of await repository.listUninitialized(batch)) {
     if (scheduleCanRun(row)) {
-      const lead = isCareLeadSchedule(row) ? careLeadWindow(timezone, now) : null;
+      const lead = isCareLeadSchedule(row)
+        ? careLeadWindow(timezone, now)
+        : isWeeklyRenewalLeadSchedule(row)
+          ? weeklyRenewalLeadWindow(timezone, now)
+          : null;
       await repository.initialize(row, lead?.dueAt ?? nextRun(row.cron, timezone, now), now);
     }
   }
@@ -94,18 +103,25 @@ export async function runScheduleBatch(
     }
     const weekly = template.job === 'weekly-review.compose';
     const careLead = weekly && isCareLeadSchedule(row);
+    const renewalLead = weekly && isWeeklyRenewalLeadSchedule(row);
     const reviewWindow = careLead
       ? careLeadWindow(timezone, now)
-      : weekly && isWeeklyReviewSchedule(row)
-        ? weeklyReviewWindow(timezone, now)
-        : null;
+      : renewalLead
+        ? weeklyRenewalLeadWindow(timezone, now)
+        : weekly && isWeeklyReviewSchedule(row)
+          ? weeklyReviewWindow(timezone, now)
+          : null;
     if (reviewWindow && row.nextRunAt && row.nextRunAt < reviewWindow.dueAt) {
       // Commit the eligible slot without granting it the old occurrence's identity.
       // A crash here leaves the new occurrence due for the next sweep.
       const rebased = await repository.commitOccurrence({
         expected: row,
         now,
-        mode: careLead ? 'rebase-missed-care-lead' : 'rebase-missed-weekly-review',
+        mode: careLead
+          ? 'rebase-missed-care-lead'
+          : renewalLead
+            ? 'rebase-missed-weekly-renewal-lead'
+            : 'rebase-missed-weekly-review',
         nextRunAt: reviewWindow.dueAt,
         enabled: true,
         task: null,

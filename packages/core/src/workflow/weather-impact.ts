@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   defaultWeatherSchedule,
+  type EveningWeatherEvidence,
   type ExecutionContextRepository,
   enabledWeatherSchedule,
   isBuiltInTomorrowCheck,
@@ -81,17 +82,21 @@ export async function currentWeatherImpact(
   phase: WeatherImpactPhase,
   now: () => Date,
   zone: string,
-): Promise<{ items: WeatherImpactItem[]; projection: Awaited<ReturnType<Projection>> }> {
+): Promise<{
+  items: WeatherImpactItem[];
+  evidence: EveningWeatherEvidence[];
+  projection: Awaited<ReturnType<Projection>>;
+}> {
   const observed = await project();
   if (
     !observed.visible.some(
       ({ rain }) => rain && rainMeetsThreshold(rain.rainyMembers, rain.memberCount),
     )
   )
-    return { items: [], projection: observed };
+    return { items: [], evidence: [], projection: observed };
   const current = await reader(window).catch(() => null);
   const checked = await project();
-  if (!current?.complete) return { items: [], projection: checked };
+  if (!current?.complete) return { items: [], evidence: [], projection: checked };
   const active = new Map<string, Set<string>>();
   const currentTime = now();
   for (const event of current.events) {
@@ -103,7 +108,8 @@ export async function currentWeatherImpact(
   }
   const shown = new Set<string>();
   const items: WeatherImpactItem[] = [];
-  for (const { event, source, rain } of checked.visible) {
+  const evidence: EveningWeatherEvidence[] = [];
+  for (const { event, source, rain, rainEvidence } of checked.visible) {
     const identity = canonicalEventIdentity(source);
     const facts = identity ? active.get(identity) : undefined;
     if (
@@ -126,18 +132,20 @@ export async function currentWeatherImpact(
       timeZoneName: 'short',
     }).format(new Date(rain.intervalStart));
     const chance = Math.round((rain.rainyMembers * 100) / rain.memberCount);
+    const occurrence = weatherImpactOccurrence(source);
+    if (rainEvidence) evidence.push({ occurrence, ...rainEvidence });
     items.push({
       title: event.summary,
       detail: `${localHour} at ${event.location ?? 'the confirmed venue'}. Check the organizer’s rain plan.`,
       meta: `Estimated ${chance}% chance of rain from forecast runs`,
       weatherImpact: {
         ...rain,
-        occurrence: weatherImpactOccurrence(source),
+        occurrence,
         phase,
       },
     });
   }
-  return { items, projection: checked };
+  return { items, evidence, projection: checked };
 }
 
 type EveningWeatherDependencies = {
@@ -233,7 +241,7 @@ export async function prepareEveningWeather(
   });
   const scheduleId = payload.scheduleId;
   return async (skipped: ReadonlySet<string>) => {
-    const { items } = await currentWeatherImpact(
+    const { items, evidence } = await currentWeatherImpact(
       reader,
       project,
       window,
@@ -241,7 +249,9 @@ export async function prepareEveningWeather(
       now,
       agent.timezone,
     );
-    const remaining = items.filter(({ weatherImpact }) => !skipped.has(weatherImpact.occurrence));
+    const eligibleEvidence = evidence.filter(({ occurrence }) => !skipped.has(occurrence));
+    const authorized = new Set(eligibleEvidence.map(({ occurrence }) => occurrence));
+    const remaining = items.filter(({ weatherImpact }) => authorized.has(weatherImpact.occurrence));
     if (
       !remaining.length ||
       zonedParts(agent.timezone, now()).date !== zonedParts(agent.timezone, due).date
@@ -274,6 +284,7 @@ export async function prepareEveningWeather(
         tomorrow: targetDay('evening', time, agent.timezone),
         timeZone: agent.timezone,
         occurrences,
+        evidence: eligibleEvidence,
       },
       text: briefingMarkdown(lead, card.sections),
       extraParts: [{ type: 'data-card', data: card }],
