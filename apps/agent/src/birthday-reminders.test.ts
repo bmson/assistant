@@ -147,6 +147,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           modelId: 'synthetic',
           object: { lead: 'Your morning briefing' },
         }));
+        let calendarReader: Parameters<typeof runBriefing>[0]['calendarReader'];
         const brief = async (
           task: Pick<Records['tasks'], 'id' | 'trigger'>,
           afterInputs?: () => Promise<void>,
@@ -161,6 +162,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
               persistence,
               router,
               notifyOwner,
+              calendarReader,
               ...(afterInputs ? { heartbeat: afterInputs } : {}),
             },
             {
@@ -175,6 +177,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
           result: Awaited<ReturnType<typeof brief>>,
           title: string,
           detail: string,
+          ranked?: {
+            id: string;
+            occasionId: string;
+            stage: string;
+            occurrence: string;
+            due: string;
+          },
         ) => {
           const outcome = result.outcome;
           expect(outcome?.kind).toBe('delivered');
@@ -184,15 +193,31 @@ for (const driver of ['postgres', 'firestore'] as const) {
             expect.arrayContaining([
               expect.objectContaining({
                 type: 'data-card',
-                data: expect.objectContaining({
-                  kind: 'briefing',
-                  sections: expect.arrayContaining([
-                    expect.objectContaining({
-                      title: 'People and important dates',
-                      items: expect.arrayContaining([expect.objectContaining({ title, detail })]),
+                data: ranked
+                  ? expect.objectContaining({
+                      kind: 'proactive-alert',
+                      category: 'occasion',
+                      id: ranked.id,
+                      title,
+                      summary: detail,
+                      occasionReminder: expect.objectContaining({
+                        occasionId: ranked.occasionId,
+                        stage: ranked.stage,
+                        occurrence: ranked.occurrence,
+                        due: ranked.due,
+                      }),
+                    })
+                  : expect.objectContaining({
+                      kind: 'briefing',
+                      sections: expect.arrayContaining([
+                        expect.objectContaining({
+                          title: 'People and important dates',
+                          items: expect.arrayContaining([
+                            expect.objectContaining({ title, detail }),
+                          ]),
+                        }),
+                      ]),
                     }),
-                  ]),
-                }),
               }),
             ]),
           );
@@ -232,15 +257,22 @@ for (const driver of ['postgres', 'firestore'] as const) {
         });
         const withdrawnAdvance = await seed('Withdrawn Shipping Fixture', 12, 15, 14);
         const advance = await fire('2030-11-28T15:45:00Z');
+        const momentKey = `gift-ship-by:advance:${decemberBirthday.id}:2030-12-15`;
         const advanceNotice = await item(
           await brief(advance, () => update(withdrawnAdvance.id, { shippingLeadDays: 13 })),
           'Ship by December 1 · Casey Fixture’s birthday',
           'Your saved shipping deadline is in three days.',
+          {
+            id: momentKey,
+            occasionId: decemberBirthday.id,
+            stage: 'ship-ahead',
+            occurrence: '2030-12-15',
+            due: '2030-11-28',
+          },
         );
         expect(JSON.stringify((await read(advanceNotice.id))?.parts)).not.toContain(
           'Withdrawn Shipping Fixture',
         );
-        const momentKey = `gift-ship-by:advance:${decemberBirthday.id}:2030-12-15`;
         const receiptId = momentReceiptId(agentId, momentKey);
         const receipt = store
           ? decodeRecord<Records['commitmentDigestMentions']>(
@@ -275,7 +307,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect((await reopenBirthday())?.shipReminderOccurrence ?? null).toBeNull();
         expect(draft).not.toHaveBeenCalled();
         expect(notifyOwner).not.toHaveBeenCalled();
-        vi.unstubAllEnvs();
+        vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'false');
         resetConfigForTest();
         expect((await brief(await fire('2030-11-29T15:45:00Z'))).outcome).toEqual({
           kind: 'quiet',
@@ -436,6 +468,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         );
         const beforeNewYear = await fire('2030-12-30T15:45:00Z');
         expect((await brief(beforeNewYear)).outcome).toEqual({ kind: 'quiet' });
+        vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
+        resetConfigForTest();
         setClock('2030-12-31T14:00:00Z');
         const owner = { id: agentId, timezone: timeZone };
         const wakes = await Promise.all([
@@ -456,8 +490,20 @@ for (const driver of ['postgres', 'firestore'] as const) {
           early,
           'New Year Fixture’s birthday is tomorrow',
           preparationDetail,
+          {
+            id: `morning-birthday:${newYear.id}:2031-01-01:prepare`,
+            occasionId: newYear.id,
+            stage: 'prepare',
+            occurrence: '2031-01-01',
+            due: '2030-12-31',
+          },
         );
-        expect((await brief(wakeTask)).outcome).toEqual(early.outcome);
+        expect(await brief(wakeTask)).toMatchObject({
+          outcome: early.outcome,
+          morningStackCount: 1,
+        });
+        vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'false');
+        resetConfigForTest();
         expect(await readOccasion(newYear.id)).toMatchObject({
           preparationReminderOccurrence: '2031-01-01',
         });
@@ -580,6 +626,90 @@ for (const driver of ['postgres', 'firestore'] as const) {
         });
         expect(await taskMessages(correctedShippingTask.id)).toEqual([correctedShipping.id]);
 
+        vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
+        resetConfigForTest();
+        const mixedBirthdays = await Promise.all(
+          Array.from({ length: 4 }, (_, index) => seed(`Mixed Fixture ${index}`, 1, 28, 14)),
+        );
+        const overflowBirthday = await seed('Mixed Fixture 4', 1, 15, null);
+        const withdrawnMixed = mixedBirthdays[0];
+        if (!withdrawnMixed) throw new Error('Missing synthetic birthday');
+        calendarReader = async () => ({
+          complete: true,
+          events: Array.from({ length: 4 }, (_, index) => ({
+            calendarId: 'synthetic-commitments',
+            calendar: 'Synthetic commitments',
+            eventId: `mixed-appointment-${index}`,
+            summary: `Independent appointment ${index}`,
+            start: new Date(Date.UTC(2031, 0, 14, 17 + index)).toISOString(),
+            end: new Date(Date.UTC(2031, 0, 14, 17 + index, 30)).toISOString(),
+            status: 'confirmed',
+            location: 'Synthetic meeting room',
+            attendees: Array.from({ length: 5 }, (_, guest) => `fixture-${guest}@example.invalid`),
+            allDay: false,
+            blocksTime: true,
+            calendarPurpose: 'commitments',
+          })),
+        });
+        const mixedTask = await fire('2031-01-14T15:45:00Z');
+        const mixed = await brief(mixedTask, () =>
+          update(withdrawnMixed.id, { quarantined: true }),
+        );
+        expect(mixed).toMatchObject({ delivered: true, morningStackCount: 7 });
+        if (mixed.outcome?.kind !== 'delivered') throw new Error('Missing mixed briefing');
+        const mixedMessage = await read(mixed.outcome.messageId);
+        const mixedParts = (mixedMessage?.parts ?? []) as Array<{
+          data?: {
+            kind?: string;
+            category?: string;
+            title?: string;
+            morningStackCount?: number;
+            lead?: string;
+          };
+        }>;
+        const ranked = mixedParts.filter(({ data }) => data?.kind === 'proactive-alert');
+        expect(ranked).toHaveLength(7);
+        const briefing = mixedParts.find(({ data }) => data?.kind === 'briefing')?.data;
+        expect(briefing).toMatchObject({ morningStackCount: 7 });
+        expect(briefing?.lead).toBe('Independent appointment 0');
+        expect(
+          ranked.filter(({ data }) => data?.category === 'calendar').map(({ data }) => data?.title),
+        ).toEqual(Array.from({ length: 4 }, (_, index) => `Independent appointment ${index}`));
+        expect(ranked.map(({ data }) => data?.title)).not.toContain(
+          'Mixed Fixture 4’s birthday is tomorrow',
+        );
+        const payload = JSON.stringify(mixedMessage?.parts);
+        expect(payload).not.toContain('Mixed Fixture 0');
+        expect(JSON.stringify(draft.mock.calls)).not.toContain('Mixed Fixture');
+        for (const index of [1, 2, 3, 4]) {
+          const name = `Mixed Fixture ${index}`;
+          expect(
+            JSON.stringify(mixedParts.flatMap(({ data }) => data ?? [])).split(
+              `${name}’s birthday`,
+            ),
+          ).toHaveLength(2);
+          const birthday = index === 4 ? overflowBirthday : mixedBirthdays[index];
+          if (!birthday) throw new Error('Missing synthetic birthday');
+          if (index === 4) {
+            expect(await readOccasion(birthday.id)).toMatchObject({
+              preparationReminderOccurrence: '2031-01-15',
+            });
+            continue;
+          }
+          expect(await readOccasion(birthday.id)).toMatchObject({
+            shipReminderOccurrence: '2031-01-28',
+          });
+        }
+        expect((await readOccasion(withdrawnMixed.id))?.shipReminderOccurrence ?? null).toBeNull();
+        expect(await taskMessages(mixedTask.id)).toEqual([mixed.outcome.messageId]);
+        const pushesAfterMixed = notifyOwner.mock.calls.length;
+        expect(await brief(mixedTask)).toMatchObject({
+          outcome: mixed.outcome,
+          morningStackCount: 7,
+        });
+        expect(await read(mixed.outcome.messageId)).toEqual(mixedMessage);
+        expect(notifyOwner).toHaveBeenCalledTimes(pushesAfterMixed);
+
         console.log(
           'D6_SAVED_CARDS',
           JSON.stringify({
@@ -597,6 +727,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
             changedPreparation,
             quietShippingTaskId: shippingTask.id,
             correctedShipping,
+            mixed: {
+              messageId: mixed.outcome.messageId,
+              lead: briefing?.lead,
+              count: briefing?.morningStackCount,
+              ranked: ranked.map(({ data }) => [data?.category, data?.title]),
+              withdrawnOccasionId: withdrawnMixed.id,
+            },
           }),
         );
       } finally {

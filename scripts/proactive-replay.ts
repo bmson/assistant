@@ -27,14 +27,21 @@ import { householdConflictReplay } from '../apps/agent/src/s03-replay-case.js';
 import { giftThankYouReplay } from '../apps/agent/src/s20-replay-case.js';
 import { dentistReschedulingReplay } from '../apps/agent/src/s21-replay-case.js';
 import { meetingReminderReplay } from '../apps/agent/src/s26-replay-case.js';
+import { replayBenchmarkFiles } from './proactive-replay/benchmark-files.js';
 import { personalNewsReplay } from './proactive-replay/s28-replay.fixture.js';
 
 const host = process.env.FIRESTORE_EMULATOR_HOST;
 if (!host || !/^(127\.0\.0\.1|localhost):\d+$/.test(host))
   throw new Error('The replay scorecard requires a loopback FIRESTORE_EMULATOR_HOST.');
 const args = process.argv.slice(2);
-if (args.length > 1 || (args.length === 1 && args[0] !== '--firestore-suite'))
-  throw new Error('Usage: pnpm test:proactive-replay [--firestore-suite]');
+// A sharded Firestore run scores on shard 1, which holds every benchmark file.
+const shard = args[1];
+if (
+  args.length > 2 ||
+  (args.length >= 1 && args[0] !== '--firestore-suite') ||
+  (shard !== undefined && !/^--shard=1\/[1-9]\d*$/.test(shard))
+)
+  throw new Error('Usage: pnpm test:proactive-replay [--firestore-suite [--shard=1/<count>]]');
 
 function sourceSnapshot() {
   const revision = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' });
@@ -90,26 +97,8 @@ try {
   const result = spawnSync(
     'pnpm',
     args[0] === '--firestore-suite'
-      ? ['test:firestore']
-      : [
-          'test',
-          'apps/agent/src/proactive-replay.test.ts',
-          'apps/agent/src/proactive-replay-score.test.ts',
-          'apps/agent/src/s03-replay.test.ts',
-          'apps/agent/src/h1-ambient-replay.test.ts',
-          'apps/agent/src/h1-family-replay.test.ts',
-          'apps/agent/src/h1-household-replay.test.ts',
-          'apps/agent/src/birthday-replay.test.ts',
-          'apps/agent/src/h1-care-replay.test.ts',
-          'apps/agent/src/weekly-on-call.test.ts',
-          'apps/agent/src/h1-renewal-replay.test.ts',
-          'apps/agent/src/rsvp-replay.test.ts',
-          'apps/agent/src/school-art-replay.test.ts',
-          'apps/agent/src/s26-replay.test.ts',
-          'apps/agent/src/s20-replay.test.ts',
-          'scripts/proactive-replay/s28-replay.test.ts',
-          'apps/agent/src/s21-replay.test.ts',
-        ],
+      ? ['test:firestore', ...(shard ? [shard] : [])]
+      : ['test', ...replayBenchmarkFiles],
     { env: { ...process.env, ASSISTANT_REPLAY_SCORE_TEMP: evidenceDir }, stdio: 'inherit' },
   );
   if (result.error) throw result.error;

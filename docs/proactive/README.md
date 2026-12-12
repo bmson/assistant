@@ -151,7 +151,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8 / G2    | in review (overnight push retry checks, wake briefing, sleep options)        |
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (birthday pack and trip reschedule)                                |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | in review (shared invoice and owner-promise admission)                       |
-| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Shipment and Calendar receipts; ranked school. [Wake](g2-derived-health.md)  |
+| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked school, rain and birthdays in review. [Wake](g2-derived-health.md)    |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics, monthly digest; weekly renewal lead in review              |
 | E4  | Card actions                                                           | 3     | M    | —          | in review (saved actions and reasons on rated Pulse cards)                   |
@@ -175,3 +175,5 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | local settings and weekly audit verified, actual week open                   |
 | H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Activity landed. Briefings, holds and linked feedback in review.       |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
+
+H3 Activity also verifies ranked Morning Briefing weather, commitment and invoice deliveries from the saved card and its occurrence evidence. Ranked school pickup and care entries remain record-only where the occurrence cannot be verified. The briefing retains its publication cost.

@@ -5,7 +5,7 @@ import { isModuleEnabled, loadConfig } from '@assistant/config';
 import { revalidatePath } from 'next/cache';
 import { requireOwner } from '@/auth';
 import { getFirestoreDocumentStores } from '@/lib/firestore-documents';
-import { getApplication, getWorkspace } from '@/lib/server';
+import { getWorkspace } from '@/lib/server';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -16,10 +16,7 @@ export async function purgeDocumentAction(
   await requireOwner();
   if (!isModuleEnabled(loadConfig(), 'documents')) return;
   if (!UUID_RE.test(id)) return;
-  let result: { deleted: boolean; pendingAssets: boolean };
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore')
-    result = await deleteDocument(getFirestoreDocumentStores(), getWorkspace(), id);
-  else result = await getApplication().deleteDocument(id);
+  const result = await deleteDocument(getFirestoreDocumentStores(), getWorkspace(), id);
   if (!result.pendingAssets) revalidatePath('/documents');
   return result;
 }

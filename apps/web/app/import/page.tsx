@@ -11,7 +11,7 @@ import type { SourceView } from '@/app/import/source-card';
 import { UploadPanel } from '@/app/upload-panel';
 import { requireOwner } from '@/auth';
 import { relativeTime } from '@/lib/format';
-import { getApplication, getWorkspace } from '@/lib/server';
+import { getWorkspace } from '@/lib/server';
 import { PageHeader, PageShell } from '@/lib/ui';
 
 export const metadata = { title: 'Import' };
@@ -60,10 +60,7 @@ function toView(row: ImportSourceSnapshot, quarantinedNow: number, now: Date): S
 export default async function ImportPage() {
   await requireOwner();
   const now = new Date();
-  const overview =
-    loadConfig().PERSISTENCE_DRIVER === 'firestore'
-      ? await getFirestorePageImports()
-      : await getApplication().getImports();
+  const overview = await getFirestorePageImports();
   const sources = overview.sources;
 
   return (

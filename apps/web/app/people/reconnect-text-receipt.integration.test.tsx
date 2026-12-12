@@ -25,7 +25,10 @@ const sunday = Date.parse('2026-12-06T18:00:00Z');
 const day = 86_400_000;
 const sender = '+12025550110';
 
-for (const driver of ['postgres', 'firestore'] as const) {
+// The web's relationship cadence reads Firestore only (PostgreSQL retirement 2b).
+// The PostgreSQL branches left in this file go in stage 4.
+const drivers: readonly ('postgres' | 'firestore')[] = ['firestore'];
+for (const driver of drivers) {
   it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
     `saves, reopens and withdraws synthetic text receipts in People on ${driver}`,
     async () => {
