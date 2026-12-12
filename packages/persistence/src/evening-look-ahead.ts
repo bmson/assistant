@@ -126,11 +126,19 @@ export interface EveningScheduleFence {
   tomorrow: string;
 }
 
-export interface EveningWeatherFence extends EveningScheduleFence {
-  weatherScheduleId: string;
-  weatherCron: string;
+export interface WeatherEvidenceFence {
   occurrences: readonly string[];
   evidence: readonly EveningWeatherEvidence[];
+}
+
+export interface MorningWeatherFence extends WeatherEvidenceFence {
+  day: string;
+  timeZone: string;
+}
+
+export interface EveningWeatherFence extends EveningScheduleFence, WeatherEvidenceFence {
+  weatherScheduleId: string;
+  weatherCron: string;
 }
 
 export interface OutdoorCalendarAuthority {
@@ -151,8 +159,8 @@ export interface EveningWeatherEvidence {
   eventStartsAt: number;
 }
 
-export function inactiveEveningWeatherEvidence(
-  fence: EveningWeatherFence,
+export function inactiveWeatherEvidence(
+  fence: WeatherEvidenceFence,
   ownerId: string,
   state: GoogleCalendarConnectionState | null,
   venues: ReadonlyMap<string, string>,
