@@ -238,6 +238,7 @@ export { FirestoreVoiceProfileRepository } from './voice-profile.js';
 export { FirestoreVoiceSamplePurgeRepository } from './voice-purge.js';
 export { FirestoreWatchRepository } from './watches.js';
 export * from './weekly-care-plans.js';
+export { firestoreWeeklyRenewalSettings } from './weekly-renewal-settings.js';
 export { createFirestoreWeeklySignalAudit } from './weekly-signal-audit.js';
 export { createFirestoreWeeklySignalCollection } from './weekly-signal-collection.js';
 export { FirestoreWorkspaceAnomalyRepository } from './workspace-anomalies.js';

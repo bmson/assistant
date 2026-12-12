@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
   token: vi.fn(),
   connections: vi.fn(),
   schoolDeadlineSetting: vi.fn(),
+  weeklyRenewalSetting: vi.fn(),
   mode: 'google',
 }));
 vi.mock('@/auth', () => ({
@@ -61,6 +62,8 @@ vi.mock('@/lib/server', () => ({
 vi.mock('./actions', () => ({
   getSchoolDeadlineSetting: state.schoolDeadlineSetting,
   setSchoolDeadlineSetting: async () => {},
+  getWeeklyRenewalSetting: state.weeklyRenewalSetting,
+  setWeeklyRenewalSetting: async () => {},
 }));
 vi.mock('./household-calendar-sharing', () => ({ HouseholdCalendarSharing: () => null }));
 vi.mock('./household-mail-sharing', () => ({ HouseholdMailSharing: () => null }));
@@ -83,6 +86,7 @@ beforeEach(() => {
   state.owner.mockResolvedValue({ user: { email: 'owner@example.test' } });
   state.connections.mockResolvedValue([]);
   state.schoolDeadlineSetting.mockResolvedValue(false);
+  state.weeklyRenewalSetting.mockResolvedValue(undefined);
   state.token.mockResolvedValue('abcdef-secret-token-1234');
 });
 it('shows mobile access immediately and sends only a masked credential', async () => {
@@ -137,4 +141,14 @@ it('renders the independent school reminder control for each saved preference', 
   const enabled = renderToStaticMarkup(await SettingsPage());
   expect(enabled).toContain('Turn off school form reminders');
   expect(enabled).not.toContain('Turn on school form reminders');
+});
+
+it('renders the separate weekly renewal control only when Weekly Review is available', async () => {
+  expect(renderToStaticMarkup(await SettingsPage())).not.toContain('Weekly renewal reminders');
+
+  state.weeklyRenewalSetting.mockResolvedValue(false);
+  expect(renderToStaticMarkup(await SettingsPage())).toContain('Turn on weekly renewal reminders');
+
+  state.weeklyRenewalSetting.mockResolvedValue(true);
+  expect(renderToStaticMarkup(await SettingsPage())).toContain('Turn off weekly renewal reminders');
 });

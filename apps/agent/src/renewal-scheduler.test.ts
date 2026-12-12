@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { executeTask, getAgent } from '@assistant/core';
+import { runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
   agents,
   createPostgresApplicationChatPersistence,
@@ -11,6 +12,7 @@ import {
   type Db,
   emailIngest,
   maintenanceCursors,
+  messages,
   proactiveMoments,
   schedules,
   tasks,
@@ -20,6 +22,7 @@ import {
   createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
+  firestoreWeeklyRenewalSettings,
 } from '@assistant/firestore';
 import { googleModule, installModules, type OwnerNotifier } from '@assistant/modules';
 import {
@@ -28,8 +31,11 @@ import {
   PROACTIVE_AWARENESS_SCHEDULE,
   RENEWAL_DIGEST_MESSAGE_PART,
   RENEWAL_DIGEST_SCHEDULE,
+  type Records,
   WEATHER_IMPACT_EVENING_SCHEDULE,
   WEEKLY_RECONNECT_SCHEDULE,
+  WEEKLY_REVIEW_SCHEDULE,
+  weeklyRenewalGrantKey,
 } from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { eq } from 'drizzle-orm';
@@ -48,6 +54,7 @@ import { executorDeps } from './executor-deps.js';
 import { runFirestoreSweep } from './firestore-sweep.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 import { runPostgresSweep } from './postgres-sweep.js';
+import { weeklyReviewJob } from './weekly-review-job.js';
 
 const space = { provider: 'synthetic', model: 'renewal-sweep', dimensions: 1536, revision: '1' };
 const timeZone = 'America/Los_Angeles';
@@ -64,7 +71,7 @@ function forbidden<T>(name: string): T {
   ) as T;
 }
 
-describe('monthly renewal digest through the scheduler', () => {
+describe('monthly and weekly renewals through the scheduler', () => {
   for (const driver of ['postgres', 'firestore'] as const) {
     it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
       `sweeps due slots and respects stored opt-in on ${driver}`,
@@ -83,6 +90,19 @@ describe('monthly renewal digest through the scheduler', () => {
               name: 'Synthetic owner',
               email: ownerEmail,
               timezone: timeZone,
+            });
+            const primaryId = randomUUID();
+            await store.doc('conversations', primaryId).set({
+              id: primaryId,
+              agentId,
+              channel: 'chat',
+              trust: 'owner',
+              title: 'Owner chat',
+              isPrimary: true,
+              archived: false,
+              archivedAt: null,
+              createdAt: now,
+              updatedAt: now,
             });
             await seedBudget(store);
             await store
@@ -385,7 +405,7 @@ describe('monthly renewal digest through the scheduler', () => {
             await admit('SYN-EQUAL-01', 'Price changes from USD 18.00 to USD 18.00.'),
           ];
           const firstMail = await admit('SYN-JAN-01', '2026-01-21');
-          const secondMail = await admit('SYN-JAN-02', '2026-01-24');
+          const secondMail = await admit('SYN-JAN-02', '2026-01-29');
           const first = await runSlot('2026-01-01T17:00:00Z');
           const queued = await persistence.tasks.getTask(first);
           if (!queued) throw new Error('Missing queued digest');
@@ -413,7 +433,7 @@ describe('monthly renewal digest through the scheduler', () => {
                   items: [
                     await item(priceMail, null),
                     await item(firstMail, '2026-01-21'),
-                    await item(secondMail, '2026-01-24'),
+                    await item(secondMail, '2026-01-29'),
                   ],
                 },
               },
@@ -423,7 +443,7 @@ describe('monthly renewal digest through the scheduler', () => {
             `January 21, 2026.\n\n[Open renewal email](https://mail.google.com/mail/u/0/#all/${firstMail})`,
           );
           expect(january?.text).toContain(
-            `January 24, 2026.\n\n[Open renewal email](https://mail.google.com/mail/u/0/#all/${secondMail})`,
+            `January 29, 2026.\n\n[Open renewal email](https://mail.google.com/mail/u/0/#all/${secondMail})`,
           );
           expect(january?.text).toContain(
             `Stated price change: $12.00 USD to $15.00 USD per year\n\nEffective date not stated.\n\n[Open price change email](https://mail.google.com/mail/u/0/#all/${priceMail})`,
@@ -441,6 +461,127 @@ describe('monthly renewal digest through the scheduler', () => {
           expect(await readDigest()).toEqual(januaryDigest);
           expect(await ledger()).toEqual(['renewal:digest:2026-01']);
           expect(await nextRun()).toBe('2026-02-01T17:00:00.000Z');
+
+          const weekly = await scheduleRepo.getByName(agentId, WEEKLY_REVIEW_SCHEDULE.name);
+          if (!weekly) throw new Error('Missing managed weekly schedule');
+          expect(await scheduleRepo.setOwnerEnabled(agentId, weekly.id, true)).toBe(true);
+          await runScheduleBatch(scheduleRepo, timeZone, { now });
+          const weeklyTask = async (date: string) => {
+            now = new Date(date);
+            const tick = (await runScheduleBatch(scheduleRepo, timeZone, { now })).find(
+              ({ schedule }) => schedule === WEEKLY_REVIEW_SCHEDULE.name,
+            );
+            const task = tick && (await persistence.tasks.getTask(tick.taskId));
+            if (!task) throw new Error('Missing ordinary weekly occurrence');
+            return task;
+          };
+          const readWeekly = async (taskId: string) =>
+            store
+              ? (await store.collection('messages').where('taskId', '==', taskId).get()).docs.map(
+                  (doc) => doc.data() as Records['messages'],
+                )
+              : db.select().from(messages).where(eq(messages.taskId, taskId));
+          const renewalLinks = (parts: unknown) => {
+            type Part = {
+              data?: { sections?: { title: string; items: { source?: { href?: string } }[] }[] };
+            };
+            return (Array.isArray(parts) ? (parts as Part[]) : []).flatMap(({ data }) =>
+              (data?.sections ?? [])
+                .filter(({ title }) => title === 'Renewing in three days')
+                .flatMap(({ items }) => items.map(({ source }) => source?.href)),
+            );
+          };
+          const runWeekly = (
+            task: Awaited<ReturnType<typeof weeklyTask>>,
+            change?: () => Promise<void>,
+          ) =>
+            weeklyReviewJob(
+              deps,
+              task,
+              clock,
+              async () => {
+                await change?.();
+                return { complete: true, events: [] };
+              },
+              undefined,
+              undefined,
+              undefined,
+              () => true,
+            );
+          await admit('SYN-NO-GRANT', '2026-01-07');
+          const noGrant = await weeklyTask('2026-01-05T02:00:00Z');
+          await runWeekly(noGrant);
+          expect(await readWeekly(noGrant.id)).toEqual([]);
+
+          const grantKey = weeklyRenewalGrantKey(agentId, weekly.id);
+          if (store) {
+            const settings = firestoreWeeklyRenewalSettings(store, agentId);
+            expect(await settings.read()).toBe(false);
+            expect(await settings.set(true)).toBe(true);
+            expect(await settings.read()).toBe(true);
+          } else {
+            await db.insert(maintenanceCursors).values({
+              name: grantKey,
+              cursor: `weekly-renewals:v1:${randomUUID()}`,
+              updatedAt: now,
+            });
+          }
+
+          const withdrawal = await admit('SYN-WEEKLY-WITHDRAWN', '2026-01-21');
+          const replaced = await admit('SYN-WEEKLY-SUPERSEDED', '2026-01-21');
+          const uncertain = await admit(
+            'SYN-WEEKLY-UNCERTAIN',
+            'Renewal date: 2026-01-21.\nAnnual renewal price: USD 10.00.',
+          );
+          const conflicting = await admit(
+            'SYN-WEEKLY-UNCERTAIN',
+            'Renewal date: 2026-01-21.\nAnnual renewal price: USD 11.00.',
+          );
+          expect((await item(uncertain, '2026-01-21')).signalId).not.toBe(
+            (await item(conflicting, '2026-01-21')).signalId,
+          );
+          const sunday = await weeklyTask('2026-01-19T02:00:00Z');
+          await runWeekly(sunday, async () => {
+            await withdraw(withdrawal);
+            // Renewal facts are immutable. A replacement is a new admission;
+            // the old source loses authority instead of mutating its signal.
+            await withdraw(replaced);
+            await admit('SYN-WEEKLY-SUPERSEDED', '2026-01-22');
+          });
+          const [sundayNotice] = await readWeekly(sunday.id);
+          expect(renewalLinks(sundayNotice?.parts)).toEqual([
+            `https://mail.google.com/mail/u/0/#all/${firstMail}`,
+          ]);
+          for (const denied of [priceMail, withdrawal, replaced, uncertain, conflicting])
+            expect(renewalLinks(sundayNotice?.parts).some((href) => href?.endsWith(denied))).toBe(
+              false,
+            );
+          await runWeekly(sunday);
+          expect(await readWeekly(sunday.id)).toEqual([sundayNotice]);
+
+          const monday = await weeklyTask('2026-01-26T16:00:00Z');
+          expect(monday.externalEventId).toMatch(/:2026-01-26T02:00:00.000Z$/u);
+          await runWeekly(monday);
+          const [recovery] = await readWeekly(monday.id);
+          expect(renewalLinks(recovery?.parts)).toEqual([
+            `https://mail.google.com/mail/u/0/#all/${secondMail}`,
+          ]);
+          expect(recovery?.id).not.toBe(sundayNotice?.id);
+          const receipts = store
+            ? (await store.collection('maintenanceCursors').get()).docs.map((doc) => doc.data())
+            : await db.select().from(maintenanceCursors);
+          const weeklyReceipts = receipts.filter(({ name }) =>
+            name.startsWith(`weekly-renewal-delivery:${agentId}:`),
+          );
+          expect(weeklyReceipts).toHaveLength(2);
+          expect(weeklyReceipts).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ cursor: sundayNotice?.id }),
+              expect.objectContaining({ cursor: recovery?.id }),
+            ]),
+          );
+          expect(await readDigest()).toEqual(januaryDigest);
+          expect(await scheduleRepo.setOwnerEnabled(agentId, weekly.id, false)).toBe(true);
 
           const nextMail = await admit('SYN-FEB-01', '2026-03-02');
           const withdrawnMail = await admit('SYN-FEB-WITHDRAWN', '2026-02-19');

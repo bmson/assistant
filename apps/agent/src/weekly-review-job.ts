@@ -50,6 +50,7 @@ import {
   isWeeklyReviewSchedule,
   ownerLocalDay,
   type Records,
+  weeklyRenewalGrantKey,
 } from '@assistant/persistence';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AgentDeps } from './deps.js';
@@ -63,6 +64,13 @@ import {
 } from './weekly-birthday-shipping.js';
 import { holidayShippingAuthority, readHolidayShipping } from './weekly-holiday-shipping.js';
 import { weeklyOnCallFindings } from './weekly-on-call.js';
+import {
+  firestoreWeeklyRenewals,
+  postgresWeeklyRenewals,
+  retainWeeklyRenewals,
+  type WeeklyRenewal,
+  weeklyRenewalReceiptName,
+} from './weekly-renewal-reminders.js';
 import {
   firestoreVehicleCards,
   serviceCard,
@@ -136,6 +144,7 @@ export async function weeklyReviewJob(
   readCare?: ReadCare,
   readSchool?: WeeklySchoolReader,
   readOnCall?: GoogleOnCallReader,
+  mayReadRenewalMail?: () => boolean,
 ) {
   const trigger = task.trigger as {
     source?: string;
@@ -225,6 +234,18 @@ export async function weeklyReviewJob(
   const fence = store
     ? await readPrivacyErasureFence(store, agentId)
     : await ownerNoticeObservationFence(deps.db, agentId);
+  const renewalOwner = { agentId, timeZone };
+  const grantKey = weeklyRenewalGrantKey(agentId, scheduleId);
+  const renewalReads = !lead && mayReadRenewalMail?.();
+  const observedRenewals = renewalReads
+    ? await (store
+        ? firestoreWeeklyRenewals(store, renewalOwner, grantKey, now)
+        : postgresWeeklyRenewals(deps.db, renewalOwner, grantKey, now)
+      ).catch(() => null)
+    : null;
+  const renewalReceipt = (key: string) => weeklyRenewalReceiptName(agentId, key);
+  const renewalDayChanged = (at: Date) =>
+    observedRenewals?.grant && ownerLocalDay(timeZone, now) !== ownerLocalDay(timeZone, at);
   const rotaWindow = { timeMin: window.start.toISOString(), timeMax: window.end.toISOString() };
   const [calendar, care, rota] = await Promise.all([
     (lead ? undefined : calendarReader)?.({
@@ -481,6 +502,7 @@ export async function weeklyReviewJob(
     bindings: ReturnType<typeof currentBindings>,
     boundSchool: Awaited<ReturnType<WeeklySchoolReader>>,
     shipping: readonly WeeklyBirthdayShippingFinding[],
+    renewals: readonly WeeklyRenewal[],
   ) {
     const seen = new Set(previous?.delivered ?? []);
     const expiredCare = Boolean(care && care.expiresAt <= at);
@@ -561,6 +583,9 @@ export async function weeklyReviewJob(
     const covered = complete && bindings.calendar && !expiredSources && !stalePickup;
     const birthdays =
       covered || items.length ? shipping.filter(({ key }) => !seen.has(key)).slice(0, 6) : [];
+    const currentRenewals = renewals
+      .filter(({ day, key }) => day === ownerLocalDay(timeZone, at) && !seen.has(key))
+      .slice(0, Math.max(0, 7 - items.length));
     const holidayItem =
       bindings.holiday && holiday?.leadDay === ownerLocalDay(timeZone, at) ? holiday : null;
     const title = `${lead ? 'School break coverage' : 'Weekly review'} · ${monday} to ${lastDay}`;
@@ -599,6 +624,19 @@ export async function weeklyReviewJob(
               },
             ]
           : []),
+        ...(currentRenewals.length
+          ? [
+              {
+                type: 'upcoming',
+                title: 'Renewing in three days',
+                items: currentRenewals.map(({ title, detail, source }) => ({
+                  title,
+                  detail,
+                  source,
+                })),
+              },
+            ]
+          : []),
         ...(birthdays.length
           ? [
               {
@@ -623,24 +661,29 @@ export async function weeklyReviewJob(
     ).map((data) => ({ type: 'data-card', data }));
     return {
       birthdays,
+      renewals: currentRenewals,
       holidayItem,
       schoolExpiresAt: currentSchool.map(({ expiresAt }) => expiresAt),
       receiptKeys: items.filter(({ careGap, closure }) => careGap || closure).map(({ key }) => key),
       complete: covered && !partialRota,
-      itemCount: items.length,
+      itemCount: items.length + currentRenewals.length,
       decision: {
         week: scope,
-        messageId: items.length || birthdays.length || holidayItem ? randomUUID() : null,
+        messageId:
+          items.length || birthdays.length || currentRenewals.length || holidayItem
+            ? randomUUID()
+            : null,
         delivered: [
           ...seen,
           ...items.map(({ key }) => key),
           ...birthdays.map(({ key }) => key),
+          ...currentRenewals.map(({ key }) => key),
         ].slice(-84),
       },
       text: [
         title,
         limitations,
-        ...[...items, ...birthdays, ...(holidayItem ? [holidayItem] : [])].map(
+        ...[...items, ...birthdays, ...currentRenewals, ...(holidayItem ? [holidayItem] : [])].map(
           (item) => `${item.title}. ${item.detail}`,
         ),
       ]
@@ -660,6 +703,7 @@ export async function weeklyReviewJob(
     const rotaExpiry = rotaReceipt ? Date.parse(rotaReceipt.expiresAt) : 0;
     if (
       windowFor(timeZone, writeAt)?.scope !== scope ||
+      renewalDayChanged(writeAt) ||
       (careCurrent && care && care.expiresAt > at && care.expiresAt <= writeAt) ||
       (bindings.rota && rotaExpiry > +at && rotaExpiry <= +writeAt) ||
       draft.schoolExpiresAt.some((expiresAt) => expiresAt <= writeAt) ||
@@ -731,6 +775,27 @@ export async function weeklyReviewJob(
           )
             boundSchool.push(item);
         }
+        const currentRenewals =
+          observedRenewals?.grant && observedRenewals.items.length && mayReadRenewalMail?.()
+            ? await firestoreWeeklyRenewals(
+                store,
+                renewalOwner,
+                grantKey,
+                clock(),
+                tx,
+                observedRenewals.grant,
+              )
+            : null;
+        const matching = retainWeeklyRenewals(
+          observedRenewals?.items ?? [],
+          currentRenewals?.items ?? [],
+        );
+        const priorRenewals = matching.length
+          ? await tx.getAll(
+              ...matching.map(({ key }) => store.doc('maintenanceCursors', renewalReceipt(key))),
+            )
+          : [];
+        const renewals = matching.filter((_, index) => !priorRenewals[index]?.exists);
         const birthdayRows = lead ? [] : await firestoreWeeklyBirthdays(store, tx, agentId);
         const candidates = shippingFindings(birthdayRows, clock());
         const shipping = [];
@@ -755,6 +820,7 @@ export async function weeklyReviewJob(
           bindings,
           boundSchool,
           shipping,
+          renewals,
         );
         const service = !checkVehicle
           ? []
@@ -765,6 +831,7 @@ export async function weeklyReviewJob(
             ? await notices.prepareNoticeInTransaction(tx, task.id)
             : null;
         at = clock();
+        if (renewalDayChanged(at)) throw new WeeklyReviewEvidenceExpired();
         if (windowFor(timeZone, at)?.scope !== scope) return null;
         const draft = prepare(
           previous,
@@ -775,6 +842,7 @@ export async function weeklyReviewJob(
           bindings,
           boundSchool,
           shipping,
+          renewals,
         );
         const { decision: next, text, parts } = draft;
         const vehicle = service.slice(0, 7 - draft.itemCount);
@@ -792,6 +860,14 @@ export async function weeklyReviewJob(
           });
         }
         if (next.messageId) {
+          for (const { key } of draft.renewals) {
+            const name = renewalReceipt(key);
+            tx.create(store.doc('maintenanceCursors', name), {
+              name,
+              cursor: next.messageId,
+              updatedAt: at,
+            });
+          }
           for (const { key } of draft.birthdays) {
             const name = shippingReceipt(key);
             tx.create(store.doc('maintenanceCursors', name), {
@@ -875,6 +951,33 @@ export async function weeklyReviewJob(
           )
             boundSchool.push(item);
         }
+        const currentRenewals =
+          observedRenewals?.grant && observedRenewals.items.length && mayReadRenewalMail?.()
+            ? await postgresWeeklyRenewals(
+                tx,
+                renewalOwner,
+                grantKey,
+                clock(),
+                observedRenewals.grant,
+              )
+            : null;
+        const matching = retainWeeklyRenewals(
+          observedRenewals?.items ?? [],
+          currentRenewals?.items ?? [],
+        );
+        const priorRenewals = matching.length
+          ? await tx
+              .select({ name: maintenanceCursors.name })
+              .from(maintenanceCursors)
+              .where(
+                inArray(
+                  maintenanceCursors.name,
+                  matching.map(({ key }) => renewalReceipt(key)),
+                ),
+              )
+          : [];
+        const deliveredRenewals = new Set(priorRenewals.map(({ name }) => name));
+        const renewals = matching.filter(({ key }) => !deliveredRenewals.has(renewalReceipt(key)));
         const birthdayRows = lead ? [] : await postgresWeeklyBirthdays(tx, agentId);
         const candidates = shippingFindings(birthdayRows, clock());
         const prior = candidates.length
@@ -904,6 +1007,7 @@ export async function weeklyReviewJob(
           bindings,
           boundSchool,
           shipping,
+          renewals,
         );
         const service = !checkVehicle
           ? []
@@ -924,6 +1028,7 @@ export async function weeklyReviewJob(
                 .for('update')
             : [];
         at = clock();
+        if (renewalDayChanged(at)) throw new WeeklyReviewEvidenceExpired();
         if (windowFor(timeZone, at)?.scope !== scope) return null;
         const draft = prepare(
           previous,
@@ -934,6 +1039,7 @@ export async function weeklyReviewJob(
           bindings,
           boundSchool,
           shipping,
+          renewals,
         );
         const { decision: next, text, parts } = draft;
         const vehicle = service.slice(0, 7 - draft.itemCount);
@@ -969,6 +1075,15 @@ export async function weeklyReviewJob(
             .update(conversations)
             .set({ updatedAt: at })
             .where(eq(conversations.id, destination.id));
+        }
+        if (draft.renewals.length && next.messageId) {
+          await tx.insert(maintenanceCursors).values(
+            draft.renewals.map(({ key }) => ({
+              name: renewalReceipt(key),
+              cursor: next.messageId,
+              updatedAt: at,
+            })),
+          );
         }
         if (draft.birthdays.length && next.messageId) {
           await tx.insert(maintenanceCursors).values(

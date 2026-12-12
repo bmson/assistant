@@ -6,6 +6,7 @@ import {
   type PulseRenewalFence,
   type PulseRepository,
   renewalDigestMomentKey,
+  renewalMomentKey,
   type SignalRepository,
   type SubscriptionPriceChange,
 } from '@assistant/persistence';
@@ -82,6 +83,7 @@ async function currentFacts(
   owner: Owner,
   now: Date,
   onlyCycles?: ReadonlySet<string>,
+  onlyDate?: string,
 ) {
   const groups = new Map<string, Map<string, RenewalFact>>();
   const today = ownerLocalDay(owner.timeZone, now);
@@ -91,11 +93,12 @@ async function currentFacts(
   // One indexed read spans receipt instants and the existing forward window for civil renewal dates.
   // The extra UTC day covers local receipt dates in timezones east of UTC.
   const to = new Date(midnight + 31 * DAY_MS);
+  const exactDay = onlyDate === undefined ? undefined : new Date(dateKey(onlyDate));
   const rows = await reads.signals.list({
     agentId: owner.agentId,
     kind: 'renewal',
-    from: new Date(midnight - 32 * DAY_MS),
-    to,
+    from: exactDay ?? new Date(midnight - 32 * DAY_MS),
+    to: exactDay ? new Date(+exactDay + DAY_MS) : to,
     asOf: now,
   });
   for (const row of rows) {
@@ -107,7 +110,8 @@ async function currentFacts(
       fact.agentId !== owner.agentId ||
       fact.validFrom > now.toISOString() ||
       fact.validTo !== null ||
-      fact.supersededBy !== null
+      fact.supersededBy !== null ||
+      (onlyDate !== undefined && fact.renewalDate !== onlyDate)
     )
       continue;
     const priceChange = fact.renewalDate === null ? priceChangeOf(fact) : null;
@@ -206,6 +210,32 @@ export async function recheckRenewals(
     );
   }
   return { status: 'checked', current };
+}
+
+/** Reuse the monthly producer's exact dated source rules, without using monthly delivery history. */
+export async function readWeeklyRenewals(reads: RenewalDigestReads, owner: Owner, now: Date) {
+  if (!(await reads.mayReadMail(owner.agentId))) return [];
+  const day = ownerLocalDay(owner.timeZone, now);
+  const renewalDate = new Date(Date.parse(`${day}T00:00:00Z`) + 3 * DAY_MS)
+    .toISOString()
+    .slice(0, 10);
+  const groups = await currentFacts(reads, owner, now, undefined, renewalDate);
+  const items = [];
+  for (const group of groups.values()) {
+    const [fact] = group.values();
+    if (group.size !== 1 || !fact || fact.renewalDate !== renewalDate) continue;
+    const fence = await resolveFence(reads, fact);
+    if (!fence || fence.renewalDate === null) continue;
+    items.push({
+      key: `renewal:weekly-t3:${renewalMomentKey(owner.agentId, fence).slice('renewal:'.length)}`,
+      title: `${fact.issuer} · ${fact.subscriptionReference}`,
+      detail: `Renews on ${renewalDate}, in three days.`,
+      source: { href: `https://mail.google.com/mail/u/0/#all/${fence.providerMessageId}` },
+      day,
+      fence,
+    });
+  }
+  return items.sort((a, b) => a.key.localeCompare(b.key));
 }
 
 function inline(text: string): string {
