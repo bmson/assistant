@@ -51,7 +51,6 @@ import path from 'node:path';
 import {
   acknowledgeChatMessageDelivery,
   addAssistantSkill,
-  addOwnerKnowledgeGraphFact,
   addOwnerKnowledgeGraphFactFromRepository,
   applyImprovementProposal,
   archiveChatConversation,
@@ -151,7 +150,6 @@ import { listPeopleDirectoryPage, personSummaryFromStoredRow } from '@assistant/
 import { proactiveHealthView } from '@assistant/application/proactive-health';
 import {
   createProfileMemoryCommands,
-  organizeMemoryNow,
   organizeMemoryNowWithRepository,
   type ProfileMemoryCommandPersistence,
   profileMemoryCommands,
@@ -218,14 +216,11 @@ import {
   createPostgresAuditInvestigationRepository,
   createPostgresCallSessionRepository,
   createPostgresCardFormAdmissionRepository,
-  createPostgresCardRefreshRepository,
   createPostgresCostRepository,
   createPostgresEmailSyncRepository,
   createPostgresEstimatedCostApprovalRepository,
   createPostgresEstimatedCostQuotePreparer,
   createPostgresEstimatedCostTurnParking,
-  createPostgresExecutionPersistence,
-  createPostgresGeneratedCardRepository,
   createPostgresGoogleCalendarConnectionRepository,
   createPostgresHomeWeatherRepository,
   createPostgresHouseholdCalendarConsentRepository,
@@ -240,7 +235,6 @@ import {
   createPostgresProfilePeopleReadRepository,
   createPostgresPulseCardRatingRepository,
   createPostgresPulseMailFeedbackRepository,
-  createPostgresRecallSurfacingRepository,
   createPostgresResearchAssignmentRepository,
   createPostgresSavedPlacesRepository,
   createPostgresScheduleRepository,
@@ -257,7 +251,6 @@ import {
   improvementProposals,
   mcpConnections,
   type PostgresAgentResolutionStageObserver,
-  postgresDeliveryNotice,
   postgresDerivedHealth,
   readPostgresBriefingHealth,
   readPostgresSchoolDeadlinePreference,
@@ -777,17 +770,11 @@ export function getEmailObligationRepository(ownerId?: string) {
 }
 
 export function getGeneratedCards() {
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    return getFirestoreChatApplication().getGeneratedCards();
-  }
-  return createPostgresGeneratedCardRepository(getDb());
+  return getFirestoreChatApplication().getGeneratedCards();
 }
 
 export function getCardRefresh() {
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    return getFirestoreChatApplication().getCardRefresh();
-  }
-  return createPostgresCardRefreshRepository(getDb());
+  return getFirestoreChatApplication().getCardRefresh();
 }
 
 export function getRouter(): ModelRouter {
@@ -1233,18 +1220,11 @@ export async function getRecallSurfacingPorts(): Promise<{
   repository: RecallSurfacingRepository;
 }> {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    return {
-      agentId: config.FIRESTORE_AGENT_ID,
-      repository: new FirestoreRecallSurfacingRepository(getFirestoreInstallationStore()),
-    };
-  }
-  const db = getDb();
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
   return {
-    agentId: (await getAgent(db)).id,
-    repository: createPostgresRecallSurfacingRepository(db),
+    agentId: config.FIRESTORE_AGENT_ID,
+    repository: new FirestoreRecallSurfacingRepository(getFirestoreInstallationStore()),
   };
 }
 
@@ -1378,7 +1358,6 @@ export async function getCurrentImportOverview(input?: {
   limit?: number;
 }) {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER !== 'firestore') return getApplication().getImports(input);
   const store = getFirestoreInstallationStore();
   const fence = await readPrivacyErasureFence(store, config.FIRESTORE_AGENT_ID);
   const overview = await getImportOverview(
@@ -2582,10 +2561,7 @@ export async function savedOwnerAssistantMessageParts(
   conversationId: string,
   messageId: string,
 ) {
-  const chat =
-    loadConfig().PERSISTENCE_DRIVER === 'firestore'
-      ? new FirestoreApplicationChatPersistence(getFirestoreInstallationStore(), agentId)
-      : createPostgresApplicationChatPersistence(getDb());
+  const chat = new FirestoreApplicationChatPersistence(getFirestoreInstallationStore(), agentId);
   const [row] = (await chat.listMessagesByIds(agentId, conversationId, [messageId])) ?? [];
   return row?.role === 'assistant' &&
     row.origin === 'assistant' &&
@@ -2598,9 +2574,7 @@ export async function savedOwnerAssistantMessageParts(
 export function readOrDecideDeliveryNotice(
   target: import('@assistant/persistence').DeliveryNoticeTarget,
 ) {
-  return loadConfig().PERSISTENCE_DRIVER === 'firestore'
-    ? firestoreDeliveryNotice(getFirestoreInstallationStore(), target)
-    : postgresDeliveryNotice(getDb(), target);
+  return firestoreDeliveryNotice(getFirestoreInstallationStore(), target);
 }
 
 export async function savedInvitationRsvp(
@@ -2608,24 +2582,13 @@ export async function savedInvitationRsvp(
   choice?: InvitationRsvpChoice,
 ) {
   const config = loadConfig();
-  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
-  if (
-    choice &&
-    (config.RESTORE_REHEARSAL ||
-      config.ASSISTANT_RELEASE_WRITES_PAUSED ||
-      (!firestore && config.POSTGRES_SOURCE_WRITES_FENCED))
-  )
-    return null;
-  const ports = firestore
-    ? createFirestoreExecutionPersistence(
-        getFirestoreInstallationStore(),
-        config.FIRESTORE_AGENT_ID,
-        parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
-      )
-    : createPostgresExecutionPersistence(getDb());
-  const owner = firestore
-    ? config.FIRESTORE_AGENT_ID
-    : await assertPostgresInstallationOwner(getDb());
+  if (choice && (config.RESTORE_REHEARSAL || config.ASSISTANT_RELEASE_WRITES_PAUSED)) return null;
+  const ports = createFirestoreExecutionPersistence(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+    parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
+  );
+  const owner = config.FIRESTORE_AGENT_ID;
   const emailAuthorized = Boolean(
     config.ASSISTANT_MODULES?.includes('google') &&
       config.GOOGLE_OAUTH_CLIENT_ID &&
@@ -2638,9 +2601,7 @@ export async function savedInvitationRsvp(
 }
 
 export function getChatApplication() {
-  return loadConfig().PERSISTENCE_DRIVER === 'firestore'
-    ? getFirestoreChatApplication()
-    : getApplication();
+  return getFirestoreChatApplication();
 }
 
 /** Owner graph writes use the selected driver's atomic persistence boundary. */
@@ -2655,9 +2616,7 @@ export function addOwnerKnowledgeGraphFactForCurrentPersistence(input: {
   objectId?: string;
   note: string;
 }) {
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore')
-    return getFirestoreChatApplication().addOwnerKnowledgeGraphFact(input);
-  return addOwnerKnowledgeGraphFact(getDb(), getRouter(), input);
+  return getFirestoreChatApplication().addOwnerKnowledgeGraphFact(input);
 }
 
 /** Source-backed relationship correction on the selected driver's atomic write boundary. */
@@ -2665,9 +2624,7 @@ export function correctOwnerKnowledgeGraphFactForCurrentPersistence(
   relationId: string,
   input: Parameters<typeof correctKnowledgeGraphRelation>[3],
 ) {
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore')
-    return getFirestoreChatApplication().correctOwnerKnowledgeGraphFact(relationId, input);
-  return correctKnowledgeGraphRelation(getDb(), getRouter(), relationId, input);
+  return getFirestoreChatApplication().correctOwnerKnowledgeGraphFact(relationId, input);
 }
 
 /** The mobile workspace settings section for the configured owner. */
@@ -2697,9 +2654,7 @@ export function downloadOwnerArtifact(workspacePath: string) {
 
 /** Queue an owner-requested memory organization pass with the configured driver. */
 export function organizeOwnerMemoryNow() {
-  return loadConfig().PERSISTENCE_DRIVER === 'firestore'
-    ? getFirestoreChatApplication().organizeMemoryNow()
-    : organizeMemoryNow(getDb());
+  return getFirestoreChatApplication().organizeMemoryNow();
 }
 
 /** Register the owner's APNs token with the configured driver. */
@@ -2725,10 +2680,7 @@ export async function checkWebReadiness() {
  * compositions bind the same application commands; only persistence differs.
  */
 export function getOwnerMemoryCommands() {
-  const application =
-    loadConfig().PERSISTENCE_DRIVER === 'firestore'
-      ? getFirestoreChatApplication()
-      : getApplication();
+  const application = getFirestoreChatApplication();
   return {
     confirmMemory: application.confirmMemory,
     restoreMemory: application.restoreMemory,
@@ -2752,10 +2704,7 @@ export function getOwnerMemoryCommands() {
  * installation's workspace store either way; only the records differ.
  */
 export function getImportCommands() {
-  const application =
-    loadConfig().PERSISTENCE_DRIVER === 'firestore'
-      ? getFirestoreChatApplication()
-      : getApplication();
+  const application = getFirestoreChatApplication();
   return {
     startImport: application.startImport,
     purgeImport: application.purgeImport,
@@ -2826,28 +2775,19 @@ export async function loadOwnerMemoryEditorView(
   formSessionScope: string | undefined,
 ) {
   const [
-    { readPostgresOwnerEditorIssuanceContext, readPostgresOwnerMemoryRemovalSnapshot },
     {
       readFirestoreOwnerEditorIssuanceContext,
       readFirestoreOwnerMemoryEditorSnapshot,
       readFirestoreOwnerMemoryRemovalSnapshot,
     },
     { buildOwnerMemoryEditorView },
-  ] = await Promise.all([
-    import('@assistant/db'),
-    import('@assistant/firestore'),
-    import('./owner-memory-editor-view'),
-  ]);
+  ] = await Promise.all([import('@assistant/firestore'), import('./owner-memory-editor-view')]);
   const config = loadConfig();
-  const enabled =
-    !config.ASSISTANT_RELEASE_WRITES_PAUSED &&
-    !config.RESTORE_REHEARSAL &&
-    !(config.PERSISTENCE_DRIVER !== 'firestore' && config.POSTGRES_SOURCE_WRITES_FENCED);
+  const enabled = !config.ASSISTANT_RELEASE_WRITES_PAUSED && !config.RESTORE_REHEARSAL;
+  type EditorViewInput = Parameters<typeof buildOwnerMemoryEditorView>[0];
   const finish = (
-    snapshot: NonNullable<
-      Awaited<ReturnType<typeof readPostgresOwnerMemoryRemovalSnapshot>>
-    >['snapshot'],
-    context: Awaited<ReturnType<typeof readPostgresOwnerEditorIssuanceContext>>,
+    snapshot: EditorViewInput['snapshot'],
+    context: EditorViewInput['context'],
     removalImpact?: import('@assistant/persistence').OwnerEditorMemoryRemovalImpact | null,
   ) =>
     buildOwnerMemoryEditorView({
@@ -2857,21 +2797,6 @@ export async function loadOwnerMemoryEditorView(
       formSessionScope,
       secret: config.AUTH_SECRET,
       enabled,
-    });
-  if (config.PERSISTENCE_DRIVER !== 'firestore')
-    return withPostgresMemoryBrowseRead(async (tx) => {
-      const ownerId = await assertPostgresInstallationOwner(tx);
-      const context = await readPostgresOwnerEditorIssuanceContext(tx, ownerId);
-      const removal = await readPostgresOwnerMemoryRemovalSnapshot(
-        tx,
-        ownerId,
-        memoryId,
-        enabled &&
-          Boolean(config.AUTH_SECRET) &&
-          isValidFormSessionScope(formSessionScope) &&
-          !!context,
-      );
-      return removal ? finish(removal.snapshot, context, removal.impact) : null;
     });
   if (validateAgentPersistenceConfig(config).length)
     throw new Error('Memory persistence is unavailable');
@@ -2916,28 +2841,14 @@ export async function loadOwnerMemoryEditorView(
 export async function loadOwnerMemoryEditorRecoverySession(formSessionScope: string | undefined) {
   if (!formSessionScope) return null;
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    if (validateAgentPersistenceConfig(config).length || !config.FIRESTORE_AGENT_ID) return null;
-    return { ownerId: config.FIRESTORE_AGENT_ID, formSessionScope };
-  }
-  return withPostgresMemoryBrowseRead(async (tx) => ({
-    ownerId: await assertPostgresInstallationOwner(tx),
-    formSessionScope,
-  }));
+  if (validateAgentPersistenceConfig(config).length || !config.FIRESTORE_AGENT_ID) return null;
+  return { ownerId: config.FIRESTORE_AGENT_ID, formSessionScope };
 }
 
 /** One exact owner-scoped saved-note read with no editor context or grant issuance. */
 export async function loadOwnerMemorySnapshot(ownerId: string, memoryId: string) {
-  const [{ readPostgresOwnerMemoryEditorSnapshot }, { readFirestoreOwnerMemoryEditorSnapshot }] =
-    await Promise.all([import('@assistant/db'), import('@assistant/firestore')]);
+  const { readFirestoreOwnerMemoryEditorSnapshot } = await import('@assistant/firestore');
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER !== 'firestore')
-    return withPostgresMemoryBrowseRead(async (tx) => {
-      const currentOwnerId = await assertPostgresInstallationOwner(tx);
-      if (currentOwnerId !== ownerId) throw new Error('Installation owner changed');
-      return readPostgresOwnerMemoryEditorSnapshot(tx, ownerId, memoryId);
-    });
-
   if (validateAgentPersistenceConfig(config).length || config.FIRESTORE_AGENT_ID !== ownerId)
     throw new Error('Memory persistence is unavailable');
   const store = getFirestoreInstallationStore();
@@ -2967,21 +2878,9 @@ export async function loadOwnerMemoryCorrectionAuthorizationState(
   ownerId: string,
   memoryId: string,
 ) {
-  const [
-    { readPostgresOwnerEditorIssuanceContext, readPostgresOwnerMemoryEditorSnapshot },
-    { readFirestoreOwnerEditorIssuanceContext, readFirestoreOwnerMemoryEditorSnapshot },
-  ] = await Promise.all([import('@assistant/db'), import('@assistant/firestore')]);
+  const { readFirestoreOwnerEditorIssuanceContext, readFirestoreOwnerMemoryEditorSnapshot } =
+    await import('@assistant/firestore');
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER !== 'firestore')
-    return withPostgresMemoryBrowseRead(async (tx) => {
-      const currentOwnerId = await assertPostgresInstallationOwner(tx);
-      if (currentOwnerId !== ownerId) throw new Error('Memory correction owner changed');
-      const snapshot = await readPostgresOwnerMemoryEditorSnapshot(tx, ownerId, memoryId);
-      if (!snapshot) return null;
-      const context = await readPostgresOwnerEditorIssuanceContext(tx, ownerId);
-      return { snapshot, context };
-    });
-
   if (validateAgentPersistenceConfig(config).length || config.FIRESTORE_AGENT_ID !== ownerId)
     throw new Error('Memory correction persistence is unavailable');
   const store = getFirestoreInstallationStore();
