@@ -144,7 +144,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | rescheduled delivery and local Sunday maintenance review                     |
 | D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | in review (weekly delivery and saved owner decisions)                        |
 | D11 | Personal news digest                                                   | 4     | M    | B7         | scheduled section in review, story feedback separate                         |
-| D12 | Sleep-aware delivery                                                   | 4     | M    | B8 / G2    | in review (overnight options and private wake briefing)                      |
+| D12 | Sleep-aware delivery                                                   | 4     | M    | B8 / G2    | in review (configured overnight holds, private wake briefing, sleep options) |
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (birthday pack and trip reschedule)                                |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | in review (shared invoice and owner-promise admission)                       |
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked stack retains confirmed items. [Private wake](g2-derived-health.md)   |

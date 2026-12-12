@@ -75,13 +75,20 @@ export async function pollDueWebWatches(
   const now = opts.now ?? new Date();
   const fetchPage = opts.fetch ?? defaultFetch;
   const batch = opts.batch ?? DEFAULT_BATCH;
+  // Page changes and a stopped watch are both background status updates.
+  const ambient: WebWatchDeps = {
+    ...deps,
+    notifyOwner: (input) => deps.notifyOwner({ ...input, urgency: 'ambient' }),
+  };
 
   const claimed = await deps.watches.claimDueWeb(now, batch, DEFAULT_INTERVAL_SECONDS);
 
   let fired = 0;
   for (let i = 0; i < claimed.length; i += CONCURRENCY) {
     const chunk = claimed.slice(i, i + CONCURRENCY);
-    const results = await Promise.all(chunk.map((watch) => pollOne(deps, watch, fetchPage, now)));
+    const results = await Promise.all(
+      chunk.map((watch) => pollOne(ambient, watch, fetchPage, now)),
+    );
     fired += results.filter(Boolean).length;
   }
   return fired;
