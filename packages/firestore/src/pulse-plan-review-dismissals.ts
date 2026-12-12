@@ -49,7 +49,11 @@ export function firestorePlanReviewDismissals(store: InstallationStore): ReadPla
               !(message.createdAt instanceof Date)
             )
               return [];
-            const suggestionId = attachedPlanReviewSuggestion(message.parts, moment.momentKey);
+            const suggestionId = attachedPlanReviewSuggestion(
+              message.parts,
+              moment.momentKey,
+              moment.kind,
+            );
             if (!suggestionId || Buffer.byteLength(suggestionId, 'utf8') > 1000) return [];
             const [conversation, suggestionDoc] = await tx.getAll(
               store.doc('conversations', message.conversationId),
@@ -57,6 +61,7 @@ export function firestorePlanReviewDismissals(store: InstallationStore): ReadPla
             );
             if (
               conversation?.get('agentId') !== agentId ||
+              conversation.get('channel') !== 'chat' ||
               conversation.get('id') !== message.conversationId ||
               !suggestionDoc?.exists
             )

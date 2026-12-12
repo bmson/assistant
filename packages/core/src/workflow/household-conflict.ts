@@ -283,7 +283,7 @@ export async function evaluateHouseholdConflict(input: ConflictInput) {
     kind: 'proposal' as const,
     revision,
     summary,
-    actionLabel: `Text ${input.driver.name}`,
+    actionLabel: `Review text to ${input.driver.name}`,
     draft,
     details: [
       {

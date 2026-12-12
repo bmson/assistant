@@ -217,6 +217,11 @@ it('uses specific labels only for known action templates, not source text contai
   expect(
     action("Create a calendar event on the owner's own calendar with no attendees for: Game"),
   ).toMatchObject({ actionLabel: 'Add to calendar' });
+  expect(
+    action(
+      "Create an all-day calendar event on the owner's own calendar with no attendees for: Synthetic holiday. Use start 2026-12-18, exclusive end 2026-12-19, and allDay true.",
+    ),
+  ).toMatchObject({ actionLabel: 'Add to calendar' });
   expect(action('Set a reminder two days before 2026-10-01 about: Picture day')).toMatchObject({
     actionLabel: 'Set reminder',
   });

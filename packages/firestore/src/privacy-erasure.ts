@@ -1585,6 +1585,14 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
     await this.deleteOwned(
       agentId,
       job.generation,
+      'pulseMailFeedback',
+      undefined,
+      'agentId',
+      'messageId',
+    );
+    await this.deleteOwned(
+      agentId,
+      job.generation,
       'pulseCardRatings',
       undefined,
       'agentId',

@@ -350,6 +350,7 @@ export function proxy(request: NextRequest) {
       '/api/mobile/v1/chat/reminder-occurrence',
       '/api/mobile/v1/chat/commitment-card',
       '/api/mobile/v1/chat/security-card',
+      '/api/mobile/v1/chat/pulse-rating',
     ].includes(path) &&
       ['GET', 'POST'].includes(request.method)) ||
     (path === '/api/mobile/v1/chat/forms' && request.method === 'POST') ||

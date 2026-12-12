@@ -550,10 +550,11 @@ export interface PulseRepository {
   /** Current Upcoming events choice, read only for an active weekly audit. */
   eventLeadDisabled?(agentId: string): Promise<boolean>;
   commitmentDueDisabled?(agentId: string): Promise<boolean>;
-  /** Rank just this observation using owner preferences and its exact historical occurrence keys. */
+  /** Read owner preferences and the exact delivered occurrences for this observation. */
   rankingState?(
     agentId: string,
     keys: string[],
+    digestKeys?: string[],
   ): Promise<{ disabledKinds: string[]; saidKeys: string[] }>;
   /** Keys of every moment of this kind already delivered. */
   momentKeys(agentId: string, kind: string): Promise<string[]>;

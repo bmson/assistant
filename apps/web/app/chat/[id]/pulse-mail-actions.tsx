@@ -13,7 +13,7 @@ type State = {
   snoozedUntil: string | null;
 };
 
-const reasonLabels: Record<PulseMailFeedbackReason, string> = {
+export const reasonLabels: Record<PulseMailFeedbackReason, string> = {
   already_knew: 'Already knew',
   wrong_or_outdated: 'Wrong or outdated',
   not_relevant: 'Not relevant',

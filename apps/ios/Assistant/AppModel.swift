@@ -3566,6 +3566,20 @@ final class AppModel {
         return state
     }
 
+    func pulseCardRating(messageId: String, cardId: String,
+                         choice: PulseCardRatingChoice?) async throws -> PulseCardRatingReadback? {
+        guard let client, let conversationId, let owner = bootstrap?.identity.id,
+              messages.contains(where: { $0.id == messageId && $0.isDurableLogRow }) else {
+            throw CancellationError()
+        }
+        let version = connectionVersion
+        let result = try await client.pulseCardRating(conversationId: conversationId, messageId: messageId,
+                                                     cardId: cardId, choice: choice)
+        guard connectionIsCurrent(client, version: version), self.conversationId == conversationId,
+              bootstrap?.identity.id == owner else { throw CancellationError() }
+        return result
+    }
+
     func savedSecurityCard(messageId: String, cardId: String, apply: Bool) async throws -> SavedSecurityCardState? {
         guard let client, let conversationId, let owner = bootstrap?.identity.id,
               messages.contains(where: { $0.id == messageId && $0.isDurableLogRow }) else {

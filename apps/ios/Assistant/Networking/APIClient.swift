@@ -1033,6 +1033,27 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         }
     }
 
+    func pulseCardRating(conversationId: String, messageId: String, cardId: String,
+                         choice: PulseCardRatingChoice?) async throws -> PulseCardRatingReadback? {
+        let endpoint = configuration.baseURL.appending(path: "api/mobile/v1/chat/pulse-rating")
+            .appending(queryItems: [
+                URLQueryItem(name: "conversationId", value: conversationId),
+                URLQueryItem(name: "messageId", value: messageId),
+                URLQueryItem(name: "cardId", value: cardId)
+            ])
+        var request = makeRequest(url: endpoint)
+        if let choice {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = try JSONEncoder().encode(choice)
+        }
+        do {
+            return try await perform(request, as: PulseCardRatingReadback.self)
+        } catch APIError.server(status: 404, message: _) {
+            return nil
+        }
+    }
+
     func savedCommitmentCard(conversationId: String, messageId: String, cardId: String,
                              action: CommitmentReminderDecision.Action?) async throws -> SavedCommitmentCardState? {
         let endpoint = configuration.baseURL.appending(path: "api/mobile/v1/chat/commitment-card")
