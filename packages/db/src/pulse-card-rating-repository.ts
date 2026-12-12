@@ -1,20 +1,35 @@
 import {
+  isPulseMailFeedbackReason,
   matchesPulseRatingDelivery,
   type PulseCardRatingRepository,
-  planPulseCardRating,
+  planPulseCardRatingWithReason,
+  pulseMailSource,
   type ReadPulseCardRatings,
 } from '@assistant/persistence';
 import { and, eq, gte, lt } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { lockPostgresPrivacyObservationFence } from './privacy-erasure-repository.js';
-import { conversations, messages, proactiveMoments, pulseCardRatings } from './schema.js';
+import {
+  conversations,
+  messages,
+  proactiveMoments,
+  pulseCardRatings,
+  pulseMailFeedback,
+} from './schema.js';
 
 export function createPostgresPulseCardRatingRepository(db: Db): PulseCardRatingRepository {
   return {
     rating: (target, choice) =>
       db.transaction(async (tx) => {
         const { agentId, conversationId, messageId, cardId } = target;
-        if (choice) await lockPostgresPrivacyObservationFence(tx, agentId);
+        if (choice) {
+          const [owner] = await tx
+            .select({ id: conversations.id })
+            .from(conversations)
+            .where(and(eq(conversations.id, conversationId), eq(conversations.agentId, agentId)));
+          if (!owner) return null;
+          await lockPostgresPrivacyObservationFence(tx, agentId);
+        }
         const query = tx
           .select({ rating: pulseCardRatings, moment: proactiveMoments, message: messages })
           .from(pulseCardRatings)
@@ -33,12 +48,32 @@ export function createPostgresPulseCardRatingRepository(db: Db): PulseCardRating
         const [row] = await (choice ? query.for('update') : query);
         if (!row || !matchesPulseRatingDelivery(row.rating, row.moment, row.message)) return null;
 
-        const { result, update } = planPulseCardRating(row.rating, choice, new Date());
+        const boundMail = pulseMailSource(row.message) !== undefined;
+        if (boundMail && choice?.reason) return null;
+        const [stored] = boundMail
+          ? []
+          : await tx
+              .select()
+              .from(pulseMailFeedback)
+              .where(eq(pulseMailFeedback.messageId, messageId));
+        if (stored && (stored.agentId !== agentId || stored.cardId !== cardId)) return null;
+        const feedback =
+          stored && isPulseMailFeedbackReason(stored.reason)
+            ? { reason: stored.reason, operationId: stored.operationId, savedAt: stored.savedAt }
+            : undefined;
+        const { result, update, newFeedback } = planPulseCardRatingWithReason(
+          row.rating,
+          choice,
+          feedback,
+          new Date(),
+        );
         if (update)
           await tx
             .update(pulseCardRatings)
             .set(update)
             .where(eq(pulseCardRatings.messageId, messageId));
+        if (newFeedback)
+          await tx.insert(pulseMailFeedback).values({ agentId, cardId, messageId, ...newFeedback });
         return result;
       }),
   };

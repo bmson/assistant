@@ -14,6 +14,9 @@ export const invitationRsvpAnchor = z
   .strict();
 
 const providerAnchor = invitationRsvpAnchor.extend({
+  momentKey: z
+    .string()
+    .regex(/^rsvp-pending:(?:first:[a-f0-9]{64}|deadline:[a-f0-9]{64}:\d{4}-\d{2}-\d{2})$/u),
   providerRsvpURL: z
     .string()
     .regex(/^https:\/\/calendar\.google\.com\/calendar\/event\?eid=[A-Za-z0-9_-]{8,512}$/u),

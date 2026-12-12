@@ -8,6 +8,7 @@ import {
   createPostgresPulseCardRatingRepository,
   postgresPulseCardRatings,
   proactiveMoments,
+  pulseMailFeedback,
 } from '@assistant/db';
 import { exportWorkspaceSnapshot } from '@assistant/db/workspace-migration';
 import {
@@ -19,6 +20,7 @@ import {
 } from '@assistant/firestore';
 import { importWorkspaceBundle } from '@assistant/firestore/workspace-migration';
 import { newsRuleKey, validateMigrationReferences } from '@assistant/persistence';
+import { eq } from 'drizzle-orm';
 import { expect, it } from 'vitest';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
@@ -145,20 +147,42 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       const fsNews = createFirestoreNewsProfileRepository(destination);
       expect(await fsNews.save(profile, null, { rules: newsRules })).toBe(true);
       const beforeFsRating = await fsNews.read(agentId);
-      expect(
-        await restored.rating(target, {
+      for (const ratings of [sourceRatings, restored]) {
+        const reasoned = {
           expectedRevision: 1,
           operationId: randomUUID(),
           verdict: 'not_useful',
-        }),
-      ).toMatchObject({ receipt: { verdict: 'not_useful', revision: 2 } });
-      expect(
-        await restored.rating(target, {
-          expectedRevision: 2,
-          operationId: randomUUID(),
-          verdict: 'useful',
-        }),
-      ).toMatchObject({ receipt: { verdict: 'useful', revision: 3 } });
+          reason: 'wrong_or_outdated',
+        } as const;
+        const [first, repeat] = await Promise.all([
+          ratings.rating(target, reasoned),
+          ratings.rating(target, reasoned),
+        ]);
+        expect(first).toMatchObject({
+          receipt: { verdict: 'not_useful', revision: 2 },
+          conflict: false,
+          feedback: {
+            reason: reasoned.reason,
+            operationId: reasoned.operationId,
+            savedAt: expect.any(Date),
+          },
+        });
+        expect(repeat).toEqual(first);
+        expect(await ratings.rating(target)).toEqual(first);
+        expect(await ratings.rating(target, { ...reasoned, reason: 'not_relevant' })).toEqual({
+          ...first,
+          conflict: true,
+        });
+        expect(await ratings.rating({ ...target, agentId: randomUUID() }, reasoned)).toBeNull();
+        expect(
+          await ratings.rating(target, {
+            expectedRevision: 2,
+            operationId: randomUUID(),
+            verdict: 'useful',
+          }),
+        ).toMatchObject({ receipt: { verdict: 'useful', revision: 3 }, feedback: first?.feedback });
+      }
+      expect(await pgNews.read(agentId)).toEqual(beforePgRating);
       expect(await fsNews.read(agentId)).toEqual(beforeFsRating);
 
       expect(await restored.rating(target)).toMatchObject({
@@ -210,6 +234,15 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       expect((await destination.doc('pulseCardRatings', target.messageId).get()).exists).toBe(
         false,
       );
+      expect((await destination.doc('pulseMailFeedback', target.messageId).get()).exists).toBe(
+        false,
+      );
+      expect(
+        await source.db
+          .select()
+          .from(pulseMailFeedback)
+          .where(eq(pulseMailFeedback.agentId, agentId)),
+      ).toEqual([]);
     } finally {
       try {
         await disposeStore(destination);

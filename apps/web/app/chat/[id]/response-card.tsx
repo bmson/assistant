@@ -1539,6 +1539,7 @@ function ProactiveAlertCard({
           conversationId={conversationId}
           messageId={messageId}
           cardId={data.id}
+          reasoned={typeof data.pulseMailSource !== 'string'}
         />
       ) : null}
       {conversationId && messageId && typeof data.pulseMailSource === 'string' ? (

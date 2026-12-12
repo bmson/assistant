@@ -501,6 +501,95 @@ struct SavedCommitmentCardAction: View {
     }
 }
 
+struct SavedPulseRatingAction: View {
+    let load: (PulseCardRatingChoice?) async throws -> PulseCardRatingReadback?
+    @State private var rating: PulseCardRatingReadback?
+    @State private var pending = false
+    @State private var editing = false
+    @State private var reason: PulseMailFeedbackReason?
+    @State private var retry: PulseCardRatingChoice?
+    @State private var status: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let rating {
+                Text("Was this card useful?").font(.subheadline)
+                Button("Useful") { save(.useful) }
+                    .buttonStyle(AssistantActionButtonStyle(kind: .neutral, compact: true))
+                    .accessibilityAddTraits(rating.receipt.verdict == .useful ? .isSelected : [])
+                Button("Not useful") {
+                    if rating.feedback == nil { editing = true }
+                    else { save(.notUseful) }
+                }
+                .buttonStyle(AssistantActionButtonStyle(kind: .neutral, compact: true))
+                .accessibilityAddTraits(rating.receipt.verdict == .notUseful ? .isSelected : [])
+                if editing {
+                    Menu(reason?.label ?? "Choose a reason") {
+                        ForEach(PulseMailFeedbackReason.allCases) { option in
+                            Button(option.label) { reason = option }
+                        }
+                    }
+                    .frame(minHeight: 44)
+                    Button("Save feedback") { if let reason { save(.notUseful, reason: reason) } }
+                        .buttonStyle(AssistantActionButtonStyle(kind: .neutral, compact: true))
+                        .disabled(reason == nil)
+                    Button("Cancel") { editing = false; reason = nil }
+                        .buttonStyle(AssistantActionButtonStyle(kind: .neutral, compact: true))
+                }
+                if let feedback = rating.feedback {
+                    Text("Reason saved · \(feedback.reason.label)").font(.caption)
+                }
+            }
+            if let status { Text(status).font(.caption) }
+        }
+        .disabled(pending)
+        .task { rating = try? await load(nil) }
+    }
+
+    private func save(_ verdict: PulseCardVerdict, reason: PulseMailFeedbackReason? = nil) {
+        guard let revision = rating?.receipt.revision, !pending else { return }
+        let choice: PulseCardRatingChoice
+        if let retry, retry.verdict == verdict, retry.reason == reason, retry.expectedRevision == revision {
+            choice = retry
+        } else {
+            choice = .init(verdict: verdict, expectedRevision: revision,
+                           operationId: UUID().uuidString.lowercased(), reason: reason)
+        }
+        retry = choice
+        pending = true
+        status = nil
+        Task {
+            defer { pending = false }
+            do {
+                let result = try await load(choice)
+                apply(result, confirmed: result?.conflict == false)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let result = try? await load(nil) else {
+                    status = "Could not confirm feedback. Try the same choice again."
+                    return
+                }
+                let confirmed = reason != nil
+                    ? result.feedback?.operationId == choice.operationId && result.feedback?.reason == reason
+                    : result.receipt.verdict == verdict
+                if confirmed { apply(result, confirmed: true) }
+                else { status = "Could not confirm feedback. Try the same choice again." }
+            }
+        }
+    }
+
+    private func apply(_ result: PulseCardRatingReadback?, confirmed: Bool) {
+        rating = result
+        status = if result == nil { "This card is no longer available for rating." }
+            else if confirmed { "Rating saved" }
+            else { "The rating changed. Review the saved choice." }
+        retry = nil
+        editing = false
+        reason = nil
+    }
+}
+
 struct SavedSecurityCardAction: View {
     let load: (Bool) async throws -> SavedSecurityCardState?
     @State private var status: SavedSecurityCardState.Status?
