@@ -8,6 +8,15 @@ on:
     branches: [main]
   pull_request:
 
+# A pull request keeps only its newest run: a new push cancels the run it replaces.
+# On main a running build is never cancelled, so deploy.yml and the release check
+# (infra/gcp/verify-release-source.sh) still see every build they start finish;
+# a newer push only replaces an older build that is still waiting for a runner.
+# Release from a main commit whose own build ran, normally the newest green one.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   checks:
     runs-on: ubuntu-latest
