@@ -46,6 +46,7 @@ import {
   householdHandoffNoticePart,
   householdHandoffPublicationCurrent,
   INVITATION_REMINDER_LIMIT,
+  inactiveEveningWeatherEvidence,
   inactiveSchoolDeadlineIds,
   inMomentHorizon,
   invitationReminderWindowOpen,
@@ -746,7 +747,32 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         key,
         ref: this.store.doc('proactiveMoments', proactiveMomentDocumentId(this.agentId, key)),
       }));
+      let inactiveWeatherAt: ((at: Date) => string[]) | undefined;
       if (weather && weatherClaims.length) {
+        const { base: calendar } = await readFirestoreHouseholdCalendarInTransaction(
+          tx,
+          this.store,
+          this.agentId,
+        );
+        const venueIds = [...new Set(weather.evidence.map(({ venueId }) => venueId))];
+        const venues = venueIds.length
+          ? await tx.getAll(...venueIds.map((id) => this.store.doc('savedPlaces', id)))
+          : [];
+        const activeVenues = new Map<string, string>();
+        for (const [index, venue] of venues.entries()) {
+          const id = venueIds[index];
+          const revision = venue.get('revision');
+          if (
+            id &&
+            venue.get('id') === id &&
+            venue.get('agentId') === this.agentId &&
+            venue.get('details') != null &&
+            typeof revision === 'string'
+          )
+            activeVenues.set(id, revision);
+        }
+        inactiveWeatherAt = (at) =>
+          inactiveEveningWeatherEvidence(weather, this.agentId, calendar, activeVenues, at);
         const checkedAt = this.store.now();
         const range = eveningWeatherTaskRange(weather, checkedAt);
         const priorTasks = await tx.get(
@@ -1204,6 +1230,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       }
       // Recheck the clock after the last source and destination read, before any writes.
       const publicationNow = this.store.now();
+      const inactiveWeatherOccurrences = inactiveWeatherAt?.(publicationNow) ?? [];
       for (const { id, dueAt } of commitmentDigests) {
         if (!inMomentHorizon(dueAt, publicationNow, 'digest'))
           inactiveMorningCommitmentIds.push(id);
@@ -1286,7 +1313,8 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         inactiveGroundedBill ||
         inactiveBirthdayGift ||
         inactiveInvitationReminderKeys.size ||
-        inactiveGiftThankYou
+        inactiveGiftThankYou ||
+        inactiveWeatherOccurrences.length
       )
         return {
           ...(inactiveBirthdayReminderKeys.length
@@ -1304,6 +1332,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           ...(inactiveSchoolChildIds.length ? { inactiveSchoolChildIds } : {}),
           ...(inactiveSchoolCareChildIds.length ? { inactiveSchoolCareChildIds } : {}),
           ...(inactiveGiftThankYou ? { inactiveGiftThankYou: true } : {}),
+          ...(inactiveWeatherOccurrences.length ? { inactiveWeatherOccurrences } : {}),
           inactiveSuggestionSourceRefs,
           inactiveSchoolDeadlineIds: inactiveSchool,
           inactiveSecurityIncidents,
