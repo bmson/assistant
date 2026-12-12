@@ -132,7 +132,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | anniversary reader bridge and operator admission in review                   |
 | C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (typed mail notices, gift arrivals and Security intake)            |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | in progress (appointment and bounded sent-reply closure)                     |
-| C4  | People cleanup                                                         | 1     | M    | —          | in review (legacy relationship labels; owner cohort evidence open)           |
+| C4  | People cleanup                                                         | 1     | M    | —          | in review (private self entry and family recall; owner evidence open)        |
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)                    |
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | Selected household school sources and attribution in Settings                |
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | Sunday and morning care reconcile time away, rota and caregiver coverage     |

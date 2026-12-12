@@ -9,6 +9,7 @@ import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import {
   assertFirestoreInstallationOwner,
   assertPrivacyErasureFenceUnchanged,
+  FirestoreProfilePeopleReadRepository,
   firestoreOwnerEditorViewSnapshot,
   readFirestoreOwnerEditorIssuanceContext,
   readOwnerFamilyRejectionReview,
@@ -41,6 +42,7 @@ import { readPeopleLastContactLabels } from '@/lib/people-last-contact';
 import { savedNoteCreatedLabel, savedNoteValidityLabel } from '@/lib/saved-note-date-display';
 import {
   assertPostgresInstallationOwner,
+  createPostgresProfilePeopleReadRepository,
   getAgentTimezone,
   getFirestoreInstallationStore,
   getRelationshipCadence,
@@ -99,6 +101,26 @@ function toFactView(
 function occasionNoun(kind: string, label: string): string {
   if (kind === 'custom') return label || 'occasion';
   return kind;
+}
+
+async function loadPeopleSelf() {
+  const config = loadConfig();
+  if (config.PERSISTENCE_DRIVER !== 'firestore') {
+    return withPostgresMemoryBrowseRead(async (db) => {
+      const ownerId = await assertPostgresInstallationOwner(db);
+      return createPostgresProfilePeopleReadRepository(db, ownerId).getOwnerContact();
+    });
+  }
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  const agentId = config.FIRESTORE_AGENT_ID;
+  const store = getFirestoreInstallationStore();
+  await assertFirestoreInstallationOwner(store, agentId);
+  const fence = await readPrivacyErasureFence(store, agentId);
+  const self = await new FirestoreProfilePeopleReadRepository(store, agentId).getOwnerContact();
+  await assertFirestoreInstallationOwner(store, agentId);
+  await assertPrivacyErasureFenceUnchanged(store, agentId, fence);
+  return self;
 }
 
 async function loadPersonDossier(
@@ -232,6 +254,7 @@ export default async function PersonPage({
     returnTo?: string;
     connectionId?: string;
     addNote?: string;
+    self?: string;
   }>;
 }) {
   const session = await requireOwner();
@@ -239,6 +262,20 @@ export default async function PersonPage({
   if (!UUID_RE.test(id)) notFound();
 
   const search = await searchParams;
+  if (search?.self === '1') {
+    const self = await loadPeopleSelf().catch(() => null);
+    if (self?.id !== id) notFound();
+    return (
+      <PageShell size="reading">
+        <PageHeader back={{ href: '/people', label: 'People' }} title={self.name} />
+        <MemoryNavigation current="people" />
+        <div className="mt-4 flex items-center gap-4">
+          <PersonAvatar name={self.name} size="lg" />
+          <Badge tone="muted">You</Badge>
+        </div>
+      </PageShell>
+    );
+  }
   const rawQuery = search?.q;
   const mapReturnTo = memoryMapReturnTo(search?.returnTo);
   const noteReturnTo = search?.addNote === '1' ? memoryNoteReturnTo(search?.returnTo) : null;
