@@ -88,7 +88,10 @@ const cookieOf = (response: Response) =>
     .join('; ');
 const revisionOf = (html: string) => html.match(/name="revision" value="([^"]+)"/)?.[1] ?? '';
 
-describe.each(['postgres', 'firestore'] as const)('G4 household mail on %s', (driver) => {
+// The web's household mail consent runtime reads Firestore only (PostgreSQL retirement 2b).
+// The PostgreSQL branches left in this file go in stage 4.
+const drivers: readonly ('postgres' | 'firestore')[] = ['firestore'];
+describe.each(drivers)('G4 household mail on %s', (driver) => {
   const enabled =
     driver === 'postgres'
       ? !!process.env.ASSISTANT_TEST_TARGET_TOKEN

@@ -1,8 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import {
-  createCommitmentReminderService,
-  createPostgresCommitmentReminderService,
-} from '@assistant/application/commitments';
+import { createCommitmentReminderService } from '@assistant/application/commitments';
 import {
   createNewsProfileService,
   type NewsProfileEdit,
@@ -12,9 +9,6 @@ import { leaveTripsEnabled } from '@assistant/config';
 import { isModuleEnabled } from '@assistant/config/modules';
 import { getTaskQueue } from '@assistant/core/queue';
 import {
-  createPostgresLeaveTripRepository,
-  createPostgresPayrollSourceRepository,
-  createPostgresRelationshipCadenceRepository,
   previousPostgresNews,
   readPostgresNewsClaim,
   readPostgresSavedBriefing,
@@ -139,7 +133,7 @@ import { createHouseholdCalendarConsentService } from '@assistant/application/ho
 import { createHouseholdMailConsentService } from '@assistant/application/household-mail-consent';
 import { GRAPH_EXTRACTION_VERSION } from '@assistant/application/knowledge-graph';
 import type { ModelProviderPorts } from '@assistant/application/model-providers';
-import { listPeopleDirectoryPage, personSummaryFromStoredRow } from '@assistant/application/people';
+import { personSummaryFromStoredRow } from '@assistant/application/people';
 import { proactiveHealthView } from '@assistant/application/proactive-health';
 import {
   createProfileMemoryCommands,
@@ -149,11 +143,7 @@ import {
 } from '@assistant/application/profile';
 import { getProviderBilling } from '@assistant/application/provider-billing';
 import { createSchoolRhythmService } from '@assistant/application/school-rhythm';
-import {
-  createPostgresSettingsPersistence,
-  createSettingsFacade,
-  type SleepWindowInput,
-} from '@assistant/application/settings';
+import { createSettingsFacade, type SleepWindowInput } from '@assistant/application/settings';
 import type { todayWindow } from '@assistant/application/today';
 import { createWeeklyCarePlanService } from '@assistant/application/weekly-care-plan';
 import {
@@ -203,28 +193,19 @@ import {
   anomalies,
   assertPostgresInstallationOwner,
   assertPostgresRestoreRehearsalReadOnly,
-  commitments,
   createDb,
   createPostgresApplicationChatPersistence,
   createPostgresAuditInvestigationRepository,
-  createPostgresCallSessionRepository,
   createPostgresCardFormAdmissionRepository,
-  createPostgresCostRepository,
-  createPostgresEmailSyncRepository,
   createPostgresEstimatedCostApprovalRepository,
   createPostgresEstimatedCostQuotePreparer,
   createPostgresEstimatedCostTurnParking,
-  createPostgresGoogleCalendarConnectionRepository,
-  createPostgresHomeWeatherRepository,
-  createPostgresHouseholdCalendarConsentRepository,
-  createPostgresHouseholdMailConsentRepository,
   createPostgresMcpOAuthRepository,
   createPostgresModelConnectionRepository,
   createPostgresModelRoutingRepository,
   createPostgresNewsProfileRepository,
   createPostgresOccasionToolReadRepository,
   createPostgresOwnerContextRepository,
-  createPostgresProactiveCanaryRepository,
   createPostgresProfilePeopleReadRepository,
   createPostgresPulseCardRatingRepository,
   createPostgresPulseMailFeedbackRepository,
@@ -237,17 +218,12 @@ import {
   createPostgresToolExecutionRepository,
   createPostgresWeeklyCarePlanRepository,
   createPostgresWeeklySignalAudit,
-  createPostgresWeeklySignalCollection,
   type Db,
   documents,
   files,
   improvementProposals,
   mcpConnections,
   type PostgresAgentResolutionStageObserver,
-  postgresDerivedHealth,
-  readPostgresBriefingHealth,
-  readPostgresSchoolDeadlinePreference,
-  setPostgresSchoolDeadlinePreference,
   skills,
   withPostgresPrivacyObservationFence,
 } from '@assistant/db';
@@ -434,28 +410,19 @@ export function getBillingOverview(options: { refreshBudgetMs?: number } = {}) {
 /** Authenticated device snapshots share the agent's portable expiring read store. */
 export async function getPhoneCalendarPorts() {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    const store = getFirestoreInstallationStore();
-    const owner = await createFirestoreSettingsPersistence(
-      store,
-      config.FIRESTORE_AGENT_ID,
-    ).settings.getOwner();
-    if (!owner) throw new Error('Configured calendar owner is missing');
-    return {
-      agentId: owner.id,
-      ownerEmail: config.OWNER_EMAIL,
-      timeZone: owner.timezone,
-      cache: new FirestoreToolExecutionRepository(store),
-    };
-  }
-  const owner = await getAgent(getDb());
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  const store = getFirestoreInstallationStore();
+  const owner = await createFirestoreSettingsPersistence(
+    store,
+    config.FIRESTORE_AGENT_ID,
+  ).settings.getOwner();
+  if (!owner) throw new Error('Configured calendar owner is missing');
   return {
     agentId: owner.id,
     ownerEmail: config.OWNER_EMAIL,
     timeZone: owner.timezone,
-    cache: createPostgresToolExecutionRepository(getDb()),
+    cache: new FirestoreToolExecutionRepository(store),
   };
 }
 
@@ -463,29 +430,20 @@ export async function getPhoneCalendarPorts() {
 export async function getDerivedHealthPorts(ownerId: string, authenticatedDeviceId?: string) {
   const { agentId, timeZone } = await getPhoneCalendarPorts();
   if (agentId !== ownerId) throw new Error('Owner unavailable');
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    const store = getFirestoreInstallationStore();
-    await assertFirestoreInstallationOwner(store, ownerId);
-    return { timeZone, repository: firestoreDerivedHealth(store, authenticatedDeviceId) };
-  }
-  if (authenticatedDeviceId !== undefined) throw new Error('Device authorization unavailable');
-  return { timeZone, repository: postgresDerivedHealth(getDb()) };
+  const store = getFirestoreInstallationStore();
+  await assertFirestoreInstallationOwner(store, ownerId);
+  return { timeZone, repository: firestoreDerivedHealth(store, authenticatedDeviceId) };
 }
 
-/** Phone calls for the owner, on whichever driver this installation runs. */
+/** Phone calls for the owner. */
 export async function getCallsPorts(): Promise<CallsPorts> {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore')
-    return {
-      calls: new FirestoreCallSessionRepository(
-        getFirestoreInstallationStore(),
-        config.FIRESTORE_AGENT_ID,
-      ),
-      agentId: config.FIRESTORE_AGENT_ID,
-    };
   return {
-    calls: createPostgresCallSessionRepository(getDb()),
-    agentId: (await getAgent(getDb())).id,
+    calls: new FirestoreCallSessionRepository(
+      getFirestoreInstallationStore(),
+      config.FIRESTORE_AGENT_ID,
+    ),
+    agentId: config.FIRESTORE_AGENT_ID,
   };
 }
 
@@ -501,24 +459,14 @@ export async function getRelationshipCadence(expectedOwnerId?: string) {
   });
   const enabled =
     config.EMAIL_INGEST_MODE === 'direct' && config.ASSISTANT_MODULES.includes('google');
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    if (
-      (expectedOwnerId !== undefined && config.FIRESTORE_AGENT_ID !== expectedOwnerId) ||
-      validateAgentPersistenceConfig(config).length
-    )
-      throw new Error('Relationship cadence persistence is unavailable');
-    return createFirestoreRelationshipCadenceRepository(
-      getFirestoreInstallationStore(),
-      config.FIRESTORE_AGENT_ID,
-      enabled,
-      calendarEnabled,
-      textSource,
-    );
-  }
-  const db = getDb();
-  return createPostgresRelationshipCadenceRepository(
-    db,
-    await assertPostgresInstallationOwner(db, expectedOwnerId),
+  if (
+    (expectedOwnerId !== undefined && config.FIRESTORE_AGENT_ID !== expectedOwnerId) ||
+    validateAgentPersistenceConfig(config).length
+  )
+    throw new Error('Relationship cadence persistence is unavailable');
+  return createFirestoreRelationshipCadenceRepository(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
     enabled,
     calendarEnabled,
     textSource,
@@ -527,13 +475,10 @@ export async function getRelationshipCadence(expectedOwnerId?: string) {
 
 export async function getPayrollSource() {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore')
-    return createFirestorePayrollSourceRepository(
-      getFirestoreInstallationStore(),
-      config.FIRESTORE_AGENT_ID,
-    );
-  const db = getDb();
-  return createPostgresPayrollSourceRepository(db, await assertPostgresInstallationOwner(db));
+  return createFirestorePayrollSourceRepository(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+  );
 }
 
 /** Reuse one Firestore client across requests in a web process. */
@@ -749,17 +694,15 @@ export async function withPostgresMemoryBrowseRead<T>(read: (db: Db) => Promise<
   });
 }
 
-export function getEmailObligationRepository(ownerId?: string) {
+/** Firestore binds the repository to the configured owner; callers' owner IDs match it. */
+export function getEmailObligationRepository(_ownerId?: string) {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    return new FirestoreEmailSyncRepository(
-      getFirestoreInstallationStore(),
-      config.FIRESTORE_AGENT_ID,
-    );
-  }
-  return createPostgresEmailSyncRepository(getDb(), ownerId);
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  return new FirestoreEmailSyncRepository(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+  );
 }
 
 export function getGeneratedCards() {
@@ -865,18 +808,11 @@ export const getAgentIdentity = cache(
 /** Compose the private Home preference against the configured owner. */
 export async function homeWeatherSettingsPorts() {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    return {
-      agentId: config.FIRESTORE_AGENT_ID,
-      repository: new FirestoreOwnerContextRepository(getFirestoreInstallationStore()),
-    };
-  }
-  const db = getDb();
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
   return {
-    agentId: await assertPostgresInstallationOwner(db),
-    repository: createPostgresHomeWeatherRepository(db),
+    agentId: config.FIRESTORE_AGENT_ID,
+    repository: new FirestoreOwnerContextRepository(getFirestoreInstallationStore()),
   };
 }
 
@@ -1170,40 +1106,25 @@ export async function readScheduledNews(
 /** Compose the school reminder setting against the configured installation owner. */
 export async function schoolDeadlineSettingsPorts() {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const store = getFirestoreInstallationStore();
-    const ownerId = config.FIRESTORE_AGENT_ID;
-    await assertFirestoreInstallationOwner(store, ownerId);
-    return {
-      read: () => readFirestoreSchoolDeadlinePreference(store, ownerId),
-      set: (enabled: boolean) => setFirestoreSchoolDeadlinePreference(store, ownerId, enabled),
-    };
-  }
-  const db = getDb();
-  const ownerId = await assertPostgresInstallationOwner(db);
+  const store = getFirestoreInstallationStore();
+  const ownerId = config.FIRESTORE_AGENT_ID;
+  await assertFirestoreInstallationOwner(store, ownerId);
   return {
-    read: () => readPostgresSchoolDeadlinePreference(db, ownerId),
-    set: (enabled: boolean) => setPostgresSchoolDeadlinePreference(db, ownerId, enabled),
+    read: () => readFirestoreSchoolDeadlinePreference(store, ownerId),
+    set: (enabled: boolean) => setFirestoreSchoolDeadlinePreference(store, ownerId, enabled),
   };
 }
 
 /** Compose the private address book against the configured owner. */
 export async function savedPlacesSettingsPorts() {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    const store = getFirestoreInstallationStore();
-    await assertFirestoreInstallationOwner(store, config.FIRESTORE_AGENT_ID);
-    return {
-      agentId: config.FIRESTORE_AGENT_ID,
-      repository: createFirestoreSavedPlacesRepository(store),
-    };
-  }
-  const db = getDb();
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  const store = getFirestoreInstallationStore();
+  await assertFirestoreInstallationOwner(store, config.FIRESTORE_AGENT_ID);
   return {
-    agentId: await assertPostgresInstallationOwner(db),
-    repository: createPostgresSavedPlacesRepository(db),
+    agentId: config.FIRESTORE_AGENT_ID,
+    repository: createFirestoreSavedPlacesRepository(store),
   };
 }
 
@@ -1242,10 +1163,7 @@ export function getWorkspace(): WorkspaceStore {
 
 export async function saveOwnerSleepWindow(input: SleepWindowInput) {
   const config = loadConfig();
-  const ownerId =
-    config.PERSISTENCE_DRIVER === 'firestore'
-      ? config.FIRESTORE_AGENT_ID
-      : (await getAgent(getDb())).id;
+  const ownerId = config.FIRESTORE_AGENT_ID;
   return withMobileNotificationSettings(ownerId, (settings) =>
     settings.updateSleepWindow(ownerId, input),
   );
@@ -1255,25 +1173,15 @@ async function withMobileNotificationSettings<T>(
   ownerId: string,
   run: (settings: ReturnType<typeof createSettingsFacade>) => Promise<T>,
 ): Promise<T> {
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    const store = getFirestoreInstallationStore();
-    await assertFirestoreInstallationOwner(store, ownerId);
-    const fence = await readPrivacyErasureFence(store, ownerId);
-    const result = await run(
-      createSettingsFacade(createFirestoreSettingsPersistence(store, ownerId)),
-    );
-    await assertFirestoreInstallationOwner(store, ownerId);
-    await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
-    return result;
-  }
-
-  return withPostgresPrivacyObservationFence(getDb(), ownerId, async (tx) => {
-    const db = tx as unknown as Db;
-    await assertPostgresInstallationOwner(db, ownerId);
-    const result = await run(createSettingsFacade(createPostgresSettingsPersistence(db)));
-    await assertPostgresInstallationOwner(db, ownerId);
-    return result;
-  });
+  const store = getFirestoreInstallationStore();
+  await assertFirestoreInstallationOwner(store, ownerId);
+  const fence = await readPrivacyErasureFence(store, ownerId);
+  const result = await run(
+    createSettingsFacade(createFirestoreSettingsPersistence(store, ownerId)),
+  );
+  await assertFirestoreInstallationOwner(store, ownerId);
+  await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
+  return result;
 }
 
 export async function mobileQuietHours(ownerId: string, window?: QuietHoursWindow) {
@@ -1301,47 +1209,28 @@ export async function mobilePulseKindSettings(ownerId: string, changes?: PulseKi
 export async function getMobileNoticingHealth(ownerId: string) {
   const now = new Date();
   const since = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    const store = getFirestoreInstallationStore();
-    await assertFirestoreInstallationOwner(store, ownerId);
-    const fence = await readPrivacyErasureFence(store, ownerId);
-    const [health, briefing, diagnostics, held] = await Promise.all([
-      proactiveHealthView(new FirestoreProactiveHealthRepository(store), ownerId, () =>
-        new FirestoreCostRepository(store).totals(),
-      ),
-      readFirestoreBriefingHealth(store, ownerId, now),
-      proactiveCanaryView(createFirestoreProactiveCanaryRepository(store), ownerId, now),
-      createFirestoreSettingsPersistence(store, ownerId).settings.countHeldPings(ownerId, since),
-    ]);
-    await assertFirestoreInstallationOwner(store, ownerId);
-    await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
-    return {
-      ...health,
-      quietHoursHeld24h: held.quietHours,
-      dailyCapHeld24h: held.dailyCap,
-      healthy: health.healthy && briefing.ok && !diagnostics.warnings.length,
-      briefing,
-      canaries: diagnostics.canaries,
-      warnings: [...health.warnings, ...diagnostics.warnings],
-    };
-  }
-  return withPostgresMemoryBrowseRead(async (db) => {
-    const [health, briefing, diagnostics, held] = await Promise.all([
-      proactiveHealthView(db, ownerId, () => createPostgresCostRepository(db).totals()),
-      readPostgresBriefingHealth(db, now, ownerId),
-      proactiveCanaryView(createPostgresProactiveCanaryRepository(db), ownerId, now),
-      createPostgresSettingsPersistence(db).settings.countHeldPings(ownerId, since),
-    ]);
-    return {
-      ...health,
-      quietHoursHeld24h: held.quietHours,
-      dailyCapHeld24h: held.dailyCap,
-      healthy: health.healthy && briefing.ok && !diagnostics.warnings.length,
-      briefing,
-      canaries: diagnostics.canaries,
-      warnings: [...health.warnings, ...diagnostics.warnings],
-    };
-  });
+  const store = getFirestoreInstallationStore();
+  await assertFirestoreInstallationOwner(store, ownerId);
+  const fence = await readPrivacyErasureFence(store, ownerId);
+  const [health, briefing, diagnostics, held] = await Promise.all([
+    proactiveHealthView(new FirestoreProactiveHealthRepository(store), ownerId, () =>
+      new FirestoreCostRepository(store).totals(),
+    ),
+    readFirestoreBriefingHealth(store, ownerId, now),
+    proactiveCanaryView(createFirestoreProactiveCanaryRepository(store), ownerId, now),
+    createFirestoreSettingsPersistence(store, ownerId).settings.countHeldPings(ownerId, since),
+  ]);
+  await assertFirestoreInstallationOwner(store, ownerId);
+  await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
+  return {
+    ...health,
+    quietHoursHeld24h: held.quietHours,
+    dailyCapHeld24h: held.dailyCap,
+    healthy: health.healthy && briefing.ok && !diagnostics.warnings.length,
+    briefing,
+    canaries: diagnostics.canaries,
+    warnings: [...health.warnings, ...diagnostics.warnings],
+  };
 }
 
 /** Owner-scoped import history read used by initial pages and web continuations. */
@@ -1549,8 +1438,6 @@ function createApplication(options: { profileMemory?: ProfileMemoryCommandPersis
 }
 
 export function getCommitmentReminderService(ownerId: string) {
-  if (loadConfig().PERSISTENCE_DRIVER !== 'firestore')
-    return createPostgresCommitmentReminderService(getDb(), ownerId);
   return createCommitmentReminderService(
     new FirestoreCommitmentMutationRepository(getFirestoreInstallationStore(), ownerId),
   );
@@ -1678,39 +1565,19 @@ export async function getMobileDocumentsPage(input: { limit: number; cursor: str
 export async function getMobilePeoplePage(input: { limit: number; cursor: string | null }) {
   const config = loadConfig();
   const now = new Date();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    const ownerId = config.FIRESTORE_AGENT_ID;
-    const after = input.cursor ? decodeMobilePeopleCursor(input.cursor, ownerId) : undefined;
-    const page = await getFirestoreMobilePeopleDirectoryPage(
-      getFirestoreInstallationStore(),
-      ownerId,
-      now,
-      GRAPH_EXTRACTION_VERSION,
-      { limit: input.limit, ...(after ? { after: { name: after.name, id: after.id } } : {}) },
-    );
-    return {
-      people: page.people.map((row) => personSummaryFromStoredRow(row, now)),
-      hasMore: page.hasMore,
-      nextCursor: page.nextCursor
-        ? encodeMobilePeopleCursor({ version: 1, ownerId, ...page.nextCursor })
-        : null,
-      generatedAt: now.toISOString(),
-    };
-  }
-  const db = getDb();
-  const ownerId = (await getAgent(db)).id;
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  const ownerId = config.FIRESTORE_AGENT_ID;
   const after = input.cursor ? decodeMobilePeopleCursor(input.cursor, ownerId) : undefined;
-  const page = await withPostgresPrivacyObservationFence(db, ownerId, () =>
-    listPeopleDirectoryPage(db, {
-      now,
-      limit: input.limit,
-      ...(after ? { after: { name: after.name, id: after.id } } : {}),
-    }),
+  const page = await getFirestoreMobilePeopleDirectoryPage(
+    getFirestoreInstallationStore(),
+    ownerId,
+    now,
+    GRAPH_EXTRACTION_VERSION,
+    { limit: input.limit, ...(after ? { after: { name: after.name, id: after.id } } : {}) },
   );
   return {
-    people: page.people,
+    people: page.people.map((row) => personSummaryFromStoredRow(row, now)),
     hasMore: page.hasMore,
     nextCursor: page.nextCursor
       ? encodeMobilePeopleCursor({ version: 1, ownerId, ...page.nextCursor })
@@ -2480,24 +2347,9 @@ export async function hasCurrentCommitmentDueOccurrence(target: {
     matchesCommitmentDueOccurrence(row, target) &&
     (target.expectedUpdatedAt === undefined ||
       (row?.updatedAt instanceof Date && row.updatedAt.toISOString() === target.expectedUpdatedAt));
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    const saved = await getFirestoreInstallationStore().doc('commitments', target.id).get();
-    const row = saved.data();
-    return matches(row ? decodeRecord<Records['commitments']>(row) : undefined);
-  }
-  const [row] = await getDb()
-    .select({
-      id: commitments.id,
-      agentId: commitments.agentId,
-      dueAt: commitments.dueAt,
-      resolvedAt: commitments.resolvedAt,
-      status: commitments.status,
-      updatedAt: commitments.updatedAt,
-    })
-    .from(commitments)
-    .where(and(eq(commitments.id, target.id), eq(commitments.agentId, target.agentId)))
-    .limit(1);
-  return matches(row);
+  const saved = await getFirestoreInstallationStore().doc('commitments', target.id).get();
+  const row = saved.data();
+  return matches(row ? decodeRecord<Records['commitments']>(row) : undefined);
 }
 
 export async function savedOwnerAssistantMessageParts(
@@ -2804,17 +2656,10 @@ export async function loadOwnerMemorySnapshot(ownerId: string, memoryId: string)
 /** Installation epoch for an authenticated Contacts family write. */
 export async function loadContactRelationshipContext(ownerId: string) {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    if (validateAgentPersistenceConfig(config).length || config.FIRESTORE_AGENT_ID !== ownerId)
-      return null;
-    const { readFirestoreOwnerEditorIssuanceContext } = await import('@assistant/firestore');
-    return readFirestoreOwnerEditorIssuanceContext(getFirestoreInstallationStore(), ownerId);
-  }
-  const { readPostgresOwnerEditorIssuanceContext } = await import('@assistant/db');
-  return withPostgresMemoryBrowseRead(async (tx) => {
-    if ((await assertPostgresInstallationOwner(tx)) !== ownerId) return null;
-    return readPostgresOwnerEditorIssuanceContext(tx, ownerId);
-  });
+  if (validateAgentPersistenceConfig(config).length || config.FIRESTORE_AGENT_ID !== ownerId)
+    return null;
+  const { readFirestoreOwnerEditorIssuanceContext } = await import('@assistant/firestore');
+  return readFirestoreOwnerEditorIssuanceContext(getFirestoreInstallationStore(), ownerId);
 }
 
 /** Snapshot and current editor epoch/privacy context from one driver transaction/lease. */
@@ -2863,28 +2708,25 @@ export async function householdMailRuntime() {
     callback.origin !== URL.parse(config.AUTH_URL)?.origin
   )
     return null;
-  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
-  if (firestore && validateAgentPersistenceConfig(config).length) return null;
-  const store = firestore ? getFirestoreInstallationStore() : null;
-  const ownerId = store
-    ? config.FIRESTORE_AGENT_ID
-    : await assertPostgresInstallationOwner(getDb());
-  if (store) await assertFirestoreInstallationOwner(store, ownerId);
+  if (validateAgentPersistenceConfig(config).length) return null;
+  const store = getFirestoreInstallationStore();
+  const ownerId = config.FIRESTORE_AGENT_ID;
+  await assertFirestoreInstallationOwner(store, ownerId);
   return createHouseholdMailConsentService({
     ownerId,
     ownerEmail: config.OWNER_EMAIL,
     assistantEmail: config.ASSISTANT_EMAIL,
+    // Unchanged binding: links and states issued before this change stay valid.
     installation: JSON.stringify([
       config.ASSISTANT_WORKSPACE_ID,
       config.PERSISTENCE_DRIVER,
-      ...(store ? [config.GCP_PROJECT, config.FIRESTORE_DATABASE_ID] : []),
+      config.GCP_PROJECT,
+      config.FIRESTORE_DATABASE_ID,
     ]),
     epoch,
     secret: config.MCP_ENC_KEY,
     oauth: { clientId, clientSecret, callbackUrl: callback.href },
-    repository: store
-      ? createFirestoreHouseholdMailConsentRepository(store)
-      : createPostgresHouseholdMailConsentRepository(getDb()),
+    repository: createFirestoreHouseholdMailConsentRepository(store),
   });
 }
 
@@ -2901,18 +2743,12 @@ export async function householdCalendarConsentRuntime(expectedOwnerId?: string) 
     return null;
   const oauth = googleCalendarOAuthConfig(config);
   if (!oauth) return null;
-  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
-  if (firestore && (validateAgentPersistenceConfig(config).length || !config.FIRESTORE_AGENT_ID))
-    return null;
-  const ownerId = firestore
-    ? config.FIRESTORE_AGENT_ID
-    : await assertPostgresInstallationOwner(getDb());
+  if (validateAgentPersistenceConfig(config).length || !config.FIRESTORE_AGENT_ID) return null;
+  const ownerId = config.FIRESTORE_AGENT_ID;
   if (expectedOwnerId && ownerId !== expectedOwnerId) throw new Error('Calendar owner changed');
-  const store = firestore ? getFirestoreInstallationStore() : null;
-  if (store) await assertFirestoreInstallationOwner(store, ownerId);
-  const repository = store
-    ? createFirestoreHouseholdCalendarConsentRepository(store, epoch)
-    : createPostgresHouseholdCalendarConsentRepository(getDb(), epoch);
+  const store = getFirestoreInstallationStore();
+  await assertFirestoreInstallationOwner(store, ownerId);
+  const repository = createFirestoreHouseholdCalendarConsentRepository(store, epoch);
   const ownerCalendar = googleCalendarConnectionRuntime().repository;
   return createHouseholdCalendarConsentService({
     ownerId,
@@ -2932,18 +2768,12 @@ export async function householdCalendarConsentRuntime(expectedOwnerId?: string) 
 
 function googleCalendarConnectionRuntime() {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore' && validateAgentPersistenceConfig(config).length)
+  if (validateAgentPersistenceConfig(config).length)
     throw new Error('Calendar connection unavailable');
-  const repository =
-    config.PERSISTENCE_DRIVER === 'firestore'
-      ? createFirestoreGoogleCalendarConnectionRepository(
-          getFirestoreInstallationStore(),
-          calendarChangeDigestEnabled(config),
-        )
-      : createPostgresGoogleCalendarConnectionRepository(
-          getDb(),
-          calendarChangeDigestEnabled(config),
-        );
+  const repository = createFirestoreGoogleCalendarConnectionRepository(
+    getFirestoreInstallationStore(),
+    calendarChangeDigestEnabled(config),
+  );
   return { repository, oauth: googleCalendarOAuthConfig(config) };
 }
 
@@ -3093,10 +2923,7 @@ export async function getReconnectEncounterEvent(calendarId: string, eventId: st
   if (!isModuleEnabled(config, 'google') && !isModuleEnabled(config, 'calendar')) return null;
   const { repository, oauth } = googleCalendarConnectionRuntime();
   if (!oauth) return null;
-  const ownerId =
-    config.PERSISTENCE_DRIVER === 'firestore'
-      ? config.FIRESTORE_AGENT_ID
-      : await assertPostgresInstallationOwner(getDb());
+  const ownerId = config.FIRESTORE_AGENT_ID;
   const checked = await readSelectedGoogleEncounter(
     repository,
     (connectionId, assertCurrent) =>
@@ -3374,10 +3201,7 @@ export async function getPostgresResearchAssignments() {
 export async function leaveTripSettingsPorts() {
   const config = loadConfig();
   const { agentId, repository: places } = await savedPlacesSettingsPorts();
-  const trips =
-    config.PERSISTENCE_DRIVER === 'firestore'
-      ? createFirestoreLeaveTripRepository(getFirestoreInstallationStore())
-      : createPostgresLeaveTripRepository(getDb());
+  const trips = createFirestoreLeaveTripRepository(getFirestoreInstallationStore());
   const { repository } = googleCalendarConnectionRuntime();
   const calendar = leaveTripCalendar(config, { googleCalendarConnection: repository });
   const enabled = leaveTripsEnabled(config);
@@ -3390,14 +3214,10 @@ export async function leaveTripSettingsPorts() {
 
 async function weeklyAuditSettingsPorts(family?: WeeklyAuditFamily) {
   const config = loadConfig();
-  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
-  if (firestore && validateAgentPersistenceConfig(config).length)
+  if (validateAgentPersistenceConfig(config).length)
     throw new Error('Weekly audit owner is unavailable');
-  const db = firestore ? null : getDb();
-  const agentId = db ? await assertPostgresInstallationOwner(db) : config.FIRESTORE_AGENT_ID;
-  const repository = db
-    ? createPostgresWeeklySignalCollection(db, family)
-    : createFirestoreWeeklySignalCollection(getFirestoreInstallationStore(), family);
+  const agentId = config.FIRESTORE_AGENT_ID;
+  const repository = createFirestoreWeeklySignalCollection(getFirestoreInstallationStore(), family);
   const accountKey =
     (isModuleEnabled(config, 'google') || isModuleEnabled(config, 'calendar')) &&
     config.GOOGLE_OAUTH_CLIENT_SECRET &&
@@ -3406,9 +3226,7 @@ async function weeklyAuditSettingsPorts(family?: WeeklyAuditFamily) {
       config.GOOGLE_OAUTH_CLIENT_ID,
       config.BOT_GOOGLE_REFRESH_TOKEN,
     );
-  const scheduleRepository = db
-    ? createPostgresScheduleRepository(db)
-    : new FirestoreScheduleRepository(getFirestoreInstallationStore());
+  const scheduleRepository = new FirestoreScheduleRepository(getFirestoreInstallationStore());
   return {
     agentId,
     repository,
@@ -3642,27 +3460,19 @@ export async function householdHandoffSettingsPorts() {
   const config = loadConfig();
   const { repository: googleCalendarConnection, oauth } = googleCalendarConnectionRuntime();
   if (!oauth) return null;
-  const [{ createHouseholdHandoffSettings }, { householdHandoffCalendar }, pg, fs] =
-    await Promise.all([
-      import('@assistant/application/household-handoff'),
-      import('@assistant/tools/modules/google'),
-      import('@assistant/db'),
-      import('@assistant/firestore'),
-    ]);
-  const store = config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
-  const agentId = store
-    ? config.FIRESTORE_AGENT_ID
-    : await assertPostgresInstallationOwner(getDb());
-  const repository = store
-    ? fs.createFirestoreHouseholdHandoffRepository(store)
-    : pg.createPostgresHouseholdHandoffRepository(getDb());
+  const [{ createHouseholdHandoffSettings }, { householdHandoffCalendar }, fs] = await Promise.all([
+    import('@assistant/application/household-handoff'),
+    import('@assistant/tools/modules/google'),
+    import('@assistant/firestore'),
+  ]);
+  const store = getFirestoreInstallationStore();
+  const agentId = config.FIRESTORE_AGENT_ID;
+  const repository = fs.createFirestoreHouseholdHandoffRepository(store);
   const readCalendar = householdHandoffCalendar(config, {
     googleCalendarConnection,
     listHouseholdCalendarContacts: (ownerId) => {
       if (ownerId !== agentId) return Promise.resolve([]);
-      return store
-        ? new fs.FirestoreProfilePeopleReadRepository(store, agentId).listContacts()
-        : pg.createPostgresProfilePeopleReadRepository(getDb(), agentId).listContacts();
+      return new fs.FirestoreProfilePeopleReadRepository(store, agentId).listContacts();
     },
   });
   return {
