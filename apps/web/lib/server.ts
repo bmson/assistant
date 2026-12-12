@@ -1,8 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import {
-  createCommitmentReminderService,
-  createPostgresCommitmentReminderService,
-} from '@assistant/application/commitments';
+import { createCommitmentReminderService } from '@assistant/application/commitments';
 import {
   createNewsProfileService,
   type NewsProfileEdit,
@@ -13,7 +10,6 @@ import { isModuleEnabled } from '@assistant/config/modules';
 import { getTaskQueue } from '@assistant/core/queue';
 import {
   createPostgresLeaveTripRepository,
-  createPostgresPayrollSourceRepository,
   previousPostgresNews,
   readPostgresNewsClaim,
   readPostgresSavedBriefing,
@@ -209,21 +205,18 @@ import {
   anomalies,
   assertPostgresInstallationOwner,
   assertPostgresRestoreRehearsalReadOnly,
-  commitments,
   createDb,
   createPostgresApplicationChatPersistence,
   createPostgresAuditInvestigationRepository,
   createPostgresCallSessionRepository,
   createPostgresCardFormAdmissionRepository,
   createPostgresCostRepository,
-  createPostgresEmailSyncRepository,
   createPostgresEstimatedCostApprovalRepository,
   createPostgresEstimatedCostQuotePreparer,
   createPostgresEstimatedCostTurnParking,
   createPostgresGoogleCalendarConnectionRepository,
   createPostgresHomeWeatherRepository,
   createPostgresHouseholdCalendarConsentRepository,
-  createPostgresHouseholdMailConsentRepository,
   createPostgresMcpOAuthRepository,
   createPostgresModelConnectionRepository,
   createPostgresModelRoutingRepository,
@@ -523,13 +516,10 @@ export async function getRelationshipCadence(expectedOwnerId?: string) {
 
 export async function getPayrollSource() {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore')
-    return createFirestorePayrollSourceRepository(
-      getFirestoreInstallationStore(),
-      config.FIRESTORE_AGENT_ID,
-    );
-  const db = getDb();
-  return createPostgresPayrollSourceRepository(db, await assertPostgresInstallationOwner(db));
+  return createFirestorePayrollSourceRepository(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+  );
 }
 
 /** Reuse one Firestore client across requests in a web process. */
@@ -745,17 +735,15 @@ export async function withPostgresMemoryBrowseRead<T>(read: (db: Db) => Promise<
   });
 }
 
-export function getEmailObligationRepository(ownerId?: string) {
+/** Firestore binds the repository to the configured owner; callers' owner IDs match it. */
+export function getEmailObligationRepository(_ownerId?: string) {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    return new FirestoreEmailSyncRepository(
-      getFirestoreInstallationStore(),
-      config.FIRESTORE_AGENT_ID,
-    );
-  }
-  return createPostgresEmailSyncRepository(getDb(), ownerId);
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  return new FirestoreEmailSyncRepository(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+  );
 }
 
 export function getGeneratedCards() {
@@ -1594,8 +1582,6 @@ function createApplication(options: { profileMemory?: ProfileMemoryCommandPersis
 }
 
 export function getCommitmentReminderService(ownerId: string) {
-  if (loadConfig().PERSISTENCE_DRIVER !== 'firestore')
-    return createPostgresCommitmentReminderService(getDb(), ownerId);
   return createCommitmentReminderService(
     new FirestoreCommitmentMutationRepository(getFirestoreInstallationStore(), ownerId),
   );
@@ -2505,24 +2491,9 @@ export async function hasCurrentCommitmentDueOccurrence(target: {
     matchesCommitmentDueOccurrence(row, target) &&
     (target.expectedUpdatedAt === undefined ||
       (row?.updatedAt instanceof Date && row.updatedAt.toISOString() === target.expectedUpdatedAt));
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    const saved = await getFirestoreInstallationStore().doc('commitments', target.id).get();
-    const row = saved.data();
-    return matches(row ? decodeRecord<Records['commitments']>(row) : undefined);
-  }
-  const [row] = await getDb()
-    .select({
-      id: commitments.id,
-      agentId: commitments.agentId,
-      dueAt: commitments.dueAt,
-      resolvedAt: commitments.resolvedAt,
-      status: commitments.status,
-      updatedAt: commitments.updatedAt,
-    })
-    .from(commitments)
-    .where(and(eq(commitments.id, target.id), eq(commitments.agentId, target.agentId)))
-    .limit(1);
-  return matches(row);
+  const saved = await getFirestoreInstallationStore().doc('commitments', target.id).get();
+  const row = saved.data();
+  return matches(row ? decodeRecord<Records['commitments']>(row) : undefined);
 }
 
 export async function savedOwnerAssistantMessageParts(
@@ -2881,28 +2852,25 @@ export async function householdMailRuntime() {
     callback.origin !== URL.parse(config.AUTH_URL)?.origin
   )
     return null;
-  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
-  if (firestore && validateAgentPersistenceConfig(config).length) return null;
-  const store = firestore ? getFirestoreInstallationStore() : null;
-  const ownerId = store
-    ? config.FIRESTORE_AGENT_ID
-    : await assertPostgresInstallationOwner(getDb());
-  if (store) await assertFirestoreInstallationOwner(store, ownerId);
+  if (validateAgentPersistenceConfig(config).length) return null;
+  const store = getFirestoreInstallationStore();
+  const ownerId = config.FIRESTORE_AGENT_ID;
+  await assertFirestoreInstallationOwner(store, ownerId);
   return createHouseholdMailConsentService({
     ownerId,
     ownerEmail: config.OWNER_EMAIL,
     assistantEmail: config.ASSISTANT_EMAIL,
+    // Unchanged binding: links and states issued before this change stay valid.
     installation: JSON.stringify([
       config.ASSISTANT_WORKSPACE_ID,
       config.PERSISTENCE_DRIVER,
-      ...(store ? [config.GCP_PROJECT, config.FIRESTORE_DATABASE_ID] : []),
+      config.GCP_PROJECT,
+      config.FIRESTORE_DATABASE_ID,
     ]),
     epoch,
     secret: config.MCP_ENC_KEY,
     oauth: { clientId, clientSecret, callbackUrl: callback.href },
-    repository: store
-      ? createFirestoreHouseholdMailConsentRepository(store)
-      : createPostgresHouseholdMailConsentRepository(getDb()),
+    repository: createFirestoreHouseholdMailConsentRepository(store),
   });
 }
 
