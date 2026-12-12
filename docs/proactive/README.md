@@ -147,10 +147,10 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8 / G2    | in review (overnight options and private wake briefing)                      |
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (birthday pack and trip reschedule)                                |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | in review (shared invoice and owner-promise admission)                       |
-| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked stack retains confirmed items. [Private wake](g2-derived-health.md)   |
+| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Prior Calendar leads checked in v2. [Private wake](g2-derived-health.md)     |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics, monthly digest; weekly renewal lead in review              |
-| E4  | Card actions                                                           | 3     | M    | —          | in review (saved mail, shipment, commitment, RSVP and Pulse security)        |
+| E4  | Card actions                                                           | 3     | M    | —          | in review (saved actions and reasons on rated Pulse cards)                   |
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | iPhone quiet hours and daily alert limit, with routine Pulse kinds in review |
 | E6  | Internal notices out of the owner's chats                              | 3     | S    | A4         | in progress (Activity diagnostics and Calendar owner notices)                |
 | E7  | Per-person and per-day views                                           | 4     | M    | C6         | Person agenda, confirmed occasions and iPhone Today view                     |

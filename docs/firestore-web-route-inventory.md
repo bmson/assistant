@@ -94,6 +94,8 @@ Nothing is Degraded, Gated, or SQL. No web route reaches SQL in Firestore mode.
 
 `GET` and `POST /api/mobile/v1/chat/commitment-card` check the owner, saved message and due occurrence. Done uses the existing commitment resolution receipt.
 
+`GET` and `POST /api/mobile/v1/chat/pulse-rating` check the owner, saved message, card and admitted Pulse delivery. A negative rating with a reason saves the private receipt with the verdict.
+
 ## Saved invitation RSVP
 
 `GET` and `POST /api/mobile/v1/chats/[id]/messages/[messageId]/invitation-rsvp` reopen or review an eligible owner invitation. The saved source and mailbox are checked before any one-time approval. Sending still requires approval.

@@ -60,6 +60,19 @@ export interface OwnerNoticeRepository {
   ): Promise<OwnerNoticeDecisionFenceResult>;
 }
 
+export const MAX_MORNING_STACK_CARDS = 7;
+
+export function validateMorningCalendarLeadKeys(input: OwnerNoticeDecisionFenceInput): string[] {
+  const keys = [...new Set(input.morningCalendarLeadKeys)];
+  if (
+    keys.length > MAX_MORNING_STACK_CARDS ||
+    keys.some((key) => !/^event-lead:v2:[a-f0-9]{64}$/.test(key)) ||
+    (keys.length > 0 && (!input.taskId || !input.deduplicateBriefing))
+  )
+    throw new Error('Invalid morning Calendar lead fence');
+  return keys;
+}
+
 export interface OwnerNoticeDecisionFenceInput {
   agentId: string;
   text: string;
@@ -86,6 +99,8 @@ export interface OwnerNoticeDecisionFenceInput {
   securityIncidents: readonly { incidentId: string; revision: number }[];
   newsBriefing?: NewsBriefingFence;
   morningCommitments?: readonly MorningCommitment[];
+  /** Exact fixed Pulse lead keys from the selected morning Calendar cards. */
+  morningCalendarLeadKeys?: readonly string[];
   /** Future stack cards use their own receipt and do not consume the interrupt. */
   commitmentDigestIds?: readonly string[];
   birthdayGift?: BirthdayGiftReference;
@@ -119,6 +134,7 @@ export type OwnerNoticeDecisionFenceResult =
       inactiveSchoolDeadlineIds?: string[];
       inactiveDeliveryKeys?: string[];
       inactiveMorningCommitmentIds?: string[];
+      inactiveMorningCalendarLeadKeys?: string[];
       inactiveEveningCommitment?: true;
       inactiveEveningCalendar?: true;
       inactiveWeatherOccurrences?: string[];
