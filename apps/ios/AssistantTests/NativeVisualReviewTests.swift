@@ -2949,29 +2949,32 @@ final class NativeVisualReviewTests: XCTestCase {
             completed.insert(key)
             activeCase = nil
         }
-        func finish(_ test: NativeVisualReviewTests) {
-            do {
-                try check("method finished")
-                guard Self.expected.count == 36, completed == Self.expected, seen == Self.expected,
-                      photographed == Self.selected, Self.selected.count == 4 else { throw Stop(reason: "missing-or-extra-tuple") }
-                try attachJSON(["status": "all-35-tools-plus-1-skills-cases-returned", "caseCount": completed.count,
-                                "selectedTuples": Self.selected.sorted(), "PNGCount": pngCount,
-                                "skillsRetiredExpansion": "Not activated: actual default Skills page only; no supported public fixture action to expand retired disclosure was exercised",
-                                "retainedEncodedBytesBeforeReceipt": retainedBytes,
-                                "limit": "Encoded PNG+JSON attachments only; xcresult container overhead is not measured here"],
-                               name: "connected-tools-method-ledger", test: test)
-            } catch {
-                let object: [String: Any] = ["status": "STOP", "reason": String(describing: error).prefix(512).description,
-                    "seenCount": seen.count, "completedCount": completed.count,
-                    "missingTuples": Self.expected.subtracting(completed).sorted(),
-                    "PNGCount": pngCount, "retainedBytes": retainedBytes, "attemptedPNGBytes": attemptedPNGBytes]
-                let full = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
-                let fallback = Data("{\"status\":\"STOP\",\"reason\":\"minimal-receipt-fallback\",\"fullRawTraceRetained\":false}".utf8)
-                let data = full.flatMap { $0.count <= Self.reserve ? $0 : nil } ?? fallback
-                let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
-                attachment.name = "connected-tools-STOP"; attachment.lifetime = .keepAlways; test.add(attachment)
-                XCTFail("Connected-tools bounded fixture STOP: \(error)")
+        func finish(_ test: NativeVisualReviewTests) throws {
+            try check("method finished")
+            guard Self.expected.count == 36, completed == Self.expected, seen == Self.expected,
+                  photographed == Self.selected, Self.selected.count == 4 else { throw Stop(reason: "missing-or-extra-tuple") }
+            try attachJSON(["status": "all-35-tools-plus-1-skills-cases-returned", "caseCount": completed.count,
+                            "selectedTuples": Self.selected.sorted(), "PNGCount": pngCount,
+                            "skillsRetiredExpansion": "Not activated: actual default Skills page only; no supported public fixture action to expand retired disclosure was exercised",
+                            "retainedEncodedBytesBeforeReceipt": retainedBytes,
+                            "limit": "Encoded PNG+JSON attachments only; xcresult container overhead is not measured here"],
+                           name: "connected-tools-method-ledger", test: test)
+        }
+
+        func recordStop(_ error: Error, test: NativeVisualReviewTests) {
+            var object: [String: Any] = ["status": "STOP", "reason": String(describing: error).prefix(512).description,
+                "seenCount": seen.count, "completedCount": completed.count,
+                "missingTuples": Self.expected.subtracting(completed).sorted(),
+                "PNGCount": pngCount, "retainedBytes": retainedBytes, "attemptedPNGBytes": attemptedPNGBytes]
+            if let activeCase {
+                object["activeTuple"] = activeCase.key
+                object["activeCaseElapsed"] = String(describing: activeCase.started.duration(to: now()))
             }
+            let full = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+            let fallback = Data("{\"status\":\"STOP\",\"reason\":\"minimal-receipt-fallback\",\"fullRawTraceRetained\":false}".utf8)
+            let data = full.flatMap { $0.count <= Self.reserve ? $0 : nil } ?? fallback
+            let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
+            attachment.name = "connected-tools-STOP"; attachment.lifetime = .keepAlways; test.add(attachment)
         }
     }
 
@@ -3003,7 +3006,17 @@ final class NativeVisualReviewTests: XCTestCase {
     @MainActor
     func testConnectedToolActionRowPaintedTargetsAcrossResponsiveStates() async throws {
         let ledger = ConnectedToolCaptureLedger(test: self)
-        defer { ledger.finish(self) }
+        do {
+            try await captureConnectedToolActionRows(ledger)
+            try ledger.finish(self)
+        } catch {
+            ledger.recordStop(error, test: self)
+            throw error
+        }
+    }
+
+    @MainActor
+    private func captureConnectedToolActionRows(_ ledger: ConnectedToolCaptureLedger) async throws {
         func captureBounded(_ page: Page, scheme: ColorScheme, size: DynamicTypeSize,
                             scene: UIWindowScene, model: AppModel, viewportWidth: CGFloat,
                             layoutReporter: (@MainActor ([String: CGRect]) -> Void)? = nil) async throws {
