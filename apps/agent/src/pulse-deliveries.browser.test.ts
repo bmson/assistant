@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, open, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { serialize } from 'node:v8';
 import { resetConfigForTest } from '@assistant/config';
 import { buildEmailContentProvenance, type ExecutorDeps, executeTask } from '@assistant/core';
 import {
@@ -180,8 +181,8 @@ globalThis.Date = new Proxy(RealDate, {
             FIRESTORE_DATABASE_ID: '(default)',
             FIRESTORE_EMBEDDING_SPACE: JSON.stringify(space),
             AUTH_URL: url,
-            AUTH_SECRET: authSecret,
             MOBILE_API_TOKEN: mobileToken,
+            AUTH_SECRET: authSecret,
             OWNER_EMAIL: ownerEmail,
             OWNER_AUTH_MODE: 'google',
             AUTH_GOOGLE_ID: 'synthetic.apps.googleusercontent.test',
@@ -499,12 +500,35 @@ globalThis.Date = new Proxy(RealDate, {
               .locator(`[id="message-${invoiceCard.messageId}"] [data-response-card]`)
               .filter({ hasText: 'Invoice H3-INVOICE-B' });
             const snoozeButton = billSnoozeCard.getByRole('button', { name: 'Snooze for 1 day' });
+            const snoozeTarget = {
+              conversationId: primary.id,
+              messageId: invoiceCard.messageId,
+              cardId: invoiceCard.cardId,
+            };
+            const mobileURL = `${url}/api/mobile/v1/chat/delivery-notice?${new URLSearchParams(snoozeTarget)}`;
+            const mobile = (
+              decision?: 'snooze' | 'done',
+              operationId?: string,
+              expectedVersion = 0,
+            ) =>
+              fetch(mobileURL, {
+                method: decision ? 'POST' : 'GET',
+                headers: {
+                  authorization: `Bearer ${mobileToken}`,
+                  'content-type': 'application/json',
+                },
+                body: decision
+                  ? JSON.stringify({ decision, operationId, expectedVersion })
+                  : undefined,
+              });
+            expect((await fetch(mobileURL)).status).toBe(401);
             if (store) {
-              const snoozeTarget = {
-                conversationId: primary.id,
-                messageId: invoiceCard.messageId,
-                cardId: invoiceCard.cardId,
-              };
+              expect(await (await mobile()).json()).toMatchObject({
+                status: 'active',
+                version: 0,
+                canSnooze: true,
+              });
+              expect((await mobile('done', randomUUID())).status).toBe(400);
               const clock = new InstallationStore(store.db, store.installationId, () => at(0));
               const read = (choice?: Parameters<typeof firestoreBillNotice>[3]) =>
                 firestoreBillNotice(clock, agentId, snoozeTarget, choice);
@@ -517,6 +541,24 @@ globalThis.Date = new Proxy(RealDate, {
               const sourceRef = store.doc('emailIngest', providerId);
               const sourceBefore = (await sourceRef.get()).data();
               if (!sourceBefore) throw new Error('Missing exact saved invoice source');
+              const refs = [
+                ['agents', agentId],
+                ['conversations', primary.id],
+                ['messages', invoiceCard.messageId],
+                ['proactiveMoments', invoiceCard.momentId],
+                ['emailIngest', providerId],
+              ] as const;
+              const records = await Promise.all(
+                refs.map(async ([collection, id]) => {
+                  const snapshot = await store.doc(collection, id).get();
+                  if (!snapshot.exists) throw new Error(`Missing synthetic ${collection} record`);
+                  return { collection, id, data: decodeRecord(snapshot.data()) };
+                }),
+              );
+              await writeFile(
+                resolve(workspace, 'native-invoice-fixture.bin'),
+                serialize({ agentId, snoozeTarget, asOf, records }),
+              );
               const approvalsBefore = (await store.collection('approvals').get()).docs.map((doc) =>
                 doc.data(),
               );
@@ -557,6 +599,15 @@ globalThis.Date = new Proxy(RealDate, {
               });
               expect(snoozedUntil).toBe(at(24).toISOString());
               expect(await read(choice)).toEqual(saved);
+              const nativeDuplicate = await mobile('snooze', operationId);
+              expect(nativeDuplicate.status).toBe(200);
+              expect(await nativeDuplicate.json()).toMatchObject({
+                ...saved,
+                operationId,
+                snoozedUntil,
+                canSnooze: false,
+              });
+
               expect(await read({ operationId: randomUUID(), expectedVersion: 0 })).toEqual(saved);
               expect(
                 await firestoreBillNotice(clock, randomUUID(), snoozeTarget, choice),
@@ -690,6 +741,21 @@ globalThis.Date = new Proxy(RealDate, {
                     : part,
                 ),
               );
+              const nativeWrite = await mobile('snooze', secondChoice.operationId, 1);
+              expect(nativeWrite.status).toBe(200);
+              const nativeReceipt = await nativeWrite.json();
+              expect(nativeReceipt).toMatchObject({
+                status: 'snoozed',
+                version: 2,
+                receipt: secondChoice,
+              });
+              expect(await (await mobile()).json()).toEqual(nativeReceipt);
+              await page.reload({ waitUntil: 'domcontentloaded' });
+              await billSnoozeCard.getByText(/Snoozed until/).waitFor();
+              expect((await sourceRef.get()).data()).toEqual(sourceBefore);
+              expect(
+                (await store.collection('approvals').get()).docs.map((doc) => doc.data()),
+              ).toEqual(approvalsBefore);
               await writeFile(
                 resolve(workspace, 'bill-notice-snooze.json'),
                 JSON.stringify(
@@ -699,12 +765,14 @@ globalThis.Date = new Proxy(RealDate, {
                     earlyRemainingMs: 2000,
                     transientReadRetried: true,
                     expiredWithoutReloadOrFocus: current,
+                    nativeReceipt,
                   },
                   null,
                   2,
                 ),
               );
             } else {
+              expect((await mobile()).status).toBe(404);
               await billSnoozeCard.getByRole('link', { name: 'Open bill email' }).waitFor();
               expect(await snoozeButton.count()).toBe(0);
             }

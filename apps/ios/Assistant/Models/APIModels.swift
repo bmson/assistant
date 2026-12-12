@@ -4713,7 +4713,8 @@ struct DeliveryNoticeState: Decodable {
     let operationId: UUID?
     let snoozedUntil: String?
     let canSnooze: Bool
-    let timeZone: String
+    let timeZone: String?
+    let remainingMs: Int?
 
     var deadline: Date? {
         snoozedUntil.flatMap { try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0) }

@@ -412,7 +412,10 @@ struct MessageBubble: View {
 
     private func deliveryNoticeContext(for responseCards: [MessageResponseCard]) -> DeliveryNoticeContext? {
         guard let model, let conversationId = model.conversationId, message.isDurableLogRow,
-              responseCards.contains(where: { $0.id.hasPrefix("delivery-today:gmail:") }) else { return nil }
+              responseCards.contains(where: {
+                  $0.id.hasPrefix("delivery-today:gmail:") ||
+                      ($0.id.hasPrefix("bill-due:") && proactiveSourceURLs[$0.id] != nil)
+              }) else { return nil }
         let messageId = message.id
         return DeliveryNoticeContext(messageId: messageId) { cardId, choice in
             try await model.deliveryNotice(conversationId: conversationId, messageId: messageId,
@@ -4231,6 +4234,15 @@ struct RichResponseCards: View {
         }
     }
 
+    private func proactiveSourceLink(_ url: URL, label: String) -> some View {
+        Link(destination: url) {
+            Text(label)
+                .font(.subheadline)
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+    }
+
     private func proactiveAlertCard(
         id: String,
         category: String,
@@ -4250,16 +4262,21 @@ struct RichResponseCards: View {
                     alert
                 }
                 .id("\(deliveryNotice.messageId)/\(id)")
+            } else if let deliveryNotice, id.hasPrefix("bill-due:"), let source = proactiveSourceURLs[id] {
+                DeliveryNoticeCard(title: title, kind: .invoice(ownerTimeZoneID: ownerZone?.identifier),
+                    load: { try await deliveryNotice.load(id, $0) }) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        alert
+                        proactiveSourceLink(source, label: "Open bill email")
+                    }
+                }
+                .id("\(deliveryNotice.messageId)/\(id)")
             } else {
         VStack(alignment: .leading, spacing: 10) {
             alert
             if let source = proactiveSourceURLs[id] {
-                Link(destination: source) {
-                    Text(id.hasPrefix("bill-due:") ? "Open bill email" : "Open practice change email")
-                        .font(.subheadline)
-                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
+                proactiveSourceLink(source,
+                    label: id.hasPrefix("bill-due:") ? "Open bill email" : "Open practice change email")
             }
             if let messageId = savedMessageId, let model,
                id.hasPrefix("evening-commitment:") || id.hasPrefix("commitment-due:") {
