@@ -36,7 +36,7 @@ import {
   type Records,
 } from '@assistant/persistence';
 import { eq, or } from 'drizzle-orm';
-import { chromium, type Page } from 'playwright';
+import { chromium, type Page, type Request } from 'playwright';
 import { expect, it, vi } from 'vitest';
 import {
   decodeRecord,
@@ -429,8 +429,28 @@ globalThis.Date = new Proxy(RealDate, {
               const approvalsBefore = (await store.collection('approvals').get()).docs.map((doc) =>
                 doc.data(),
               );
-              expect(await read()).toEqual({ version: 0, status: 'active', receipt: null });
-              await snoozeButton.click();
+              expect(await read()).toEqual({
+                version: 0,
+                status: 'active',
+                remainingMs: 0,
+                receipt: null,
+              });
+              const [snoozeRequest] = await Promise.all([
+                page.waitForRequest(
+                  (request) =>
+                    request.method() === 'POST' &&
+                    request.postData()?.includes(invoiceCard.cardId) === true &&
+                    request.postData()?.includes('"operationId"') === true,
+                ),
+                snoozeButton.click(),
+              ]);
+              const actionId = snoozeRequest.headers()['next-action'];
+              expect(actionId).toBeTruthy();
+              const isNoticeRead = (request: Request) =>
+                request.method() === 'POST' &&
+                request.headers()['next-action'] === actionId &&
+                request.postData()?.includes(invoiceCard.cardId) === true &&
+                !request.postData()?.includes('"operationId"');
               await billSnoozeCard.getByText(/Snoozed until/).waitFor();
               expect(await billSnoozeCard.getByText('$42.15 due', { exact: false }).count()).toBe(
                 0,
@@ -439,7 +459,11 @@ globalThis.Date = new Proxy(RealDate, {
               if (!saved?.receipt) throw new Error('Missing canonical snooze receipt');
               const { operationId, expectedVersion, snoozedUntil } = saved.receipt;
               const choice = { operationId, expectedVersion };
-              expect(saved).toMatchObject({ status: 'snoozed', version: 1 });
+              expect(saved).toMatchObject({
+                status: 'snoozed',
+                version: 1,
+                remainingMs: 24 * hour,
+              });
               expect(snoozedUntil).toBe(at(24).toISOString());
               expect(await read(choice)).toEqual(saved);
               expect(await read({ operationId: randomUUID(), expectedVersion: 0 })).toEqual(saved);
@@ -457,16 +481,17 @@ globalThis.Date = new Proxy(RealDate, {
                   choice,
                 ),
               ).toBeNull();
+              await page.clock.install({ time: at(26) });
               await page.reload({ waitUntil: 'domcontentloaded' });
               await billSnoozeCard.getByText(/Snoozed until/).waitFor();
               await billSnoozeCard.screenshot({
                 path: resolve(workspace, 'bill-notice-reopened.png'),
               });
 
-              // The browser fixture session expires before the saved snooze. Reissue
-              // the same synthetic owner's session at the post-expiry server clock.
+              // Refresh the same synthetic owner's session for the boundary
+              // clock. Keep the browser ahead and the reopened page in place.
               vi.useFakeTimers({ toFake: ['Date'] });
-              vi.setSystemTime(at(24));
+              vi.setSystemTime(new Date(+at(24) - 2000));
               const expiryCookie = await createBasic5AuthCookie({
                 email: ownerEmail,
                 subject: 'h3-synthetic-owner',
@@ -474,16 +499,56 @@ globalThis.Date = new Proxy(RealDate, {
                 secret: authSecret,
               }).finally(() => vi.useRealTimers());
               await context.addCookies([{ ...expiryCookie, url, httpOnly: true }]);
+              await page.evaluate(`(() => {
+                document.documentElement.dataset.billExpiryProof = '0';
+                window.addEventListener('focus', () => {
+                  document.documentElement.dataset.billExpiryProof = 'focus';
+                });
+              })()`);
+              expect(await page.evaluate(() => Date.now())).toBeGreaterThan(+at(24));
+              await writeFile(clockValue, String(+at(24) - 2000));
+              const earlyRead = page.waitForResponse((response) =>
+                isNoticeRead(response.request()),
+              );
+              await page.clock.fastForward(24 * hour + 1000);
+              const earlyBody = await (await earlyRead).text();
+              expect(earlyBody).toContain('"remainingMs":2000');
+              expect(earlyBody).toContain(operationId);
+              expect(await billSnoozeCard.getByText(/Snoozed until/).isVisible()).toBe(true);
+
+              // Interrupt the next timer read, then let its automatic retry reach Firestore.
+              let interrupted = false;
+              await page.route(`**/chat/${primary.id}`, async (route) => {
+                if (interrupted || !isNoticeRead(route.request())) return route.fallback();
+                interrupted = true;
+                await route.abort('failed');
+              });
               await writeFile(clockValue, String(+at(24)));
-              await page.reload({ waitUntil: 'domcontentloaded' });
-              await snoozeButton.waitFor();
+              const retryMessage = billSnoozeCard.getByText(
+                'Could not refresh this notice. Retrying…',
+              );
+              await expect
+                .poll(async () => {
+                  await page.clock.fastForward(1000);
+                  return retryMessage.isVisible();
+                })
+                .toBe(true);
+              expect(interrupted).toBe(true);
+              await expect
+                .poll(async () => {
+                  await page.clock.fastForward(1000);
+                  return snoozeButton.isVisible();
+                })
+                .toBe(true);
               await billSnoozeCard.getByRole('link', { name: 'Open bill email' }).waitFor();
               expect(await billSnoozeCard.getByText(/Snoozed until/).count()).toBe(0);
+              expect(await retryMessage.count()).toBe(0);
+              expect(await page.locator('html').getAttribute('data-bill-expiry-proof')).toBe('0');
               await billSnoozeCard.screenshot({
                 path: resolve(workspace, 'bill-notice-expired.png'),
               });
               const expiry = new InstallationStore(store.db, store.installationId, () => at(24));
-              const current = { ...saved, status: 'active' };
+              const current = { ...saved, status: 'active', remainingMs: 0 };
               expect(await firestoreBillNotice(expiry, agentId, snoozeTarget)).toEqual(current);
               expect(await firestoreBillNotice(expiry, agentId, snoozeTarget, choice)).toEqual(
                 current,
@@ -533,7 +598,17 @@ globalThis.Date = new Proxy(RealDate, {
               );
               await writeFile(
                 resolve(workspace, 'bill-notice-snooze.json'),
-                JSON.stringify({ snoozeTarget, saved, expired: current }, null, 2),
+                JSON.stringify(
+                  {
+                    snoozeTarget,
+                    saved,
+                    earlyRemainingMs: 2000,
+                    transientReadRetried: true,
+                    expiredWithoutReloadOrFocus: current,
+                  },
+                  null,
+                  2,
+                ),
               );
             } else {
               await billSnoozeCard.getByRole('link', { name: 'Open bill email' }).waitFor();

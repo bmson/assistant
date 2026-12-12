@@ -141,14 +141,15 @@ export async function firestoreBillNotice(
     if (!parsed.success && card.billNoticeSnooze !== undefined) return null;
     const receipt = parsed.success ? parsed.data : null;
     const version = receipt ? receipt.expectedVersion + 1 : 0;
-    const snoozed = receipt !== null && new Date(receipt.snoozedUntil) > now;
+    const remainingMs = receipt ? Math.max(0, Date.parse(receipt.snoozedUntil) - now.getTime()) : 0;
+    const snoozed = remainingMs > 0;
     if (
       !choice ||
       choice.operationId === receipt?.operationId ||
       choice.expectedVersion !== version ||
       snoozed
     )
-      return { version, status: snoozed ? 'snoozed' : 'active', receipt };
+      return { version, status: snoozed ? 'snoozed' : 'active', remainingMs, receipt };
 
     const next = {
       ...choice,
@@ -161,6 +162,11 @@ export async function firestoreBillNotice(
         parts: message.parts.map((item: unknown) => (item === part ? updated : item)),
       }),
     );
-    return { version: version + 1, status: 'snoozed', receipt: next };
+    return {
+      version: version + 1,
+      status: 'snoozed',
+      remainingMs: billNoticeSnoozeMs,
+      receipt: next,
+    };
   });
 }

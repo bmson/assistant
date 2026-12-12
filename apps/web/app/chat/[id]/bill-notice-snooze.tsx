@@ -16,35 +16,50 @@ export function BillNoticeSnooze({
   children,
   timeZone,
 }: BillNoticeScope & { children: ReactNode; timeZone: string }) {
-  const [state, setState] = useState<BillNoticeState | null>(null);
+  const [state, setState] = useState<BillNoticeState | null>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const pending = useRef<SnoozeChoice>(undefined);
   const request = useRef(0);
   const wake = state?.status === 'snoozed' ? state.receipt?.snoozedUntil : undefined;
 
   useEffect(() => {
-    const refresh = async () => {
+    if (saving) return;
+    let disposed = false;
+    let timer: number | undefined;
+
+    function schedule(delay: number) {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(refresh, delay);
+    }
+
+    async function refresh() {
+      window.clearTimeout(timer);
       const ticket = ++request.current;
       try {
         const value = await savedBillNoticeAction({ conversationId, messageId, cardId });
-        if (ticket === request.current) setState(value);
+        if (disposed || ticket !== request.current) return;
+        setState(value);
+        setRefreshFailed(false);
       } catch {
-        if (ticket === request.current && wake)
-          setError('Could not refresh this notice. Reopen the chat to try again.');
+        if (disposed || ticket !== request.current || state?.status !== 'snoozed') return;
+        setRefreshFailed(true);
+        schedule(5000);
       }
-    };
-    if (saving) return;
-    const timer = wake
-      ? window.setTimeout(refresh, Math.max(250, Date.parse(wake) - Date.now() + 100))
-      : undefined;
-    if (!wake && request.current === 0) void refresh();
+    }
+
+    // Each canonical readback rearms from the server's remaining duration, even
+    // when the saved receipt and wall-clock deadline are unchanged.
+    if (state === undefined) void refresh();
+    else if (state?.status === 'snoozed') schedule(Math.max(250, state.remainingMs));
     window.addEventListener('focus', refresh);
     return () => {
+      disposed = true;
       window.clearTimeout(timer);
       window.removeEventListener('focus', refresh);
     };
-  }, [conversationId, messageId, cardId, saving, wake]);
+  }, [conversationId, messageId, cardId, saving, state]);
 
   async function snooze() {
     if (!state || saving || state.status !== 'active') return;
@@ -100,6 +115,7 @@ export function BillNoticeSnooze({
           {saving ? 'Snoozing…' : 'Snooze for 1 day'}
         </button>
       ) : null}
+      {refreshFailed ? <p role="status">Could not refresh this notice. Retrying…</p> : null}
       {error ? <p role="status">{error}</p> : null}
     </>
   );

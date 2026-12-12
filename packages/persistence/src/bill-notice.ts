@@ -27,6 +27,7 @@ export type BillNoticeSnoozeReceipt = z.infer<typeof billNoticeSnoozeReceipt>;
 export type BillNoticeState = {
   version: number;
   status: 'active' | 'snoozed';
+  remainingMs: number;
   receipt: BillNoticeSnoozeReceipt | null;
 };
 
