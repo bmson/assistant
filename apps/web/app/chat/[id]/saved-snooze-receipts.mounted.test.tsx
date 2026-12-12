@@ -6,6 +6,7 @@ import { ResponseCards } from './response-card';
 
 vi.mock('../pulse-rating-actions', () => ({ pulseCardRatingAction: vi.fn() }));
 vi.mock('../news-feedback-actions', () => ({ newsStoryFeedbackAction: vi.fn() }));
+vi.mock('../bill-notice-actions', () => ({ savedBillNoticeAction: vi.fn() }));
 
 const ownerZone = 'America/Los_Angeles';
 const alert = {

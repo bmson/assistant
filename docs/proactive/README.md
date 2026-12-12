@@ -98,6 +98,8 @@ A13 saved iPhone briefing fallback is in review. Both agenda layouts use the aut
 
 A13 notification confirmations use the authenticated owner zone for saved mail snoozes and commitment decisions. The offset distinguishes the two repeated-hour times.
 
+Saved shipment, mail, and commitment Snooze receipts in Chat show the owner-local date, time, and offset when the saved wake time can be resolved.
+
 The person card opens confirmed occasions. Today uses the saved owner time zone and reports unavailable sources separately.
 
 The Scoreboard shows the saved or latest confirmed fetch in the owner’s time zone on web and iPhone.
