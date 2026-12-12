@@ -3,9 +3,13 @@ import {
   type GoogleOnCallReader,
 } from '@assistant/application/google-household-calendar';
 import { googleOnCallRotaReady } from '@assistant/config/google-calendar';
+import type { ExecutorDeps } from '@assistant/core';
 import {
+  assessScheduledCareWithDuty,
   type CareCoverageDay,
+  type CareCoverageWitness,
   primaryDutyCareImpact,
+  scheduledCareDutyWindow,
 } from '@assistant/core/proactive/care-coverage';
 import {
   personalCalendarAccountResolver,
@@ -42,6 +46,49 @@ export function weeklyOnCallReader({
   );
 }
 
+export function morningCareWithDuty(
+  readCare: NonNullable<ExecutorDeps['weeklyCareReader']>,
+  readOnCall: GoogleOnCallReader | undefined,
+  clock: () => Date,
+): NonNullable<ExecutorDeps['weeklyCareReader']> {
+  return async (request, onAssessment) => {
+    let witness: CareCoverageWitness | undefined;
+    const result = await readCare(request, (value) => {
+      witness = value;
+    });
+    if (result.status !== 'assessed') return result;
+    const windows = result.days.flatMap((day) => {
+      const window = scheduledCareDutyWindow(day, request.now);
+      return window ? [window] : [];
+    });
+    let current: OnCallReceipt | null = null;
+    if (readOnCall && windows.length) {
+      const window = {
+        timeMin: new Date(Math.min(...windows.map(({ start }) => Date.parse(start)))).toISOString(),
+        timeMax: new Date(Math.max(...windows.map(({ end }) => Date.parse(end)))).toISOString(),
+      };
+      const rota = await readOnCall(request.ownerId, window, request.now).catch(() => null);
+      if (
+        rota?.state === 'ready' &&
+        rota.binding.ownerId === request.ownerId &&
+        rota.window.timeMin === window.timeMin &&
+        rota.window.timeMax === window.timeMax &&
+        (await rota.stillCurrent(clock()).catch(() => false))
+      )
+        current = rota;
+    }
+    if (witness)
+      onAssessment?.({
+        ...witness,
+        ...(current && { onCall: { binding: current.binding, expiresAt: current.expiresAt } }),
+      });
+    return {
+      status: 'assessed',
+      days: result.days.map((day) => assessScheduledCareWithDuty(day, request.now, current)),
+    };
+  };
+}
+
 export function weeklyOnCallFindings(
   receipt: OnCallReceipt,
   days: readonly CareCoverageDay[],
@@ -66,16 +113,18 @@ export function weeklyOnCallFindings(
     const impacts =
       shift.duty === 'secondary'
         ? []
-        : days.flatMap((day) =>
-            primaryDutyCareImpact(day, interval).map(({ start, end }) => {
-              const label = day.childLabel ? `${day.childLabel} · ` : '';
-              const times = range(start, end);
-              return day.confirmedOwnerCare?.primaryDutyBlocksCare &&
-                !day.extendedCare?.caregiverUnverified
-                ? `${label}Care coverage needed ${times}. You marked primary duty as blocking your care.`
-                : `${label}Care coverage needs confirmation ${times}.`;
-            }),
-          );
+        : days
+            .filter((day) => !day.extendedCare)
+            .flatMap((day) =>
+              primaryDutyCareImpact(day, interval).map(({ start, end }) => {
+                const label = day.childLabel ? `${day.childLabel} · ` : '';
+                const times = range(start, end);
+                return day.confirmedOwnerCare?.primaryDutyBlocksCare &&
+                  !day.extendedCare?.caregiverUnverified
+                  ? `${label}Care coverage needed ${times}. You marked primary duty as blocking your care.`
+                  : `${label}Care coverage needs confirmation ${times}.`;
+              }),
+            );
     return [
       {
         identity: ['on-call', shift.occurrenceId, shift.duty, shift.start, shift.end],

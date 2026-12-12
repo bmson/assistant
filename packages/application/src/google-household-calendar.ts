@@ -17,6 +17,7 @@ import {
   householdRole,
   isExtendedHouseholdCalendarPurpose as isExtendedPurpose,
   isOnCallCalendarPurpose,
+  onCallBindingCurrent,
   resolveCalendarUsualDriver,
   selectHouseholdCalendarSources,
 } from '@assistant/persistence';
@@ -317,33 +318,8 @@ function setupView(
   };
 }
 
-export interface OnCallBinding {
-  ownerId: string;
-  connectionId: string;
-  accountSubject: string;
-  revision: string;
-  calendarId: string;
-}
-
-export function onCallBindingCurrent(
-  state: GoogleCalendarConnectionState | null,
-  binding: OnCallBinding,
-) {
-  const sources = state?.household?.choices.filter(({ purpose }) =>
-    isOnCallCalendarPurpose(purpose),
-  );
-  return (
-    state?.ownerId === binding.ownerId &&
-    state.connection?.id === binding.connectionId &&
-    state.connection.account.subject === binding.accountSubject &&
-    state.connection.status === 'connected' &&
-    state.household?.revision === binding.revision &&
-    state.household.choicesConfigured === true &&
-    sources?.length === 1 &&
-    sources[0]?.id === binding.calendarId &&
-    sources[0]?.purpose === 'on_call'
-  );
-}
+// Keep the existing import path for Settings and other Calendar consumers.
+export { type OnCallBinding, onCallBindingCurrent } from '@assistant/persistence';
 
 /** The private B2 receipt used by Settings and the scheduled owner review. */
 export function createGoogleOnCallReader(

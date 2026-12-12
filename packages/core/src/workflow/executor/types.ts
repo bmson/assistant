@@ -210,6 +210,7 @@ export interface ExecutorDeps {
   outdoorVenue?: OutdoorVenueDependencies;
   householdCalendarLink?: HouseholdCalendarConsumerLink;
   weeklyCareReader?: import('./care-read.js').WeeklyCareReader;
+  morningCareReader?: import('./care-read.js').WeeklyCareReader;
   householdAgendaReader?: BriefingHouseholdAgendaReader;
   householdTravelReviewReader?: import('../../proactive/household-travel-review.js').HouseholdTravelReviewReader;
   householdHandoffReader?: HouseholdHandoffReader;

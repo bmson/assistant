@@ -31,7 +31,7 @@ export async function readMorningCareCoverage(
         },
       );
       if (week.status !== 'assessed' || !witness || witness.expiresAt <= now) return [];
-      const { caregiverFences, carePlanFences, expiresAt } = witness;
+      const { caregiverFences, carePlanFences, expiresAt, onCall } = witness;
       return week.days.flatMap((day) => {
         if (
           ownerLocalDay(day.timeZone, scheduledAt) !== day.date ||
@@ -53,6 +53,7 @@ export async function readMorningCareCoverage(
             source: {
               plan,
               ...(caregiver && { caregiver }),
+              ...(day.extendedCare?.onCallUsed && onCall && { onCall }),
               ownerDay,
               ownerTimeZone: timeZone,
               schoolDay: day.date,

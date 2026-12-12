@@ -12,6 +12,7 @@ import {
   weeklyReviewWindow,
 } from '@assistant/core';
 import {
+  assessScheduledCareWithDuty,
   type CareCoverageDay,
   type CareCoverageWitness,
   type CareWeekRequest,
@@ -101,6 +102,7 @@ type Finding = {
   careGap?: true;
   closure?: true;
   coveredClosure?: true;
+  rotaBound?: true;
 };
 type Decision = { week: string; messageId: string | null; delivered: string[] };
 
@@ -316,77 +318,7 @@ export async function weeklyReviewJob(
   });
   const schoolChildren = new Set(care?.schoolAuthorities?.map(({ childId }) => childId));
   const unknownCoverage = ' Care coverage is unverified.';
-  const careFindings =
-    careCurrent && care
-      ? care.days.flatMap((day): Finding[] => {
-          if (lead && !leadDates.get(day.childId)?.has(day.date)) return [];
-          const label = day.childLabel?.replace(/\s+/g, ' ').trim().slice(0, 80);
-          const identify = (title: string) => (label ? `${label} · ${title}` : title);
-          const gaps: Finding[] =
-            day.coverage === 'uncovered'
-              ? day.gaps
-                  .filter((gap) => Date.parse(gap.end) > +now)
-                  .map((gap) => ({
-                    key: findingKey(['care', day.childId, gap.start, gap.end]),
-                    childId: day.childId,
-                    title: identify('Care coverage needed'),
-                    ...(day.school === 'closed' ? { careGap: true as const } : {}),
-                    detail: `${stamp(gap.start)} – ${stamp(gap.end)}. Confirm who can cover this time.`,
-                  }))
-              : [];
-          const covered = !lead && day.coverage === 'covered' && extendedCareFinding(day, now);
-          if (covered) {
-            gaps.push({
-              key: findingKey(['confirmed-care', day.childId, day.date]),
-              childId: day.childId,
-              title: covered.title,
-              detail: covered.detail,
-            });
-          }
-          if (
-            !lead &&
-            day.school === 'early-dismissal' &&
-            day.pickupAt &&
-            Date.parse(day.pickupAt) > +now
-          ) {
-            const detail = day.coverage === 'unverified' ? ' Care after pickup is unverified.' : '';
-            gaps.unshift({
-              key: findingKey(['early-pickup', day.childId, day.date, day.pickupAt]),
-              childId: day.childId,
-              title: identify('Early pickup'),
-              detail: `${stamp(day.pickupAt)}.${detail}`,
-            });
-          }
-          if (
-            day.school === 'closed' &&
-            schoolChildren.has(day.childId) &&
-            day.date >= ownerLocalDay(day.timeZone, now)
-          ) {
-            const date = closureDates.format(new Date(`${day.date}T12:00:00Z`));
-            const coverage = day.coverage === 'unverified' ? unknownCoverage : '';
-            gaps.push({
-              key: findingKey(['school-closure', day.childId, day.date]),
-              childId: day.childId,
-              title: identify('School closed'),
-              detail: `${date}.${coverage}`,
-              closure: true,
-              ...(day.coverage === 'covered' ? { coveredClosure: true as const } : {}),
-            });
-          }
-          return gaps;
-        })
-      : [];
-  const partialCalendar = Boolean(!lead && calendarReader && calendar?.complete !== true);
-  const partialCare = Boolean(
-    readCare && (!careCurrent || care?.days.some((day) => day.coverage === 'unverified')),
-  );
-  const complete = !partialCalendar && !partialCare;
   const { monday, lastDay, scope } = window;
-  const receiptKeys = [
-    ...new Set(
-      careFindings.filter(({ careGap, closure }) => careGap || closure).map(({ key }) => key),
-    ),
-  ];
 
   // The final provider read precedes the transaction, which fences local authority and evidence age.
   const school = lead
@@ -451,6 +383,89 @@ export async function weeklyReviewJob(
     (await rota.stillCurrent(clock()).catch(() => false))
       ? rota
       : null;
+  const assessedDays = (care?.days ?? []).map((day) =>
+    lead ? day : assessScheduledCareWithDuty(day, now, rotaReceipt),
+  );
+  const careFindings =
+    careCurrent && care
+      ? assessedDays.flatMap((day): Finding[] => {
+          if (lead && !leadDates.get(day.childId)?.has(day.date)) return [];
+          const label = day.childLabel?.replace(/\s+/g, ' ').trim().slice(0, 80);
+          const identify = (title: string) => (label ? `${label} · ${title}` : title);
+          const gaps: Finding[] =
+            day.coverage === 'uncovered'
+              ? day.gaps
+                  .filter((gap) => Date.parse(gap.end) > +now)
+                  .map((gap) => ({
+                    key: findingKey(['care', day.childId, gap.start, gap.end]),
+                    childId: day.childId,
+                    title: identify('Care coverage needed'),
+                    ...(day.school === 'closed' ? { careGap: true as const } : {}),
+                    detail: `${stamp(gap.start)} – ${stamp(gap.end)}. Confirm who can cover this time.`,
+                  }))
+              : [];
+          const covered =
+            !lead &&
+            (day.coverage === 'covered' || day.extendedCare?.primaryDutyNeedsConfirmation) &&
+            extendedCareFinding(day, now);
+          if (covered) {
+            gaps.push({
+              key: findingKey([
+                day.coverage === 'covered' ? 'confirmed-care' : 'care-needs-confirmation',
+                day.childId,
+                day.date,
+              ]),
+              childId: day.childId,
+              title: covered.title,
+              detail: covered.detail,
+            });
+          }
+          if (day.extendedCare?.onCallUsed) for (const finding of gaps) finding.rotaBound = true;
+          if (
+            !lead &&
+            day.school === 'early-dismissal' &&
+            day.pickupAt &&
+            Date.parse(day.pickupAt) > +now
+          ) {
+            const detail = day.coverage === 'unverified' ? ' Care after pickup is unverified.' : '';
+            gaps.unshift({
+              key: findingKey(['early-pickup', day.childId, day.date, day.pickupAt]),
+              childId: day.childId,
+              title: identify('Early pickup'),
+              detail: `${stamp(day.pickupAt)}.${detail}`,
+            });
+          }
+          if (
+            day.school === 'closed' &&
+            schoolChildren.has(day.childId) &&
+            day.date >= ownerLocalDay(day.timeZone, now)
+          ) {
+            const date = closureDates.format(new Date(`${day.date}T12:00:00Z`));
+            const coverage = day.coverage === 'unverified' ? unknownCoverage : '';
+            gaps.push({
+              key: findingKey(['school-closure', day.childId, day.date]),
+              childId: day.childId,
+              title: identify('School closed'),
+              detail: `${date}.${coverage}`,
+              closure: true,
+              ...(day.extendedCare?.onCallUsed && { rotaBound: true as const }),
+              ...(day.coverage === 'covered' ? { coveredClosure: true as const } : {}),
+            });
+          }
+          return gaps;
+        })
+      : [];
+  const partialCalendar = Boolean(!lead && calendarReader && calendar?.complete !== true);
+  const partialCare = Boolean(
+    readCare && (!careCurrent || assessedDays.some((day) => day.coverage === 'unverified')),
+  );
+  const complete = !partialCalendar && !partialCare;
+  const receiptKeys = [
+    ...new Set(
+      careFindings.filter(({ careGap, closure }) => careGap || closure).map(({ key }) => key),
+    ),
+  ];
+
   const rotaExpected = Boolean(rota && rota.state !== 'off');
   let rejectedWrite = false;
 
@@ -493,7 +508,8 @@ export async function weeklyReviewJob(
       : careFindings.flatMap((finding) => {
           const child = finding.childId;
           if (!child || staleSchools.has(child)) return [];
-          if (!staleCare.has(child)) return finding.coveredClosure && !lead ? [] : [finding];
+          if (!staleCare.has(child) && (!finding.rotaBound || verifiedRota))
+            return finding.coveredClosure && !lead ? [] : [finding];
           return finding.closure
             ? [
                 {

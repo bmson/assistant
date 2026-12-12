@@ -144,12 +144,18 @@ export function briefingSchoolPickupIsCurrent(
 export interface BriefingSchoolCarePublication {
   plan: import('./weekly-care-plan.js').WeeklyCarePlanFence;
   caregiver?: import('./household-calendar-consent.js').ConfirmedCareFence;
+  onCall?: SchoolCareOnCallFence;
   ownerDay: string;
   ownerTimeZone: string;
   schoolDay: string;
   schoolTimeZone: string;
   expiresAt: Date;
   endsAt: string;
+}
+
+export interface SchoolCareOnCallFence {
+  binding: import('./google-calendar-connection.js').OnCallBinding;
+  expiresAt: string;
 }
 
 export function briefingSchoolCareIsCurrent(
@@ -160,6 +166,7 @@ export function briefingSchoolCareIsCurrent(
   return (
     source.ownerTimeZone === currentOwnerZone &&
     source.expiresAt > at &&
+    (!source.onCall || Date.parse(source.onCall.expiresAt) > +at) &&
     Date.parse(source.endsAt) > +at &&
     ownerLocalDay(source.ownerTimeZone, at) === source.ownerDay &&
     ownerLocalDay(source.schoolTimeZone, at) === source.schoolDay

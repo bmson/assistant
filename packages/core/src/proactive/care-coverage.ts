@@ -1,6 +1,7 @@
 import type {
   ConfirmedCareFence,
   SchoolCareAuthority,
+  SchoolCareOnCallFence,
   WeeklyCarePlanFence,
   WeeklyCarePlanRecord,
 } from '@assistant/persistence';
@@ -141,6 +142,8 @@ export interface CareCoverageDay {
     ownerOutOfOffice?: CareInterval;
     caregiver?: readonly CareInterval[];
     caregiverUnverified?: true;
+    onCallUsed?: true;
+    primaryDutyNeedsConfirmation?: true;
   };
   /** Positive owner evidence for the scheduled review. Other care never inherits this policy. */
   confirmedOwnerCare?: {
@@ -184,6 +187,12 @@ export function extendedCareFinding(day: CareCoverageDay, at: Date) {
     };
   const gaps =
     day.coverage === 'uncovered' ? day.gaps.filter(({ end }) => Date.parse(end) > +at) : [];
+  if (day.extendedCare.primaryDutyNeedsConfirmation)
+    return {
+      title: title('Care coverage needs confirmation'),
+      detail: 'Confirm whether you can provide care during primary on-call duty.',
+      endsAt: day.requiredCare.end,
+    };
   const lastGap = gaps.at(-1);
   return lastGap
     ? {
@@ -242,6 +251,64 @@ export function primaryDutyCareImpact(day: CareCoverageDay, shift: CareInterval)
       return interval ? [interval] : [];
     }),
   ).map(serialize);
+}
+
+export function scheduledCareDutyWindow(day: CareCoverageDay, now: Date) {
+  const required = day.requiredCare;
+  return day.extendedCare &&
+    required &&
+    Date.parse(required.end) > +now &&
+    primaryDutyCareImpact(day, required).length
+    ? required
+    : null;
+}
+
+/** Reconcile duty with the same coverage that already accounts for time away and independent care. */
+export function assessScheduledCareWithDuty(
+  day: CareCoverageDay,
+  now: Date,
+  rota: {
+    window: { timeMin: string; timeMax: string };
+    shifts: readonly (CareInterval & { duty: 'primary' | 'secondary' })[];
+  } | null,
+): CareCoverageDay {
+  const required = scheduledCareDutyWindow(day, now);
+  if (!required || !day.extendedCare) return day;
+  const blocks = day.confirmedOwnerCare?.primaryDutyBlocksCare;
+  if (
+    !rota ||
+    Date.parse(rota.window.timeMin) > Date.parse(required.start) ||
+    Date.parse(rota.window.timeMax) < Date.parse(required.end)
+  ) {
+    return blocks ? { ...day, coverage: 'unverified', gaps: [] } : day;
+  }
+  const extendedCare = { ...day.extendedCare, onCallUsed: true as const };
+  const impacts = rota.shifts
+    .filter(({ duty }) => duty === 'primary')
+    .flatMap((shift) => primaryDutyCareImpact(day, shift));
+  if (!impacts.length) return { ...day, extendedCare };
+  if (!blocks)
+    return {
+      ...day,
+      extendedCare: { ...extendedCare, primaryDutyNeedsConfirmation: true },
+      coverage: 'unverified',
+      gaps: [],
+    };
+  if (day.extendedCare.caregiverUnverified)
+    return { ...day, extendedCare, coverage: 'unverified', gaps: [] };
+  const window = exactInterval(required);
+  if (!window) return { ...day, extendedCare, coverage: 'unverified', gaps: [] };
+  const uncovered = [...day.gaps, ...impacts].flatMap((slot) => {
+    const interval = exactInterval(slot);
+    return interval ? [interval] : [];
+  });
+  const remainingCoverage = subtract(window, uncovered);
+  return {
+    ...day,
+    extendedCare,
+    coverage: 'uncovered',
+    gaps: subtract(window, remainingCoverage).map(serialize),
+  };
 }
 
 function calendarIntervals(
@@ -315,6 +382,7 @@ export interface CareCoverageWitness {
   carePlanFences?: WeeklyCarePlanFence[];
   schoolAuthorities?: SchoolCareAuthority[];
   caregiverFences?: Array<{ childId: string; source: ConfirmedCareFence }>;
+  onCall?: SchoolCareOnCallFence;
 }
 
 export async function readWeeklyCareCoverage(

@@ -53,6 +53,7 @@ import {
   morningCommitmentIsCurrent,
   morningCommitmentSourceIds,
   nextCivilDay,
+  onCallBindingCurrent,
   ownerLocalDay,
   parseSignal,
   priorEveningPublicationKeys,
@@ -72,6 +73,7 @@ import { readFirestoreDeliveryText } from './briefing.js';
 import { readFirestoreSavedBriefing } from './briefing-watchdog.js';
 import { conversationDocument } from './conversation-document.js';
 import { readFirestoreGiftThankYou } from './gift-thank-you.js';
+import { readFirestoreHouseholdCalendarInTransaction } from './google-calendar-connections.js';
 import { readFirestoreGroundedBillNomination } from './grounded-bill.js';
 import { messageRecord } from './messages.js';
 import { readFirestoreNewsClaim } from './news-briefing.js';
@@ -1105,7 +1107,14 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
               this.agentId,
               source.caregiver,
               this.store.now(),
-            )))
+            ))) ||
+          (source.onCall &&
+            (source.onCall.binding.ownerId !== this.agentId ||
+              !onCallBindingCurrent(
+                (await readFirestoreHouseholdCalendarInTransaction(tx, this.store, this.agentId))
+                  .household,
+                source.onCall.binding,
+              )))
         )
           inactiveSchoolCareChildIds.push(source.plan.childId);
       }

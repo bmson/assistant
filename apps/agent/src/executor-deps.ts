@@ -65,7 +65,7 @@ import { outdoorCalendarReader } from './outdoor-calendar-reader.js';
 import { renewalDigestJob } from './renewal-digest-job.js';
 import { repairRepositoryReader } from './repair-repository.js';
 import { savedSchoolCareSources } from './saved-school-care.js';
-import { weeklyOnCallReader } from './weekly-on-call.js';
+import { morningCareWithDuty, weeklyOnCallReader } from './weekly-on-call.js';
 import { weeklyReconnectJob } from './weekly-reconnect-job.js';
 import {
   type WeeklyCalendarReader,
@@ -305,6 +305,16 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
       ? { ...result, selection }
       : { events: [], complete: false };
   };
+  const readOnCall = weeklyOnCallReader(deps);
+  const weeklyCare: ExecutorDeps['weeklyCareReader'] = careSources
+    ? (request, onAssessment) =>
+        readOwnerWeeklyCareCoverage(
+          request,
+          careSources,
+          deps.persistence?.toolExecution,
+          onAssessment,
+        )
+    : undefined;
   return {
     db: deps.db,
     ...(weeklyAuditWritesAllowed
@@ -362,15 +372,8 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
         }
       : {}),
     householdTravelReviewReader: householdTravelReviewReader(deps),
-    weeklyCareReader: careSources
-      ? (request, onAssessment) =>
-          readOwnerWeeklyCareCoverage(
-            request,
-            careSources,
-            deps.persistence?.toolExecution,
-            onAssessment,
-          )
-      : undefined,
+    weeklyCareReader: weeklyCare,
+    morningCareReader: weeklyCare ? morningCareWithDuty(weeklyCare, readOnCall, clock) : undefined,
     persistence: deps.persistence,
     documentExtractionRepository: deps.documentExtractionRepository,
     importJobRepository: deps.importJobRepository,
@@ -409,7 +412,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
               : null;
           }),
         savedSchool?.readDismissals,
-        weeklyOnCallReader(deps),
+        readOnCall,
       ),
     dispatcher: deps.dispatcher,
     savedNewsSearch: savedNewsSearchForAgent(deps),

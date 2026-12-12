@@ -30,6 +30,7 @@ import {
   postgresSchoolPickupCurrent,
   postgresWeeklyCareCurrent,
   proactiveMoments,
+  readLockedPostgresHouseholdCalendar,
   readPostgresBirthdayGift,
   readPostgresGiftThankYou,
   readPostgresGroundedBillNomination,
@@ -95,6 +96,7 @@ import {
   morningCommitmentIsCurrent,
   morningCommitmentSourceIds,
   nextCivilDay,
+  onCallBindingCurrent,
   ownerLocalDay,
   parseSignal,
   priorEveningPublicationKeys,
@@ -1433,7 +1435,14 @@ export async function postOwnerNoticeWithDecisionFence(
             input.agentId,
             source.caregiver,
             new Date(),
-          )))
+          ))) ||
+        (source.onCall &&
+          (source.onCall.binding.ownerId !== input.agentId ||
+            !onCallBindingCurrent(
+              (await readLockedPostgresHouseholdCalendar(tx as unknown as Db, input.agentId))
+                .household,
+              source.onCall.binding,
+            )))
       )
         inactiveSchoolCareChildIds.push(source.plan.childId);
     }
