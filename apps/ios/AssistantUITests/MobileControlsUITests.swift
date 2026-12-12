@@ -36,6 +36,10 @@ final class MobileControlsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(
             format: "label CONTAINS %@ AND label CONTAINS %@", "GMT-7", "GMT-8"
         )).firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label CONTAINS %@ AND label CONTAINS %@",
+            "Overlap ", "GMT-7", "GMT-8"
+        )).firstMatch.exists)
         let link = app.descendants(matching: .any)["Open Fictional repeated-hour meeting in calendar"].firstMatch
         try revealTogether([link], surface: app, app: app, fullyVisible: false)
         link.tap()

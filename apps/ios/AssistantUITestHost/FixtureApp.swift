@@ -281,7 +281,28 @@ private struct FixtureRoot: View {
     }
 
     private var calendarSupportMessage: ChatMessage {
-        ChatMessage(id: "fixture-saved-calendar-response", role: .assistant, parts: [
+        let conflictStart = "2026-11-01T08:30:00Z"
+        let conflictEnd = "2026-11-01T09:30:00Z"
+        let eventGroup: (String) -> JSONValue = { title in
+            .object(["events": .array([.object([
+                "title": .string(title),
+                "start": .string(conflictStart),
+                "end": .string(conflictEnd),
+                "calendar": .string("Fixture Calendar"),
+            ])])])
+        }
+        let conflict: JSONValue = .object([
+            "kind": .string("calendar-conflicts"),
+            "id": .string("fictional-calendar-conflict-fold"),
+            "title": .string("Fictional saved overlap"),
+            "timeZone": .string("America/Los_Angeles"),
+            "conflicts": .array([.object([
+                "overlapStart": .string(conflictStart),
+                "overlapEnd": .string(conflictEnd),
+                "groups": .array([eventGroup("Fictional first event"), eventGroup("Fictional second event")]),
+            ])]),
+        ])
+        return ChatMessage(id: "fixture-saved-calendar-response", role: .assistant, parts: [
             .init(type: "text", text: "One event spans the repeated hour."),
             .init(type: "data-card", data: .object([
                 "kind": .string("calendar-event"),
@@ -292,6 +313,7 @@ private struct FixtureRoot: View {
                 "timeZone": .string("America/Los_Angeles"),
                 "calendarLink": .object(["url": .string("https://calendar.google.com/event?eid=fictional-a13-fold")]),
             ])),
+            .init(type: "data-card", data: conflict),
             .init(type: "data-card", data: .object([
                 "kind": .string("drive-results"),
                 "id": .string("fictional-drive"),

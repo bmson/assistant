@@ -200,6 +200,33 @@ describe('compact calendar conflict cards', () => {
     expect(html).toContain('Attendance details</summary>');
     expect(html).not.toContain('rounded-full border border-edge');
   });
+
+  it('shows both repeated-hour offsets and falls back to the saved owner zone', () => {
+    const start = '2026-11-01T08:30:00Z';
+    const end = '2026-11-01T09:30:00Z';
+    const card = {
+      kind: 'calendar-conflicts',
+      title: 'Synthetic overlap',
+      timeZone: 'Invalid/Zone',
+      conflicts: [
+        {
+          overlapStart: start,
+          overlapEnd: end,
+          groups: ['First fixture', 'Second fixture'].map((title) => ({
+            events: [{ title, start, end }],
+          })),
+        },
+      ],
+    };
+    const ownerZone = 'America/Los_Angeles';
+    const ownerMarkup = renderToStaticMarkup(<ResponseCards cards={[card]} timeZone={ownerZone} />);
+    expect(ownerMarkup).toContain('1:30 AM GMT-7');
+    expect(ownerMarkup).toContain('1:30 AM GMT-8');
+    const cardMarkup = renderToStaticMarkup(
+      <ResponseCards cards={[{ ...card, timeZone: ownerZone }]} timeZone="Asia/Tokyo" />,
+    );
+    expect(cardMarkup).toBe(ownerMarkup);
+  });
 });
 
 describe('calendar agenda briefing', () => {
