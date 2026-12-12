@@ -53,6 +53,8 @@ vi.mock('@/lib/mobile-access-token', () => ({
 vi.mock('@/app/settings/actions', () => ({
   getSchoolDeadlineSetting: async () => false,
   setSchoolDeadlineSetting: async () => {},
+  getWeeklyRenewalSetting: async () => false,
+  setWeeklyRenewalSetting: async () => {},
   rotateMobileToken: async () => ({ error: 'Synthetic preview only.' }),
 }));
 vi.mock('@/lib/server', () => ({
