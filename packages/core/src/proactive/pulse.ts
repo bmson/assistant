@@ -170,6 +170,7 @@ const MAIL_WINDOW_HOURS = 12;
 const MAIL_MIN_AGE_HOURS = 3;
 /** Only genuinely important mail earns an out-of-band nudge of its own. */
 const MAIL_MIN_IMPORTANCE = 4;
+const MAIL_REFRESH_LIMIT = 5;
 const MAX_SUMMARY_CHARS = 400;
 /**
  * The two moments the pulse treats as equally the most worth interrupting
@@ -311,6 +312,17 @@ function comparePulseMoments(a: PulseMoment, b: PulseMoment): number {
   );
 }
 
+function pulseFrameworkScore(moment: PulseMoment, novelty: number, preference: number): number {
+  return scoreEligibleMoment(moment.kind, {
+    ...(moment.securityIncident ? { consequence: 3 as const } : {}),
+    urgency: 0.5 + 0.5 * (moment.urgency ?? 0),
+    confidence: moment.sourceConfidence ?? 1,
+    ...moment.leadFactors,
+    novelty,
+    preference,
+  });
+}
+
 function timeUrgency(iso: string, now: Date, horizonMinutes: number): number {
   const away = minutesUntil(iso, now);
   if (away === null || !Number.isFinite(away) || away <= 0 || horizonMinutes <= 0) return 0;
@@ -380,14 +392,7 @@ export async function persistNextPulseMoment(
           !!moment.securityIncident,
           ranking.disabledKinds,
         );
-        const frameworkScore = scoreEligibleMoment(moment.kind, {
-          ...(moment.securityIncident ? { consequence: 3 as const } : {}),
-          urgency: 0.5 + 0.5 * (moment.urgency ?? 0),
-          confidence: moment.sourceConfidence ?? 1,
-          ...moment.leadFactors,
-          novelty: said ? 0 : 1,
-          preference: disabled ? 0 : 1,
-        });
+        const frameworkScore = pulseFrameworkScore(moment, said ? 0 : 1, disabled ? 0 : 1);
         if (said) alreadySaidKeys.push(moment.key);
         if (disabled) disabledKeys.push(moment.key);
         return frameworkScore > 0 ? [{ ...moment, frameworkScore }] : [];
@@ -1531,7 +1536,7 @@ export async function refreshPulseMail(
 ): Promise<PulseMail[]> {
   if (!reader) return [];
   const fresh: PulseMail[] = [];
-  for (const row of rows.slice(0, 5)) {
+  for (const row of rows.slice(0, MAIL_REFRESH_LIMIT)) {
     if (
       !row.providerThreadId ||
       !row.providerMessageId ||
@@ -1806,7 +1811,7 @@ export async function runPulse(
         until: ingestedBy,
         now,
         minImportance: MAIL_MIN_IMPORTANCE,
-        limit: 5,
+        limit: MAIL_REFRESH_LIMIT,
       }),
       store
         .dueBillMail?.(agent.id, {
@@ -1814,7 +1819,7 @@ export async function runPulse(
           ingestedBy,
           dueThrough: pulseBillDueThrough(agent.timezone, now),
           minImportance: MAIL_MIN_IMPORTANCE,
-          limit: 5,
+          limit: MAIL_REFRESH_LIMIT,
         })
         .catch(() => {
           // A dedicated lookup failure must not stop ordinary mail or Calendar notices.
@@ -1823,14 +1828,40 @@ export async function runPulse(
           return [];
         }) ?? [],
     ]);
-    const mail = await refreshPulseMail(
-      [...observedMail, ...observedBills],
-      deps.emailThreadReader,
-      now,
-      () => {
-        partialMail = true;
-      },
-    );
+    const observed = [...observedMail, ...observedBills];
+    let refreshOrder = observed;
+    if (deps.emailThreadReader && observed.length > MAIL_REFRESH_LIMIT) {
+      const mailPreferences = await store.rankingState?.(agent.id, []);
+      // Reserve provider reads for enabled contenders first. Spare slots can
+      // still refresh a retained row in case the owner re-enables it. This
+      // order is provisional until freshness and live admission are checked.
+      refreshOrder = observed
+        .map((row) => {
+          const moment = mailMoment(row, agent.timezone, now);
+          const security = !!moment.securityIncident;
+          const disabled = isPulseKindDisabled(
+            moment.kind,
+            security,
+            mailPreferences?.disabledKinds,
+          );
+          return {
+            row,
+            disabled,
+            security,
+            score: rankingDedupeV2 ? pulseFrameworkScore(moment, 1, disabled ? 0 : 1) : 0,
+          };
+        })
+        .sort(
+          (a, b) =>
+            Number(a.disabled) - Number(b.disabled) ||
+            Number(b.security) - Number(a.security) ||
+            b.score - a.score,
+        )
+        .map(({ row }) => row);
+    }
+    const mail = await refreshPulseMail(refreshOrder, deps.emailThreadReader, now, () => {
+      partialMail = true;
+    });
 
     const dueCommitments = await store
       .dueCommitments(agent.id, {
@@ -1913,7 +1944,7 @@ export async function runPulse(
         calendar: calendar ? (calendar.complete ? 'complete' : 'partial') : 'unavailable',
         mail: !deps.emailThreadReader
           ? 'unavailable'
-          : partialMail || observedMail.length + observedBills.length > 5
+          : partialMail || observed.length > MAIL_REFRESH_LIMIT
             ? 'partial'
             : 'bounded records checked',
       };
