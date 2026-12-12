@@ -243,6 +243,18 @@ struct MessageBubble: View {
                             RichResponseCards(cards: calendarCards, savedMessageId: message.id)
                         }
                     }
+                    let fileAndMailCards = responseCards.filter { card in
+                        switch card {
+                        case .drive, .emails, .thread: true
+                        default: false
+                        }
+                    }
+                    if !fileAndMailCards.isEmpty {
+                        CardDisclosure(collapsedLabel: "Sources and details", expandedLabel: "Hide sources and details",
+                                       standalone: true, showsBottomCollapse: true) {
+                            RichResponseCards(cards: fileAndMailCards, savedMessageId: message.id)
+                        }
+                    }
                 }
                 if message.role == .assistant, !message.recallSources.isEmpty {
                     recallNote
