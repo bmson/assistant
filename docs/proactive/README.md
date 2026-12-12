@@ -92,6 +92,8 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 
 A13 saved iPhone briefing fallback is in review. Both agenda layouts use the authenticated owner zone when a saved card has no valid zone.
 
+A13 notification confirmations use the authenticated owner zone for saved mail snoozes and commitment decisions. The offset distinguishes the two repeated-hour times.
+
 The person card opens confirmed occasions. Today uses the saved owner time zone and reports unavailable sources separately.
 
 The Scoreboard shows the saved or latest confirmed fetch in the owner’s time zone on web and iPhone.
