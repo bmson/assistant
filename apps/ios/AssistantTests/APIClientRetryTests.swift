@@ -9215,6 +9215,88 @@ extension APIClientRetryTests {
     }
 
     @MainActor
+    func testSingleApprovalNotificationOpensOnlyItsCurrentSignedInReview() async throws {
+        let model = try await notificationModel()
+        let targetID = notificationSideID
+        let pending = pendingApproval(id: targetID, summary: "Review the fictional RSVP")
+        let neighbor = pendingApproval(id: notificationOtherID, summary: "Review a different draft")
+        let category = NotificationManager.approvalReviewCategory
+        let payload: [AnyHashable: Any] = [
+            "route": "approvals", "agentId": notificationOwner, "reviewApprovalId": targetID,
+        ]
+        XCTAssertNil(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier, category: "ASSISTANT_UPDATE", userInfo: payload
+        ))
+        XCTAssertNil(NotificationManager.responseDestination(
+            NotificationManager.approveAction, category: category, userInfo: payload
+        ))
+
+        for action in [UNNotificationDefaultActionIdentifier, NotificationManager.reviewApprovalsAction] {
+            StubURLProtocol.prime([.success(status: 200, body: try overviewBody(pending: [neighbor, pending]))])
+            let destination = try XCTUnwrap(NotificationManager.responseDestination(
+                action, category: category, userInfo: payload
+            ))
+            await model.openNotificationDestination(destination)
+            XCTAssertEqual(model.navigationPath, [.route(.approvals), .approvalReview(id: targetID)])
+            XCTAssertEqual(StubURLProtocol.attempts, ["GET"])
+            XCTAssertEqual(StubURLProtocol.urls.first?.path, "/api/mobile/v1/overview")
+            model.syncNavigationPath([.route(.approvals)])
+        }
+
+        // A missing exact request opens its existing unavailable state, even when another approval is pending.
+        StubURLProtocol.prime([.success(status: 200, body: try overviewBody(pending: [neighbor]))])
+        let stale = try XCTUnwrap(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier, category: category, userInfo: payload
+        ))
+        await model.openNotificationDestination(stale)
+        XCTAssertEqual(model.navigationPath, [.route(.approvals), .approvalReview(id: targetID)])
+        XCTAssertEqual(model.overview?.approvals.pending.map(\.id), [neighbor.id])
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET"])
+
+        model.present(.today)
+        StubURLProtocol.prime([])
+        let foreign = try XCTUnwrap(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier, category: category,
+            userInfo: ["route": "approvals", "agentId": "another-owner", "reviewApprovalId": targetID]
+        ))
+        await model.openNotificationDestination(foreign)
+        XCTAssertEqual(model.navigationPath, [.route(.today)])
+        XCTAssertTrue(StubURLProtocol.attempts.isEmpty)
+    }
+
+    @MainActor
+    func testTargetlessPushesKeepTheirSignedInDestinations() async throws {
+        let model = try await notificationModel()
+        let owner = ["agentId": notificationOwner]
+        let approval = try XCTUnwrap(NotificationManager.responseDestination(
+            NotificationManager.reviewApprovalsAction, category: NotificationManager.approvalReviewCategory,
+            userInfo: owner.merging(["route": "approvals"]) { current, _ in current }
+        ))
+        let canary = try XCTUnwrap(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier, category: "ASSISTANT_UPDATE",
+            userInfo: owner.merging(["route": "settings", "section": "noticing"]) { current, _ in current }
+        ))
+        await model.openNotificationDestination(approval)
+        XCTAssertEqual(model.navigationPath, [.route(.approvals)])
+        await model.openNotificationDestination(canary)
+        XCTAssertEqual(model.navigationPath, [.route(.noticing)])
+
+        // Watchdog and ordinary targetless updates share the primary Chat entry point.
+        let chat = try XCTUnwrap(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier, category: "ASSISTANT_UPDATE",
+            userInfo: owner.merging(["route": "chat"]) { current, _ in current }
+        ))
+        for _ in ["watchdog", "update"] {
+            model.present(.noticing)
+            StubURLProtocol.prime([.success(status: 200, body: try JSONEncoder().encode(notificationConversation(notificationPrimaryID)))])
+            await model.openNotificationDestination(chat)
+            XCTAssertEqual(model.navigationPath, [])
+            XCTAssertEqual(model.conversationId, notificationPrimaryID)
+            XCTAssertEqual(StubURLProtocol.attempts, ["GET"])
+        }
+    }
+
+    @MainActor
     func testLegacyChatNotificationReturnsToMainConversationFromASideChat() async throws {
         let model = try await notificationModel()
         StubURLProtocol.prime([.success(status: 200, body: try JSONEncoder().encode(notificationConversation(notificationSideID)))])

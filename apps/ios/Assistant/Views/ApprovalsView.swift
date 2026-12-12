@@ -5,6 +5,7 @@ private struct ApprovalDestination: Hashable {
 }
 
 struct ApprovalsView: View {
+    var reviewID: String? = nil
     @Environment(AppModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -17,6 +18,21 @@ struct ApprovalsView: View {
     @State private var selectedApproval: ApprovalDestination?
 
     var body: some View {
+        Group {
+            if let reviewID {
+                approvalDetail(id: reviewID)
+            } else {
+                queue
+            }
+        }
+        .sensoryFeedback(.success, trigger: decisionSuccessFeedback)
+        .sensoryFeedback(.error, trigger: decisionErrorFeedback)
+        .sheet(item: $editingApproval) { item in
+            NavigationStack { ApprovalPayloadEditor(item: item) }
+        }
+    }
+
+    private var queue: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 AssistantSegments(
@@ -99,11 +115,6 @@ struct ApprovalsView: View {
                 }
             }
 #endif
-        }
-        .sensoryFeedback(.success, trigger: decisionSuccessFeedback)
-        .sensoryFeedback(.error, trigger: decisionErrorFeedback)
-        .sheet(item: $editingApproval) { item in
-            NavigationStack { ApprovalPayloadEditor(item: item) }
         }
     }
 
