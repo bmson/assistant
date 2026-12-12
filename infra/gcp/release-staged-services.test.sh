@@ -266,6 +266,29 @@ for env_str in web_updates:
     assert 'ASSISTANT_RELEASE_SOURCE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' in env_str
 PY
 
+reset_case; prepare_firestore_state
+python3 - "$TEST_ROOT/state.json" <<'PY'
+import json,sys
+p=sys.argv[1]; s=json.load(open(p))
+for service in ('assistant-agent','assistant-web'):
+    env=s[service]['env']; env['ESTIMATED_COST_APPROVAL_ENABLED']='true'; env['ESTIMATED_COST_PROVIDER_SOURCE_JSON']='{"sourceRelease":"old"}'
+open(p,'w').write(json.dumps(s))
+PY
+release_preflight_compatibility agent,web || fail 'approvals-on pair should pass preflight'
+release_staged_services >"$TEST_ROOT/approvals-on.log" || fail 'approvals-on pair should promote with approvals off'
+grep -q 'Spending approvals are on in the serving release' "$TEST_ROOT/approvals-on.log" ||
+  fail 'release must say approvals start off when they were on'
+python3 - "$STUB_SERVICE_UPDATE_CALLS" <<'PY'
+import json,sys
+updates=[json.loads(line) for line in open(sys.argv[1])]
+staged={x[3]:x[x.index('--update-env-vars')+1] for x in updates if '--image' in x}
+assert set(staged)=={'assistant-agent','assistant-web'}, staged
+for name,env_str in staged.items():
+    items=env_str.split(',')
+    assert 'ESTIMATED_COST_APPROVAL_ENABLED=false' in items, (name, env_str)
+    assert 'ESTIMATED_COST_PROVIDER_SOURCE_JSON=' in items, (name, env_str)
+PY
+
 reset_case; prepare_firestore_state; export RELEASE_MODULES=browser RESUME_LIVE_PROBE_FAIL=1 FAIL_REPAUSE=1
 if release_staged_services; then fail 'failed repause must stop automatic rollback'; fi
 
