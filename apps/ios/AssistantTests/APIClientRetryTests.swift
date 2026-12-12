@@ -6867,7 +6867,8 @@ extension APIClientRetryTests {
         XCTAssertTrue(model.canAdmitOrdinarySend, diagnostics())
 
         model.send("Replacement owner's independent turn")
-        let replacementPollHeld = try await waitForReplyPollFixture {
+        // The replacement turn posts and then polls; a loaded CI simulator has taken over 3 s.
+        let replacementPollHeld = try await waitForReplyPollFixture(seconds: 10) {
             StubURLProtocol.isHoldingResponse(path: statusPath)
         }
         try requireReplyPollFixtureStage(replacementPollHeld, "The replacement task did not poll. \(diagnostics())")
