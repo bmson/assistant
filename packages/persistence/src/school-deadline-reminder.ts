@@ -55,6 +55,8 @@ type CanonicalMail = Pick<
 >;
 
 export interface SchoolDeadlineCandidate {
+  /** Typed C2 provenance for the Firestore owner audit. */
+  ownerAuditSource?: { id: string; formIdentity: string; validFrom: string };
   cutoff: SchoolFormDeadline;
   ingestId: string;
   channelMessageId: string;
@@ -209,6 +211,15 @@ function schoolDeadlineFromMail(
   if (!cutoff || stored.length !== 1 || !isDeepStrictEqual(stored[0], cutoff)) return null;
   return {
     cutoff,
+    ...(signal?.authority === 'owner' && row.contentTrust === 'owner' && message.origin === 'owner'
+      ? {
+          ownerAuditSource: {
+            id: signal.id,
+            formIdentity: signal.formIdentity,
+            validFrom: signal.validFrom,
+          },
+        }
+      : {}),
     ingestId: row.id,
     channelMessageId: row.channelMessageId,
     messageId: message.id,

@@ -3,10 +3,12 @@ import {
   type EmailBillStatus,
   emailBillStatus,
   type GroundedBillWindow,
+  groundedBillDueDay,
+  groundedBillDueDayKey,
   groundedBillFromSource,
   groundedBillNoteId,
 } from '@assistant/persistence';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { emailIngestReadableSql } from './email-ingest-readiness.js';
 import {
@@ -15,6 +17,7 @@ import {
   emailIngest,
   emailObserverSources,
   messages,
+  proactiveMoments,
 } from './schema.js';
 
 export async function readPostgresEmailBillStatus(
@@ -97,7 +100,16 @@ export async function readPostgresGroundedBill(
     (await readPostgresEmailBillStatus(db, agentId, bill.invoice, window.now)).kind !== 'due'
   )
     return null;
-  return bill;
+  const prior = await db
+    .select({ momentKey: proactiveMoments.momentKey, deliveredAt: proactiveMoments.deliveredAt })
+    .from(proactiveMoments)
+    .where(
+      and(
+        eq(proactiveMoments.agentId, agentId),
+        inArray(proactiveMoments.momentKey, [bill.momentKey, groundedBillDueDayKey(bill, window)]),
+      ),
+    );
+  return groundedBillDueDay(bill, window, prior);
 }
 
 export async function readPostgresGroundedBillNomination(

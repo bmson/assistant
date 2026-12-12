@@ -138,7 +138,16 @@ import {
 import { postgresDream } from './dream.js';
 import type { WeeklyCareReader } from './executor/care-read.js';
 import { type HouseholdHandoffReader, householdAgendaEvents } from './household-conflict.js';
-import { MORNING_STACK_TARGET, morningCommitmentKey, selectMorningStack } from './morning-stack.js';
+import {
+  MORNING_STACK_TARGET,
+  morningCommitmentKey,
+  morningSchoolCareKey,
+  morningSchoolPickupKey,
+  morningWeatherCardId,
+  type RankedMorningWeather,
+  schoolPickupDisplay,
+  selectMorningStack,
+} from './morning-stack.js';
 import {
   hasVerifiedEventStart,
   OUTDOOR_FORECAST_HOURS,
@@ -158,7 +167,11 @@ import {
   readEarlyBriefingAuthority,
   type WakeBriefAuthorization,
 } from './wake-brief-authorization.js';
-import { currentWeatherImpact, weatherImpactEligible } from './weather-impact.js';
+import {
+  currentWeatherImpact,
+  weatherImpactEligible,
+  weatherImpactOccurrence,
+} from './weather-impact.js';
 
 /**
  * The standing briefing (anticipation layer, phase 2): one digest of what
@@ -1405,6 +1418,8 @@ export async function runBriefing(
     agentId?: string;
     trigger?: unknown;
     shipmentAudit?: ShipmentAuditObserver;
+    schoolAuditAttempt?: string;
+    observeSchoolQuiet?: () => Promise<void>;
     readNews?: () => Promise<NewsBriefingResult | null> | undefined;
     weatherImpact?: boolean;
   } = {},
@@ -1491,6 +1506,8 @@ async function composeBriefing(
         ? invitationReminderSlot(occurrence.due, agent.timezone)
         : null;
     const scheduledAt = occurrence?.due;
+    const rankSchoolLogistics =
+      morningStack && mailConfig.PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED;
     const readSchoolPickups = async (): Promise<BriefingSchoolPickupPublication[]> => {
       if (
         !opts.taskId ||
@@ -1504,25 +1521,31 @@ async function composeBriefing(
       const rows = await deps
         .schoolPickupReader({ ownerId: agent.id, scheduledAt, now: at })
         .catch(() => []);
-      return rows
+      const pickups = rows
         .filter(({ ownerId }) => ownerId === agent.id)
         .map((item) => ({
           ...item,
           ownerDay: intendedDate,
           ownerTimeZone: agent.timezone,
         }));
+      return rankSchoolLogistics
+        ? [...new Map(pickups.map((row) => [morningSchoolPickupKey(row), row])).values()]
+        : pickups;
     };
     let schoolPickups: BriefingSchoolPickupPublication[] = [];
-    const readSchoolCare = () =>
-      morningStack && scheduledAt && deps.readCare
-        ? readMorningCareCoverage(
-            deps.readCare,
-            agent.id,
-            agent.timezone,
-            scheduledAt,
-            opts.now ?? new Date(),
-          ).catch(() => [])
-        : Promise.resolve([]);
+    const readSchoolCare = async () => {
+      if (!morningStack || !scheduledAt || !deps.readCare) return [];
+      const rows = await readMorningCareCoverage(
+        deps.readCare,
+        agent.id,
+        agent.timezone,
+        scheduledAt,
+        opts.now ?? new Date(),
+      ).catch(() => []);
+      return rankSchoolLogistics
+        ? [...new Map(rows.map((row) => [morningSchoolCareKey(row), row])).values()]
+        : rows;
+    };
     let schoolCare: Awaited<ReturnType<typeof readSchoolCare>> = [];
     const occurrenceExpired = () =>
       intendedDate !== undefined &&
@@ -1667,6 +1690,8 @@ async function composeBriefing(
     const triggerSchedule = (opts.trigger as { payload?: { scheduleId?: string } } | null)?.payload
       ?.scheduleId;
     const schoolEnabled = preference?.scheduleEnabled && triggerSchedule === preference.scheduleId;
+    if (!schoolEnabled && opts.taskId && intendedDate)
+      await opts.observeSchoolQuiet?.().catch(() => undefined);
     const schoolDeadlineMail = schoolEnabled
       ? mail.filter((row) => hasSchoolFormDeadline(row.dates))
       : [];
@@ -2189,10 +2214,12 @@ async function composeBriefing(
             calendar: calendar?.complete ? salient : [],
             calendarLeadKeys,
             alreadyLedCalendar,
+            schoolPickups: rankSchoolLogistics ? schoolPickups : [],
+            schoolCare: rankSchoolLogistics ? schoolCare : [],
+            morningWeather: rankedWeather,
             displayEvent: displayCalendarEvent,
           })
         : { cards: [], calendarLeadKeys: [] };
-    let stack = selectStack();
     const outdoorEvents = visibleOutdoorForecastEvents(
       outdoorCalendar?.events ?? [],
       now,
@@ -2215,23 +2242,60 @@ async function composeBriefing(
             : undefined,
         )
       : undefined;
+    const rankWeatherImpact = morningStack && rankingV2 && includeWeatherImpact;
+    const excludedWeather = new Set<string>();
+    const checkWeatherImpact = () =>
+      includeWeatherImpact && deps.outdoorCalendarReader && readOutdoorForecasts
+        ? currentWeatherImpact(
+            deps.outdoorCalendarReader,
+            readOutdoorForecasts,
+            outdoorWindow,
+            'morning',
+            () => opts.now ?? new Date(),
+            agent.timezone,
+          )
+        : undefined;
+    const checkedWeather = async () => {
+      const projection = await checkWeatherImpact();
+      const evidence = new Map(projection?.evidence.map((item) => [item.occurrence, item]));
+      const sources = new Map(
+        (projection?.projection.visible ?? []).flatMap(({ source, rainEvidence }) => {
+          if (!rainEvidence) return [];
+          const occurrence = weatherImpactOccurrence(source);
+          return isDeepStrictEqual(evidence.get(occurrence), { occurrence, ...rainEvidence })
+            ? [[occurrence, source] as const]
+            : [];
+        }),
+      );
+      const candidates: RankedMorningWeather[] = (projection?.items ?? []).flatMap((item) => {
+        const occurrence = item.weatherImpact.occurrence;
+        const source = sources.get(occurrence);
+        const proof = evidence.get(occurrence);
+        return source && proof && !excludedWeather.has(occurrence)
+          ? [{ item, evidence: proof, source }]
+          : [];
+      });
+      return { projection, candidates };
+    };
+    let weather = rankWeatherImpact ? await checkedWeather() : undefined;
+    let rankedWeather = weather?.candidates ?? [];
     async function outdoorSections(publishing: boolean) {
-      const weatherImpact =
-        publishing && includeWeatherImpact && deps.outdoorCalendarReader && readOutdoorForecasts
-          ? await currentWeatherImpact(
-              deps.outdoorCalendarReader,
-              readOutdoorForecasts,
-              outdoorWindow,
-              'morning',
-              () => opts.now ?? new Date(),
-              agent.timezone,
-            )
+      const weatherImpact = rankWeatherImpact
+        ? weather?.projection
+        : publishing
+          ? await checkWeatherImpact()
           : undefined;
       const checked = weatherImpact?.projection ?? (await readOutdoorForecasts?.());
       const visible = checked?.visible ?? [];
       outdoorEventCount = visible.length;
       outdoorCoverageIncomplete ||= checked?.revoked === true;
-      const impacts = weatherImpact?.items ?? [];
+      const impacts = (weatherImpact?.items ?? []).filter(
+        ({ weatherImpact: item }) =>
+          !excludedWeather.has(item.occurrence) &&
+          !stack.cards.some(
+            ({ data }) => data.id === morningWeatherCardId(intendedDate ?? '', item.occurrence),
+          ),
+      );
       const forecasts = new Map(visible.map(({ event, note }) => [event, note]));
       const early: BriefingCalendarEvent[] = [];
       const late: BriefingCalendarEvent[] = [];
@@ -2300,6 +2364,14 @@ async function composeBriefing(
       : null;
     const readNews = intendedDate && opts.taskId ? opts.readNews : undefined;
     [schoolPickups, schoolCare] = await Promise.all([readSchoolPickups(), readSchoolCare()]);
+    let stack = selectStack();
+    const rankedCard = (key: string) => stack.cards.some(({ data }) => data.id === key);
+    const otherPickupSection = (): BriefingSection | undefined => {
+      const items = schoolPickups
+        .filter((row) => !rankedCard(morningSchoolPickupKey(row)))
+        .map(schoolPickupDisplay);
+      return items.length ? { type: 'attention', title: 'School pickup', items } : undefined;
+    };
     const hasBriefingContent = (securityIncidents: number) =>
       Boolean(householdTravel) ||
       stack.cards.some(({ data }) => data.urgencyLabel === 'Upcoming') ||
@@ -2524,7 +2596,11 @@ async function composeBriefing(
         (data.category === 'commitment' && data.urgencyLabel !== 'Upcoming'),
     );
     const leadOptions = hasRankedLead
-      ? stack.cards.map(({ data }) => truncateAtBoundary(`${data.title}. ${data.summary}`, 240))
+      ? stack.cards
+          // Protected school and weather details have in-app authority. Ranking does not
+          // give them model input authority.
+          .filter(({ data }) => data.category !== 'school' && data.category !== 'weather')
+          .map(({ data }) => truncateAtBoundary(`${data.title}. ${data.summary}`, 240))
       : [];
     if (
       morningStack &&
@@ -2695,31 +2771,13 @@ async function composeBriefing(
           ? listSection('attention', 'Household driving', [householdSetupConflict.item])
           : undefined,
         weatherSection(weatherResponseCards(ambient)[0]),
-        schoolPickups.length
-          ? {
-              type: 'attention' as const,
-              title: 'School pickup',
-              items: schoolPickups.map(({ date, pickupAt, source, timeZone, childLabel }) => {
-                const time = new Intl.DateTimeFormat('en-US', {
-                  timeZone,
-                  hour: 'numeric',
-                  minute: '2-digit',
-                  timeZoneName: 'short',
-                }).format(new Date(pickupAt));
-                return {
-                  title: `Early dismissal · pickup at ${time}`,
-                  detail: collapseWhitespace(childLabel).slice(0, 80),
-                  date,
-                  pickupAt,
-                  schoolOccurrence: source,
-                };
-              }),
-            }
-          : undefined,
+        otherPickupSection(),
         listSection(
           'attention',
           'School care',
-          schoolCare.map(({ item }) => item),
+          schoolCare
+            .filter((row) => !rankedCard(morningSchoolCareKey(row)))
+            .map(({ item }) => item),
         ),
         listSection('upcoming', 'People and important dates', occasionItems()),
         schoolDeadlines.length
@@ -2761,7 +2819,21 @@ async function composeBriefing(
               ),
             }
           : undefined,
-        listSection('attention', 'Commitments to follow through', life.commitments),
+        listSection(
+          'attention',
+          'Commitments to follow through',
+          morningStack && rankingV2
+            ? briefingLifeContext(
+                {
+                  commitments: legacyCommitments(stackCommitments).filter(
+                    (row) => !rankedCard(morningCommitmentKey(row)),
+                  ),
+                },
+                now,
+                agent.timezone,
+              ).commitments
+            : life.commitments,
+        ),
         listSection('attention', 'Needs you', [
           ...pending.map((row) => ({ title: row.summary, meta: row.shortCode })),
           ...attention.map((row) => ({
@@ -3011,6 +3083,18 @@ async function composeBriefing(
         result.outcome = { kind: 'aborted' };
         return result;
       }
+      if (rankWeatherImpact) {
+        weather = await checkedWeather();
+        rankedWeather = weather.candidates;
+      }
+      if (rankWeatherImpact || (rankSchoolLogistics && (refreshPickup || refreshCare))) {
+        const current = selectStack();
+        if (!isDeepStrictEqual(current.cards, stack.cards)) {
+          stack = current;
+          result.composedFallback = true;
+          lead = fallbackLead();
+        }
+      }
       if (refreshPickup || refreshCare || outdoorCalendar || result.composedFallback) {
         // Authority can change while proposals are saved or between fenced publication attempts.
         sections = await buildSections(true);
@@ -3146,6 +3230,16 @@ async function composeBriefing(
             ...deliveryParts(),
           ],
           ...(deliveries.length ? { deliveries } : {}),
+          ...(intendedDate && rankedWeather.length
+            ? {
+                morningWeather: {
+                  day: intendedDate,
+                  timeZone: agent.timezone,
+                  occurrences: rankedWeather.map(({ evidence }) => evidence.occurrence),
+                  evidence: rankedWeather.map(({ evidence }) => evidence),
+                },
+              }
+            : {}),
           ...(schoolDeadlines.length && preference && cutoffDate && intendedDate
             ? {
                 schoolDeadlines: {
@@ -3179,6 +3273,7 @@ async function composeBriefing(
           ...(schoolCare.length ? { schoolCare: schoolCare.map(({ source }) => source) } : {}),
           now,
           observationFence,
+          schoolAuditAttempt: opts.schoolAuditAttempt,
           ...(news ? { newsBriefing: news.fence } : {}),
           ...(handoffPublication ? { householdHandoff: handoffPublication } : {}),
           suggestionSourceRefs: [
@@ -3223,6 +3318,12 @@ async function composeBriefing(
       }
 
       if (publication.inactiveNewsBriefing) news = null;
+      for (const occurrence of publication.inactiveWeatherOccurrences ?? []) {
+        excludedWeather.add(occurrence);
+      }
+      rankedWeather = rankedWeather.filter(
+        ({ evidence }) => !excludedWeather.has(evidence.occurrence),
+      );
       const inactiveSchool = new Set(publication.inactiveSchoolDeadlineIds);
       schoolDeadlines = schoolDeadlines.filter(({ ingestId }) => !inactiveSchool.has(ingestId));
       if (publication.inactiveMorningCommitmentIds?.length) {
