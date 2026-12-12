@@ -419,10 +419,11 @@ async function dismissInChat(input: {
       for (const title of [...withdrawnMeetings, withdrawnBirthday]) {
         expect(await savedBriefing.getByText(title, { exact: true }).count()).toBe(0);
       }
-      await page
-        .getByText(/Scheduled checks resumed after a gap/)
-        .first()
-        .waitFor();
+      const recoveryNotice = page.locator(
+        `[id="message-${input.extraDeliveries.recovery.messageId}"]`,
+      );
+      await recoveryNotice.getByText('Catch-up', { exact: true }).waitFor();
+      await recoveryNotice.getByText(/Scheduled checks resumed after a gap/).waitFor();
       await page.getByText(WATCHDOG_OUTAGE_TEXT.sweep, { exact: true }).first().waitFor();
 
       const dismiss = page
