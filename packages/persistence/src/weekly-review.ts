@@ -37,3 +37,14 @@ function matchesReviewSchedule(
     !template.conversationId
   );
 }
+
+/** This grant applies to one owner and the exact managed weekly schedule. */
+export function weeklyRenewalGrantKey(agentId: string, scheduleId: string) {
+  return `weekly-renewals:grant:${agentId}:${scheduleId}`;
+}
+
+export function weeklyRenewalGrantRevision(value: unknown): string | null {
+  return typeof value === 'string' && /^weekly-renewals:v1:[a-f0-9-]{36}$/u.test(value)
+    ? value
+    : null;
+}

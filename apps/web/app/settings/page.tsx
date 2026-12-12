@@ -26,7 +26,12 @@ import {
 } from '@/lib/server';
 import { projectStandingApprovalPolicy } from '@/lib/standing-approval-view';
 import { btn, Card, PageHeader, PageShell, SectionHeading } from '@/lib/ui';
-import { getSchoolDeadlineSetting, setSchoolDeadlineSetting } from './actions';
+import {
+  getSchoolDeadlineSetting,
+  getWeeklyRenewalSetting,
+  setSchoolDeadlineSetting,
+  setWeeklyRenewalSetting,
+} from './actions';
 import { DerivedHealthPanel } from './derived-health-panel';
 import { HomeWeatherForm } from './home-weather-form';
 import { HouseholdCalendarSharing } from './household-calendar-sharing';
@@ -68,6 +73,7 @@ export default async function SettingsPage() {
     commitmentAudit,
     shipmentAudit,
     schoolDeadlines,
+    weeklyRenewals,
     newsSearch,
   ] = await Promise.all([
     getWorkspaceSettings(),
@@ -90,6 +96,7 @@ export default async function SettingsPage() {
     weeklyCommitmentAuditSettings().catch(() => null),
     weeklyShipmentAuditSettings().catch(() => null),
     getSchoolDeadlineSetting().catch(() => undefined),
+    getWeeklyRenewalSetting().catch(() => undefined),
     savedNewsSearchSettings()
       .then((service) => service.view())
       .catch(() => undefined),
@@ -199,6 +206,27 @@ export default async function SettingsPage() {
               value={schoolDeadlines ? 'off' : 'on'}
             >
               {schoolDeadlines ? 'Turn off school form reminders' : 'Turn on school form reminders'}
+            </button>
+          </form>
+        </section>
+      ) : null}
+      {weeklyRenewals !== undefined ? (
+        <section className="grid gap-3">
+          <SectionHeading title="Weekly renewal reminders" />
+          <p className="text-sm text-muted">
+            Use verified renewal emails in Weekly Review when a subscription renews three days
+            later.
+          </p>
+          <form action={setWeeklyRenewalSetting}>
+            <button
+              className={btn.outline}
+              type="submit"
+              name="weeklyRenewals"
+              value={weeklyRenewals ? 'off' : 'on'}
+            >
+              {weeklyRenewals
+                ? 'Turn off weekly renewal reminders'
+                : 'Turn on weekly renewal reminders'}
             </button>
           </form>
         </section>

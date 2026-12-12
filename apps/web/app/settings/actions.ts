@@ -9,7 +9,10 @@ import {
   reloadConfig,
   validateAgentPersistenceConfig,
 } from '@assistant/config';
-import { FirestoreMcpConnectionMutationRepository } from '@assistant/firestore';
+import {
+  FirestoreMcpConnectionMutationRepository,
+  firestoreWeeklyRenewalSettings,
+} from '@assistant/firestore';
 import { revalidatePath } from 'next/cache';
 import { requireOwner } from '@/auth';
 import { runFirestoreSettingsMutation } from '@/lib/firestore-settings-mutation';
@@ -326,5 +329,30 @@ export async function setSchoolDeadlineSetting(form: FormData): Promise<void> {
   if (value !== 'on' && value !== 'off') throw new Error('Invalid school deadline setting');
   const saved = await (await schoolDeadlineSettingsPorts()).set(value === 'on');
   if (!saved) throw new Error('Daily Briefing settings are unavailable');
+  revalidateSettings();
+}
+
+export async function getWeeklyRenewalSetting(): Promise<boolean | undefined> {
+  await requireOwner();
+  const config = loadConfig();
+  if (config.PERSISTENCE_DRIVER !== 'firestore') return undefined;
+  return firestoreWeeklyRenewalSettings(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+  ).read();
+}
+
+export async function setWeeklyRenewalSetting(form: FormData): Promise<void> {
+  await requireOwner();
+  const config = loadConfig();
+  const value = form.get('weeklyRenewals');
+  if (config.PERSISTENCE_DRIVER !== 'firestore' || (value !== 'on' && value !== 'off'))
+    throw new Error('Weekly renewal settings are unavailable');
+  const settings = firestoreWeeklyRenewalSettings(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+  );
+  if (!(await settings.set(value === 'on')))
+    throw new Error('Weekly review settings are unavailable');
   revalidateSettings();
 }

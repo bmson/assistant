@@ -86,6 +86,8 @@ The D7 monthly renewal schedule starts disabled. After owner opt-in it runs at 0
 
 The monthly digest includes standalone price changes supported by a readable, authenticated renewal email that states both prices. It displays the stated effective date when available and links to the exact admitted source.
 
+On Firestore, the owner can separately turn on **Weekly renewal reminders** in Settings. Weekly Review adds a reminder only when that execution occurs three owner-local days before a confirmed renewal. Its Sunday slot and Monday recovery can cover some renewal dates. Other dates need a separate scheduling decision. Each reminder links to the admitted Gmail message and has its own saved-message receipt.
+
 Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 2–4 days, L 1–2 weeks.
 
 A13 saved iPhone briefing fallback is in review. Both agenda layouts use the authenticated owner zone when a saved card has no valid zone.
@@ -147,7 +149,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | in review (shared invoice and owner-promise admission)                       |
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked stack retains confirmed items. [Private wake](g2-derived-health.md)   |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
-| E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics and opt-in monthly renewal digest                           |
+| E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics, monthly digest; weekly renewal lead in review              |
 | E4  | Card actions                                                           | 3     | M    | —          | in review (saved mail, shipment, commitment, RSVP and Pulse security)        |
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | iPhone quiet hours and daily alert limit, with routine Pulse kinds in review |
 | E6  | Internal notices out of the owner's chats                              | 3     | S    | A4         | in progress (Activity diagnostics and Calendar owner notices)                |

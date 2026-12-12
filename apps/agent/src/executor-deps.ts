@@ -32,7 +32,7 @@ import {
   FirestoreOwnerAuthRepository,
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
-import { calendarModule, googleModule } from '@assistant/modules';
+import { calendarModule, gmailSyncEnabled, googleModule } from '@assistant/modules';
 import {
   type FinalChannelDeliveryResult,
   finalChannelDelivery,
@@ -410,6 +410,10 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
           }),
         savedSchool?.readDismissals,
         weeklyOnCallReader(deps),
+        () =>
+          deps.config.EMAIL_INGEST_MODE === 'direct' &&
+          gmailSyncEnabled(deps.config) &&
+          deps.modules.requireExports(googleModule).configured(),
       ),
     dispatcher: deps.dispatcher,
     savedNewsSearch: savedNewsSearchForAgent(deps),
