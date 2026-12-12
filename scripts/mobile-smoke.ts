@@ -1,56 +1,72 @@
-import { agents, createDb, tasks } from '@assistant/db';
-import { and, eq } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
 import { chromium, type Page } from 'playwright';
-import { mobileSmokeRequest, withMobileSmokeServer } from './mobile-smoke-server.js';
-import { type AllocatedTestTarget, assertAllocatedTestDatabaseOwnership } from './test-target.js';
+import {
+  type MobileSmokeInstallation,
+  mobileSmokeRequest,
+  withMobileSmokeServer,
+} from './mobile-smoke-server.js';
 import { restrictQaBrowserContext } from './visual-qa/qa-installation.js';
 
-async function checkActivityArchive(page: Page, baseUrl: string, target: AllocatedTestTarget) {
-  const db = createDb(target.databaseUrl, { max: 1 });
-  try {
-    await assertAllocatedTestDatabaseOwnership(db, target);
-    const [owner] = await db.select({ id: agents.id }).from(agents).limit(1);
-    if (!owner) throw new Error('The disposable Activity fixture has no owner.');
-    const title = 'Completed smoke checklist';
-    const [task] = await db
-      .insert(tasks)
-      .values({ agentId: owner.id, title, type: 'adhoc', status: 'done', trust: 'owner' })
-      .returning({ id: tasks.id });
-    if (!task) throw new Error('The disposable Activity task could not be created.');
-    const readArchiveTime = async () => {
-      const [row] = await db
-        .select({ archivedAt: tasks.archivedAt })
-        .from(tasks)
-        .where(and(eq(tasks.id, task.id), eq(tasks.agentId, owner.id)));
-      if (!row) throw new Error('The Activity fixture record is missing.');
-      return row.archivedAt;
-    };
+async function checkActivityArchive(
+  page: Page,
+  baseUrl: string,
+  { store, agentId }: MobileSmokeInstallation,
+) {
+  const title = 'Completed smoke checklist';
+  const task = { id: randomUUID() };
+  await store.doc('tasks', task.id).set({
+    id: task.id,
+    agentId,
+    conversationId: null,
+    externalEventId: null,
+    type: 'adhoc',
+    status: 'done',
+    title,
+    progress: '',
+    progressPercent: null,
+    nextAction: '',
+    deadline: null,
+    plan: null,
+    state: {},
+    trust: 'owner',
+    spentUsd: '0',
+    budgetUsdLimit: '1',
+    updatedAt: new Date(),
+    archivedAt: null,
+    autonomyGrant: null,
+    trigger: { source: 'owner', payload: {} },
+  });
+  const readArchiveTime = async () => {
+    const row = await store.doc('tasks', task.id).get();
+    if (!row.exists || row.get('agentId') !== agentId)
+      throw new Error('The Activity fixture record is missing.');
+    const archivedAt: unknown = row.get('archivedAt');
+    if (archivedAt === null) return null;
+    if (archivedAt && typeof archivedAt === 'object' && 'toDate' in archivedAt)
+      return (archivedAt as { toDate(): Date }).toDate();
+    throw new Error('The Activity fixture has an unreadable archive time.');
+  };
 
-    await page.goto(`${baseUrl}/tasks`);
-    const taskLink = page.locator(`a[href="/tasks/${task.id}"]`, { hasText: title });
-    const row = page.getByRole('article').filter({ has: taskLink });
-    await row.getByRole('button', { name: 'Archive', exact: true }).click();
-    await row.waitFor({ state: 'detached' });
-    await page.getByRole('link', { name: /^Archived \(/ }).click();
-    await row.getByRole('button', { name: 'Restore', exact: true }).waitFor();
-    const archivedAt = await readArchiveTime();
-    if (!archivedAt) throw new Error('Archive did not persist on the task.');
+  await page.goto(`${baseUrl}/tasks`);
+  const taskLink = page.locator(`a[href="/tasks/${task.id}"]`, { hasText: title });
+  const row = page.getByRole('article').filter({ has: taskLink });
+  await row.getByRole('button', { name: 'Archive', exact: true }).click();
+  await row.waitFor({ state: 'detached' });
+  await page.getByRole('link', { name: /^Archived \(/ }).click();
+  await row.getByRole('button', { name: 'Restore', exact: true }).waitFor();
+  const archivedAt = await readArchiveTime();
+  if (!archivedAt) throw new Error('Archive did not persist on the task.');
 
-    await row.getByRole('button', { name: 'Restore', exact: true }).click();
-    await page.waitForURL(`${baseUrl}/tasks/${task.id}`);
-    await page.getByRole('heading', { name: title, exact: true }).waitFor();
-    await page.getByRole('main').getByRole('link', { name: 'Activity', exact: true }).click();
-    await row.getByRole('button', { name: 'Archive', exact: true }).waitFor();
-    if ((await readArchiveTime()) !== null) throw new Error('Restore did not persist on the task.');
-    console.log(
-      `Activity task ${task.id} was archived at ${archivedAt.toISOString()} and restored.`,
-    );
-  } finally {
-    await db.$client.end({ timeout: 5 });
-  }
+  await row.getByRole('button', { name: 'Restore', exact: true }).click();
+  await page.waitForURL(`${baseUrl}/tasks/${task.id}`);
+  await page.getByRole('heading', { name: title, exact: true }).waitFor();
+  await page.getByRole('main').getByRole('link', { name: 'Activity', exact: true }).click();
+  await row.getByRole('button', { name: 'Archive', exact: true }).waitFor();
+  if ((await readArchiveTime()) !== null) throw new Error('Restore did not persist on the task.');
+  console.log(`Activity task ${task.id} was archived at ${archivedAt.toISOString()} and restored.`);
 }
 
-await withMobileSmokeServer(async (baseUrl, serverRunning, target) => {
+await withMobileSmokeServer(async (baseUrl, serverRunning, installation) => {
   const browserPath = process.env.SMOKE_BROWSER_PATH;
   const browser = await chromium.launch({
     headless: true,
@@ -198,7 +214,7 @@ await withMobileSmokeServer(async (baseUrl, serverRunning, target) => {
     }
     activityForms.add(`${baseUrl}/tasks`);
     activityForms.add(`${baseUrl}/tasks?view=archived`);
-    await checkActivityArchive(page, baseUrl, target);
+    await checkActivityArchive(page, baseUrl, installation);
     activityForms.clear();
     const missingTask = '00000000-0000-4000-8000-000000000098';
     for (const path of ['/tasks', `/tasks/${missingTask}`]) {

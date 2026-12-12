@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { access, cp, mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -6,8 +7,32 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { createInstallationStore, type InstallationStore } from '@assistant/firestore';
 import type { APIRequestContext } from 'playwright';
-import { type AllocatedTestTarget, allocateTestTarget } from './test-target.js';
+
+/** The disposable Firestore installation one smoke run owns on the local emulator. */
+export interface MobileSmokeInstallation {
+  store: InstallationStore;
+  agentId: string;
+}
+
+const SMOKE_PROJECT = 'demo-assistant-test';
+// PostgreSQL stays unreachable, so any page that still reaches SQL fails the smoke.
+const OFFLINE_DATABASE_URL = 'postgres://offline:offline@127.0.0.1:1/offline_smoke';
+const SMOKE_EMBEDDING_SPACE = JSON.stringify({
+  provider: 'vertex',
+  model: 'mobile-smoke-fixture',
+  dimensions: 768,
+  revision: '1',
+});
+
+function requireLoopbackEmulator(value: string | undefined): string {
+  if (!value || !/^(?:127\.0\.0\.1|\[::1\]):[1-9][0-9]{0,4}$/.test(value))
+    throw new Error(
+      'Mobile smoke requires FIRESTORE_EMULATOR_HOST to be a literal loopback emulator address with a port, such as 127.0.0.1:8789. It never uses a cloud database.',
+    );
+  return value;
+}
 
 export function mobileSmokeRequest(
   context: APIRequestContext,
@@ -34,12 +59,6 @@ async function reservePort(): Promise<number> {
   return address.port;
 }
 
-async function databaseCommand(command: string, env: NodeJS.ProcessEnv) {
-  const child = spawn('pnpm', ['--filter', '@assistant/db', command], { env, stdio: 'inherit' });
-  const [code] = await once(child, 'exit');
-  if (code !== 0) throw new Error(`Mobile smoke ${command} failed.`);
-}
-
 export async function stopMobileSmokeServer(child: ChildProcess, exited: Promise<void>) {
   if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
   const waitForExit = () =>
@@ -54,7 +73,11 @@ export async function stopMobileSmokeServer(child: ChildProcess, exited: Promise
 }
 
 export async function withMobileSmokeServer(
-  run: (origin: string, serverRunning: () => boolean, target: AllocatedTestTarget) => Promise<void>,
+  run: (
+    origin: string,
+    serverRunning: () => boolean,
+    installation: MobileSmokeInstallation,
+  ) => Promise<void>,
 ) {
   if (process.env.SMOKE_BASE_URL !== undefined)
     throw new Error(
@@ -67,23 +90,14 @@ export async function withMobileSmokeServer(
   await access(entry).catch(() => {
     throw new Error('Build the standalone web app before running mobile smoke (pnpm build).');
   });
-  const source =
-    process.env.TEST_DATABASE_URL ?? 'postgres://assistant:assistant@127.0.0.1:55432/assistant';
-  try {
-    const database = new URL(source);
-    if (
-      !['127.0.0.1', '[::1]'].includes(database.hostname) ||
-      !database.port ||
-      database.search ||
-      database.hash
-    )
-      throw new Error('Unsupported database location.');
-  } catch {
-    throw new Error(
-      'Mobile smoke requires TEST_DATABASE_URL to be a literal loopback PostgreSQL URL with a port and no connection overrides.',
-    );
-  }
-  const target = allocateTestTarget(source);
+  const emulatorHost = requireLoopbackEmulator(process.env.FIRESTORE_EMULATOR_HOST);
+  const installationId = `mobile-smoke-${randomUUID()}`;
+  const agentId = randomUUID();
+  const store = createInstallationStore({
+    projectId: SMOKE_PROJECT,
+    installationId,
+    databaseId: '(default)',
+  });
   const port = await reservePort();
   const origin = `http://127.0.0.1:${port}`;
   const scratch = await mkdtemp(path.join(tmpdir(), 'assistant-mobile-smoke-'));
@@ -91,11 +105,15 @@ export async function withMobileSmokeServer(
     PATH: process.env.PATH,
     ASSISTANT_REPO_ROOT: scratch,
     ASSISTANT_TEST_NO_EXTERNAL_CREDENTIALS: '1',
-    ASSISTANT_TEST_TARGET_KIND: target.kind,
-    ASSISTANT_TEST_TARGET_TOKEN: target.token,
-    DATABASE_URL: target.databaseUrl,
-    TEST_DATABASE_URL: target.databaseUrl,
-    PERSISTENCE_DRIVER: 'postgres',
+    DATABASE_URL: OFFLINE_DATABASE_URL,
+    PERSISTENCE_DRIVER: 'firestore',
+    FIRESTORE_EMULATOR_HOST: emulatorHost,
+    GCLOUD_PROJECT: SMOKE_PROJECT,
+    GCP_PROJECT: SMOKE_PROJECT,
+    ASSISTANT_WORKSPACE_ID: installationId,
+    FIRESTORE_DATABASE_ID: '(default)',
+    FIRESTORE_AGENT_ID: agentId,
+    FIRESTORE_EMBEDDING_SPACE: SMOKE_EMBEDDING_SPACE,
     QUEUE_DRIVER: 'local',
     AUTH_LOCALHOST_BYPASS: 'true',
     AUTH_URL: origin,
@@ -108,7 +126,24 @@ export async function withMobileSmokeServer(
   try {
     await cp(path.join(web, '.next/static'), path.join(app, '.next/static'), { recursive: true });
     await cp(path.join(web, 'public'), path.join(app, 'public'), { recursive: true });
-    await databaseCommand('test:prepare', env);
+    // The same agent record shape a fresh consumer installation seeds.
+    const seededAt = new Date();
+    await store.doc('agents', agentId).set({
+      id: agentId,
+      name: 'Assistant',
+      email: 'assistant@example.test',
+      calendarId: null,
+      phoneE164: null,
+      avatarUrl: null,
+      signature: '',
+      timezone: 'UTC',
+      locale: 'en-US',
+      workspacePrefix: `workspace/${installationId}`,
+      browserProfilePath: null,
+      credentialRefs: {},
+      createdAt: seededAt,
+      updatedAt: seededAt,
+    });
     child = spawn(
       process.execPath,
       [`--import=${new URL('./deny-test-egress.mjs', import.meta.url).href}`, entry],
@@ -140,7 +175,7 @@ export async function withMobileSmokeServer(
           signal: AbortSignal.timeout(1_000),
         }).catch(() => null);
         if (health?.ok) {
-          await run(origin, serverRunning, target);
+          await run(origin, serverRunning, { store, agentId });
           return;
         }
       }
@@ -150,8 +185,9 @@ export async function withMobileSmokeServer(
   } finally {
     if (child && exited) await stopMobileSmokeServer(child, exited);
     try {
-      await databaseCommand('test:cleanup', { ...env, ASSISTANT_TEST_CLEANUP: '1' });
+      await store.db.recursiveDelete(store.root);
     } finally {
+      await store.db.terminate();
       await rm(scratch, { recursive: true, force: true });
     }
   }
