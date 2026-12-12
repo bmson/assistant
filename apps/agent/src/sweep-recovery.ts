@@ -251,6 +251,7 @@ async function publishRecovery(
             category: 'activity',
             urgencyLabel: 'Catch-up',
             title: 'Scheduled checks resumed',
+            accompaniesProse: true,
             summary: calendar.covered
               ? 'See the saved changes and important mail from the gap.'
               : 'Calendar coverage was incomplete during the gap.',

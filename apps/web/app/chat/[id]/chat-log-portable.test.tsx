@@ -68,6 +68,36 @@ function render(log = messages, notificationMode = false, streaming = false) {
   );
 }
 
+describe('saved recovery catch-up', () => {
+  it('keeps the legacy catch-up details alongside their activity card', () => {
+    const html = render([
+      {
+        id: 'assistant-1',
+        role: 'assistant',
+        parts: [
+          {
+            type: 'text',
+            text: 'Scheduled checks resumed after a gap of 60 minutes. The parcel was rescheduled to Friday.',
+          },
+          {
+            type: 'data-card',
+            data: {
+              id: 'sweep-recovery:1727000000000',
+              kind: 'proactive-alert',
+              category: 'activity',
+              urgencyLabel: 'Catch-up',
+              title: 'Scheduled checks resumed',
+              summary: 'See the saved changes and important mail from the gap.',
+            },
+          },
+        ],
+      },
+    ]);
+    expect(html).toContain('The parcel was rescheduled to Friday.');
+    expect(html).toContain('Catch-up');
+  });
+});
+
 // Every inline control is backed by a Server Action with a PostgreSQL and a
 // Firestore path, so the transcript offers the same controls in both drivers.
 describe('chat transcript controls', () => {

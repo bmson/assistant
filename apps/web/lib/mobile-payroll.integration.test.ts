@@ -85,7 +85,10 @@ async function importRow(row: PayrollTransaction, status = 201) {
   return response.json();
 }
 
-for (const driver of ['postgres', 'firestore'] as const) {
+// The web's payroll source reads Firestore only (PostgreSQL retirement 2b).
+// The PostgreSQL branches left in this file go in stage 4.
+const drivers: readonly ('postgres' | 'firestore')[] = ['firestore'];
+for (const driver of drivers) {
   describe(`financial signals through signed owner import and the scheduled briefing on ${driver}`, () => {
     it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
       'binds payroll and threshold charges to their private notice and current source record',

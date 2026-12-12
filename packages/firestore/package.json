@@ -5,11 +5,13 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./pulse-cost-publications": "./src/pulse-cost-publications.ts",
     "./reminder-cost-publications": "./src/reminder-cost-publications.ts",
     "./skill-library": "./src/skill-library.ts",
     "./owner-editor-maintenance": "./src/owner-editor-maintenance.ts",
     "./owner-editor-readonly": "./src/owner-editor-readonly.ts",
     "./validation-admin": "./src/validation-admin.ts",
+    "./watch-activity": "./src/watch-activity.ts",
     "./workspace-migration": "./src/workspace-migration.ts"
   },
   "scripts": {
