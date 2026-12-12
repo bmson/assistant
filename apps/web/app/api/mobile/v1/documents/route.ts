@@ -3,7 +3,7 @@ import { isModuleEnabled, loadConfig, validateAgentPersistenceConfig } from '@as
 import { readBoundedFormData } from '@/lib/bounded-json';
 import { getFirestoreDocumentStores } from '@/lib/firestore-documents';
 import { mobilePageMetadata, parseMobileDocumentPageSize } from '@/lib/mobile-document-pages';
-import { getApplication, getMobileDocumentsPage, getWorkspace } from '@/lib/server';
+import { getMobileDocumentsPage, getWorkspace } from '@/lib/server';
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
@@ -66,10 +66,8 @@ export async function POST(request: Request): Promise<Response> {
   if (!isModuleEnabled(config, 'documents')) {
     return mobileJson({ error: 'documents module disabled' }, { status: 404 });
   }
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) return mobileJson({ error: problems.join('; ') }, { status: 503 });
-  }
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) return mobileJson({ error: problems.join('; ') }, { status: 503 });
   const parsedForm = await readBoundedFormData(request, MAX_MULTIPART_BYTES, 10_000);
   if (!parsedForm.ok) {
     const error =
@@ -92,22 +90,13 @@ export async function POST(request: Request): Promise<Response> {
     return mobileJson({ error: 'invalid multipart form fields' }, { status: 400 });
   }
   try {
-    if (config.PERSISTENCE_DRIVER === 'firestore') {
-      const result = await uploadDocument(getFirestoreDocumentStores(), getWorkspace(), {
-        name: file.name,
-        title: String(form?.get('title') ?? ''),
-        mime: file.type,
-        bytes: Buffer.from(await file.arrayBuffer()),
-      });
-      return mobileJson({ ok: true, duplicate: result.duplicate }, { status: 201 });
-    }
-    await getApplication().uploadDocument({
+    const result = await uploadDocument(getFirestoreDocumentStores(), getWorkspace(), {
       name: file.name,
       title: String(form?.get('title') ?? ''),
       mime: file.type,
       bytes: Buffer.from(await file.arrayBuffer()),
     });
-    return mobileJson({ ok: true }, { status: 201 });
+    return mobileJson({ ok: true, duplicate: result.duplicate }, { status: 201 });
   } catch (error) {
     return mobileJson(
       { error: error instanceof Error ? error.message : 'Document could not be uploaded.' },

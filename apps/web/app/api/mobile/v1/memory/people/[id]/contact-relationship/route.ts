@@ -1,9 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { applyOwnerEditorCommand } from '@assistant/application/owner-editor';
-import {
-  createOwnerEditorDomain,
-  createPostgresOwnerEditorDomain,
-} from '@assistant/application/owner-editor-domain';
+import { createOwnerEditorDomain } from '@assistant/application/owner-editor-domain';
 import { loadConfig, parseFirestoreEmbeddingSpace } from '@assistant/config';
 import {
   createFirestoreOwnerEditorDomainStorage,
@@ -13,11 +10,8 @@ import { isContactIdentityRevision } from '@assistant/persistence';
 import type { OwnerEditorApply, OwnerEditorScope } from '@assistant/persistence/owner-editor';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
 import {
-  createPostgresOwnerEditorOperationRepository,
-  getDb,
   getFirestoreInstallationStore,
   getFirestoreOwnerEditorEmbedding,
-  getRouter,
   loadContactRelationshipContext,
 } from '@/lib/server';
 import { authenticateMobileOwner, mobileJson, mobileUnauthorized } from '@/mobile-auth';
@@ -54,11 +48,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const owner = await authenticateMobileOwner(request);
   if (!owner) return mobileUnauthorized();
   const config = loadConfig();
-  if (
-    config.ASSISTANT_RELEASE_WRITES_PAUSED ||
-    config.RESTORE_REHEARSAL ||
-    (config.PERSISTENCE_DRIVER !== 'firestore' && config.POSTGRES_SOURCE_WRITES_FENCED)
-  )
+  if (config.ASSISTANT_RELEASE_WRITES_PAUSED || config.RESTORE_REHEARSAL)
     return mobileJson({ outcome: 'unavailable' }, { status: 503 });
   const { id } = await params;
   const body = await readMobileMutationBody(request, [
@@ -118,36 +108,21 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     expectedCanonicalState: { kind: 'absent' },
   };
 
-  let reply: Awaited<ReturnType<typeof applyOwnerEditorCommand>>;
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const store = getFirestoreInstallationStore();
-    reply = await applyOwnerEditorCommand({
-      request: apply,
-      scope,
-      operations: createFirestoreOwnerEditorOperationRepository(store, owner.ownerId),
-      domain: createOwnerEditorDomain({
-        storage: createFirestoreOwnerEditorDomainStorage(
-          store,
-          owner.ownerId,
-          parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
-        ),
-        router: getFirestoreOwnerEditorEmbedding(),
-        scopeFamilySourceToPeople: true,
-      }),
-    });
-  } else {
-    const db = getDb();
-    reply = await applyOwnerEditorCommand({
-      request: apply,
-      scope,
-      operations: createPostgresOwnerEditorOperationRepository(db),
-      domain: await createPostgresOwnerEditorDomain({
-        db,
-        router: getRouter(),
-        scopeFamilySourceToPeople: true,
-      }),
-    });
-  }
+  const store = getFirestoreInstallationStore();
+  const reply = await applyOwnerEditorCommand({
+    request: apply,
+    scope,
+    operations: createFirestoreOwnerEditorOperationRepository(store, owner.ownerId),
+    domain: createOwnerEditorDomain({
+      storage: createFirestoreOwnerEditorDomainStorage(
+        store,
+        owner.ownerId,
+        parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
+      ),
+      router: getFirestoreOwnerEditorEmbedding(),
+      scopeFamilySourceToPeople: true,
+    }),
+  });
   if (
     reply.authority === 'operation_receipt' &&
     (reply.outcome === 'saved' || reply.outcome === 'unchanged') &&

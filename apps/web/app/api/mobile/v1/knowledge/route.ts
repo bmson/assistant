@@ -1,10 +1,7 @@
 import {
   asGraphEntityKind,
   GRAPH_EXTRACTION_VERSION,
-  getKnowledgeGraphOverview,
-  getKnowledgeGraphReviewQueue,
   presentKnowledgeGraphRelation,
-  searchKnowledgeGraphEntities,
 } from '@assistant/application';
 import {
   loadConfig,
@@ -19,7 +16,6 @@ import { getFirestoreKnowledgeCuration } from '@/lib/firestore-knowledge';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
 import {
   addOwnerKnowledgeGraphFactForCurrentPersistence,
-  getDb,
   getFirestoreInstallationStore,
 } from '@/lib/server';
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
@@ -47,11 +43,7 @@ function withPresentation<
 async function searchEntities(raw: string) {
   const query = raw.trim().slice(0, 120);
   if (!query) return [];
-  const input = { query, limit: 50 };
-  const rows =
-    loadConfig().PERSISTENCE_DRIVER === 'firestore'
-      ? await getFirestoreKnowledgeCuration().searchEntities(input)
-      : await searchKnowledgeGraphEntities(getDb(), input);
+  const rows = await getFirestoreKnowledgeCuration().searchEntities({ query, limit: 50 });
   // Names that start with what was typed come first, then names with a word
   // that does — "Bal" should find Baldvin before Annabel.
   const needle = query.toLocaleLowerCase();
@@ -75,47 +67,34 @@ export async function GET(request: Request): Promise<Response> {
   if (url.searchParams.get('mode') === 'search') {
     return mobileJson({ entities: await searchEntities(url.searchParams.get('q') ?? '') });
   }
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    const store = getFirestoreInstallationStore();
-    if (url.searchParams.get('mode') === 'review') {
-      const rows = await getFirestoreKnowledgeGraphReviewQueue(
-        store,
-        config.FIRESTORE_AGENT_ID,
-        GRAPH_EXTRACTION_VERSION,
-        undefined,
-        parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
-      );
-      return mobileJson({ relations: rows.map(withPresentation) });
-    }
-    const page = Number.parseInt(url.searchParams.get('page') ?? '1', 10);
-    const graph = await getFirestoreKnowledgeGraphOverview(
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  const store = getFirestoreInstallationStore();
+  if (url.searchParams.get('mode') === 'review') {
+    const rows = await getFirestoreKnowledgeGraphReviewQueue(
       store,
       config.FIRESTORE_AGENT_ID,
       GRAPH_EXTRACTION_VERSION,
-      {
-        query: url.searchParams.get('q') ?? '',
-        kind: asGraphEntityKind(url.searchParams.get('kind') ?? undefined),
-        page: Number.isFinite(page) && page > 0 ? page : 1,
-      },
       undefined,
-      config.GRAPH_SYNC_BATCH_LIMIT,
       parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
     );
-    return mobileJson({ ...graph, relations: graph.relations.map(withPresentation) });
-  }
-  if (url.searchParams.get('mode') === 'review') {
-    return mobileJson({ relations: await getKnowledgeGraphReviewQueue(getDb()) });
+    return mobileJson({ relations: rows.map(withPresentation) });
   }
   const page = Number.parseInt(url.searchParams.get('page') ?? '1', 10);
-  return mobileJson(
-    await getKnowledgeGraphOverview(getDb(), {
+  const graph = await getFirestoreKnowledgeGraphOverview(
+    store,
+    config.FIRESTORE_AGENT_ID,
+    GRAPH_EXTRACTION_VERSION,
+    {
       query: url.searchParams.get('q') ?? '',
       kind: asGraphEntityKind(url.searchParams.get('kind') ?? undefined),
       page: Number.isFinite(page) && page > 0 ? page : 1,
-    }),
+    },
+    undefined,
+    config.GRAPH_SYNC_BATCH_LIMIT,
+    parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
   );
+  return mobileJson({ ...graph, relations: graph.relations.map(withPresentation) });
 }
 
 export async function POST(request: Request): Promise<Response> {

@@ -3,15 +3,23 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
   decide: vi.fn(),
-  snooze: vi.fn(),
-  db: { marker: 'db' },
+  repository: vi.fn(),
+  store: { marker: 'store' },
 }));
-vi.mock('@assistant/application/suggestions', () => ({
-  decideSuggestion: mocks.decide,
-  snoozeSuggestionUntil: mocks.snooze,
+vi.mock('@assistant/config', () => ({
+  loadConfig: () => ({ PERSISTENCE_DRIVER: 'firestore', FIRESTORE_AGENT_ID: 'fixture-owner' }),
+  validateAgentPersistenceConfig: () => [],
+}));
+vi.mock('@assistant/firestore', () => ({
+  FirestoreSuggestionDecisionRepository: class {
+    constructor(store: unknown, ownerId: string) {
+      mocks.repository(store, ownerId);
+    }
+    decide = mocks.decide;
+  },
 }));
 vi.mock('@/lib/server', () => ({
-  getDb: () => mocks.db,
+  getFirestoreInstallationStore: () => mocks.store,
 }));
 vi.mock('@/mobile-auth', () => ({
   isMobileAuthed: mocks.auth,
@@ -40,7 +48,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.auth.mockResolvedValue(true);
   mocks.decide.mockResolvedValue({ ok: true });
-  mocks.snooze.mockResolvedValue({ ok: true });
 });
 
 describe('native suggestion answers', () => {
@@ -49,7 +56,6 @@ describe('native suggestion answers', () => {
     const response = await post(SUGGESTION_ID, { decision: 'accepted' });
     expect(response.status).toBe(401);
     expect(mocks.decide).not.toHaveBeenCalled();
-    expect(mocks.snooze).not.toHaveBeenCalled();
   });
 
   it('rejects a malformed suggestion id', async () => {
@@ -57,6 +63,12 @@ describe('native suggestion answers', () => {
     expect(response.status).toBe(400);
     expect(await errorOf(response)).toBe('invalid suggestion id');
     expect(mocks.decide).not.toHaveBeenCalled();
+  });
+
+  it('accepts the exact legacy watch suggestion identity', async () => {
+    const legacyId = `watch-suggestion:${'a'.repeat(64)}`;
+    expect((await post(legacyId, { decision: 'dismissed' })).status).toBe(200);
+    expect(mocks.decide).toHaveBeenCalledWith(legacyId, 'dismissed');
   });
 
   it.each([
@@ -72,7 +84,6 @@ describe('native suggestion answers', () => {
         : 'decision must be accepted, dismissed, or snoozed',
     );
     expect(mocks.decide).not.toHaveBeenCalled();
-    expect(mocks.snooze).not.toHaveBeenCalled();
   });
 
   it('accepts, and names the task the acceptance created', async () => {
@@ -80,27 +91,25 @@ describe('native suggestion answers', () => {
     const response = await post(SUGGESTION_ID, { decision: 'accepted' });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, taskId: TASK_ID });
-    expect(mocks.decide).toHaveBeenCalledWith(mocks.db, SUGGESTION_ID, 'accepted');
-    expect(mocks.snooze).not.toHaveBeenCalled();
+    expect(mocks.repository).toHaveBeenCalledWith(mocks.store, 'fixture-owner');
+    expect(mocks.decide).toHaveBeenCalledWith(SUGGESTION_ID, 'accepted');
   });
 
   it('dismisses without inventing a task id', async () => {
     const response = await post(SUGGESTION_ID, { decision: 'dismissed' });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true });
-    expect(mocks.decide).toHaveBeenCalledWith(mocks.db, SUGGESTION_ID, 'dismissed');
-    expect(mocks.snooze).not.toHaveBeenCalled();
+    expect(mocks.decide).toHaveBeenCalledWith(SUGGESTION_ID, 'dismissed');
   });
 
-  /** "Later" on the web: the core default of this time tomorrow, not a phone-chosen time. */
-  it('snoozes through the same use case as the web "Later"', async () => {
+  /** "Later" on the web: the repository picks this time tomorrow, not a phone-chosen time. */
+  it('snoozes through the same decision as the web "Later"', async () => {
     const snoozedUntil = '2026-09-20T12:00:00.000Z';
-    mocks.snooze.mockResolvedValue({ ok: true, snoozedUntil });
+    mocks.decide.mockResolvedValue({ ok: true, snoozedUntil });
     const response = await post(SUGGESTION_ID, { decision: 'snoozed' });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, snoozedUntil });
-    expect(mocks.snooze).toHaveBeenCalledWith(mocks.db, SUGGESTION_ID);
-    expect(mocks.decide).not.toHaveBeenCalled();
+    expect(mocks.decide).toHaveBeenCalledWith(SUGGESTION_ID, 'snoozed');
   });
 
   it.each([
@@ -114,7 +123,7 @@ describe('native suggestion answers', () => {
   });
 
   it('reports 409 with the core reason when a snooze is refused', async () => {
-    mocks.snooze.mockResolvedValue({ ok: false, reason: 'This suggestion is no longer open.' });
+    mocks.decide.mockResolvedValue({ ok: false, reason: 'This suggestion is no longer open.' });
     const response = await post(SUGGESTION_ID, { decision: 'snoozed' });
     expect(response.status).toBe(409);
     expect(await errorOf(response)).toBe('This suggestion is no longer open.');

@@ -2,7 +2,7 @@ import { addPersonOccasion } from '@assistant/application/profile';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import { FirestoreProfileOccasionCommandRepository } from '@assistant/firestore';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
-import { getDb, getFirestoreInstallationStore } from '@/lib/server';
+import { getFirestoreInstallationStore } from '@/lib/server';
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
@@ -41,21 +41,16 @@ export async function POST(
     notes: text('notes'),
   };
   const config = loadConfig();
-  let result: { error?: string };
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    result = await addPersonOccasion(
-      new FirestoreProfileOccasionCommandRepository(
-        getFirestoreInstallationStore(),
-        config.FIRESTORE_AGENT_ID,
-      ),
-      id,
-      input,
-    );
-  } else {
-    result = await addPersonOccasion(getDb(), id, input);
-  }
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  const result = await addPersonOccasion(
+    new FirestoreProfileOccasionCommandRepository(
+      getFirestoreInstallationStore(),
+      config.FIRESTORE_AGENT_ID,
+    ),
+    id,
+    input,
+  );
   return result.error
     ? mobileJson(
         { error: result.error },

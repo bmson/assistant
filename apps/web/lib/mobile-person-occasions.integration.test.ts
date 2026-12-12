@@ -2,15 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { resetConfigForTest } from '@assistant/config';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET } from '@/app/api/mobile/v1/memory/people/[id]/route';
-import { getDb, getFirestoreInstallationStore } from './server';
+import { getFirestoreInstallationStore } from './server';
 
 vi.mock('@/auth', () => ({ isAuthed: async () => false }));
 
-describe.each(['postgres', 'firestore'] as const)('saved person occasions on %s', (driver) => {
-  const enabled =
-    driver === 'postgres'
-      ? !!process.env.ASSISTANT_TEST_TARGET_TOKEN
-      : /^(?:127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? '');
+describe('saved person occasions on Firestore', () => {
+  const enabled = /^(?:127\.0\.0\.1|localhost):\d+$/.test(
+    process.env.FIRESTORE_EMULATOR_HOST ?? '',
+  );
   afterEach(() => {
     vi.unstubAllEnvs();
     resetConfigForTest();
@@ -22,7 +21,7 @@ describe.each(['postgres', 'firestore'] as const)('saved person occasions on %s'
       const token = 'synthetic-person-occasions-bearer';
       const fixtureOwner = randomUUID();
       vi.stubEnv('MOBILE_API_TOKEN', token);
-      vi.stubEnv('PERSISTENCE_DRIVER', driver);
+      vi.stubEnv('PERSISTENCE_DRIVER', 'firestore');
       vi.stubEnv('FIRESTORE_AGENT_ID', fixtureOwner);
       vi.stubEnv('GCP_PROJECT', 'demo-assistant-test');
       vi.stubEnv('ASSISTANT_WORKSPACE_ID', `e7-occasions-${fixtureOwner}`);
@@ -36,13 +35,8 @@ describe.each(['postgres', 'firestore'] as const)('saved person occasions on %s'
       vi.stubEnv('RESTORE_REHEARSAL', 'false');
       resetConfigForTest();
 
-      const { assertPostgresInstallationOwner, contacts, occasions } = await import(
-        '@assistant/db'
-      );
-      const { eq, inArray } = await import('drizzle-orm');
-      const db = driver === 'postgres' ? getDb() : null;
-      const store = driver === 'firestore' ? getFirestoreInstallationStore() : null;
-      const ownerId = db ? await assertPostgresInstallationOwner(db) : fixtureOwner;
+      const store = getFirestoreInstallationStore();
+      const ownerId = fixtureOwner;
       const sibling = {
         id: randomUUID(),
         name: 'Alex Rivera',
@@ -119,15 +113,8 @@ describe.each(['postgres', 'firestore'] as const)('saved person occasions on %s'
           { params: Promise.resolve({ id }) },
         );
       try {
-        if (db) {
-          await db.insert(contacts).values([sibling, cousin]);
-          await db.insert(occasions).values(rows);
-        }
-        if (store) {
-          for (const person of [sibling, cousin])
-            await store.doc('contacts', person.id).set(person);
-          for (const row of rows) await store.doc('occasions', row.id).set(row);
-        }
+        for (const person of [sibling, cousin]) await store.doc('contacts', person.id).set(person);
+        for (const row of rows) await store.doc('occasions', row.id).set(row);
         expect((await request(sibling.id, 'wrong-token')).status).toBe(401);
         const initial = await request(sibling.id);
         expect(initial.status).toBe(200);
@@ -173,17 +160,8 @@ describe.each(['postgres', 'firestore'] as const)('saved person occasions on %s'
 
         const [birthday, anniversary] = rows;
         if (!birthday || !anniversary) throw new Error('Missing fixture dates');
-        if (db) {
-          await db.delete(occasions).where(eq(occasions.id, birthday.id));
-          await db
-            .update(occasions)
-            .set({ quarantined: true })
-            .where(eq(occasions.id, anniversary.id));
-        }
-        if (store) {
-          await store.doc('occasions', birthday.id).delete();
-          await store.doc('occasions', anniversary.id).update({ quarantined: true });
-        }
+        await store.doc('occasions', birthday.id).delete();
+        await store.doc('occasions', anniversary.id).update({ quarantined: true });
         expect(await (await request(sibling.id)).json()).toEqual({
           personId: sibling.id,
           name: sibling.name,
@@ -194,19 +172,8 @@ describe.each(['postgres', 'firestore'] as const)('saved person occasions on %s'
         resetConfigForTest();
         expect((await request(sibling.id)).status).toBe(401);
       } finally {
-        if (db) {
-          await db.delete(occasions).where(
-            inArray(
-              occasions.id,
-              rows.map((row) => row.id),
-            ),
-          );
-          await db.delete(contacts).where(inArray(contacts.id, [sibling.id, cousin.id]));
-        }
-        if (store) {
-          await store.db.recursiveDelete(store.root);
-          await store.db.terminate();
-        }
+        await store.db.recursiveDelete(store.root);
+        await store.db.terminate();
       }
     },
     30_000,

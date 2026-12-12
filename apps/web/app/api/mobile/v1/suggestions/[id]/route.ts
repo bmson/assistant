@@ -1,8 +1,7 @@
-import { decideSuggestion, snoozeSuggestionUntil } from '@assistant/application/suggestions';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import { FirestoreSuggestionDecisionRepository } from '@assistant/firestore';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
-import { getDb, getFirestoreInstallationStore } from '@/lib/server';
+import { getFirestoreInstallationStore } from '@/lib/server';
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
@@ -27,10 +26,7 @@ export async function POST(
   if (!mutationBody.ok) return mutationBody.response;
   const { id } = await params;
   const config = loadConfig();
-  if (
-    !UUID_RE.test(id) &&
-    !(config.PERSISTENCE_DRIVER === 'firestore' && LEGACY_WATCH_ID_RE.test(id))
-  )
+  if (!UUID_RE.test(id) && !LEGACY_WATCH_ID_RE.test(id))
     return mobileJson({ error: 'invalid suggestion id' }, { status: 400 });
 
   const body = mutationBody.value as { decision?: unknown } | null;
@@ -42,19 +38,12 @@ export async function POST(
     );
   }
 
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) return mobileJson({ error: problems.join('; ') }, { status: 503 });
-  }
-  const result =
-    config.PERSISTENCE_DRIVER === 'firestore'
-      ? await new FirestoreSuggestionDecisionRepository(
-          getFirestoreInstallationStore(),
-          config.FIRESTORE_AGENT_ID,
-        ).decide(id, decision)
-      : decision === 'snoozed'
-        ? await snoozeSuggestionUntil(getDb(), id)
-        : await decideSuggestion(getDb(), id, decision);
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) return mobileJson({ error: problems.join('; ') }, { status: 503 });
+  const result = await new FirestoreSuggestionDecisionRepository(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+  ).decide(id, decision);
   if (!result.ok) {
     return mobileJson(
       { error: result.reason ?? 'This suggestion could not be updated.' },

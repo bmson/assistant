@@ -4,14 +4,15 @@ const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
   snapshot: vi.fn(),
   person: vi.fn(),
-  neighborhood: vi.fn(),
+  entity: vi.fn(),
 }));
-vi.mock('@assistant/application', () => ({
-  getKnowledgeMapSnapshot: mocks.snapshot,
-  getKnowledgeGraphNeighborhood: mocks.neighborhood,
+vi.mock('@/lib/firestore-knowledge', () => ({
+  getFirestoreKnowledgeWorkspace: () => ({
+    personEntity: mocks.person,
+    entity: mocks.entity,
+    load: async () => ({ map: mocks.snapshot }),
+  }),
 }));
-vi.mock('@assistant/application/people', () => ({ getPersonDossier: mocks.person }));
-vi.mock('@/lib/server', () => ({ getDb: () => ({}) }));
 vi.mock('@/mobile-auth', () => ({
   isMobileAuthed: mocks.auth,
   mobileJson: (body: unknown, init?: ResponseInit) => Response.json(body, init),
@@ -53,10 +54,13 @@ describe('native relationship graph', () => {
     const response = await GET(
       new Request(`https://example.com/api/mobile/v1/knowledge/graph?person=${person}`),
     );
-    expect(mocks.snapshot).toHaveBeenCalledWith(
-      {},
-      { entityId: entity, query: '', includeVisibleConnections: true, completeOverview: true },
-    );
+    expect(mocks.person).toHaveBeenCalledWith(person);
+    expect(mocks.snapshot).toHaveBeenCalledWith({
+      entityId: entity,
+      query: '',
+      includeVisibleConnections: true,
+      completeOverview: true,
+    });
     expect(await response.json()).toMatchObject({
       focusId: entity,
       totalEdges: 520,
@@ -71,10 +75,16 @@ describe('native relationship graph', () => {
     expect(await response.json()).toMatchObject({ nodes: [], edges: [], focusId: null });
     expect(mocks.snapshot).not.toHaveBeenCalled();
   });
+  it('reports an unknown contact as not found', async () => {
+    mocks.person.mockResolvedValue(null);
+    const response = await GET(
+      new Request(`https://example.com/api/mobile/v1/knowledge/graph?person=${person}`),
+    );
+    expect(response.status).toBe(404);
+    expect(mocks.snapshot).not.toHaveBeenCalled();
+  });
   it('retains an isolated selected item and reports a missing item accurately', async () => {
-    mocks.neighborhood.mockResolvedValue({
-      entity: { id: entity, label: 'Robin', kind: 'person' },
-    });
+    mocks.entity.mockResolvedValue({ id: entity, label: 'Robin', kind: 'person' });
     const response = await GET(
       new Request(`https://example.com/api/mobile/v1/knowledge/graph?entity=${entity}`),
     );
@@ -83,7 +93,7 @@ describe('native relationship graph', () => {
       focusId: entity,
     });
     mocks.snapshot.mockResolvedValue({ nodes: [], edges: [], totalEdges: 0, truncated: false });
-    mocks.neighborhood.mockResolvedValue({ entity: null });
+    mocks.entity.mockResolvedValue(null);
     expect(
       (await GET(new Request(`https://example.com/api/mobile/v1/knowledge/graph?entity=${entity}`)))
         .status,

@@ -1,8 +1,6 @@
 import {
-  deletePerson,
   getConfirmedPersonOccasions,
   getPersonProfile,
-  mergePeople,
   updatePersonIdentity,
 } from '@assistant/application/profile';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
@@ -18,7 +16,7 @@ import {
   recompileFirestoreProfileCard,
 } from '@/lib/firestore-profile-commands';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
-import { getDb, getFirestoreInstallationStore } from '@/lib/server';
+import { getFirestoreInstallationStore } from '@/lib/server';
 import {
   authenticateMobileOwner,
   isMobileAuthed,
@@ -40,19 +38,15 @@ export async function GET(
   const { id } = await params;
   if (!UUID_RE.test(id)) return mobileJson({ error: 'invalid person id' }, { status: 400 });
   const config = loadConfig();
-  let reads: Parameters<typeof getPersonProfile>[0];
-  let store: ReturnType<typeof getFirestoreInstallationStore> | null = null;
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    store = getFirestoreInstallationStore();
-    reads = new FirestoreProfilePeopleReadRepository(store, config.FIRESTORE_AGENT_ID);
-  } else reads = getDb();
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  const store = getFirestoreInstallationStore();
+  const reads = new FirestoreProfilePeopleReadRepository(store, config.FIRESTORE_AGENT_ID);
   if (owner) {
     try {
-      const fence = store ? await readPrivacyErasureFence(store, owner.ownerId) : null;
+      const fence = await readPrivacyErasureFence(store, owner.ownerId);
       const result = await getConfirmedPersonOccasions(reads, owner.ownerId, id);
-      if (store) await assertPrivacyErasureFenceUnchanged(store, owner.ownerId, fence);
+      await assertPrivacyErasureFenceUnchanged(store, owner.ownerId, fence);
       return result
         ? mobileJson(result)
         : mobileJson({ error: 'person not found' }, { status: 404 });
@@ -90,10 +84,9 @@ export async function PATCH(
     (body.relationship !== undefined && typeof body.relationship !== 'string')
   )
     return mobileJson({ error: 'invalid person body' }, { status: 400 });
-  const config = loadConfig();
-  const commands = config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreProfileCommands() : null;
+  const commands = getFirestoreProfileCommands();
   const identity = await updatePersonIdentity(
-    commands?.people ?? getDb(),
+    commands.people,
     id,
     body.name,
     body.aliases,
@@ -108,12 +101,10 @@ export async function PATCH(
     return mobileJson({ error: identity.error }, { status: 400 });
   }
   let refreshPending = identity.refreshPending ?? false;
-  if (commands) {
-    try {
-      await recompileFirestoreProfileCard(commands);
-    } catch {
-      refreshPending = true;
-    }
+  try {
+    await recompileFirestoreProfileCard(commands);
+  } catch {
+    refreshPending = true;
   }
   return mobileJson({ ok: true, ...(refreshPending ? { refreshPending: true } : {}) });
 }
@@ -138,10 +129,7 @@ export async function POST(
   ) {
     return mobileJson({ error: 'action must be merge with a valid targetId' }, { status: 400 });
   }
-  const merged =
-    loadConfig().PERSISTENCE_DRIVER === 'firestore'
-      ? await mergeFirestorePeople(id, body.targetId)
-      : await mergePeople(getDb(), id, body.targetId);
+  const merged = await mergeFirestorePeople(id, body.targetId);
   return merged.error
     ? mobileJson({ error: merged.error }, { status: 409 })
     : mobileJson({ ok: true });
@@ -154,10 +142,7 @@ export async function DELETE(
   if (!(await isMobileAuthed(request))) return mobileUnauthorized();
   const { id } = await params;
   if (!UUID_RE.test(id)) return mobileJson({ error: 'invalid person id' }, { status: 400 });
-  const result =
-    loadConfig().PERSISTENCE_DRIVER === 'firestore'
-      ? await deleteFirestorePerson(id)
-      : await deletePerson(getDb(), id);
+  const result = await deleteFirestorePerson(id);
   return result.error
     ? mobileJson({ error: result.error }, { status: 409 })
     : mobileJson({ ok: true });

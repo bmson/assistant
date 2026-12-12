@@ -5,15 +5,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET, POST } from '@/app/api/mobile/v1/memory/commitments/route';
 import { cadenceFixtureMailbox } from '../../../packages/tools/test-fixtures/c8-relationship-cadence.js';
 import { createWeeklyReconnectFixture } from '../../../packages/tools/test-fixtures/d10-weekly-reconnect.js';
-import { getDb, getFirestoreInstallationStore, getRelationshipCadence } from './server';
+import { getFirestoreInstallationStore, getRelationshipCadence } from './server';
 
 vi.mock('@/auth', () => ({ isAuthed: async () => false }));
 
-describe.each(['postgres', 'firestore'] as const)('saved person open items on %s', (driver) => {
-  const enabled =
-    driver === 'postgres'
-      ? !!process.env.ASSISTANT_TEST_TARGET_TOKEN
-      : /^(?:127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? '');
+describe('saved person open items on Firestore', () => {
+  const enabled = /^(?:127\.0\.0\.1|localhost):\d+$/.test(
+    process.env.FIRESTORE_EMULATOR_HOST ?? '',
+  );
   afterEach(async () => {
     const cache = globalThis as typeof globalThis & {
       __assistantFirestoreStore?: ReturnType<typeof getFirestoreInstallationStore>;
@@ -31,7 +30,7 @@ describe.each(['postgres', 'firestore'] as const)('saved person open items on %s
       const token = 'synthetic-person-open-items-bearer';
       const fixtureOwner = randomUUID();
       vi.stubEnv('MOBILE_API_TOKEN', token);
-      vi.stubEnv('PERSISTENCE_DRIVER', driver);
+      vi.stubEnv('PERSISTENCE_DRIVER', 'firestore');
       vi.stubEnv('FIRESTORE_AGENT_ID', fixtureOwner);
       vi.stubEnv('GCP_PROJECT', 'demo-assistant-test');
       vi.stubEnv('ASSISTANT_WORKSPACE_ID', `e7-open-items-${fixtureOwner}`);
@@ -45,18 +44,8 @@ describe.each(['postgres', 'firestore'] as const)('saved person open items on %s
       vi.stubEnv('RESTORE_REHEARSAL', 'false');
       resetConfigForTest();
 
-      const {
-        agents,
-        assertPostgresInstallationOwner,
-        commitments,
-        contacts,
-        conversations,
-        messages,
-      } = await import('@assistant/db');
-      const { eq, inArray } = await import('drizzle-orm');
-      const db = driver === 'postgres' ? getDb() : null;
-      const store = driver === 'firestore' ? getFirestoreInstallationStore() : null;
-      const ownerId = db ? await assertPostgresInstallationOwner(db) : fixtureOwner;
+      const store = getFirestoreInstallationStore();
+      const ownerId = fixtureOwner;
       const people = [
         { id: randomUUID(), name: 'Alex Rivera', relationship: 'Sibling', trust: 'known' },
         { id: randomUUID(), name: 'Alex Rivera', relationship: 'Cousin', trust: 'known' },
@@ -164,30 +153,22 @@ describe.each(['postgres', 'firestore'] as const)('saved person open items on %s
         );
       };
       try {
-        if (db) {
-          await db.insert(contacts).values([...people]);
-          await db.insert(conversations).values(conversation);
-          await db.insert(messages).values(source);
-          await db.insert(commitments).values(rows);
-        }
-        if (store) {
-          await store.doc('agents', ownerId).set({ id: ownerId });
-          for (const person of people) await store.doc('contacts', person.id).set(person);
-          await store.doc('conversations', conversation.id).set(conversation);
-          await store.doc('messages', source.id).set(source);
-          for (const row of [...rows, { ...foreign, contentHash: foreign.id }])
-            await store.doc('commitments', row.id).set(row);
-          const foreignContact = {
-            id: randomUUID(),
-            name: 'Alex Rivera',
-            agentId: otherOwner,
-            trust: 'known',
-          };
-          await store.doc('contacts', foreignContact.id).set(foreignContact);
-          expect((await read(foreignContact.id)).status).toBe(404);
-          expect((await change(first.id, foreignContact.id)).status).toBe(409);
-          expect((await change(foreign.id, cousin.id, sibling.id)).status).toBe(409);
-        }
+        await store.doc('agents', ownerId).set({ id: ownerId });
+        for (const person of people) await store.doc('contacts', person.id).set(person);
+        await store.doc('conversations', conversation.id).set(conversation);
+        await store.doc('messages', source.id).set(source);
+        for (const row of [...rows, { ...foreign, contentHash: foreign.id }])
+          await store.doc('commitments', row.id).set(row);
+        const foreignContact = {
+          id: randomUUID(),
+          name: 'Alex Rivera',
+          agentId: otherOwner,
+          trust: 'known',
+        };
+        await store.doc('contacts', foreignContact.id).set(foreignContact);
+        expect((await read(foreignContact.id)).status).toBe(404);
+        expect((await change(first.id, foreignContact.id)).status).toBe(409);
+        expect((await change(foreign.id, cousin.id, sibling.id)).status).toBe(409);
         await expectItems(sibling, []);
         await expectItems(cousin, []);
         expect((await read(randomUUID())).status).toBe(404);
@@ -212,12 +193,9 @@ describe.each(['postgres', 'firestore'] as const)('saved person open items on %s
             updatedAt: new Date(+now - (index + 1) * 60_000),
           };
         });
-        if (db) await db.insert(commitments).values(older);
-        if (store) {
-          const batch = store.db.batch();
-          for (const row of older) batch.set(store.doc('commitments', row.id), row);
-          await batch.commit();
-        }
+        const seed = store.db.batch();
+        for (const row of older) seed.set(store.doc('commitments', row.id), row);
+        await seed.commit();
         const limited = await read(sibling.id);
         expect(limited.status).toBe(200);
         const page = await limited.json();
@@ -229,18 +207,9 @@ describe.each(['postgres', 'firestore'] as const)('saved person open items on %s
             expect.objectContaining({ id: decision.id }),
           ]),
         );
-        if (db)
-          await db.delete(commitments).where(
-            inArray(
-              commitments.id,
-              older.map(({ id }) => id),
-            ),
-          );
-        if (store) {
-          const batch = store.db.batch();
-          for (const row of older) batch.delete(store.doc('commitments', row.id));
-          await batch.commit();
-        }
+        const removal = store.db.batch();
+        for (const row of older) removal.delete(store.doc('commitments', row.id));
+        await removal.commit();
         const normal = await GET(
           new Request(url, { headers: { authorization: `Bearer ${token}` } }),
         );
@@ -262,43 +231,20 @@ describe.each(['postgres', 'firestore'] as const)('saved person open items on %s
         expect((await change(first.id, null, cousin.id)).status).toBe(200);
         await expectItems(cousin, [second]);
 
-        if (db) {
-          await db.insert(agents).values({
-            id: otherOwner,
-            name: 'Synthetic second owner',
-            email: 'second-owner@example.test',
-            workspacePrefix: 'synthetic-second-owner',
-          });
-        }
-        if (store) await store.doc('agents', otherOwner).set({ id: otherOwner });
+        await store.doc('agents', otherOwner).set({ id: otherOwner });
         expect((await read(cousin.id)).status).toBe(503);
-        if (db) await db.delete(agents).where(eq(agents.id, otherOwner));
-        if (store) await store.doc('agents', otherOwner).delete();
+        await store.doc('agents', otherOwner).delete();
         await expectItems(cousin, [second]);
-        if (db) await db.update(messages).set({ hiddenAt: now }).where(eq(messages.id, source.id));
-        if (store) await store.doc('messages', source.id).update({ hiddenAt: now });
+        await store.doc('messages', source.id).update({ hiddenAt: now });
         expect((await change(second.id, sibling.id, cousin.id)).status).toBe(409);
         await expectItems(cousin, []);
-        if (db) await db.delete(contacts).where(eq(contacts.id, cousin.id));
-        if (store) await store.doc('contacts', cousin.id).delete();
+        await store.doc('contacts', cousin.id).delete();
         expect((await read(cousin.id)).status).toBe(404);
         vi.stubEnv('MOBILE_API_TOKEN', 'replacement-synthetic-token');
         resetConfigForTest();
         expect((await read(sibling.id)).status).toBe(401);
       } finally {
-        if (db) {
-          await db.delete(agents).where(eq(agents.id, otherOwner));
-          await db.delete(commitments).where(eq(commitments.conversationId, conversation.id));
-          await db.delete(messages).where(eq(messages.id, source.id));
-          await db.delete(conversations).where(eq(conversations.id, conversation.id));
-          await db.delete(contacts).where(
-            inArray(
-              contacts.id,
-              people.map((person) => person.id),
-            ),
-          );
-        }
-        if (store) await store.db.recursiveDelete(store.root);
+        await store.db.recursiveDelete(store.root);
       }
     },
     30_000,
@@ -307,7 +253,7 @@ describe.each(['postgres', 'firestore'] as const)('saved person open items on %s
   it.skipIf(!enabled)(
     'reopens actionable reconnects for exact People IDs and drops withdrawn or expired evidence',
     async () => {
-      const fixture = await createWeeklyReconnectFixture(driver);
+      const fixture = await createWeeklyReconnectFixture('firestore');
       const token = 'synthetic-person-reconnect-bearer';
       const [sibling, cousin, empty] = fixture.people;
       if (!sibling || !cousin || !empty) throw new Error('Missing synthetic people');
@@ -335,7 +281,7 @@ describe.each(['postgres', 'firestore'] as const)('saved person open items on %s
       try {
         for (const [key, value] of Object.entries({
           MOBILE_API_TOKEN: token,
-          PERSISTENCE_DRIVER: driver,
+          PERSISTENCE_DRIVER: 'firestore',
           AUTH_URL: 'http://localhost:3000',
           ASSISTANT_MODULES: 'google',
           EMAIL_INGEST_MODE: 'direct',
@@ -343,15 +289,11 @@ describe.each(['postgres', 'firestore'] as const)('saved person open items on %s
           QUEUE_DRIVER: 'local',
           CANARY_ENABLED: 'false',
           RESTORE_REHEARSAL: 'false',
-          ...(driver === 'firestore'
-            ? {
-                GCP_PROJECT: 'demo-assistant-test',
-                FIRESTORE_DATABASE_ID: '(default)',
-                FIRESTORE_AGENT_ID: fixture.agentId,
-                FIRESTORE_EMBEDDING_SPACE:
-                  '{"provider":"openai","model":"text-embedding-3-small","dimensions":1536,"revision":"1"}',
-              }
-            : {}),
+          GCP_PROJECT: 'demo-assistant-test',
+          FIRESTORE_DATABASE_ID: '(default)',
+          FIRESTORE_AGENT_ID: fixture.agentId,
+          FIRESTORE_EMBEDDING_SPACE:
+            '{"provider":"openai","model":"text-embedding-3-small","dimensions":1536,"revision":"1"}',
         }))
           vi.stubEnv(key, value);
         resetConfigForTest();

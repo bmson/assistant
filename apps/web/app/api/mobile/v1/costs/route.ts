@@ -1,13 +1,9 @@
-import {
-  normalizeBudgetCaps,
-  updateBudgetCaps,
-  updateBudgetCapsWithRepository,
-} from '@assistant/application/costs';
+import { normalizeBudgetCaps, updateBudgetCapsWithRepository } from '@assistant/application/costs';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import { createInstallationStore, FirestoreBudgetCapsRepository } from '@assistant/firestore';
 import { readBoundedJson } from '@/lib/bounded-json';
 import { dispatchBudgetWakes } from '@/lib/budget-wakes';
-import { getDb } from '@/lib/server';
+
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
@@ -39,27 +35,22 @@ export async function PATCH(request: Request): Promise<Response> {
   const normalized = normalizeBudgetCaps(values);
   if (normalized.error) return mobileJson({ error: normalized.error }, { status: 400 });
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    const store = createInstallationStore({
-      projectId: config.GCP_PROJECT,
-      installationId: config.ASSISTANT_WORKSPACE_ID,
-      databaseId: config.FIRESTORE_DATABASE_ID,
-    });
-    try {
-      const wakes = await updateBudgetCapsWithRepository(
-        new FirestoreBudgetCapsRepository(store),
-        config.FIRESTORE_AGENT_ID,
-        normalized.caps ?? {},
-      );
-      await dispatchBudgetWakes(config.QUEUE_DRIVER, wakes, store);
-    } finally {
-      await store.db.terminate();
-    }
-  } else {
-    const wakes = await updateBudgetCaps(getDb(), normalized.caps ?? {});
-    await dispatchBudgetWakes(config.QUEUE_DRIVER, wakes);
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  const store = createInstallationStore({
+    projectId: config.GCP_PROJECT,
+    installationId: config.ASSISTANT_WORKSPACE_ID,
+    databaseId: config.FIRESTORE_DATABASE_ID,
+  });
+  try {
+    const wakes = await updateBudgetCapsWithRepository(
+      new FirestoreBudgetCapsRepository(store),
+      config.FIRESTORE_AGENT_ID,
+      normalized.caps ?? {},
+    );
+    await dispatchBudgetWakes(config.QUEUE_DRIVER, wakes, store);
+  } finally {
+    await store.db.terminate();
   }
   return mobileJson({ ok: true, appliedCaps: normalized.caps });
 }
