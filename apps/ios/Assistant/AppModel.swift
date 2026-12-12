@@ -1411,13 +1411,9 @@ final class AppModel {
             }
             guard isCurrent() else { return }
             if let receipt {
-                if let wake = receipt.wakeAt.flatMap({ ISO8601DateFormatter.assistant.date(from: $0) }) {
-                    notificationReminderFeedback = "Reminder snoozed until \(wake.formatted(date: .abbreviated, time: .shortened))."
-                } else if receipt.decision == .done {
-                    notificationReminderFeedback = "Reminder marked done."
-                } else {
-                    notificationReminderFeedback = "The reminder change couldn’t be confirmed."
-                }
+                notificationReminderFeedback = Self.reminderOccurrenceFeedback(
+                    receipt, ownerTimeZoneID: bootstrap?.conversation.agentTimezone
+                )
             } else {
                 notificationReminderFeedback = "This reminder change is unavailable. Open the saved reminder to review it."
             }
@@ -1425,6 +1421,20 @@ final class AppModel {
             guard isCurrent(), !isRequestCancellation(error) else { return }
             notificationReminderFeedback = "The reminder change couldn’t be confirmed."
         }
+    }
+
+    nonisolated static func reminderOccurrenceFeedback(
+        _ receipt: APIClient.ReminderOccurrenceReceipt, ownerTimeZoneID: String?,
+        locale: Locale = .autoupdatingCurrent
+    ) -> String {
+        if receipt.decision == .done { return "Reminder marked done." }
+        guard let wakeAt = receipt.wakeAt else { return "The reminder change couldn’t be confirmed." }
+        if let time = GeneratedCardValue.displayInstant(wakeAt, ownerTimeZoneID: ownerTimeZoneID, locale: locale) {
+            return "Reminder snoozed until \(time)."
+        }
+        return GeneratedCardValue.instant(wakeAt) == nil
+            ? "The reminder change couldn’t be confirmed."
+            : "Reminder snoozed."
     }
 
     private func matchesNotificationMessage(
