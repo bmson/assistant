@@ -1168,6 +1168,15 @@ async function readSavedNotificationMessage(
     const text = watchDashboardMessageText(row.channelMessageId, row.parts);
     return text !== null && text === row.text ? row : undefined;
   }
+  if (target.kind === 'web-watch-stopped') {
+    const prefix = 'web-watch-stopped:';
+    const key = row.channelMessageId;
+    return key?.startsWith(prefix) &&
+      isSavedNotificationMessageId(target.kind, key.slice(prefix.length)) &&
+      matchesSavedNoticeText(row.parts, row.text)
+      ? row
+      : undefined;
+  }
   if (target.kind === 'answer-ready') {
     return row.taskId && row.channelMessageId === `task-final:${row.taskId}` && row.text.trim()
       ? row
