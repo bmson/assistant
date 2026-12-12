@@ -2340,7 +2340,7 @@ struct DocumentStats: Codable, Sendable {
 struct DocumentsOverview: Codable, Sendable {
     var documents: [DocumentRecord]
     let stats: DocumentStats
-    let primaryConversationId: String
+    let primaryConversationId: String?
     var hasMore: Bool? = nil
     var pagination: CursorPagination? = nil
 }
