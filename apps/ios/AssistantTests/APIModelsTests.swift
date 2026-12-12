@@ -417,6 +417,20 @@ extension APIModelsTests {
         XCTAssertEqual(incomplete.unknownAttempts?.estimateComplete, false)
     }
 
+    func testDocumentsOverviewDecodesWithoutAPrimaryConversation() throws {
+        let data = Data("""
+            {
+                "documents": [],
+                "stats": { "total": 0, "ready": 0, "pending": 0, "chunks": 0 },
+                "primaryConversationId": null,
+                "hasMore": false
+            }
+            """.utf8)
+        let overview = try JSONDecoder().decode(DocumentsOverview.self, from: data)
+        XCTAssertNil(overview.primaryConversationId)
+        XCTAssertEqual(DocumentListPresentation(overview), .confirmedEmpty)
+    }
+
     func testDocumentListPresentationKeepsEmptyDistinctFromIncompleteAndUnloaded() throws {
         func overview(
             documents: [DocumentRecord] = [],

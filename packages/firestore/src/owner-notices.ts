@@ -18,6 +18,7 @@ import {
   birthdayGiftReceipt,
   birthdayReminderIsCurrent,
   birthdayReminderReceiptField,
+  birthdayShippingAdvanceMomentKey,
   briefingDeliveryFromSource,
   briefingMessageKey,
   briefingSchoolCareIsCurrent,
@@ -600,6 +601,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
 
       const reminders = input.birthdayReminders ?? [];
       const inactiveBirthdayReminderKeys: string[] = [];
+      const shippingAdvanceReceipts: Array<{ momentKey: string }> = [];
       for (const source of reminders) {
         const [contact, page] = await Promise.all([
           tx.get(this.store.doc('contacts', source.contactId)),
@@ -622,8 +624,18 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           typeof name !== 'string' ||
           typeof timeZone !== 'string' ||
           !birthdayReminderIsCurrent(source, rows, name, input.now, timeZone)
-        )
+        ) {
           inactiveBirthdayReminderKeys.push(source.key);
+          continue;
+        }
+        if (source.stage === 'ship-ahead') {
+          const momentKey = birthdayShippingAdvanceMomentKey(source);
+          const prior = await tx.get(
+            this.store.doc('commitmentDigestMentions', momentReceiptId(this.agentId, momentKey)),
+          );
+          if (prior.exists) inactiveBirthdayReminderKeys.push(source.key);
+          else shippingAdvanceReceipts.push({ momentKey });
+        }
       }
 
       const eveningKey = input.evening && eveningPublicationKey(this.agentId, input.evening);
@@ -1320,10 +1332,12 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         ],
         now: publicationNow,
       });
-      for (const source of reminders)
+      for (const source of reminders) {
+        if (source.stage === 'ship-ahead') continue;
         tx.update(this.store.doc('occasions', source.occasionId), {
           [birthdayReminderReceiptField(source.stage)]: source.occurrence,
         });
+      }
       if (gift) {
         const name = birthdayGiftReceipt(this.agentId, gift);
         tx.create(this.store.doc('maintenanceCursors', name), {
@@ -1332,7 +1346,11 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           updatedAt: publicationNow,
         });
       }
-      for (const { momentKey } of [...(invitations?.items ?? []), ...commitmentDigests]) {
+      for (const { momentKey } of [
+        ...(invitations?.items ?? []),
+        ...commitmentDigests,
+        ...shippingAdvanceReceipts,
+      ]) {
         const id = momentReceiptId(this.agentId, momentKey);
         const row: Records['commitmentDigestMentions'] = {
           id,

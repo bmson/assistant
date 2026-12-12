@@ -1762,11 +1762,18 @@ async function composeBriefing(
       }
     }
     const dueReminders = [...birthdayRows.values()].flatMap((rows) =>
-      birthdayReminders(rows, rows[0]?.contactName ?? '', now, agent.timezone),
+      birthdayReminders(
+        rows,
+        rows[0]?.contactName ?? '',
+        now,
+        agent.timezone,
+        mailConfig.PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED,
+      ),
     );
     let reminders = [
-      ...dueReminders.filter(({ stage }) => stage !== 'prepare'),
+      ...dueReminders.filter(({ stage }) => stage === 'ship' || stage === 'wish'),
       ...dueReminders.filter(({ stage }) => stage === 'prepare'),
+      ...dueReminders.filter(({ stage }) => stage === 'ship-ahead'),
     ].slice(0, 6);
     const calendarPrivacy = calendarDisplayProjection([
       ...(calendar?.events ?? []),
@@ -1821,7 +1828,12 @@ async function composeBriefing(
               timeZone: 'UTC',
               month: 'long',
               day: 'numeric',
-            }).format(new Date(`${source.due}T12:00:00Z`));
+            }).format(new Date(`${source.shipBy ?? source.due}T12:00:00Z`));
+            if (source.stage === 'ship-ahead')
+              return {
+                title: `Ship by ${date} · ${name}’s birthday`,
+                detail: 'Your saved shipping deadline is in three days.',
+              };
             return source.stage === 'ship'
               ? {
                   title: `Ship by ${date} · ${name}’s birthday`,
