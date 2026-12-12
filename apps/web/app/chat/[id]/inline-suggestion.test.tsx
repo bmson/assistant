@@ -69,7 +69,33 @@ describe('SuggestionCard', () => {
       <SuggestionCard parts={[{ ...part, status: 'snoozed', snoozedUntil: 'not a date' }]} />,
     );
     expect(html).toContain('Snoozed');
+    expect(html).toContain('Return time unavailable');
     expect(html).not.toContain('Invalid Date');
+  });
+
+  it.each([
+    ['2026-11-26T07:45:00Z', 'Nov 25, 2026, 11:45 PM GMT-8'],
+    ['2026-11-01T08:30:00Z', 'Nov 1, 2026, 1:30 AM GMT-7'],
+    ['2026-11-01T01:30:00-08:00', 'Nov 1, 2026, 1:30 AM GMT-8'],
+    ['2026-11-26', 'Return time unavailable'],
+    ['2026-11-26T07:45:00', 'Return time unavailable'],
+  ])('shows the saved return %s using its exact owner-local date', (snoozedUntil, expected) => {
+    const html = renderToStaticMarkup(
+      <SuggestionCard
+        parts={[{ ...part, status: 'snoozed', snoozedUntil }]}
+        timeZone="America/Los_Angeles"
+      />,
+    );
+    expect(html).toContain(expected);
+  });
+
+  it('does not assign a device zone to a valid return without an owner zone', () => {
+    const html = renderToStaticMarkup(
+      <SuggestionCard
+        parts={[{ ...part, status: 'snoozed', snoozedUntil: '2026-11-26T07:45:00Z' }]}
+      />,
+    );
+    expect(html).toContain('Return time unavailable');
   });
 
   it('renders an unknown future terminal status as a closed receipt for an older client', () => {

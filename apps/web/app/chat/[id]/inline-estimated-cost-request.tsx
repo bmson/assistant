@@ -9,6 +9,7 @@ import type {
 } from '@assistant/persistence';
 import { Check, CircleDollarSign, RefreshCw, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ownerCardTimeLabel } from '@/lib/saved-card-time';
 import { btnSm } from '@/lib/ui';
 import { ConfirmButton } from '@/lib/ui-client';
 import { DecisionActions, DecisionCard } from './decision-card';
@@ -26,7 +27,6 @@ import {
   createEstimatedCostTransport,
   type EstimatedCostTransport,
 } from './estimated-cost-transport';
-import { ownerCardTimeLabel } from './saved-card-time';
 
 const defaultTransport = createEstimatedCostTransport();
 

@@ -74,6 +74,22 @@ const items = (cards: ResponseCard[]) =>
   );
 
 describe('calendarAgendaCards', () => {
+  it('preserves both repeated-hour offsets in the structured agenda and its prose', () => {
+    const timeWindow = {
+      timeMin: '2026-11-01T07:00:00Z',
+      timeMax: '2026-11-02T08:00:00Z',
+      label: 'tomorrow',
+    };
+    const cards = calendarAgendaCards({
+      evidence: [evidence(undefined, { args: timeWindow })],
+      events: [event('fold', '2026-11-01T08:30:00Z', '2026-11-01T01:30:00-08:00')],
+      request: request({ timeWindow }),
+    });
+    const range = '1:30 AM GMT-7 – 1:30 AM GMT-8';
+    expect(items(cards)).toMatchObject([{ time: range }]);
+    expect(calendarAgendaSummary(cards)).toContain(range);
+  });
+
   it('puts an ongoing verified event under the requested single day', () => {
     const cards = calendarAgendaCards({
       evidence: [evidence()],

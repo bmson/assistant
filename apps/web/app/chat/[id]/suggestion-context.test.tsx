@@ -57,7 +57,7 @@ describe('combined suggestion context', () => {
     expect(html).not.toContain('<details open');
   });
 
-  it('retains full long summaries in details and ignores malformed dates', () => {
+  it('retains full long summaries in details and marks malformed dates unavailable', () => {
     const full = 'Read the report carefully. '.repeat(18);
     const html = renderToStaticMarkup(
       <SuggestionContextContent
@@ -66,7 +66,7 @@ describe('combined suggestion context', () => {
       />,
     );
     expect(html).toContain('…');
-    expect(html).toContain('invalid');
+    expect(html).toContain('Time unavailable');
     expect(html).toContain(full.trim());
     expect(suggestionWakeLabel('invalid', 'UTC')).toBeUndefined();
   });

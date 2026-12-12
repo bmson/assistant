@@ -22,6 +22,60 @@ const report: ProviderBilling = {
 };
 
 describe('provider billing presentation', () => {
+  it('uses the saved owner date and offset for all report instants while keeping the UTC period', () => {
+    const html = renderToStaticMarkup(
+      <ProviderBillingCards
+        ownerTimeZone="America/Los_Angeles"
+        reports={[
+          {
+            ...report,
+            period: '2026-11',
+            periodTimezone: 'UTC',
+            status: 'stale',
+            checkedAt: '2026-11-26T08:15:00Z',
+            fetchedAt: '2026-11-26T07:45:00Z',
+            latestExportAt: '2026-11-01T01:30:00-08:00',
+            latestUsageAt: '2026-11-01T08:30:00Z',
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain('2026-11 · UTC period');
+    expect(html).toContain('Stale');
+    expect(html).toContain('Last checked: Nov 26, 2026, 12:15 AM GMT-8');
+    expect(html).toContain('Fetched: Nov 25, 2026, 11:45 PM GMT-8');
+    expect(html).toContain('Latest export: Nov 1, 2026, 1:30 AM GMT-8');
+    expect(html).toContain('Latest usage: Nov 1, 2026, 1:30 AM GMT-7');
+  });
+
+  it.each([undefined, 'Not/A_Zone', 'America/Los_Angeles'])(
+    'keeps missing or unusable billing clocks unavailable with owner zone %s',
+    (ownerTimeZone) => {
+      const html = renderToStaticMarkup(
+        <ProviderBillingCards
+          ownerTimeZone={ownerTimeZone}
+          reports={[
+            {
+              ...report,
+              checkedAt: '2026-11-26T08:15:00Z',
+              fetchedAt: '2026-11-26T07:45:00',
+              latestExportAt: '2026-02-30T07:45:00Z',
+            },
+          ]}
+        />,
+      );
+      expect(html).toContain('Fetched: time unavailable');
+      expect(html).toContain('Latest export: time unavailable');
+      expect(html).toContain('Latest usage: time not reported');
+      expect(html).toContain(
+        ownerTimeZone === 'America/Los_Angeles'
+          ? 'Last checked: Nov 26, 2026, 12:15 AM GMT-8'
+          : 'Last checked: time unavailable',
+      );
+      expect(html).not.toContain('2026-02-30T07:45:00Z');
+    },
+  );
+
   it('labels dispatching exposure as retained status, included budget holds, and not confirmed spend', () => {
     const html = renderToStaticMarkup(
       <DispatchingCostAttempts
@@ -183,6 +237,7 @@ describe('provider billing presentation', () => {
   it('keeps currencies separate, displays credits and identifies stale data', () => {
     const html = renderToStaticMarkup(
       <ProviderBillingCards
+        ownerTimeZone="America/Los_Angeles"
         reports={[
           {
             ...report,
@@ -207,7 +262,7 @@ describe('provider billing presentation', () => {
     expect(html).toContain('€3.00');
     expect(html).toContain('-$2.00');
     expect(html).toContain('Stale');
-    expect(html).toContain('Fetched: Sep 26, 2026');
+    expect(html).toContain('Fetched: Sep 25, 2026, 5:00 PM GMT-7');
     expect(html).not.toContain('$11.00');
   });
 
@@ -278,6 +333,7 @@ describe('provider billing presentation', () => {
 it('shows forecast and inclusion without creating a second Vertex total', () => {
   const html = renderToStaticMarkup(
     <ProviderBillingCards
+      ownerTimeZone="America/Los_Angeles"
       reports={[
         {
           ...report,
@@ -324,9 +380,9 @@ it('shows forecast and inclusion without creating a second Vertex total', () => 
   expect(html).toContain('Estimated month end');
   expect(html).toContain('$30.00');
   expect(html).toContain('Average per day');
-  expect(html).toContain('Provider usage through 2026-09-16T00:00:00Z.');
+  expect(html).toContain('Provider usage cutoff: Sep 15, 2026, 5:00 PM GMT-7.');
   expect(html).toContain(
-    'Fetch time 2026-09-16T00:00:00Z used as a proxy for the usage cutoff; provider usage timestamp unavailable.',
+    'Fetch time used as the usage cutoff: Sep 15, 2026, 5:00 PM GMT-7. Provider usage timestamp unavailable.',
   );
   expect(html).toContain('Vertex is included only');
   expect(html).toContain('In Google Cloud report');
