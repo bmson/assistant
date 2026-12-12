@@ -36,6 +36,7 @@ import {
   type Records,
   WEATHER_IMPACT_EVENING_SCHEDULE,
   WEEKLY_RECONNECT_SCHEDULE,
+  WEEKLY_RENEWAL_LEAD_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
   weeklyRenewalGrantKey,
 } from '@assistant/persistence';
@@ -51,6 +52,7 @@ import {
   type EmailSyncDeps,
   processMessage,
 } from '../../../packages/modules/src/google/email-sync.js';
+import { ensureWeeklyRenewalLeadSchedule } from './awareness-schedule.js';
 import type { AgentDeps } from './deps.js';
 import { executorDeps } from './executor-deps.js';
 import { runFirestoreSweep } from './firestore-sweep.js';
@@ -478,10 +480,10 @@ describe('monthly and weekly renewals through the scheduler', () => {
           if (!weekly) throw new Error('Missing managed weekly schedule');
           expect(await scheduleRepo.setOwnerEnabled(agentId, weekly.id, true)).toBe(true);
           await runScheduleBatch(scheduleRepo, timeZone, { now });
-          const weeklyTask = async (date: string) => {
+          const weeklyTask = async (date: string, name: string = WEEKLY_REVIEW_SCHEDULE.name) => {
             now = new Date(date);
             const tick = (await runScheduleBatch(scheduleRepo, timeZone, { now })).find(
-              ({ schedule }) => schedule === WEEKLY_REVIEW_SCHEDULE.name,
+              ({ schedule }) => schedule === name,
             );
             const task = tick && (await persistence.tasks.getTask(tick.taskId));
             if (!task) throw new Error('Missing ordinary weekly occurrence');
@@ -524,6 +526,26 @@ describe('monthly and weekly renewals through the scheduler', () => {
           const noGrant = await weeklyTask('2026-01-05T02:00:00Z');
           await runWeekly(noGrant);
           expect(await readWeekly(noGrant.id)).toEqual([]);
+
+          const { name: supplementalName, cron, taskTemplate } = WEEKLY_RENEWAL_LEAD_SCHEDULE;
+          if (store) await ensureWeeklyRenewalLeadSchedule(store, agentId, now);
+          else
+            await db.insert(schedules).values({
+              agentId,
+              name: supplementalName,
+              cron,
+              taskTemplate,
+              enabled: true,
+              seedTemplateKey: `assistant.schedule.${supplementalName}`,
+              seedTemplateRevision: 1,
+              seedDefinition: { cron, taskTemplate },
+            });
+          const executeWeekly = async (task: Awaited<ReturnType<typeof weeklyTask>>) =>
+            executeTask(executorDeps(deps, clock), task.id, task.queueGeneration);
+          await admit('SYN-SUPPLEMENT-NO-GRANT', '2026-01-09');
+          const ungranted = await weeklyTask('2026-01-07T02:00:00Z', supplementalName);
+          expect(await executeWeekly(ungranted)).toMatchObject({ outcome: 'done' });
+          expect(await readWeekly(ungranted.id)).toEqual([]);
 
           const grantKey = weeklyRenewalGrantKey(agentId, weekly.id);
           if (store) {
@@ -579,21 +601,56 @@ describe('monthly and weekly renewals through the scheduler', () => {
             `https://mail.google.com/mail/u/0/#all/${secondMail}`,
           ]);
           expect(recovery?.id).not.toBe(sundayNotice?.id);
+          const readDecision = async () => {
+            const name = `weekly-review-v1:${agentId}`;
+            return store
+              ? (await store.doc('maintenanceCursors', name).get()).get('cursor')
+              : (
+                  await db
+                    .select()
+                    .from(maintenanceCursors)
+                    .where(eq(maintenanceCursors.name, name))
+                )[0]?.cursor;
+          };
+          const sundayCursor = await readDecision();
+          expect(JSON.parse(sundayCursor).messageId).toBe(recovery?.id);
+          const mondayEvening = await weeklyTask('2026-01-27T02:00:00Z', supplementalName);
+          expect(await executeWeekly(mondayEvening)).toMatchObject({ outcome: 'done' });
+          expect(await readWeekly(mondayEvening.id)).toEqual([]);
+          expect(await readDecision()).toBe(sundayCursor);
+
+          const weekdayMail = await admit('SYN-WEEKDAY-T3', '2026-01-31');
+          const early = await weeklyTask('2026-01-28T02:00:00Z', supplementalName);
+          expect(await executeWeekly(early)).toMatchObject({ outcome: 'done' });
+          expect(await readWeekly(early.id)).toEqual([]);
+          const exact = await weeklyTask('2026-01-29T02:00:00Z', supplementalName);
+          expect(await executeWeekly(exact)).toMatchObject({ outcome: 'done' });
+          const [weekday] = await readWeekly(exact.id);
+          expect(renewalLinks(weekday?.parts)).toEqual([
+            `https://mail.google.com/mail/u/0/#all/${weekdayMail}`,
+          ]);
+          expect(await executeWeekly(exact)).toMatchObject({ outcome: 'not_claimable' });
+          expect(await readWeekly(exact.id)).toEqual([weekday]);
+          expect(await readDecision()).toBe(sundayCursor);
           const receipts = store
             ? (await store.collection('maintenanceCursors').get()).docs.map((doc) => doc.data())
             : await db.select().from(maintenanceCursors);
           const weeklyReceipts = receipts.filter(({ name }) =>
             name.startsWith(`weekly-renewal-delivery:${agentId}:`),
           );
-          expect(weeklyReceipts).toHaveLength(2);
+          expect(weeklyReceipts).toHaveLength(3);
           expect(weeklyReceipts).toEqual(
             expect.arrayContaining([
               expect.objectContaining({ cursor: sundayNotice?.id }),
               expect.objectContaining({ cursor: recovery?.id }),
+              expect.objectContaining({ cursor: weekday?.id }),
             ]),
           );
           expect(await readDigest()).toEqual(januaryDigest);
           expect(await scheduleRepo.setOwnerEnabled(agentId, weekly.id, false)).toBe(true);
+          const supplemental = await scheduleRepo.getByName(agentId, supplementalName);
+          if (!supplemental) throw new Error('Missing supplemental schedule');
+          expect(await scheduleRepo.setOwnerEnabled(agentId, supplemental.id, false)).toBe(true);
 
           const nextMail = await admit('SYN-FEB-01', '2026-03-02');
           const withdrawnMail = await admit('SYN-FEB-WITHDRAWN', '2026-02-19');

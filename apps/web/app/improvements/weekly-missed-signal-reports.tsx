@@ -1,4 +1,5 @@
 import {
+  PULSE_COMMITMENT_HORIZON_HOURS,
   rankWeeklyAuditMisses,
   type WeeklyAuditFamily,
   type WeeklyAuditReport,
@@ -100,7 +101,7 @@ export function WeeklyMissedSignalReports({ reports }: { reports: WeeklyAuditRep
               {shipment
                 ? 'Verified shipment notices in the morning briefing.'
                 : commitment
-                  ? 'Commitment alerts in the 36 hours before their deadlines.'
+                  ? `Commitment alerts in the ${PULSE_COMMITMENT_HORIZON_HOURS} hours before their deadlines.`
                   : 'In-person event leads on the authorized calendar.'}
             </p>
             {report.coverage === 'complete' ? (

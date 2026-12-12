@@ -1387,7 +1387,7 @@ final class AppModel {
             return view.notificationMessageId == message.id && message.role == .assistant && !message.parts.isEmpty
         case .forwardedMail:
             return view.notificationMessageId == message.id && message.role == .user && !message.textBubbles.isEmpty
-        case .topicWatch, .missionReport, .applicationNotice, .graphCuriosity:
+        case .topicWatch, .webWatchStopped, .missionReport, .applicationNotice, .graphCuriosity:
             return view.notificationMessageId == message.id && message.role == .assistant &&
                 !message.textBubbles.isEmpty
         case .pulseReview:

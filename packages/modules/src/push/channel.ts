@@ -422,8 +422,13 @@ export async function notifyOwnerByPush(
     (!uuid(input.conversationId) || !input.deliveryKey?.startsWith('leave-by-push:'))
   )
     return notificationLeg('push', 'skipped', 'leave-trip-destination-invalid');
+  const applicationReview = input.purpose === 'application-confirmation-review';
+  if (applicationReview && !uuid(input.taskId))
+    return notificationLeg('push', 'skipped', 'application-review-destination-invalid');
   const attentionTaskId =
-    input.purpose === 'task-attention' && uuid(input.taskId) ? input.taskId : undefined;
+    (input.purpose === 'task-attention' || applicationReview) && uuid(input.taskId)
+      ? input.taskId
+      : undefined;
   if (answerReady && (!uuid(input.conversationId) || !input.deliveryKey))
     return notificationLeg('push', 'skipped', 'answer-ready-destination-invalid');
   const agent = await deps.owner();

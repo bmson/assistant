@@ -4,7 +4,8 @@ import {
   FirestoreMessageRepository,
   FirestoreWatchRepository,
 } from '@assistant/firestore';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { WatchFireDeps } from './fire.js';
 import { drainWatchFireEffects } from './fire.js';
 import { pollDueWebWatches } from './web-watches.js';
 
@@ -12,6 +13,73 @@ const start = new Date('2026-10-07T12:00:00Z');
 describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
   'Firestore repeated web-watch transitions',
   () => {
+    it('reopens a stopped watch notice after its append response was lost', async () => {
+      const store = createInstallationStore({
+        projectId: 'demo-assistant-test',
+        installationId: `stopped-watch-${randomUUID()}`,
+      });
+      try {
+        const agentId = randomUUID();
+        const watches = new FirestoreWatchRepository(store);
+        const messages = new FirestoreMessageRepository(store);
+        const watch = await watches.create({
+          agentId,
+          kind: 'web',
+          tier: 'notify',
+          name: 'Fictional rehearsal dates',
+          match: { url: 'https://example.test', mode: 'change' },
+          nextPollAt: start,
+          pollIntervalSeconds: 60,
+          state: { failures: 4 },
+          maxFires: null,
+          expiresAt: new Date(start.getTime() + 86_400_000),
+        });
+        const conversationId = watch.conversationId;
+        if (!conversationId) throw new Error('Watch conversation missing');
+        const append = messages.append.bind(messages);
+        vi.spyOn(messages, 'append').mockImplementationOnce(async (input) => {
+          await append(input);
+          throw new Error('Synthetic response lost after committing');
+        });
+        const notifyOwner = vi.fn<WatchFireDeps['notifyOwner']>().mockResolvedValue(undefined);
+        const deps = { watches, messages, notifyOwner };
+        const fetch = async () => {
+          throw new Error('Fictional fetch failure');
+        };
+        await Promise.all([
+          pollDueWebWatches(deps, { now: start, fetch }),
+          pollDueWebWatches(deps, { now: start, fetch }),
+        ]);
+        const channelMessageId = `web-watch-stopped:${watch.id}`;
+        const [message] = (
+          await store.collection('messages').where('channelMessageId', '==', channelMessageId).get()
+        ).docs;
+        if (!message) throw new Error('Stopped-watch notice missing');
+        const messageId = message.get('id');
+        expect(notifyOwner).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            savedMessageTarget: {
+              kind: 'web-watch-stopped',
+              agentId,
+              conversationId: watch.conversationId,
+              messageId,
+            },
+          }),
+        );
+        expect((await store.doc('watches', watch.id).get()).get('status')).toBe('expired');
+        await expect(
+          messages.readVisibleNoticeId({
+            agentId: randomUUID(),
+            conversationId,
+            channelMessageId,
+            text: message.get('text'),
+          }),
+        ).resolves.toBeNull();
+      } finally {
+        await store.db.terminate();
+      }
+    });
+
     it.each(['change', 'contains'] as const)(
       'keeps later %s transitions distinct while concurrent claims converge',
       async (mode) => {
