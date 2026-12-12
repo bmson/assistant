@@ -52,6 +52,7 @@ import {
   firestorePulsePhoneHoldClaims,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
+import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
 import { firestoreReminderCostPublications } from '@assistant/firestore/reminder-cost-publications';
 import {
   curiosityMessageId,
@@ -62,6 +63,7 @@ import {
   ownerLocalDay,
   ownerLocalMinutes,
   pulseNoticeMessageId,
+  RENEWAL_DIGEST_SCHEDULE,
   renewalDigestMomentKey,
   savedScheduledPublicationClaims,
   shipmentNoticeKeys,
@@ -140,6 +142,12 @@ async function dismissInChat(input: {
   dismissMail: () => Promise<void>;
   setMailHidden: (hidden: boolean) => Promise<void>;
   setNewPublicationsHidden: (hidden: boolean) => Promise<void>;
+  pulseCosts: {
+    taskId: string;
+    messageIds: string[];
+    renewalTaskId: string;
+    renewalMessageId: string;
+  } | null;
   reminderCosts: {
     metered: { taskId: string; messageId: string };
     unknown: { taskId: string; messageId: string };
@@ -493,6 +501,55 @@ async function dismissInChat(input: {
           cost.getByRole('row', { name: 'School closures' }).getByRole('cell').allTextContents(),
         )
         .toEqual(['1', '0', '1', '0', '—']);
+      if (input.pulseCosts) {
+        await expect
+          .poll(() =>
+            cost
+              .getByRole('row', { name: 'Pulse review executions' })
+              .getByRole('cell')
+              .allTextContents(),
+          )
+          .toEqual(['1', '1', '0', '0', '$0.006000']);
+        await expect
+          .poll(() =>
+            cost
+              .getByRole('rowheader', { name: 'Monthly renewals', exact: true })
+              .locator('..')
+              .getByRole('cell')
+              .allTextContents(),
+          )
+          .toEqual(['1', '1', '0', '0', '$0.000000']);
+        await expect
+          .poll(() =>
+            cost
+              .getByRole('rowheader', { name: 'Commitments due', exact: true })
+              .locator('..')
+              .getByRole('cell')
+              .allTextContents(),
+          )
+          .toEqual(['1', '0', '1', '0', '—']);
+        await expect
+          .poll(() =>
+            cost
+              .getByRole('rowheader', { name: 'Mail actions', exact: true })
+              .locator('..')
+              .getByRole('cell')
+              .allTextContents(),
+          )
+          .toEqual(['1', '0', '1', '0', '—']);
+        if (evidence)
+          await writeFile(
+            resolve(evidence, 'firestore-pulse-renewal-costs.json'),
+            JSON.stringify(
+              {
+                publications: input.pulseCosts,
+                costs: await cost.textContent(),
+              },
+              null,
+              2,
+            ),
+          );
+      }
       if (input.reminderCosts) {
         const row = cost.getByRole('row', { name: 'Scheduled reminders' });
         await expect
@@ -660,12 +717,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
       return publish(required(candidate), now);
     }
 
-    async function publish(candidate: PulseMoment, now: Date) {
+    async function publish(candidate: PulseMoment, now: Date, taskId?: string) {
       const outcome = await persistNextPulseMoment(pulse, {
         agentId: owner,
         timeZone: 'UTC',
         now,
         candidates: [candidate],
+        ...(taskId ? { taskId } : {}),
         rankingDedupeV2: false,
         observationFence: store
           ? await new FirestorePulseRepository(store).observationFence(owner)
@@ -1508,7 +1566,45 @@ for (const driver of ['postgres', 'firestore'] as const) {
       expect((await publish(commitment, secondAt)).notice).toBeNull();
       if (store) await store.doc('commitments', commitmentId).set(encodeRecord(source));
       else await required(db).insert(commitments).values(source);
-      const published = required((await publish(commitment, secondAt)).notice);
+      const costPersistence =
+        store &&
+        createFirestoreExecutionPersistence(store, owner, {
+          provider: 'synthetic',
+          model: 'h3-test',
+          dimensions: 1536,
+          revision: '1',
+        });
+      const costSchedules = store && new FirestoreScheduleRepository(store);
+      const createCostExecution = async (name: string, job: string, at: Date) => {
+        const schedule = await required(costSchedules || null).ensure({
+          agentId: owner,
+          name,
+          cron: '* * * * *',
+          nextRunAt: at,
+          taskTemplate: { type: 'scheduled', job },
+        });
+        const occurrenceId = `schedule:${schedule.id}:${at.toISOString()}`;
+        const tasks = required(costPersistence || null).tasks;
+        const { task } = await tasks.createTask({
+          agentId: owner,
+          type: 'scheduled',
+          trust: 'assistant',
+          title: name,
+          externalEventId: occurrenceId,
+          trigger: {
+            source: 'schedule',
+            externalEventId: occurrenceId,
+            payload: { job, scheduleId: schedule.id, occurrenceId, schedule: name },
+          },
+        });
+        return { task: required(await tasks.claim(task.id)), occurrenceId };
+      };
+      const pulseCostExecution = costPersistence
+        ? await createCostExecution('Synthetic Pulse job', 'pulse.check', new Date())
+        : null;
+      const published = required(
+        (await publish(commitment, secondAt, pulseCostExecution?.task.id)).notice,
+      );
       const replay = await publish(commitment, secondAt);
       expect(replay.notice).toBeNull();
       expect(replay.alreadySaidKeys).toEqual([commitment.key]);
@@ -1540,11 +1636,25 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const publicationAt = new Date();
       const renewalKey = renewalDigestMomentKey('UTC', publicationAt);
       const recheck = async () => ({ status: 'checked' as const, current: [true, true] });
+      const renewalExecution = store
+        ? await createCostExecution(RENEWAL_DIGEST_SCHEDULE.name, 'renewal.digest', publicationAt)
+        : null;
       const renewalWriter = store
-        ? new FirestorePulseRepository(store, recheck)
+        ? new FirestorePulseRepository(
+            store,
+            recheck,
+            renewalExecution
+              ? {
+                  taskId: renewalExecution.task.id,
+                  occurrenceId: renewalExecution.occurrenceId,
+                  leaseToken: required(renewalExecution.task.leaseToken),
+                }
+              : undefined,
+          )
         : createPostgresPulseAdmissionRepository(required(db), recheck);
       const renewalInput = {
         agentId: owner,
+        ...(renewalExecution ? { taskId: renewalExecution.task.id } : {}),
         observationFence: await renewalWriter.observationFence(owner),
         now: publicationAt,
         pacing: { gapSince: publicationAt, windowSince: publicationAt, dailyCap: 6 },
@@ -1571,6 +1681,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
       expect((await renewalWriter.admitNotice(renewalInput)).status).toBe('already-said');
       issued.messages.push(renewal.messageId);
       issued.moments.push(renewal.momentId);
+      if (renewalExecution && costPersistence)
+        expect(
+          await costPersistence.tasks.completeTask(renewalExecution.task, { status: 'done' }),
+        ).toBe(true);
 
       // The C3 intake fixture drives the actual producer and verifies this group/child shape.
       const closureKey = `commitment-closed:${'c'.repeat(64)}`;
@@ -1751,6 +1865,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       );
       const mailNotice = await pulse.admitNotice({
         agentId: owner,
+        ...(pulseCostExecution ? { taskId: pulseCostExecution.task.id } : {}),
         observationFence: question.observationFence,
         moment: { key: mail.key, kind: mail.kind, summary: mail.text },
         now: mailAt,
@@ -1808,6 +1923,56 @@ for (const driver of ['postgres', 'firestore'] as const) {
       expect(await mailRating()).toBeUndefined();
       expect(await read(owner, reportAt(), 'mail-action')).toEqual({ eligible: 0, dismissed: 0 });
       await setMailHidden(false);
+      let pulseCosts: Parameters<typeof dismissInChat>[0]['pulseCosts'] = null;
+      if (store && pulseCostExecution && costPersistence && renewalExecution) {
+        const taskId = pulseCostExecution.task.id;
+        const event = {
+          source: 'model' as const,
+          taskId,
+          usd: 0.006,
+          evidence: { basis: 'token_rate' as const },
+          idempotencyKey: `test-pulse:${taskId}`,
+        };
+        await costPersistence.costs.record(event);
+        await costPersistence.costs.record(event);
+        expect(
+          await costPersistence.tasks.completeTask(pulseCostExecution.task, { status: 'done' }),
+        ).toBe(true);
+        const readCosts = () => firestorePulseCostPublications(store, owner, reportAt());
+        const { claims, publications } = await readCosts();
+        expect(proactivePublishingCostsView(claims, publications)).toMatchObject({
+          pulseExecutions: { saved: 1, known: 1, estimatedMicros: 6_000 },
+          renewals: { saved: 1, known: 1, provenZero: 1 },
+          byKind: expect.arrayContaining([
+            { label: 'Commitments due', saved: 1, shared: 1, unknown: 0 },
+            { label: 'Mail actions', saved: 1, shared: 1, unknown: 0 },
+          ]),
+        });
+        expect(await firestorePulseCostPublications(store, foreign, reportAt())).toEqual({
+          claims: [],
+          publications: [],
+        });
+        await setMailHidden(true);
+        try {
+          const hidden = await readCosts();
+          expect(hidden.claims.some(({ momentKey }) => momentKey === mail.key)).toBe(false);
+          expect(
+            proactivePublishingCostsView(hidden.claims, hidden.publications).pulseExecutions,
+          ).toMatchObject({
+            saved: 1,
+            known: 1,
+            estimatedMicros: 6000,
+          });
+        } finally {
+          await setMailHidden(false);
+        }
+        pulseCosts = {
+          taskId,
+          messageIds: [published.messageId, mailNotice.messageId],
+          renewalTaskId: renewalExecution.task.id,
+          renewalMessageId: renewal.messageId,
+        };
+      }
       let reminderCosts: Parameters<typeof dismissInChat>[0]['reminderCosts'] = null;
       if (store) {
         const persistence = createFirestoreExecutionPersistence(store, owner, {
@@ -2011,6 +2176,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           setNewPublicationsHidden,
           setEveningWitness,
           reminderCosts,
+          pulseCosts,
           commitment: {
             momentId: published.momentId,
             messageId: published.messageId,
