@@ -296,6 +296,7 @@ export function createHouseholdMailConsentService({
       const pending = invitation?.audience === audience && invitation.expires > now();
       return {
         state: canUse(record?.participant) ? ('enabled' as const) : ('off' as const),
+        schoolEnabled: !!schoolGrant(record?.participant),
         invitation: pending ? url.href : null,
         invitedEmail: pending ? invitation.email : null,
       };
@@ -479,14 +480,22 @@ export function createHouseholdMailConsentService({
     },
     async schoolForms() {
       const record = await read();
-      const grant = schoolGrant(record?.participant);
-      return (
-        grant?.forms.map(({ formName, cutoffDate }) => ({
+      const participant = record?.participant;
+      const grant = schoolGrant(participant);
+      if (!record || !participant || !grant) return { state: 'off' as const };
+      return {
+        state: 'active' as const,
+        forms: grant.forms.map(({ formName, cutoffDate }) => ({
           formName,
           cutoffDate,
           source: 'participant-shared' as const,
-        })) ?? null
-      );
+        })),
+        reference: seal('school-view', {
+          revision: record.revision,
+          generation: participant.generation,
+          expires: now() + 30 * 60_000,
+        }),
+      };
     },
     async count(): Promise<CountView> {
       try {
@@ -520,10 +529,12 @@ export function createHouseholdMailConsentService({
         };
       }
     },
-    async permission(token: string) {
-      const ref = open('reference', token, reference);
+    async permission(token: string, use: 'count' | 'school' = 'count') {
+      const ref = open(use === 'school' ? 'school-view' : 'reference', token, reference);
       const record = await read();
-      if (!record || !canUse(record.participant)) return 'off';
+      const grant =
+        use === 'school' ? schoolGrant(record?.participant) : canUse(record?.participant);
+      if (!record || !grant) return 'off';
       return ref.expires > now() &&
         record.revision === ref.revision &&
         record.participant?.generation === ref.generation
