@@ -127,7 +127,8 @@ struct ApprovalsView: View {
                 if let item = pending.first(where: { $0.id == id }) {
                     approvalCard(item)
                 } else if let item = resolved.first(where: { $0.id == id }) {
-                    AssistantGroupedSection(title: "Request resolved") {
+                    let expired = item.approval.status == "expired" || item.approval.status == "pending"
+                    AssistantGroupedSection(title: expired ? "Request expired" : "Request resolved") {
                         resolvedRow(item)
                     }
                 } else {
@@ -360,6 +361,8 @@ struct ApprovalsView: View {
 
     @ViewBuilder
     private func resolvedRow(_ item: ResolvedApproval) -> some View {
+        // The inbox can surface an elapsed request before the expiry sweep updates its stored status.
+        let status = item.approval.status == "pending" ? "expired" : item.approval.status
         let detail = VStack(alignment: .leading, spacing: 4) {
             Text(item.approval.summary)
                 .font(.subheadline)
@@ -372,12 +375,12 @@ struct ApprovalsView: View {
         VStack(alignment: .leading, spacing: 9) {
             if usesAccessibilityLayout {
                 detail
-                StatusPill(status: item.approval.status)
+                StatusPill(status: status)
             } else {
                 HStack(alignment: .top) {
                     detail
                     Spacer()
-                    StatusPill(status: item.approval.status)
+                    StatusPill(status: status)
                 }
             }
             if item.toolName == "phone.call" {
