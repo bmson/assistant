@@ -7,6 +7,7 @@ export { FirestoreApprovalPolicyRepository } from './approval-policies.js';
 export { FirestoreApprovalRepository } from './approvals.js';
 export { FirestoreAssistantHealthRepository } from './assistant-health.js';
 export { FirestoreAuditInvestigationRepository } from './audit-investigation.js';
+export { firestoreBillNotice } from './bill-notice.js';
 export { FirestoreBriefingRepository } from './briefing.js';
 export { readFirestoreBriefingHealth, readFirestoreSavedBriefing } from './briefing-watchdog.js';
 export { FirestoreBudgetCapsRepository } from './budget-caps.js';

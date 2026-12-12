@@ -21,6 +21,7 @@ import type { LeaveTripOccurrence } from '@assistant/persistence';
 import {
   admittedBillEmailEvidence,
   billDueMomentKey,
+  billNoticeDisplay,
   calendarRecoveryFact,
   calendarRecoveryHash,
   commitmentDueMomentKey,
@@ -1026,16 +1027,7 @@ export function mailMoment(
   if (row.billInvoice) {
     const invoice = row.billInvoice;
     const overdue = invoice.dueDate < ownerLocalDay(timeZone, now);
-    const amount = new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: invoice.currency,
-    }).format(invoice.amountMinor / 100);
-    const due = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'UTC',
-      month: 'long',
-      day: 'numeric',
-      year: 'numeric',
-    }).format(new Date(`${invoice.dueDate}T00:00:00Z`));
+    const { amount, due, title, summary } = billNoticeDisplay(invoice);
     const invoiceKey = billDueMomentKey(invoice.identity);
     return {
       kind: 'bill-due',
@@ -1048,8 +1040,8 @@ export function mailMoment(
         id: invoiceKey,
         category: 'email',
         urgencyLabel: overdue ? 'Bill overdue' : 'Bill due',
-        title: `Invoice ${invoice.invoiceId}`,
-        summary: `${amount} due on ${due}.`,
+        title,
+        summary,
         details: [
           { label: 'Source', value: `${invoice.issuer} · ${subject}` },
           { label: 'Next step', value: 'Review the source email for payment details.' },
