@@ -128,7 +128,9 @@ export function birthdayReminders(
   return result;
 }
 
-export function birthdayStackLeadMomentKey(source: BirthdayReminder): string | null {
+export function birthdayStackLeadMomentKey(
+  source: Pick<BirthdayReminder, 'stage' | 'occasionId' | 'occurrence'>,
+): string | null {
   if (source.stage === 'ship-ahead')
     return `gift-ship-by:advance:${source.occasionId}:${source.occurrence}`;
   if (source.stage === 'order')

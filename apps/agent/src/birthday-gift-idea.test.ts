@@ -42,6 +42,7 @@ import {
   FirestoreSituationPackReadRepository,
   FirestoreSituationToolRepository,
   FirestoreSuggestionDecisionRepository,
+  firestoreSavedPulseDeliveryClaims,
   readFirestoreSavedBriefing,
   setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
@@ -747,6 +748,17 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(await orderReceipt(order.id)).toBe(orderMessage.messageId);
         for (const target of [declined, overdue, withdrawnOrder])
           expect(await orderReceipt(target.id)).toBeUndefined();
+        if (store) {
+          const key = `occasion-lead:gift-order:${order.id}:2032-01-17`;
+          const readClaims = firestoreSavedPulseDeliveryClaims(store);
+          const asOf = new Date(+now + 1);
+          expect((await readClaims(ownerId, asOf)).filter((row) => row.momentKey === key)).toEqual([
+            { kind: 'occasion-lead', momentKey: key, hasSavedNotice: true },
+          ]);
+          expect((await readClaims(randomUUID(), asOf)).some((row) => row.momentKey === key)).toBe(
+            false,
+          );
+        }
         expect((await run(orderTask)).outcome).toEqual(orderOutcome);
         const competingOrder = (
           await makeRuntime().tasks.createTask({
