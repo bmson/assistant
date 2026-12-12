@@ -35,6 +35,15 @@ on:
       - "infra/ios-native-controls.py"
   workflow_dispatch:
 
+
+# One run per pull request or branch: a new push cancels the run it replaces.
+# A main build is never cancelled once it has started; a newer push only replaces
+# one still waiting for a runner. A cancelled run counts as a new push, not a
+# rerun, so the native-controls smoke's first-attempt rule is unaffected.
+concurrency:
+  group: ios-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   changes:
     name: Detect iOS changes
