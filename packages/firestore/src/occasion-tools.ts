@@ -68,7 +68,10 @@ export class FirestoreOccasionToolRepository
     }
   }
 
-  async list(agentId: string): Promise<OccasionToolRow[]> {
+  async list(
+    agentId: string,
+    options?: { includeReminderReceipts?: boolean },
+  ): Promise<OccasionToolRow[]> {
     this.owner(agentId);
     const page = await this.store
       .collection('occasions')
@@ -126,6 +129,13 @@ export class FirestoreOccasionToolRepository
               recurrence: row.recurrence,
               leadDays: row.leadDays,
               ...(row.shippingLeadDays == null ? {} : { shippingLeadDays: row.shippingLeadDays }),
+              ...(options?.includeReminderReceipts
+                ? {
+                    shipReminderOccurrence: row.shipReminderOccurrence,
+                    preparationReminderOccurrence: row.preparationReminderOccurrence,
+                    wishReminderOccurrence: row.wishReminderOccurrence,
+                  }
+                : {}),
               notes: row.notes,
               originTrust: row.originTrust,
               quarantined: row.quarantined,

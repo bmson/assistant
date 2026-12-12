@@ -195,7 +195,9 @@ export class FirestoreBriefingRepository implements BriefingRepository {
         this.pending(agentId, window.now, window.pendingLimit),
         this.goalDeltas(agentId, window.since, window.goalLimit),
         this.watchHits(agentId, window.since, window.watchLimit),
-        new FirestoreOccasionToolRepository(this.store, agentId).list(agentId),
+        new FirestoreOccasionToolRepository(this.store, agentId).list(agentId, {
+          includeReminderReceipts: true,
+        }),
         new FirestoreOwnerContextRepository(this.store).listOpenCommitments({
           agentId,
           now: window.now,

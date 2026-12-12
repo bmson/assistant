@@ -63,6 +63,9 @@ export interface OccasionToolRow {
   recurrence: string;
   leadDays: number;
   shippingLeadDays?: number | null;
+  shipReminderOccurrence?: string | null;
+  preparationReminderOccurrence?: string | null;
+  wishReminderOccurrence?: string | null;
   notes: string;
   originTrust: string;
   quarantined: boolean;
@@ -73,7 +76,10 @@ export interface OccasionToolRow {
 export interface OccasionToolRepository {
   /** Null when the subject resolves to no person. `saved` is false when an existing date merged. */
   save(input: OccasionToolSaveInput): Promise<{ saved: boolean } | null>;
-  list(agentId: string): Promise<OccasionToolRow[]>;
+  list(
+    agentId: string,
+    options?: { includeReminderReceipts?: boolean },
+  ): Promise<OccasionToolRow[]>;
 }
 
 /** Bounded, identity-scoped source used only for confirmed family birthday recall. */
