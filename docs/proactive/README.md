@@ -175,3 +175,5 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | local settings and weekly audit verified, actual week open                   |
 | H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Activity landed. Briefings, holds and linked feedback in review.       |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
+
+H3 Activity also verifies ranked Morning Briefing weather, commitment and invoice deliveries from the saved card and its occurrence evidence. Ranked school pickup and care entries remain record-only where the occurrence cannot be verified. The briefing retains its publication cost.
