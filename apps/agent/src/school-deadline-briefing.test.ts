@@ -28,6 +28,7 @@ import {
 import {
   createFirestoreExecutionPersistence,
   createFirestoreSignalRepository,
+  createFirestoreWeeklySignalAudit,
   createFirestoreWeeklySignalCollection,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
@@ -43,6 +44,7 @@ import {
   briefingCursorName,
   collectSchoolDeadlineEvidence,
   DAILY_BRIEFING,
+  eveningPublicationKey,
   extractSchoolFormDeadline,
   notificationLeg,
   parseSignal,
@@ -52,14 +54,16 @@ import {
   schoolDeadlineMomentKey,
   schoolDeadlineReconciliationKey,
   schoolDeadlineSignalFromCandidate,
+  TOMORROW_CHECK_SCHEDULE,
+  WEEKLY_OWNER_SCHOOL_AUDIT,
   WEEKLY_OWNER_SCHOOL_SOURCE,
+  type WeeklyAuditAuthority,
   weeklyAuditHash,
   weeklyCollectorDefinition,
 } from '@assistant/persistence';
 import { Firestore } from '@google-cloud/firestore';
 import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
-import { observeOwnerSchoolAuditSource } from '../../../packages/firestore/src/owner-school-audit-source.js';
 import { decodeRecord, proactiveMomentDocumentId } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import {
@@ -69,6 +73,7 @@ import {
 import { buildDeps, composeFirestoreAgent } from './deps.js';
 import { executorDeps } from './executor-deps.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+import { prospectiveSettingsBrowser } from './weekly-signal-prospective-browser.fixture.js';
 
 const schoolArtReplay = {
   at: '2026-12-08T15:45:00.000Z',
@@ -110,7 +115,16 @@ for (const driver of ['postgres', 'firestore'] as const) {
     .each([
       '120-hours',
       'school-only',
-      ...(driver === 'firestore' ? (['owner-audit-source'] as const) : []),
+      ...(driver === 'firestore'
+        ? ([
+            'owner-audit-source',
+            'owner-audit-quiet',
+            'owner-audit-retry',
+            'owner-audit-missing',
+            'owner-audit-miss',
+            'owner-audit-interrupted',
+          ] as const)
+        : []),
       'default-off',
       'opt-out',
       'older-than-14-days',
@@ -134,7 +148,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
     ] as const)(
     `reads the ordinary briefing on ${driver} for %s`,
     async (scenario) => {
-      const ownerAudit = scenario === 'owner-audit-source';
+      const ownerAudit = scenario.startsWith('owner-audit-');
       const schoolOnly = ownerAudit || scenario === 'school-only';
       const withRenewal =
         scenario === 'school-and-renewal' || scenario === 'renewal-with-withdrawn-school';
@@ -168,6 +182,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
             name: 'Synthetic owner',
             email: ownerEmail,
             timezone: zone,
+            locale: 'en-US',
+            signature: 'Fictional owner',
             createdAt: now,
             updatedAt: now,
           });
@@ -470,11 +486,21 @@ for (const driver of ['postgres', 'firestore'] as const) {
           validFrom: receivedAt,
         });
         if (!marker) throw new Error('Missing admitted signal');
+        let schoolAuthority: WeeklyAuditAuthority | null = null;
+        const eveningAt = '2026-12-10T03:30:00.000Z';
         let sourceStage: { at: number; recorded: boolean; withdrawalDenied: boolean } | undefined;
         if (store && schoolOnly) {
           const audit = createFirestoreWeeklySignalCollection(store, 'school');
           expect(await audit.current(ownerId)).toBeNull();
           const auditAt = new Date('2026-12-07T22:00:00Z');
+          const evening = ownerAudit
+            ? await repo.ensure({
+                ...TOMORROW_CHECK_SCHEDULE,
+                agentId: ownerId,
+                enabled: true,
+                nextRunAt: new Date(eveningAt),
+              })
+            : undefined;
           now = auditAt;
           vi.setSystemTime(now);
           expect(
@@ -488,13 +514,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 calendarId: WEEKLY_OWNER_SCHOOL_SOURCE,
                 briefingScheduleId: schedule.id,
                 timeZone: zone,
-                enrolledAt: auditAt.toISOString(),
+                enrolledAt: new Date('2026-12-03T22:00:00Z').toISOString(),
+                ...(evening ? { eveningScheduleId: evening.id } : {}),
               },
               auditAt,
             ),
           ).toBe(true);
           const authority = await audit.current(ownerId);
           if (!authority) throw new Error('No scoped synthetic school grant');
+          if (ownerAudit) schoolAuthority = authority;
           await runDueSchedules(repo, zone, { now });
           now = new Date('2026-12-07T22:20:00Z');
           vi.setSystemTime(now);
@@ -502,11 +530,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
             ({ schedule: name }) => name === weeklyCollectorDefinition('school').name,
           );
           if (!queued) throw new Error('School audit observation slot was not scheduled');
-          const claimed = await persistence.tasks.claim(queued.taskId);
-          if (!claimed?.leaseToken) throw new Error('Missing school audit task lease');
-          const lease = { agentId: ownerId, taskId: queued.taskId, leaseToken: claimed.leaseToken };
           const providerReads = inbound.mock.calls.length;
-          expect(await observeOwnerSchoolAuditSource(store, lease, authority)).toBe(ownerAudit);
+          const collected = await executeTask(
+            executorDeps({ ...agent, firestoreStore: store, persistence }),
+            queued.taskId,
+          );
+          expect(collected.detail).toBe(
+            ownerAudit ? 'Weekly audit evidence captured' : 'Weekly audit collection skipped',
+          );
           const evidence = await audit.read(ownerId, authority, auditAt, now, now);
           if (ownerAudit) {
             if (marker.kind !== 'school-form-deadline')
@@ -525,15 +556,23 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 ],
               },
             ]);
-            expect(await observeOwnerSchoolAuditSource(store, lease, authority)).toBe(false);
+            expect(
+              (
+                await executeTask(
+                  executorDeps({ ...agent, firestoreStore: store, persistence }),
+                  queued.taskId,
+                )
+              ).outcome,
+            ).toBe('not_claimable');
           } else {
             expect(evidence).toEqual([]);
           }
           expect(inbound).toHaveBeenCalledTimes(providerReads);
-          expect(await audit.change(ownerId, authority.grant.revision, null, now)).toBe(true);
-          expect(await observeOwnerSchoolAuditSource(store, lease, authority)).toBe(false);
-          expect(await audit.read(ownerId, authority, auditAt, now, now)).toEqual([]);
-          sourceStage = { at: +now, recorded: ownerAudit, withdrawalDenied: true };
+          if (!ownerAudit) {
+            expect(await audit.change(ownerId, authority.grant.revision, null, now)).toBe(true);
+            expect(await audit.read(ownerId, authority, auditAt, now, now)).toEqual([]);
+          }
+          sourceStage = { at: +now, recorded: ownerAudit, withdrawalDenied: !ownerAudit };
         }
         if (withdrawalNotice)
           expect(markers).toContainEqual(
@@ -714,6 +753,194 @@ for (const driver of ['postgres', 'firestore'] as const) {
           persistence,
           outOfBandNotifier: { notifyOwner: phone, notifyApprovals: phone },
         };
+        if (ownerAudit && store && schoolAuthority) {
+          const audit = createFirestoreWeeklySignalCollection(store, 'school');
+          const reportStore = createFirestoreWeeklySignalAudit(store);
+          const executor = executorDeps(runtime);
+          const pick = async (at: string, name: string) => {
+            now = new Date(at);
+            vi.setSystemTime(now);
+            const matching = (await runDueSchedules(repo, zone, { now })).find(
+              ({ schedule }) => schedule === name,
+            );
+            if (!matching) throw new Error(`Missing normal occurrence for ${name}`);
+            return matching.taskId;
+          };
+          const quiet = scenario === 'owner-audit-quiet';
+          const miss = scenario === 'owner-audit-miss';
+          const interrupted = scenario === 'owner-audit-interrupted';
+          const retry = scenario === 'owner-audit-retry';
+          const missing = scenario === 'owner-audit-missing';
+          const executePublisher = async (taskId: string, reject: boolean) => {
+            if (!reject) return executeTask(executor, taskId);
+            const normalTransaction = store.db.runTransaction.bind(store.db);
+            const spy = vi
+              .spyOn(store.db, 'runTransaction')
+              .mockImplementation((operation, options) =>
+                normalTransaction(async (tx) => {
+                  let writingSchoolMoment = false;
+                  const create = tx.create.bind(tx);
+                  tx.create = ((ref, row) => {
+                    if (
+                      ref.path.includes('/proactiveMoments/') &&
+                      (row as { kind?: string })?.kind === 'school-form-deadline'
+                    )
+                      writingSchoolMoment = true;
+                    return create(ref, row);
+                  }) as typeof tx.create;
+                  const result = await operation(tx);
+                  if (writingSchoolMoment)
+                    throw Object.assign(new Error('Synthetic atomic school rollback'), { code: 3 });
+                  return result;
+                }, options),
+              );
+            try {
+              return await executeTask(executor, taskId);
+            } finally {
+              spy.mockRestore();
+            }
+          };
+          if (quiet) expect(await setSetting(false)).toBe(true);
+          const morning = await pick(scheduledAt, DAILY_BRIEFING);
+          if (!missing) await executePublisher(morning, miss || retry || interrupted);
+          if (retry) {
+            expect(await persistence.tasks.wakeTask(morning)).toMatchObject({ id: morning });
+            expect((await executePublisher(morning, false)).outcome).toBe('done');
+          }
+          if (interrupted) {
+            expect(await persistence.tasks.wakeTask(morning)).toMatchObject({ id: morning });
+            if (!persistence.briefing) throw new Error('Missing ordinary briefing persistence');
+            const preventPublish = vi
+              .spyOn(persistence.briefing, 'schoolDeadlinePreference')
+              .mockRejectedValueOnce(new Error('Synthetic pre-publication failure'));
+            try {
+              expect((await executePublisher(morning, false)).outcome).toBe('failed');
+            } finally {
+              preventPublish.mockRestore();
+            }
+          }
+          const evening = await pick(eveningAt, TOMORROW_CHECK_SCHEDULE.name);
+          if (!missing) await executePublisher(evening, miss || interrupted);
+          const from = new Date('2026-12-07T00:00:00Z');
+          const evidence = await audit.read(ownerId, schoolAuthority, from, now, now);
+          const phases = evidence.filter((entry) => entry.kind === 'owner-school-phase');
+          const observed = phases
+            .filter(({ verdict }) => verdict !== 'attempt')
+            .map(({ phase, verdict }) => `${phase}:${verdict}`)
+            .sort();
+          if (!quiet && !miss && !missing && !interrupted) {
+            const notice = await readFirestoreSavedBriefing(store, ownerId, morning);
+            if (!notice) throw new Error('Missing exact morning publication');
+            const morningMessage = await store.doc('messages', notice.messageId).get();
+            const eveningId = eveningPublicationKey(ownerId, {
+              scheduleId: schoolAuthority.grant.eveningScheduleId ?? '',
+              timeZone: zone,
+              tomorrow: '2026-12-10',
+              combined: true,
+            });
+            const eveningMessage = await store.doc('messages', eveningId).get();
+            expect(briefingItems(morningMessage.get('parts'))).toContainEqual(
+              expect.objectContaining({
+                date: '2026-12-10',
+                source: expect.objectContaining({ messageId: active.canonical.id }),
+              }),
+            );
+            expect(JSON.stringify(decodeRecord(eveningMessage.get('parts')))).toContain(
+              `evening-school-deadline:${active.row.id}`,
+            );
+            expect(
+              phases.filter(({ verdict }) => verdict === 'saved').map(({ noticeRef }) => noticeRef),
+            ).toEqual([
+              weeklyAuditHash(ownerId, notice.messageId),
+              weeklyAuditHash(ownerId, eveningId),
+            ]);
+          }
+          expect(observed).toEqual(
+            missing
+              ? []
+              : quiet
+                ? ['evening:quiet', 'morning:quiet']
+                : miss || interrupted
+                  ? ['evening:rollback', 'morning:rollback']
+                  : retry
+                    ? ['evening:saved', 'morning:rollback', 'morning:saved']
+                    : ['evening:saved', 'morning:saved'],
+          );
+          const [source] = evidence.filter((entry) => entry.kind === 'owner-school-source');
+          for (const phase of phases) expect(phase.facts).toEqual(source?.facts);
+          const monday = await pick('2026-12-14T17:00:00.000Z', WEEKLY_OWNER_SCHOOL_AUDIT.name);
+          expect(await executeTask(executor, monday)).toMatchObject({
+            outcome: 'done',
+            detail: 'Weekly audit filed',
+          });
+          expect(await executeTask(executor, monday)).toMatchObject({ outcome: 'not_claimable' });
+          const filed = await reportStore.listReports(ownerId, undefined, 'school');
+          expect(filed).toHaveLength(1);
+          const [report] = filed;
+          if (!report) throw new Error('Missing saved school audit');
+          expect(report).toMatchObject({
+            family: 'school',
+            startDate: '2026-12-07',
+            eligible: 1,
+            coverage: 'partial',
+            delivered: !quiet && !missing && !miss && !interrupted ? 1 : 0,
+            quiet: quiet ? 1 : 0,
+            unresolved: missing || interrupted ? 1 : 0,
+            misses: miss ? 1 : 0,
+          });
+          if (miss)
+            expect(report.top).toEqual([
+              expect.objectContaining({ stage: 'delivery', deadline: '2026-12-10T08:00:00.000Z' }),
+            ]);
+          else expect(report.top).toEqual([]);
+          expect(inbound).toHaveBeenCalledTimes(admissionReads);
+          const output = process.env.H2_OWNER_SCHOOL_EVIDENCE;
+          const browserRun =
+            scenario === 'owner-audit-miss' &&
+            !!output &&
+            process.env.H2_OWNER_SCHOOL_BROWSER === '1';
+          if (browserRun) {
+            vi.useRealTimers();
+            const browser = await prospectiveSettingsBrowser({
+              driver: 'firestore',
+              agentId: ownerId,
+              ownerEmail,
+              installationId: store.installationId,
+              space: embedding,
+              output,
+              family: 'school',
+            });
+            try {
+              await browser.read(report);
+              await browser.withdraw?.();
+              await browser.enroll?.();
+            } finally {
+              await browser.close();
+            }
+          } else {
+            expect(await audit.change(ownerId, schoolAuthority.grant.revision, null, now)).toBe(
+              true,
+            );
+          }
+          expect(await reportStore.listReports(ownerId, undefined, 'school')).toEqual([]);
+          expect(await audit.read(ownerId, schoolAuthority, from, now, now)).toEqual([]);
+          if (output)
+            writeFileSync(
+              join(output, `${scenario}.json`),
+              JSON.stringify(
+                {
+                  report,
+                  observed,
+                  ordinaryBrowser: browserRun,
+                  revoked: true,
+                  providerReadsAfterIntake: 0,
+                },
+                null,
+                2,
+              ),
+            );
+          return;
+        }
         expect(await runDueSchedules(repo, zone, { now })).toEqual([]);
         now = new Date(scheduledAt);
         vi.setSystemTime(now);
@@ -990,6 +1217,6 @@ for (const driver of ['postgres', 'firestore'] as const) {
         await Promise.all([sql?.close(), store && disposeStore(store)]);
       }
     },
-    120_000,
+    process.env.H2_OWNER_SCHOOL_BROWSER === '1' ? 1_800_000 : 120_000,
   );
 }

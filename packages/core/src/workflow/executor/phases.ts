@@ -445,6 +445,8 @@ export async function runCodeJobPhase(
       ? deps.persistence?.schedules
       : createPostgresScheduleRepository(db);
     const useBuiltInJob = deps.builtInEveningLookAhead === true;
+    const schoolAuditAttempt =
+      (useBuiltInJob && deps.weeklySchoolRuntime && task.leaseToken) || undefined;
     const briefing = deps.persistence?.briefing;
     const deliveryReader =
       deps.eveningDeliveryReader ??
@@ -455,6 +457,10 @@ export async function runCodeJobPhase(
         : undefined);
     let summary = 'evening: unavailable (owner notice storage)';
     if ((!firestore || notices?.observationFence) && (!useBuiltInJob || scheduleReader)) {
+      if (schoolAuditAttempt)
+        await deps.weeklySchoolRuntime
+          ?.schoolPhase?.(task, 'evening', 'attempt', schoolAuditAttempt)
+          .catch(() => undefined);
       summary = await runEveningLookAhead(
         {
           calendarReader: deps.eveningCalendarReader,
@@ -474,7 +480,13 @@ export async function runCodeJobPhase(
                     const preference = firestore
                       ? await briefing?.schoolDeadlinePreference?.(task.agentId)
                       : await readPostgresSchoolDeadlinePreference(db, task.agentId);
-                    if (!preference?.scheduleEnabled) return null;
+                    if (!preference?.scheduleEnabled) {
+                      if (schoolAuditAttempt)
+                        await deps.weeklySchoolRuntime
+                          ?.schoolPhase?.(task, 'evening', 'quiet', schoolAuditAttempt)
+                          .catch(() => undefined);
+                      return null;
+                    }
                     const evidence = firestore
                       ? await briefing?.schoolDeadlines?.(task.agentId, tomorrow, now)
                       : await readPostgresSchoolDeadlines(db, task.agentId, tomorrow, now);
@@ -502,7 +514,11 @@ export async function runCodeJobPhase(
           observationFence:
             notices?.observationFence?.bind(notices) ??
             ((agentId) => postgresPrivacyObservationFence(db, agentId)),
-          publish: (input) => postOwnerNoticeWithDecisionFence(notices ?? db, input),
+          publish: (input) =>
+            postOwnerNoticeWithDecisionFence(notices ?? db, {
+              ...input,
+              schoolAuditAttempt,
+            }),
         },
         task,
       ).catch(() => 'evening: unavailable (publication unverified)');
@@ -542,6 +558,7 @@ export async function runCodeJobPhase(
         importJobRepository: deps.importJobRepository,
         calendarReader: deps.calendarReader,
         thanksgivingPackSources: deps.thanksgivingPackSources,
+        weeklySchoolRuntime: deps.weeklySchoolRuntime,
         weeklyShipmentRuntime: deps.weeklyShipmentRuntime,
         weeklyCommitmentRuntime: deps.weeklyCommitmentRuntime,
         weeklySignalRuntime: deps.weeklySignalRuntime,

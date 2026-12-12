@@ -26,7 +26,7 @@ export const WEEKLY_SHIPMENT_AUDIT = {
 } as const;
 
 export const WEEKLY_OWNER_SCHOOL_SOURCE = 'owner-authored-school-forms';
-const WEEKLY_OWNER_SCHOOL_AUDIT = {
+export const WEEKLY_OWNER_SCHOOL_AUDIT = {
   ...WEEKLY_SIGNAL_AUDIT,
   name: 'weekly-missed-owner-school-forms',
   titlePrefix: WEEKLY_SIGNAL_AUDIT.titlePrefix + 'Owner school forms · ',
@@ -60,6 +60,7 @@ const grantSchema = z.object({
   enrolledAt: instant,
   pulseScheduleId: z.string().uuid().optional(),
   briefingScheduleId: z.string().uuid().optional(),
+  eveningScheduleId: z.string().uuid().optional(),
   pulseCadence: z.union([z.literal(10), z.literal(20)]).optional(),
 });
 
@@ -131,6 +132,7 @@ export function sameWeeklyAuditAuthority(
     left.grant.timeZone === right.grant.timeZone &&
     left.grant.enrolledAt === right.grant.enrolledAt &&
     left.grant.briefingScheduleId === right.grant.briefingScheduleId &&
+    left.grant.eveningScheduleId === right.grant.eveningScheduleId &&
     left.grant.pulseScheduleId === right.grant.pulseScheduleId &&
     left.grant.pulseCadence === right.grant.pulseCadence
   );
@@ -147,7 +149,7 @@ export type WeeklyAuditStage = z.infer<typeof weeklyAuditStage>;
 const count = z.number().int().nonnegative();
 const weekDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const reportSchema = z.object({
-  family: z.enum(['commitment', 'shipment']).optional(),
+  family: z.enum(['commitment', 'shipment', 'school']).optional(),
   scheduleId: z.string().uuid(),
   grantRevision: z.string().uuid(),
   scopeKey: opaque,
@@ -268,6 +270,7 @@ export function weeklyAuditScopeKey(agentId: string, authority: WeeklyAuditAutho
     grant.timeZone,
     grant.enrolledAt,
     ...(grant.briefingScheduleId ? [grant.briefingScheduleId] : []),
+    ...(grant.eveningScheduleId ? [grant.eveningScheduleId] : []),
     ...(grant.pulseScheduleId && grant.pulseCadence
       ? [grant.pulseScheduleId, String(grant.pulseCadence)]
       : []),
@@ -333,12 +336,28 @@ export interface WeeklyShipmentFact {
   previousDueDay?: string;
 }
 
+export interface OwnerSchoolAuditFact {
+  key: string;
+  revision: string;
+  sourceRef: string;
+}
+
 export type WeeklySignalEvidence =
+  | {
+      kind: 'owner-school-phase';
+      at: number;
+      cutoffDate: string;
+      phase: 'morning' | 'evening';
+      verdict: 'attempt' | 'saved' | 'quiet' | 'rollback';
+      attempt: string;
+      facts: OwnerSchoolAuditFact[];
+      noticeRef?: string;
+    }
   | {
       kind: 'owner-school-source';
       at: number;
       cutoffDate: string;
-      facts: Array<{ key: string; revision: string; sourceRef: string }>;
+      facts: OwnerSchoolAuditFact[];
     }
   | { kind: 'shipment-source'; at: number; facts: WeeklyShipmentFact[] }
   | {

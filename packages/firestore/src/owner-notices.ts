@@ -54,6 +54,7 @@ import {
   morningCommitmentIsCurrent,
   morningCommitmentSourceIds,
   nextCivilDay,
+  type OwnerSchoolAuditFact,
   onCallBindingCurrent,
   ownerLocalDay,
   parseSignal,
@@ -80,6 +81,14 @@ import { readFirestoreGroundedBillNomination } from './grounded-bill.js';
 import { messageRecord } from './messages.js';
 import { readFirestoreNewsClaim } from './news-briefing.js';
 import { FirestoreOwnerAuthRepository } from './owner-auth.js';
+import {
+  appendSchoolRollback,
+  type SchoolAuditPhase,
+  saveSchoolAuditOutcome,
+  schoolAuditOutcome,
+  schoolAuditPhase,
+} from './owner-school-audit-phase.js';
+import { ownerSchoolAuditFact } from './owner-school-audit-source.js';
 import {
   assertPrivacyErasureGenerationInTransaction,
   privacyErasureIsActive,
@@ -547,8 +556,11 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       throw new Error('Invalid owner notice decision fence');
     const fence = await readPrivacyErasureFence(this.store, this.agentId);
     let checkedShipment = false;
+    const attemptedSchool: { value?: { phase: SchoolAuditPhase; facts: OwnerSchoolAuditFact[] } } =
+      {};
     const publication = this.store.db.runTransaction<OwnerNoticeDecisionFenceResult>(async (tx) => {
       checkedShipment = false;
+      attemptedSchool.value = undefined;
       const owner = await this.owner(tx);
       const erasure = await tx.get(this.store.doc('privacyErasureJobs', this.agentId));
       let currentGeneration: string | null = null;
@@ -988,6 +1000,32 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
               tx,
             )
           : null;
+      const auditPhase =
+        input.schoolAuditAttempt && input.taskId && school && eligible
+          ? await schoolAuditPhase(
+              this.store,
+              tx,
+              this.agentId,
+              input.taskId,
+              school.slot === 'evening' ? 'evening' : 'morning',
+              input.schoolAuditAttempt,
+            )
+          : null;
+      const auditFacts =
+        auditPhase?.cutoffDate === school?.cutoffDate
+          ? (school?.items ?? []).flatMap((item) =>
+              item.ownerAuditSource && item.sender === auditPhase?.email
+                ? [
+                    ownerSchoolAuditFact(
+                      this.agentId,
+                      item.ownerAuditSource,
+                      item.messageId,
+                      item.cutoff.iso,
+                    ),
+                  ]
+                : [],
+            )
+          : [];
       const schoolMoments = (school?.items ?? []).map((item) => {
         const momentKey = schoolDeadlineMomentKey(item, school?.slot);
         const id = proactiveMomentDocumentId(this.agentId, momentKey);
@@ -1339,6 +1377,8 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           ? briefingMessageKey(input.taskId)
           : randomUUID());
       checkedShipment = deliveryMoments.length > 0;
+      if (auditPhase && auditFacts.length)
+        attemptedSchool.value = { phase: auditPhase, facts: auditFacts };
       const message = this.appendNoticeInTransaction(tx, destination, {
         id: messageId,
         text: input.text,
@@ -1395,6 +1435,13 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       }
       for (const attention of attentionToAccept)
         tx.update(attention.ref, { deliveryStatus: 'accepted', updatedAt: publicationNow });
+      if (auditPhase && auditFacts.length)
+        saveSchoolAuditOutcome(
+          this.store,
+          tx,
+          auditPhase,
+          schoolAuditOutcome(auditPhase, auditFacts, 'saved', publicationNow, message.id),
+        );
       for (const { ref, id, momentKey } of schoolMoments)
         tx.create(
           ref,
@@ -1465,8 +1512,16 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         ...(createdHandoff ? { householdHandoffPublished: true } : {}),
       };
     });
-    return publication.catch((error: unknown) => {
+    return publication.catch(async (error: unknown) => {
       const code = (error as { code?: unknown } | null)?.code;
+      if (attemptedSchool.value && (code === 3 || code === 9))
+        await Promise.resolve(
+          appendSchoolRollback(
+            this.store,
+            attemptedSchool.value.phase,
+            attemptedSchool.value.facts,
+          ),
+        ).catch(() => undefined);
       if (checkedShipment && (code === 3 || code === 9))
         throw new ShipmentPublicationRolledBack('Atomic shipment publication was rejected', {
           cause: error,

@@ -1,9 +1,11 @@
 import {
   DAILY_BRIEFING,
   deliveryDayKey,
+  type OwnerSchoolAuditFact,
   parseSignal,
   type Records,
   SCHOOL_DEADLINE_DAY_LIMIT,
+  type SchoolDeadlineSignal,
   sameWeeklyAuditAuthority,
   schoolDeadlineDay,
   WEEKLY_SIGNAL_SLOT_MS,
@@ -13,6 +15,7 @@ import {
   weeklyAuditHash,
   weeklyCollectorDefinition,
 } from '@assistant/persistence';
+import type { Transaction } from '@google-cloud/firestore';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 import { createFirestoreWeeklySignalCollection } from './weekly-signal-collection.js';
@@ -100,60 +103,7 @@ export async function observeOwnerSchoolAuditSource(
       return null;
 
     const cutoffDate = schoolDeadlineDay(authority.grant.timeZone, now, 3);
-    // Read only the installation's admitted date projection. No provider or
-    // general mail read is needed for an independent source observation.
-    const rows = await tx.get(
-      store
-        .collection('signals')
-        .where('agentId', '==', agentId)
-        .where('kind', '==', 'school-form-deadline')
-        .where('at', '==', deliveryDayKey(cutoffDate))
-        .orderBy('at')
-        .limit(SCHOOL_DEADLINE_DAY_LIMIT + 1),
-    );
-    if (rows.size > SCHOOL_DEADLINE_DAY_LIMIT) return null;
-    const candidates = rows.docs.flatMap((doc) => {
-      const source = parseSignal(decodeRecord(doc.data()));
-      return source.kind === 'school-form-deadline' &&
-        source.agentId === agentId &&
-        documentKey(source.id) === doc.id &&
-        source.authority === 'owner' &&
-        source.issuer === issuer.toLowerCase() &&
-        source.status === 'active' &&
-        source.validTo === null &&
-        source.supersededBy === null &&
-        source.validFrom <= now.toISOString() &&
-        source.cutoffDate === cutoffDate
-        ? [source]
-        : [];
-    });
-    const facts = [];
-    for (const source of candidates) {
-      const messageId = source.sourceRefs[0].id;
-      const [message] = await tx.getAll(store.doc('messages', messageId), {
-        fieldMask: ['id', 'conversationId', 'origin', 'role', 'channelMessageId', 'hiddenAt'],
-      });
-      const conversationId = message?.get('conversationId');
-      if (
-        message?.get('id') !== messageId ||
-        message.get('role') !== 'user' ||
-        message.get('origin') !== 'owner' ||
-        message.get('hiddenAt') ||
-        message.get('channelMessageId') !== `gmail:${source.providerMessageId}` ||
-        typeof conversationId !== 'string'
-      )
-        continue;
-      const [conversation] = await tx.getAll(store.doc('conversations', conversationId), {
-        fieldMask: ['id', 'agentId'],
-      });
-      if (conversation?.get('id') !== conversationId || conversation.get('agentId') !== agentId)
-        continue;
-      facts.push({
-        key: weeklyAuditHash(agentId, source.formIdentity, cutoffDate),
-        revision: weeklyAuditHash(source.id, messageId, source.validFrom),
-        sourceRef: weeklyAuditHash(agentId, messageId),
-      });
-    }
+    const facts = await readOwnerSchoolAuditFacts(store, tx, agentId, issuer, cutoffDate, now);
     return facts.length ? { slot: slot.occurrenceId, slotMs, cutoffDate, facts } : null;
   });
   const receivedAt = store.now();
@@ -176,4 +126,78 @@ export async function observeOwnerSchoolAuditSource(
     },
     receivedAt,
   );
+}
+
+export function ownerSchoolAuditFact(
+  agentId: string,
+  source: Pick<SchoolDeadlineSignal, 'id' | 'formIdentity' | 'validFrom'>,
+  messageId: string,
+  cutoffDate: string,
+): OwnerSchoolAuditFact {
+  return {
+    key: weeklyAuditHash(agentId, source.formIdentity, cutoffDate),
+    revision: weeklyAuditHash(source.id, messageId, source.validFrom),
+    sourceRef: weeklyAuditHash(agentId, messageId),
+  };
+}
+
+export async function readOwnerSchoolAuditFacts(
+  store: InstallationStore,
+  tx: Transaction,
+  agentId: string,
+  issuer: string,
+  cutoffDate: string,
+  now: Date,
+) {
+  // Read only the installation's admitted date projection. No provider or
+  // general mail read is needed for an independent source observation.
+  const rows = await tx.get(
+    store
+      .collection('signals')
+      .where('agentId', '==', agentId)
+      .where('kind', '==', 'school-form-deadline')
+      .where('at', '==', deliveryDayKey(cutoffDate))
+      .orderBy('at')
+      .limit(SCHOOL_DEADLINE_DAY_LIMIT + 1),
+  );
+  if (rows.size > SCHOOL_DEADLINE_DAY_LIMIT) return [];
+  const candidates = rows.docs.flatMap((doc) => {
+    const source = parseSignal(decodeRecord(doc.data()));
+    return source.kind === 'school-form-deadline' &&
+      source.agentId === agentId &&
+      documentKey(source.id) === doc.id &&
+      source.authority === 'owner' &&
+      source.issuer === issuer.toLowerCase() &&
+      source.status === 'active' &&
+      source.validTo === null &&
+      source.supersededBy === null &&
+      source.validFrom <= now.toISOString() &&
+      source.cutoffDate === cutoffDate
+      ? [source]
+      : [];
+  });
+  const facts = [];
+  for (const source of candidates) {
+    const messageId = source.sourceRefs[0].id;
+    const [message] = await tx.getAll(store.doc('messages', messageId), {
+      fieldMask: ['id', 'conversationId', 'origin', 'role', 'channelMessageId', 'hiddenAt'],
+    });
+    const conversationId = message?.get('conversationId');
+    if (
+      message?.get('id') !== messageId ||
+      message.get('role') !== 'user' ||
+      message.get('origin') !== 'owner' ||
+      message.get('hiddenAt') ||
+      message.get('channelMessageId') !== `gmail:${source.providerMessageId}` ||
+      typeof conversationId !== 'string'
+    )
+      continue;
+    const [conversation] = await tx.getAll(store.doc('conversations', conversationId), {
+      fieldMask: ['id', 'agentId'],
+    });
+    if (conversation?.get('id') !== conversationId || conversation.get('agentId') !== agentId)
+      continue;
+    facts.push(ownerSchoolAuditFact(agentId, source, messageId, cutoffDate));
+  }
+  return facts;
 }
