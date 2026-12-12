@@ -5,6 +5,7 @@ import {
   type BriefingSchoolPickupPublication,
   briefingSchoolCareIsCurrent,
   briefingSchoolPickupIsCurrent,
+  type EveningWeatherEvidence,
   eligibleRankedPromise,
   type GroundedBill,
   horizonUrgency,
@@ -24,13 +25,14 @@ import {
   verifiedPersonalCommitment,
 } from './calendar-relationship.js';
 import { hasVerifiedEventStart } from './outdoor-event-weather.js';
+import type { WeatherImpactItem } from './weather-impact.js';
 
 export const MORNING_STACK_TARGET = 3;
 const text = (value: string) => truncateAtBoundary(collapseWhitespace(value), 180);
 
 function moment(
   id: string,
-  category: 'calendar' | 'commitment' | 'email' | 'school',
+  category: 'calendar' | 'commitment' | 'email' | 'school' | 'weather',
   due: number,
   title: string,
   why: string,
@@ -118,6 +120,29 @@ export function morningCommitmentKey(row: Records['commitments']) {
   return `morning-commitment:${row.id}:${row.dueAt?.getTime()}`;
 }
 
+export interface RankedMorningWeather {
+  item: WeatherImpactItem;
+  evidence: EveningWeatherEvidence;
+  source: BriefingCalendarEvent;
+}
+
+function weatherCalendarFacts(event: BriefingCalendarEvent) {
+  return JSON.stringify([
+    event.calendarId,
+    event.eventId,
+    Date.parse(event.start),
+    Date.parse(event.end),
+    event.status,
+    collapseWhitespace(event.summary),
+    collapseWhitespace(event.location ?? ''),
+    collapseWhitespace(event.description ?? ''),
+  ]);
+}
+
+export function morningWeatherCardId(day: string, occurrence: string) {
+  return `weather-impact:morning:${day}:${occurrence}`;
+}
+
 export function selectMorningStack(input: {
   now: Date;
   timeZone: string;
@@ -131,6 +156,7 @@ export function selectMorningStack(input: {
   alreadyLedCalendar: ReadonlySet<string>;
   schoolPickups: readonly BriefingSchoolPickupPublication[];
   schoolCare: readonly SchoolCareFinding[];
+  morningWeather: readonly RankedMorningWeather[];
   displayEvent: (event: BriefingCalendarEvent) => BriefingCalendarEvent;
 }) {
   const { now, timeZone } = input;
@@ -213,8 +239,14 @@ export function selectMorningStack(input: {
   const sharedSubject = input.rankingV2
     ? corroboratedSubjectOverlaps(calendar.map(({ event }) => event))
     : new Set();
+  const weatherSources = new Set(
+    input.morningWeather.map(({ source }) => weatherCalendarFacts(source)),
+  );
   const unsaidEvents = calendar.flatMap(({ event }) =>
-    input.alreadyLedCalendar.has(input.calendarLeadKeys.get(event) ?? '') ? [] : [event],
+    input.alreadyLedCalendar.has(input.calendarLeadKeys.get(event) ?? '') ||
+    (!sharedSubject.has(event) && weatherSources.has(weatherCalendarFacts(event)))
+      ? []
+      : [event],
   );
   const calendarMoments = canonicalOccurrenceGroups(unsaidEvents).flatMap((group) => {
     const event = group.sort((a, b) =>
@@ -307,6 +339,36 @@ export function selectMorningStack(input: {
         },
       };
     });
+  const weatherMoments = input.morningWeather.map(({ item, evidence }) => {
+    const startsAt = new Date(evidence.eventStartsAt);
+    const candidate = moment(
+      morningWeatherCardId(today, evidence.occurrence),
+      'weather',
+      +startsAt,
+      text(item.title),
+      text(item.meta ?? ''),
+      text(item.detail ?? 'Check the organizer’s rain plan.'),
+      item.weatherImpact.timeZone,
+      scoreEligibleMoment('weather-impact', {
+        urgency: horizonUrgency(startsAt, now, 'digest'),
+        confidence: 1,
+        novelty: 1,
+        preference: 1,
+      }),
+    );
+    return {
+      ...candidate,
+      part: {
+        ...candidate.part,
+        data: {
+          ...candidate.part.data,
+          weatherImpact: item.weatherImpact,
+          startsAt: startsAt.toISOString(),
+        },
+      },
+    };
+  });
+
   const ranked = [
     ...invoice,
     ...shipments,
@@ -314,6 +376,7 @@ export function selectMorningStack(input: {
     ...calendarMoments,
     ...schoolPickups,
     ...schoolCare,
+    ...weatherMoments,
   ].sort((a, b) => {
     // A verified invoice due this morning and an explicit current Dream nomination
     // retain their reserved places. The remaining seven-card capacity uses common scoring.

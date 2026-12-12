@@ -92,8 +92,8 @@ import {
   householdHandoffNoticePart,
   householdHandoffPublicationCurrent,
   INVITATION_REMINDER_LIMIT,
-  inactiveEveningWeatherEvidence,
   inactiveSchoolDeadlineIds,
+  inactiveWeatherEvidence,
   inMomentHorizon,
   invitationReminderWindowOpen,
   momentReceiptId,
@@ -774,6 +774,8 @@ export async function postOwnerNoticeWithDecisionFence(
   input: OwnerNoticeDecisionFenceInput,
 ): Promise<OwnerNoticeDecisionFenceResult> {
   const calendarLeadKeys = validateMorningCalendarLeadKeys(input);
+  if (input.morningWeather && (!input.taskId || !input.deduplicateBriefing || input.eveningWeather))
+    throw new Error('Invalid morning weather publication');
   const invitations = input.invitationReminders;
   if (
     invitations &&
@@ -1040,15 +1042,16 @@ export async function postOwnerNoticeWithDecisionFence(
       }
     }
     const weather = input.eveningWeather;
+    const weatherEvidence = weather ?? input.morningWeather;
     const weatherKeys =
       weather?.occurrences.map((id) => eveningWeatherMomentKey(weather.tomorrow, id)) ?? [];
     let inactiveWeatherAt: ((at: Date) => string[]) | undefined;
-    if (weather && weatherKeys.length) {
+    if (weatherEvidence?.occurrences.length) {
       const { base: calendar } = await readLockedPostgresHouseholdCalendar(
         tx as unknown as Db,
         input.agentId,
       );
-      const venueIds = [...new Set(weather.evidence.map(({ venueId }) => venueId))];
+      const venueIds = [...new Set(weatherEvidence.evidence.map(({ venueId }) => venueId))];
       const venues = venueIds.length
         ? await tx
             .select({ id: savedPlaces.id, revision: savedPlaces.revision })
@@ -1063,8 +1066,21 @@ export async function postOwnerNoticeWithDecisionFence(
             .for('share')
         : [];
       const activeVenues = new Map(venues.map(({ id, revision }) => [id, revision]));
+      const morning = input.morningWeather;
+      const [morningOwner] = morning
+        ? await tx
+            .select({ zone: agents.timezone })
+            .from(agents)
+            .where(eq(agents.id, input.agentId))
+        : [];
       inactiveWeatherAt = (at) =>
-        inactiveEveningWeatherEvidence(weather, input.agentId, calendar, activeVenues, at);
+        morning &&
+        (morningOwner?.zone !== morning.timeZone ||
+          ownerLocalDay(morning.timeZone, at) !== morning.day)
+          ? [...morning.occurrences]
+          : inactiveWeatherEvidence(weatherEvidence, input.agentId, calendar, activeVenues, at);
+    }
+    if (weather && weatherKeys.length) {
       const [owner] = await tx
         .select({ timezone: agents.timezone })
         .from(agents)
@@ -1842,15 +1858,15 @@ export async function postOwnerNoticeWithDecisionFence(
           deliveredAt: publicationNow,
         })),
       );
-      const inactiveWeatherOccurrences = inactiveWeatherAt?.(new Date()) ?? [];
-      if (inactiveWeatherOccurrences.length)
-        throw new BriefingPublicationExpired({
-          status: 'stale',
-          inactiveSuggestionSourceRefs: [],
-          inactiveSecurityIncidents: [],
-          inactiveWeatherOccurrences,
-        });
     }
+    const inactiveWeatherOccurrences = inactiveWeatherAt?.(new Date()) ?? [];
+    if (inactiveWeatherOccurrences.length)
+      throw new BriefingPublicationExpired({
+        status: 'stale',
+        inactiveSuggestionSourceRefs: [],
+        inactiveSecurityIncidents: [],
+        inactiveWeatherOccurrences,
+      });
     // The locked task and profile cannot change while appending. Check the
     // server clock again after any writes that could have waited on a lock.
     if (newsLeaseExpiry && !(newsLeaseExpiry > (await postgresNewsClock(tx)))) throw expiredNews;

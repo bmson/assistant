@@ -143,6 +143,8 @@ import {
   morningCommitmentKey,
   morningSchoolCareKey,
   morningSchoolPickupKey,
+  morningWeatherCardId,
+  type RankedMorningWeather,
   schoolPickupDisplay,
   selectMorningStack,
 } from './morning-stack.js';
@@ -165,7 +167,11 @@ import {
   readEarlyBriefingAuthority,
   type WakeBriefAuthorization,
 } from './wake-brief-authorization.js';
-import { currentWeatherImpact, weatherImpactEligible } from './weather-impact.js';
+import {
+  currentWeatherImpact,
+  weatherImpactEligible,
+  weatherImpactOccurrence,
+} from './weather-impact.js';
 
 /**
  * The standing briefing (anticipation layer, phase 2): one digest of what
@@ -2210,6 +2216,7 @@ async function composeBriefing(
             alreadyLedCalendar,
             schoolPickups: rankSchoolLogistics ? schoolPickups : [],
             schoolCare: rankSchoolLogistics ? schoolCare : [],
+            morningWeather: rankedWeather,
             displayEvent: displayCalendarEvent,
           })
         : { cards: [], calendarLeadKeys: [] };
@@ -2235,23 +2242,60 @@ async function composeBriefing(
             : undefined,
         )
       : undefined;
+    const rankWeatherImpact = morningStack && rankingV2 && includeWeatherImpact;
+    const excludedWeather = new Set<string>();
+    const checkWeatherImpact = () =>
+      includeWeatherImpact && deps.outdoorCalendarReader && readOutdoorForecasts
+        ? currentWeatherImpact(
+            deps.outdoorCalendarReader,
+            readOutdoorForecasts,
+            outdoorWindow,
+            'morning',
+            () => opts.now ?? new Date(),
+            agent.timezone,
+          )
+        : undefined;
+    const checkedWeather = async () => {
+      const projection = await checkWeatherImpact();
+      const evidence = new Map(projection?.evidence.map((item) => [item.occurrence, item]));
+      const sources = new Map(
+        (projection?.projection.visible ?? []).flatMap(({ source, rainEvidence }) => {
+          if (!rainEvidence) return [];
+          const occurrence = weatherImpactOccurrence(source);
+          return isDeepStrictEqual(evidence.get(occurrence), { occurrence, ...rainEvidence })
+            ? [[occurrence, source] as const]
+            : [];
+        }),
+      );
+      const candidates: RankedMorningWeather[] = (projection?.items ?? []).flatMap((item) => {
+        const occurrence = item.weatherImpact.occurrence;
+        const source = sources.get(occurrence);
+        const proof = evidence.get(occurrence);
+        return source && proof && !excludedWeather.has(occurrence)
+          ? [{ item, evidence: proof, source }]
+          : [];
+      });
+      return { projection, candidates };
+    };
+    let weather = rankWeatherImpact ? await checkedWeather() : undefined;
+    let rankedWeather = weather?.candidates ?? [];
     async function outdoorSections(publishing: boolean) {
-      const weatherImpact =
-        publishing && includeWeatherImpact && deps.outdoorCalendarReader && readOutdoorForecasts
-          ? await currentWeatherImpact(
-              deps.outdoorCalendarReader,
-              readOutdoorForecasts,
-              outdoorWindow,
-              'morning',
-              () => opts.now ?? new Date(),
-              agent.timezone,
-            )
+      const weatherImpact = rankWeatherImpact
+        ? weather?.projection
+        : publishing
+          ? await checkWeatherImpact()
           : undefined;
       const checked = weatherImpact?.projection ?? (await readOutdoorForecasts?.());
       const visible = checked?.visible ?? [];
       outdoorEventCount = visible.length;
       outdoorCoverageIncomplete ||= checked?.revoked === true;
-      const impacts = weatherImpact?.items ?? [];
+      const impacts = (weatherImpact?.items ?? []).filter(
+        ({ weatherImpact: item }) =>
+          !excludedWeather.has(item.occurrence) &&
+          !stack.cards.some(
+            ({ data }) => data.id === morningWeatherCardId(intendedDate ?? '', item.occurrence),
+          ),
+      );
       const forecasts = new Map(visible.map(({ event, note }) => [event, note]));
       const early: BriefingCalendarEvent[] = [];
       const late: BriefingCalendarEvent[] = [];
@@ -2553,9 +2597,9 @@ async function composeBriefing(
     );
     const leadOptions = hasRankedLead
       ? stack.cards
-          // School details already have private in-app authority. Ranking does not
+          // Protected school and weather details have in-app authority. Ranking does not
           // give them model input authority.
-          .filter(({ data }) => data.category !== 'school')
+          .filter(({ data }) => data.category !== 'school' && data.category !== 'weather')
           .map(({ data }) => truncateAtBoundary(`${data.title}. ${data.summary}`, 240))
       : [];
     if (
@@ -3001,14 +3045,6 @@ async function composeBriefing(
       const refreshCare = publishAttempt === 0 && schoolCare.length > 0;
       if (refreshPickup) schoolPickups = await readSchoolPickups();
       if (refreshCare) schoolCare = await readSchoolCare();
-      if (rankSchoolLogistics && (refreshPickup || refreshCare)) {
-        const currentStack = selectStack();
-        if (!isDeepStrictEqual(currentStack.cards, stack.cards)) {
-          stack = currentStack;
-          result.composedFallback = true;
-          lead = fallbackLead();
-        }
-      }
       if (householdSetupConflict) {
         const current = findHouseholdSetupConflict(await readHouseholdAgenda(), agent.timezone);
         if (!isDeepStrictEqual(current, householdSetupConflict)) {
@@ -3046,6 +3082,18 @@ async function composeBriefing(
         await settleSecurity('unknown');
         result.outcome = { kind: 'aborted' };
         return result;
+      }
+      if (rankWeatherImpact) {
+        weather = await checkedWeather();
+        rankedWeather = weather.candidates;
+      }
+      if (rankWeatherImpact || (rankSchoolLogistics && (refreshPickup || refreshCare))) {
+        const current = selectStack();
+        if (!isDeepStrictEqual(current.cards, stack.cards)) {
+          stack = current;
+          result.composedFallback = true;
+          lead = fallbackLead();
+        }
       }
       if (refreshPickup || refreshCare || outdoorCalendar || result.composedFallback) {
         // Authority can change while proposals are saved or between fenced publication attempts.
@@ -3182,6 +3230,16 @@ async function composeBriefing(
             ...deliveryParts(),
           ],
           ...(deliveries.length ? { deliveries } : {}),
+          ...(intendedDate && rankedWeather.length
+            ? {
+                morningWeather: {
+                  day: intendedDate,
+                  timeZone: agent.timezone,
+                  occurrences: rankedWeather.map(({ evidence }) => evidence.occurrence),
+                  evidence: rankedWeather.map(({ evidence }) => evidence),
+                },
+              }
+            : {}),
           ...(schoolDeadlines.length && preference && cutoffDate && intendedDate
             ? {
                 schoolDeadlines: {
@@ -3260,6 +3318,12 @@ async function composeBriefing(
       }
 
       if (publication.inactiveNewsBriefing) news = null;
+      for (const occurrence of publication.inactiveWeatherOccurrences ?? []) {
+        excludedWeather.add(occurrence);
+      }
+      rankedWeather = rankedWeather.filter(
+        ({ evidence }) => !excludedWeather.has(evidence.occurrence),
+      );
       const inactiveSchool = new Set(publication.inactiveSchoolDeadlineIds);
       schoolDeadlines = schoolDeadlines.filter(({ ingestId }) => !inactiveSchool.has(ingestId));
       if (publication.inactiveMorningCommitmentIds?.length) {
