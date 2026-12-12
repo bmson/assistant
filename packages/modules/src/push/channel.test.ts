@@ -481,6 +481,54 @@ describe('push navigation identity', () => {
   });
 });
 
+describe('ambient push retry', () => {
+  it.each([false, true])(
+    'checks policy immediately before submitting (bedtime crossed: %s)',
+    async (crossesBedtime) => {
+      const bedtime = new Date('2026-08-25T22:00:00Z');
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-08-25T21:59:30Z') });
+      try {
+        const { deps, send, rows } = channel();
+        const admissions = vi.fn<NonNullable<PushChannelDeps['admitAmbientSleepWindow']>>(
+          async (_agentId, now) => {
+            if (crossesBedtime && now.getTime() === bedtime.getTime() - 1_000) {
+              vi.setSystemTime(bedtime);
+            }
+            return now >= bedtime ? { deliver: false, reason: 'sleep-window' } : { deliver: true };
+          },
+        );
+        const ambient = { ...deps, admitAmbientSleepWindow: admissions };
+        send.mockResolvedValueOnce({
+          ok: false,
+          unregistered: false,
+          status: 503,
+          reason: 'synthetic rejection',
+        });
+        await notifyOwnerByPush(ambient, { urgency: 'ambient', text: 'Synthetic watch changed.' });
+        const retryAt = new Date(bedtime.getTime() - 1_000);
+        vi.setSystemTime(retryAt);
+        expect(await drainPushNotificationOutbox(ambient)).toBe(1);
+        expect(admissions).toHaveBeenNthCalledWith(2, 'owner', retryAt);
+        if (crossesBedtime) {
+          expect(admissions).toHaveBeenNthCalledWith(3, 'owner', bedtime);
+          expect(send).toHaveBeenCalledTimes(1);
+          expect([...rows.values()][0]).toMatchObject({
+            status: 'skipped',
+            attempts: 2,
+            result: { reason: 'sleep-window' },
+          });
+        } else {
+          expect(admissions).toHaveBeenCalledTimes(2);
+          expect(send).toHaveBeenCalledTimes(2);
+          expect([...rows.values()][0]).toMatchObject({ status: 'delivered', attempts: 2 });
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+});
+
 const answer = {
   purpose: 'answer-ready' as const,
   deliveryKey: 'task-answer:synthetic',
