@@ -19,9 +19,11 @@ import {
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
 import {
-  isRankedMorningMessage,
+  hasMorningBriefingMessageKey,
   matchesEncodedBriefingMomentId,
   type RankedMorningMessage,
+  type RankedMorningStack,
+  rankedMorningStack,
   readRankedMorningDeliveryClaims,
 } from './ranked-morning-deliveries.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
@@ -48,7 +50,7 @@ async function savedShipmentAndRankedMorningClaims(
     throw new Error('Shipment notice read exceeded its bound');
 
   const keysByChat = new Map<string, Set<string>>();
-  const ranked: RankedMorningMessage[] = [];
+  const ranked: { message: RankedMorningMessage; stack: RankedMorningStack }[] = [];
   for (const document of notices.docs) {
     const row = decodeRecord<Records['messages']>(document.data());
     if (
@@ -60,7 +62,8 @@ async function savedShipmentAndRankedMorningClaims(
       !row.conversationId
     )
       continue;
-    if (isRankedMorningMessage(row)) ranked.push(row);
+    const stack = rankedMorningStack(row);
+    if (stack?.cards.length) ranked.push({ message: row, stack });
     const keys = shipmentNoticeKeys(row.parts);
     if (keys.length) {
       const chatKeys = keysByChat.get(row.conversationId) ?? new Set<string>();
@@ -72,7 +75,7 @@ async function savedShipmentAndRankedMorningClaims(
   const keys = new Set<string>();
   const chatIds = new Set([
     ...keysByChat.keys(),
-    ...ranked.map(({ conversationId }) => conversationId),
+    ...ranked.map(({ message }) => message.conversationId),
   ]);
   if (!chatIds.size) return { shipments: keys, rankedClaims: [] };
   const chats = await tx.getAll(...[...chatIds].map((id) => store.doc('conversations', id)));
@@ -94,8 +97,10 @@ async function savedShipmentAndRankedMorningClaims(
   const rankedClaims = (
     await Promise.all(
       ranked
-        .filter(({ conversationId }) => owned.has(conversationId))
-        .map((message) => readRankedMorningDeliveryClaims(tx, store, agentId, message)),
+        .filter(({ message }) => owned.has(message.conversationId))
+        .map(({ message, stack }) =>
+          readRankedMorningDeliveryClaims(tx, store, agentId, message, stack),
+        ),
     )
   ).flat();
   return { shipments: keys, rankedClaims };
@@ -292,7 +297,7 @@ export function firestoreSavedPulseDeliveryClaims(
                     notice.id === documentKey(row.id) &&
                     typeof row.conversationId === 'string' &&
                     row.conversationId &&
-                    (kind !== 'bill-due' || !isRankedMorningMessage(row)) &&
+                    (kind !== 'bill-due' || !hasMorningBriefingMessageKey(row)) &&
                     hasPulseNoticeCard(row.parts, moment.momentKey)
                     ? [row.conversationId]
                     : [];

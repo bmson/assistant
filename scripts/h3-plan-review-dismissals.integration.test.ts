@@ -1242,6 +1242,23 @@ for (const driver of ['postgres', 'firestore'] as const) {
           label: 'Delivery expected today',
         }),
       );
+      const publishedParts = shipmentMessage.parts as Array<{
+        type: string;
+        data?: { kind?: string; id?: string; timeZone?: string; morningStackCount?: number };
+      }>;
+      const envelopeOffset = publishedParts[0]?.type === 'text' ? 1 : 0;
+      const envelopePart = required(publishedParts[envelopeOffset]);
+      const count = required(envelopePart.data?.morningStackCount);
+      const rankedParts = publishedParts.slice(envelopeOffset + 1, envelopeOffset + 1 + count);
+      expect(envelopePart).toMatchObject({
+        type: 'data-card',
+        data: { kind: 'briefing', id: `briefing-${briefingTask.id}`, timeZone: 'UTC' },
+      });
+      expect(count).toBe(result.morningStackCount);
+      expect(rankedParts).toHaveLength(count);
+      for (const part of rankedParts)
+        expect(part).toMatchObject({ type: 'data-card', data: { kind: 'proactive-alert' } });
+
       if (store) {
         const receiptRef = store.doc(
           'proactiveMoments',
@@ -1273,6 +1290,75 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(await ratedClaim(now())).toContainEqual(expected);
         expect(await ratedClaim(justOutside)).toEqual([]);
         const messageRef = store.doc('messages', shipmentMessage.id);
+        const trailingBillKey = `bill-due:${'b'.repeat(64)}`;
+        const trailingBill = store.doc(
+          'proactiveMoments',
+          proactiveMomentDocumentId(owner, trailingBillKey),
+        );
+        const independentAlert = {
+          type: 'data-card',
+          data: { kind: 'proactive-alert', category: 'email', id: trailingBillKey },
+        };
+        const trailingBillOnly = {
+          kind: 'bill-due',
+          momentKey: trailingBillKey,
+          hasSavedNotice: false,
+        };
+        const assertTrailingBillIsUnverified = async () => {
+          const claims = await readDeliveries(owner, now());
+          expect(claims.filter(({ momentKey }) => momentKey === trailingBillKey)).toEqual([
+            trailingBillOnly,
+          ]);
+        };
+        const saveParts = async (parts: unknown[]) => messageRef.update(encodeRecord({ parts }));
+        await trailingBill.create(
+          encodeRecord({
+            id: proactiveMomentDocumentId(owner, trailingBillKey),
+            agentId: owner,
+            kind: 'bill-due',
+            momentKey: trailingBillKey,
+            deliveredAt: shipmentMessage.createdAt,
+            pinged: false,
+            summary: 'Fictional independent alert outside the ranked slice',
+          }),
+        );
+        const malformedParts = (change: Record<string, unknown>) =>
+          publishedParts.map((part, index) =>
+            index === envelopeOffset ? { ...part, data: { ...part.data, ...change } } : part,
+          );
+        const otherEnvelope = {
+          ...envelopePart,
+          data: { ...envelopePart.data, id: 'briefing-foreign' },
+        };
+        try {
+          await saveParts([...publishedParts, independentAlert]);
+          await assertTrailingBillIsUnverified();
+          expect(await ratedClaim(now())).toContainEqual(expected);
+
+          const missingCount = malformedParts({ morningStackCount: null });
+          for (const parts of [
+            [
+              ...missingCount.slice(0, envelopeOffset),
+              otherEnvelope,
+              ...missingCount.slice(envelopeOffset),
+              independentAlert,
+            ],
+            [
+              ...publishedParts,
+              { ...envelopePart, data: { ...envelopePart.data, morningStackCount: 0 } },
+              independentAlert,
+            ],
+            [...malformedParts({ morningStackCount: 8 }), independentAlert],
+            [...malformedParts({ morningStackCount: 0 }), independentAlert],
+          ]) {
+            await saveParts(parts);
+            await assertTrailingBillIsUnverified();
+            expect(await ratedClaim(now())).toEqual([{ ...expected, hasSavedNotice: false }]);
+          }
+        } finally {
+          await saveParts(publishedParts);
+          await trailingBill.delete();
+        }
         await messageRef.update(encodeRecord({ hiddenAt: new Date() }));
         try {
           expect(await ratedClaim(now())).toEqual([{ ...expected, hasSavedNotice: false }]);
@@ -1295,6 +1381,18 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 messageId: shipmentMessage.id,
                 taskId: briefingTask.id,
                 rankedPromiseCardId,
+                envelopeOffset,
+                savedRankedCount: count,
+                rankedCardIds: rankedParts.map(({ data }) => data?.id),
+                controls: [
+                  'trailing independent bill with its own receipt',
+                  'count on foreign envelope',
+                  'duplicate exact envelope',
+                  'count over seven',
+                  'zero count',
+                  'hidden card',
+                  'foreign receipt',
+                ],
                 receipt: decodeRecord(receipt),
                 claim: expected,
               },

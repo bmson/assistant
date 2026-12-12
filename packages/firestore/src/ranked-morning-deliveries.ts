@@ -2,12 +2,11 @@ import {
   briefingMessageKey,
   commitmentDigestMomentKey,
   commitmentDueMomentKey,
+  MAX_MORNING_STACK_CARDS,
   momentReceiptId,
   ownerLocalDay,
   type PulseDeliveryClaim,
   type Records,
-  savedBriefingMatches,
-  savedMorningStackCount,
   scheduledBriefingIdentity,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
@@ -20,16 +19,15 @@ import {
 
 export type RankedMorningMessage = Pick<
   Records['messages'],
-  'id' | 'conversationId' | 'taskId' | 'role' | 'origin' | 'parts' | 'createdAt'
+  'id' | 'conversationId' | 'taskId' | 'parts' | 'createdAt'
 >;
 
-export function isRankedMorningMessage(message: RankedMorningMessage) {
-  return (
-    !!message.taskId &&
-    message.id === briefingMessageKey(message.taskId) &&
-    savedMorningStackCount(message.parts) !== undefined &&
-    savedBriefingMatches(message, message.taskId)
-  );
+export function hasMorningBriefingMessageKey(
+  message: Pick<Records['messages'], 'id' | 'taskId' | 'channelMessageId'>,
+) {
+  if (!message.taskId) return false;
+  const key = briefingMessageKey(message.taskId);
+  return message.id === key || message.channelMessageId === key;
 }
 
 // These two publication writers stored the encoded document reference ID in the row.
@@ -54,12 +52,60 @@ type Child = {
   weatherImpact?: { phase?: unknown; occurrence?: unknown };
 };
 
-function weatherClaim(card: Child, key: string, at: Date, timeZone: unknown) {
+type BriefingPart = {
+  type?: unknown;
+  data?: Child & { morningStackCount?: unknown; timeZone?: unknown };
+};
+
+export function rankedMorningStack(message: RankedMorningMessage) {
+  if (
+    !message.taskId ||
+    message.id !== briefingMessageKey(message.taskId) ||
+    !Array.isArray(message.parts)
+  )
+    return null;
+  const parts = message.parts as (BriefingPart | null)[];
+  // Firestore omits the text part when there is no plain-text body.
+  const offset = parts[0]?.type === 'text' ? 1 : 0;
+  const envelope = parts[offset];
+  const count = envelope?.data?.morningStackCount;
+  const timeZone = envelope?.data?.timeZone;
+  if (
+    envelope?.type !== 'data-card' ||
+    envelope.data?.kind !== 'briefing' ||
+    envelope.data.id !== `briefing-${message.taskId}` ||
+    typeof count !== 'number' ||
+    !Number.isInteger(count) ||
+    count < 0 ||
+    count > MAX_MORNING_STACK_CARDS ||
+    typeof timeZone !== 'string' ||
+    !timeZone ||
+    parts.some(
+      (part, index) =>
+        index !== offset && part?.type === 'data-card' && part.data?.kind === 'briefing',
+    )
+  )
+    return null;
+
+  const cards = parts.slice(offset + 1, offset + 1 + count).flatMap((part) => {
+    const card = part?.data;
+    return part?.type === 'data-card' &&
+      card?.kind === 'proactive-alert' &&
+      typeof card.id === 'string' &&
+      card.id
+      ? [{ ...card, id: card.id }]
+      : [];
+  });
+  return cards.length === count ? { cards, timeZone } : null;
+}
+
+export type RankedMorningStack = NonNullable<ReturnType<typeof rankedMorningStack>>;
+
+function weatherClaim(card: Child, key: string, at: Date, timeZone: string) {
   const match = /^weather-impact:morning:(\d{4}-\d{2}-\d{2}):([a-f0-9]{64})$/.exec(key);
   if (!match || card.category !== 'weather') return null;
   let hasSavedNotice = false;
   if (
-    typeof timeZone === 'string' &&
     typeof card.startsAt === 'string' &&
     card.weatherImpact?.phase === 'morning' &&
     card.weatherImpact.occurrence === match[2]
@@ -82,9 +128,9 @@ export async function readRankedMorningDeliveryClaims(
   store: InstallationStore,
   agentId: string,
   message: RankedMorningMessage,
+  stack: RankedMorningStack,
 ): Promise<PulseDeliveryClaim[]> {
-  if (!message.taskId || !(message.createdAt instanceof Date) || !Array.isArray(message.parts))
-    return [];
+  if (!message.taskId || !(message.createdAt instanceof Date) || !stack.cards.length) return [];
   const taskDoc = await tx.get(store.doc('tasks', message.taskId));
   const task = decodeRecord<Records['tasks'] | undefined>(taskDoc.data());
   if (
@@ -96,26 +142,12 @@ export async function readRankedMorningDeliveryClaims(
   )
     return [];
 
-  const parts = message.parts as { type?: unknown; data?: Child & { timeZone?: unknown } }[];
-  const envelope = parts.find(
-    (part) =>
-      part?.type === 'data-card' &&
-      part.data?.kind === 'briefing' &&
-      part.data.id === `briefing-${task.id}`,
-  );
   const at = message.createdAt;
   const claims = await Promise.all(
-    parts.map(async (part) => {
-      const card = part?.data;
-      if (
-        part?.type !== 'data-card' ||
-        card?.kind !== 'proactive-alert' ||
-        typeof card.id !== 'string'
-      )
-        return null;
+    stack.cards.map(async (card) => {
       const key = card.id;
       if (key.startsWith('weather-impact:morning:'))
-        return weatherClaim(card, key, at, envelope?.data?.timeZone);
+        return weatherClaim(card, key, at, stack.timeZone);
 
       if (card.category === 'school' && /^morning-school-(?:pickup|care):[a-f0-9]{64}$/.test(key)) {
         const kind = key.startsWith('morning-school-pickup:')
