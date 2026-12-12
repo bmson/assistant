@@ -14,7 +14,6 @@ import { getTaskQueue } from '@assistant/core/queue';
 import {
   createPostgresLeaveTripRepository,
   createPostgresPayrollSourceRepository,
-  createPostgresRelationshipCadenceRepository,
   previousPostgresNews,
   readPostgresNewsClaim,
   readPostgresSavedBriefing,
@@ -146,7 +145,7 @@ import { createHouseholdCalendarConsentService } from '@assistant/application/ho
 import { createHouseholdMailConsentService } from '@assistant/application/household-mail-consent';
 import { GRAPH_EXTRACTION_VERSION } from '@assistant/application/knowledge-graph';
 import type { ModelProviderPorts } from '@assistant/application/model-providers';
-import { listPeopleDirectoryPage, personSummaryFromStoredRow } from '@assistant/application/people';
+import { personSummaryFromStoredRow } from '@assistant/application/people';
 import { proactiveHealthView } from '@assistant/application/proactive-health';
 import {
   createProfileMemoryCommands,
@@ -508,24 +507,14 @@ export async function getRelationshipCadence(expectedOwnerId?: string) {
   });
   const enabled =
     config.EMAIL_INGEST_MODE === 'direct' && config.ASSISTANT_MODULES.includes('google');
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    if (
-      (expectedOwnerId !== undefined && config.FIRESTORE_AGENT_ID !== expectedOwnerId) ||
-      validateAgentPersistenceConfig(config).length
-    )
-      throw new Error('Relationship cadence persistence is unavailable');
-    return createFirestoreRelationshipCadenceRepository(
-      getFirestoreInstallationStore(),
-      config.FIRESTORE_AGENT_ID,
-      enabled,
-      calendarEnabled,
-      textSource,
-    );
-  }
-  const db = getDb();
-  return createPostgresRelationshipCadenceRepository(
-    db,
-    await assertPostgresInstallationOwner(db, expectedOwnerId),
+  if (
+    (expectedOwnerId !== undefined && config.FIRESTORE_AGENT_ID !== expectedOwnerId) ||
+    validateAgentPersistenceConfig(config).length
+  )
+    throw new Error('Relationship cadence persistence is unavailable');
+  return createFirestoreRelationshipCadenceRepository(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
     enabled,
     calendarEnabled,
     textSource,
@@ -1734,39 +1723,19 @@ export async function getMobileDocumentsPage(input: { limit: number; cursor: str
 export async function getMobilePeoplePage(input: { limit: number; cursor: string | null }) {
   const config = loadConfig();
   const now = new Date();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    const ownerId = config.FIRESTORE_AGENT_ID;
-    const after = input.cursor ? decodeMobilePeopleCursor(input.cursor, ownerId) : undefined;
-    const page = await getFirestoreMobilePeopleDirectoryPage(
-      getFirestoreInstallationStore(),
-      ownerId,
-      now,
-      GRAPH_EXTRACTION_VERSION,
-      { limit: input.limit, ...(after ? { after: { name: after.name, id: after.id } } : {}) },
-    );
-    return {
-      people: page.people.map((row) => personSummaryFromStoredRow(row, now)),
-      hasMore: page.hasMore,
-      nextCursor: page.nextCursor
-        ? encodeMobilePeopleCursor({ version: 1, ownerId, ...page.nextCursor })
-        : null,
-      generatedAt: now.toISOString(),
-    };
-  }
-  const db = getDb();
-  const ownerId = (await getAgent(db)).id;
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  const ownerId = config.FIRESTORE_AGENT_ID;
   const after = input.cursor ? decodeMobilePeopleCursor(input.cursor, ownerId) : undefined;
-  const page = await withPostgresPrivacyObservationFence(db, ownerId, () =>
-    listPeopleDirectoryPage(db, {
-      now,
-      limit: input.limit,
-      ...(after ? { after: { name: after.name, id: after.id } } : {}),
-    }),
+  const page = await getFirestoreMobilePeopleDirectoryPage(
+    getFirestoreInstallationStore(),
+    ownerId,
+    now,
+    GRAPH_EXTRACTION_VERSION,
+    { limit: input.limit, ...(after ? { after: { name: after.name, id: after.id } } : {}) },
   );
   return {
-    people: page.people,
+    people: page.people.map((row) => personSummaryFromStoredRow(row, now)),
     hasMore: page.hasMore,
     nextCursor: page.nextCursor
       ? encodeMobilePeopleCursor({ version: 1, ownerId, ...page.nextCursor })
@@ -2860,17 +2829,10 @@ export async function loadOwnerMemorySnapshot(ownerId: string, memoryId: string)
 /** Installation epoch for an authenticated Contacts family write. */
 export async function loadContactRelationshipContext(ownerId: string) {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    if (validateAgentPersistenceConfig(config).length || config.FIRESTORE_AGENT_ID !== ownerId)
-      return null;
-    const { readFirestoreOwnerEditorIssuanceContext } = await import('@assistant/firestore');
-    return readFirestoreOwnerEditorIssuanceContext(getFirestoreInstallationStore(), ownerId);
-  }
-  const { readPostgresOwnerEditorIssuanceContext } = await import('@assistant/db');
-  return withPostgresMemoryBrowseRead(async (tx) => {
-    if ((await assertPostgresInstallationOwner(tx)) !== ownerId) return null;
-    return readPostgresOwnerEditorIssuanceContext(tx, ownerId);
-  });
+  if (validateAgentPersistenceConfig(config).length || config.FIRESTORE_AGENT_ID !== ownerId)
+    return null;
+  const { readFirestoreOwnerEditorIssuanceContext } = await import('@assistant/firestore');
+  return readFirestoreOwnerEditorIssuanceContext(getFirestoreInstallationStore(), ownerId);
 }
 
 /** Snapshot and current editor epoch/privacy context from one driver transaction/lease. */
