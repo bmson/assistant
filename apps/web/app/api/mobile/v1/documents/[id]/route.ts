@@ -6,7 +6,7 @@ import {
   readConfiguredDocument,
 } from '@/lib/document-detail';
 import { getFirestoreDocumentStores } from '@/lib/firestore-documents';
-import { getApplication, getWorkspace } from '@/lib/server';
+import { getWorkspace } from '@/lib/server';
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
@@ -65,10 +65,7 @@ export async function DELETE(
   const { id } = await params;
   if (!UUID_RE.test(id)) return mobileJson({ error: 'invalid document id' }, { status: 400 });
   try {
-    const result =
-      config.PERSISTENCE_DRIVER === 'firestore'
-        ? await deleteDocument(getFirestoreDocumentStores(), getWorkspace(), id)
-        : await getApplication().deleteDocument(id);
+    const result = await deleteDocument(getFirestoreDocumentStores(), getWorkspace(), id);
     return mobileJson({ ok: true, pendingAssets: result.pendingAssets });
   } catch (error) {
     return mobileJson(

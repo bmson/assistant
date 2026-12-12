@@ -4,7 +4,6 @@ import { createInstallationStore } from '@assistant/firestore';
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleFamilyOccasionReview } from '@/lib/family-occasions-server';
-import { getDb } from '@/lib/server';
 import { PATCH } from '../../../occasions/[id]/route.js';
 import { GET, POST } from './route.js';
 
@@ -274,43 +273,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
   resetConfigForTest();
   auth.mockReset();
-});
-
-describe('PostgreSQL Contacts birthday route', () => {
-  it('saves for the exact person, reads the same operation, and leaves conflicts intact', async () => {
-    vi.stubEnv('PERSISTENCE_DRIVER', 'postgres');
-    resetConfigForTest();
-    const fixtureDb = getDb().$client;
-    const [agent] = await fixtureDb<
-      { id: string }[]
-    >`select id from agents order by created_at, id limit 1`;
-    if (!agent) throw new Error('Missing disposable test owner');
-    const people = fixtures();
-    try {
-      for (const id of Object.values(people)) {
-        await fixtureDb`insert into contacts (id, name, trust, relationship) values (${id}, 'Sam Vale', 'known', 'sister')`;
-      }
-      for (const row of stubBirthdays(agent.id, people)) {
-        await fixtureDb`insert into occasions
-          (id, agent_id, contact_id, kind, month, day, owner_confirmed, source)
-          values (${row.id}, ${agent.id}, ${row.contactId}, 'birthday', ${row.month}, ${row.day}, true, 'profile')`;
-      }
-      const readRows = async (id: string) =>
-        Array.from(
-          await fixtureDb`
-        select id, contact_id as "contactId", kind, month, day, year, recurrence, owner_confirmed as "ownerConfirmed", source
-        from occasions where contact_id = ${id}
-      `,
-        );
-      await exercise(people, readRows);
-      await exerciseFamilyReview(people, readRows);
-    } finally {
-      for (const id of Object.values(people)) {
-        await fixtureDb`delete from occasions where contact_id = ${id}`;
-        await fixtureDb`delete from contacts where id = ${id}`;
-      }
-    }
-  });
 });
 
 runFirestore('Firestore Contacts birthday route', () => {

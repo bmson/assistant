@@ -1,8 +1,4 @@
-import { getKnowledgeGraphNeighborhood, getKnowledgeMapSnapshot } from '@assistant/application';
-import { getPersonDossier } from '@assistant/application/people';
-import { loadConfig } from '@assistant/config';
 import { getFirestoreKnowledgeWorkspace } from '@/lib/firestore-knowledge';
-import { getDb } from '@/lib/server';
 import { isMobileAuthed, mobileJson, mobileUnauthorized } from '@/mobile-auth';
 
 export const dynamic = 'force-dynamic';
@@ -17,12 +13,9 @@ export async function GET(request: Request): Promise<Response> {
   if ([personId, entityId].some((id) => id !== null && !UUID_RE.test(id))) {
     return mobileJson({ error: 'Invalid graph identifier.' }, { status: 400 });
   }
-  const firestore =
-    loadConfig().PERSISTENCE_DRIVER === 'firestore' ? getFirestoreKnowledgeWorkspace() : null;
+  const workspace = getFirestoreKnowledgeWorkspace();
   if (personId) {
-    const person = firestore
-      ? await firestore.personEntity(personId)
-      : await getPersonDossier(getDb(), personId, { factLimit: 1 });
+    const person = await workspace.personEntity(personId);
     if (!person) return mobileJson({ error: 'Person not found.' }, { status: 404 });
     entityId = person.entityId;
     if (!entityId)
@@ -34,13 +27,9 @@ export async function GET(request: Request): Promise<Response> {
     includeVisibleConnections: true,
     completeOverview: true,
   };
-  const snapshot = firestore
-    ? await (await firestore.load()).map(input)
-    : await getKnowledgeMapSnapshot(getDb(), input);
+  const snapshot = await (await workspace.load()).map(input);
   if (entityId && snapshot.nodes.length === 0) {
-    const entity = firestore
-      ? await firestore.entity(entityId)
-      : (await getKnowledgeGraphNeighborhood(getDb(), { entityId, limit: 1 })).entity;
+    const entity = await workspace.entity(entityId);
     if (!entity) return mobileJson({ error: 'Knowledge item not found.' }, { status: 404 });
     snapshot.nodes.push({
       id: entity.id,

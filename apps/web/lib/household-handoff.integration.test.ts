@@ -40,7 +40,7 @@ import { householdHandoffReader } from '../../../packages/tools/src/google/house
 import { selectedHouseholdAgendaReader } from '../../../packages/tools/src/google/personal-calendar-account.js';
 import { ToolRegistry } from '../../../packages/tools/src/registry.js';
 import { registerSmsTools } from '../../../packages/tools/src/twilio/sms.js';
-import { getDb, getFirestoreInstallationStore, householdHandoffSettingsView } from './server';
+import { type getDb, getFirestoreInstallationStore, householdHandoffSettingsView } from './server';
 
 const identity = vi.hoisted(() => ({
   claims: { sub: 'fixture-adult', email: 'sam@example.test', email_verified: true, nonce: '' },
@@ -92,7 +92,7 @@ function mobile(url: string, body: object, method = 'POST', calendarVersion = '4
   });
 }
 
-describe.each(['postgres', 'firestore'] as const)('normal household handoff on %s', (driver) => {
+describe('normal household handoff on Firestore', () => {
   let cleanup: (() => Promise<void>) | undefined;
   afterEach(async () => {
     vi.useRealTimers();
@@ -105,10 +105,7 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
     }
   });
 
-  const enabled =
-    driver === 'firestore'
-      ? /^127\.0\.0\.1:\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? '')
-      : !!process.env.ASSISTANT_TEST_TARGET_TOKEN;
+  const enabled = /^127\.0\.0\.1:\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? '');
 
   it.skipIf(!enabled)(
     'requires the adult’s own grant and rechecks the ordinary approved text',
@@ -118,7 +115,7 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
       const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
       for (const [name, value] of Object.entries({
         ASSISTANT_MODULES: 'calendar',
-        PERSISTENCE_DRIVER: driver,
+        PERSISTENCE_DRIVER: 'firestore',
         MOBILE_API_TOKEN: bearer,
         GOOGLE_OAUTH_CLIENT_ID: 'fixture-client',
         GOOGLE_OAUTH_CLIENT_SECRET: 'fixture-secret',
@@ -145,100 +142,35 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(NOW);
 
-      const pg = await import('@assistant/db');
-      const { and, eq, inArray } = await import('drizzle-orm');
-      const store = driver === 'firestore' ? getFirestoreInstallationStore() : null;
-      const db = store
-        ? (new Proxy(
-            {},
-            {
-              get: () => {
-                throw new Error('Unexpected SQL access');
-              },
-            },
-          ) as ReturnType<typeof getDb>)
-        : getDb();
-      const owner = store ? syntheticOwner : await pg.assertPostgresInstallationOwner(db);
-      const contactIds: string[] = [];
+      const store = getFirestoreInstallationStore();
+      const db = new Proxy(
+        {},
+        {
+          get: () => {
+            throw new Error('Unexpected SQL access');
+          },
+        },
+      ) as ReturnType<typeof getDb>;
+      const owner = syntheticOwner;
       const venueId = randomUUID();
-      if (store) {
-        await store.doc('agents', owner).set({
-          id: owner,
-          name: 'Fixture Assistant',
-          email: 'assistant@example.test',
-          timezone: 'America/Los_Angeles',
-        });
-        cleanup = async () => {
-          await store.db.recursiveDelete(store.root);
-          await store.db.terminate();
-        };
-      } else {
-        const agentFilter = eq(pg.agents.id, owner);
-        const connectionFilter = eq(pg.googleCalendarConnections.agentId, owner);
-        const choicesFilter = eq(pg.googleHouseholdCalendarChoices.agentId, owner);
-        const attributionFilter = eq(pg.googleHouseholdAttribution.agentId, owner);
-        const handoffFilter = eq(pg.householdHandoffs.agentId, owner);
-        const briefingSchedule = and(
-          eq(pg.schedules.agentId, owner),
-          eq(pg.schedules.name, 'daily-briefing'),
-        );
-        const [
-          [agent],
-          [previousConnection],
-          [previousChoices],
-          [previousAttribution],
-          [previousSchedule],
-          [previousPlan],
-        ] = await Promise.all([
-          db.select({ timezone: pg.agents.timezone }).from(pg.agents).where(agentFilter),
-          db.select().from(pg.googleCalendarConnections).where(connectionFilter),
-          db.select().from(pg.googleHouseholdCalendarChoices).where(choicesFilter),
-          db.select().from(pg.googleHouseholdAttribution).where(attributionFilter),
-          db.select().from(pg.schedules).where(briefingSchedule),
-          db.select().from(pg.householdHandoffs).where(handoffFilter),
-        ]);
-        cleanup = async () => {
-          await db.transaction(async (tx) => {
-            await tx.delete(pg.savedPlaces).where(eq(pg.savedPlaces.id, venueId));
-            await tx.delete(pg.householdHandoffs).where(handoffFilter);
-            if (previousPlan) await tx.insert(pg.householdHandoffs).values(previousPlan);
-            await tx.delete(pg.googleCalendarConnections).where(connectionFilter);
-            if (previousConnection)
-              await tx.insert(pg.googleCalendarConnections).values(previousConnection);
-            if (previousChoices)
-              await tx.insert(pg.googleHouseholdCalendarChoices).values(previousChoices);
-            if (previousAttribution)
-              await tx.insert(pg.googleHouseholdAttribution).values(previousAttribution);
-            if (previousSchedule)
-              await tx
-                .update(pg.schedules)
-                .set(previousSchedule)
-                .where(eq(pg.schedules.id, previousSchedule.id));
-            else await tx.delete(pg.schedules).where(briefingSchedule);
-            if (contactIds.length)
-              await tx.delete(pg.contacts).where(inArray(pg.contacts.id, contactIds));
-            if (agent) await tx.update(pg.agents).set(agent).where(agentFilter);
-          });
-        };
-        await db
-          .update(pg.agents)
-          .set({ timezone: 'America/Los_Angeles' })
-          .where(eq(pg.agents.id, owner));
-      }
-      const calendar = store
-        ? createFirestoreGoogleCalendarConnectionRepository(store)
-        : pg.createPostgresGoogleCalendarConnectionRepository(db);
-      const handoffs = store
-        ? createFirestoreHouseholdHandoffRepository(store)
-        : pg.createPostgresHouseholdHandoffRepository(db);
-      const persistence = store
-        ? createFirestoreExecutionPersistence(store, owner, {
-            provider: 'openai',
-            model: 'text-embedding-3-small',
-            dimensions: 1536,
-            revision: '1',
-          })
-        : pg.createPostgresExecutionPersistence(db);
+      await store.doc('agents', owner).set({
+        id: owner,
+        name: 'Fixture Assistant',
+        email: 'assistant@example.test',
+        timezone: 'America/Los_Angeles',
+      });
+      cleanup = async () => {
+        await store.db.recursiveDelete(store.root);
+        await store.db.terminate();
+      };
+      const calendar = createFirestoreGoogleCalendarConnectionRepository(store);
+      const handoffs = createFirestoreHouseholdHandoffRepository(store);
+      const persistence = createFirestoreExecutionPersistence(store, owner, {
+        provider: 'openai',
+        model: 'text-embedding-3-small',
+        dimensions: 1536,
+        revision: '1',
+      });
       const connectionId = randomUUID();
       const stateHash = 'a'.repeat(64);
       await calendar.disconnect(owner);
@@ -297,13 +229,8 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
       const [ownerContact, spouse, childA, childB] = people;
       if (!ownerContact || !spouse || !childA || !childB)
         throw new Error('Missing fixture contacts');
-      if (store) {
-        for (const person of people)
-          await store.doc('contacts', person.id).set({ ...person, agentId: owner });
-      } else {
-        await db.insert(pg.contacts).values(people);
-        contactIds.push(...people.map(({ id }) => id));
-      }
+      for (const person of people)
+        await store.doc('contacts', person.id).set({ ...person, agentId: owner });
       let busy = false;
       let cancelled = false;
       let venueForecasts = 0;
@@ -496,9 +423,7 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
           ? await (async () => {
               const agent = await persistence.executionContext.getAgent(owner);
               if (!agent) throw new Error('No owner for the wake schedule');
-              const schedules = store
-                ? new FirestoreScheduleRepository(store)
-                : pg.createPostgresScheduleRepository(db);
+              const schedules = new FirestoreScheduleRepository(store);
               const schedule = await upsertSchedule(schedules, {
                 agentId: owner,
                 name: 'daily-briefing',
@@ -507,24 +432,15 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
                 taskTemplate: { type: 'scheduled', job: 'briefing.compose' },
                 enabled: true,
               });
-              // The PostgreSQL installation owner is shared with earlier files, and
-              // `ensure` keeps an existing seeded row as it is. Cleanup restores it.
               if (!schedule.enabled)
                 expect(await schedules.setOwnerEnabled(owner, schedule.id, true)).toBe(true);
               expect(await maybeFireWakeBrief(schedules, agent, NOW)).toBe(true);
               expect(await maybeFireWakeBrief(schedules, agent, NOW)).toBe(false);
               const event = `schedule:${schedule.id}:wake:2030-11-19`;
               // The shared runner can have older due work from other cases.
-              const matchingId: unknown = store
-                ? (
-                    await store.collection('tasks').where('externalEventId', '==', event).get()
-                  ).docs[0]?.get('id')
-                : (
-                    await db
-                      .select({ id: pg.tasks.id })
-                      .from(pg.tasks)
-                      .where(and(eq(pg.tasks.agentId, owner), eq(pg.tasks.externalEventId, event)))
-                  )[0]?.id;
+              const matchingId: unknown = (
+                await store.collection('tasks').where('externalEventId', '==', event).get()
+              ).docs[0]?.get('id');
               const task =
                 typeof matchingId === 'string' ? await persistence.tasks.getTask(matchingId) : null;
               if (!task) throw new Error('Wake did not schedule the briefing');
@@ -539,18 +455,9 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
               })
             ).task;
         expect(await executeTask(jobDeps, task.id)).toMatchObject({ outcome: 'done' });
-        const receipt = store
-          ? await readFirestoreSavedBriefing(store, owner, task.id)
-          : await pg.readPostgresSavedBriefing(db, owner, task.id);
+        const receipt = await readFirestoreSavedBriefing(store, owner, task.id);
         if (!receipt) throw new Error('No morning briefing receipt');
-        const message = store
-          ? (await store.doc('messages', receipt.messageId).get()).data()
-          : (
-              await db
-                .select({ text: pg.messages.text, parts: pg.messages.parts })
-                .from(pg.messages)
-                .where(eq(pg.messages.id, receipt.messageId))
-            )[0];
+        const message = (await store.doc('messages', receipt.messageId).get()).data();
         if (!message) throw new Error('Missing saved morning briefing');
         return {
           text: String(message.text),
@@ -775,9 +682,7 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
       ).toBeUndefined();
       expect(fakeSend).not.toHaveBeenCalled();
 
-      const places = store
-        ? createFirestoreSavedPlacesRepository(store)
-        : pg.createPostgresSavedPlacesRepository(db);
+      const places = createFirestoreSavedPlacesRepository(store);
       const placeSnapshot = await places.list(owner);
       expect(
         await updateSavedPlace(places, owner, {
@@ -805,9 +710,7 @@ describe.each(['postgres', 'firestore'] as const)('normal household handoff on %
           ({ origin }) => origin === 'household_handoff',
         ).length;
       }
-      const calendarGrantRepository = store
-        ? createFirestoreHouseholdCalendarConsentRepository(store)
-        : pg.createPostgresHouseholdCalendarConsentRepository(db);
+      const calendarGrantRepository = createFirestoreHouseholdCalendarConsentRepository(store);
       const shareCalendar = {
         id: 'g4-owned-calendar@example.test',
         summary: 'Synthetic G4 calendar',

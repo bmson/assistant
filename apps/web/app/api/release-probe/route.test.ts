@@ -1,15 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const diagnostics = vi.hoisted(() => ({
-  get: vi.fn(),
   config: vi.fn(),
   readiness: vi.fn(),
   source: vi.fn(),
 }));
 
-vi.mock('@/lib/capabilities', () => ({
-  getCapabilityDiagnostics: diagnostics.get,
-}));
 vi.mock('@assistant/config', () => ({ loadConfig: diagnostics.config }));
 vi.mock('@/lib/agent-readiness-source', () => ({
   createCloudRunAgentReadinessSource: diagnostics.source,
@@ -21,21 +17,19 @@ const canonical = new Request('https://web.example/api/release-probe');
 
 describe('release readiness probe', () => {
   beforeEach(() => {
-    diagnostics.get.mockReset();
     diagnostics.readiness.mockReset();
     diagnostics.source.mockReset().mockReturnValue({ read: diagnostics.readiness });
-    diagnostics.config
-      .mockReset()
-      .mockReturnValue({ PERSISTENCE_DRIVER: 'postgres', ASSISTANT_RELEASE_WRITES_PAUSED: false });
+    diagnostics.config.mockReset().mockReturnValue({
+      PERSISTENCE_DRIVER: 'firestore',
+      FIRESTORE_AGENT_ID: 'owner',
+      ASSISTANT_RELEASE_WRITES_PAUSED: false,
+    });
   });
 
   afterEach(() => vi.unstubAllEnvs());
 
   it('returns only a secret-safe successful cross-service readiness receipt', async () => {
-    diagnostics.get.mockResolvedValue({
-      statusAvailable: true,
-      diagnostics: [{ detail: 'secret detail' }],
-    });
+    diagnostics.readiness.mockResolvedValue({ ready: true, detail: 'secret detail' });
     const response = await GET(canonical);
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
@@ -44,10 +38,11 @@ describe('release readiness probe', () => {
 
   it('reports the temporary write pause independently of agent readiness', async () => {
     diagnostics.config.mockReturnValue({
-      PERSISTENCE_DRIVER: 'postgres',
+      PERSISTENCE_DRIVER: 'firestore',
+      FIRESTORE_AGENT_ID: 'owner',
       ASSISTANT_RELEASE_WRITES_PAUSED: true,
     });
-    diagnostics.get.mockResolvedValue({ statusAvailable: true, diagnostics: [] });
+    diagnostics.readiness.mockResolvedValue({ ready: true });
     expect(await (await GET(canonical)).json()).toEqual({
       ready: true,
       apiContract: 1,
@@ -56,7 +51,7 @@ describe('release readiness probe', () => {
   });
 
   it('fails closed when the agent readiness source is unavailable', async () => {
-    diagnostics.get.mockResolvedValue({ statusAvailable: false, diagnostics: [] });
+    diagnostics.readiness.mockResolvedValue({ ready: false });
     const response = await GET(canonical);
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ ready: false, apiContract: 1, writesPaused: false });
@@ -72,7 +67,6 @@ describe('release readiness probe', () => {
     const response = await GET(canonical);
     expect(response.status).toBe(200);
     expect(diagnostics.readiness).toHaveBeenCalledWith('agent-1');
-    expect(diagnostics.get).not.toHaveBeenCalled();
   });
 
   it('targets only this run’s paused peer using the bounded staged probe selector', async () => {
