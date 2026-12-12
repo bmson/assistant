@@ -32,6 +32,7 @@ import {
   extractBillEmailEvidence,
   notificationDeliveryKey,
   notificationLeg,
+  type PulseCardRatingResult,
   type Records,
 } from '@assistant/persistence';
 import { eq, or } from 'drizzle-orm';
@@ -48,6 +49,7 @@ import { policyGatedOutOfBand } from './deps.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 const output = process.env.H3_BROWSER_EVIDENCE_DIR;
+const feedbackAcceptance = process.env.E4_CARD_FEEDBACK_ACCEPTANCE === '1';
 const ownerEmail = 'owner@example.test';
 const space = { provider: 'synthetic', model: 'pulse-test', dimensions: 1536, revision: '1' };
 const hour = 3_600_000;
@@ -103,7 +105,9 @@ async function expectPhoneHolds(page: Page, expected: Record<string, string>) {
 
 for (const driver of ['postgres', 'firestore'] as const) {
   it.skipIf(!output || (driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST))(
-    `${driver}: signed-in Activity reports committed Pulse cards and phone policy holds from the disposable store`,
+    feedbackAcceptance
+      ? `${driver}: signed-in saved Pulse card and phone API reopen the same private reason`
+      : `${driver}: signed-in Activity reports committed Pulse cards and phone policy holds from the disposable store`,
     async () => {
       if (!output) throw new Error('Specify an evidence directory to opt into browser acceptance');
       const asOf = Date.now();
@@ -132,6 +136,7 @@ globalThis.Date = new Proxy(RealDate, {
       const port = Number(process.env.H3_BROWSER_PORT ?? 13927);
       const url = `http://127.0.0.1:${port}`;
       const authSecret = randomUUID() + randomUUID();
+      const mobileToken = randomUUID();
       const log = await open(resolve(workspace, 'next.log'), 'w');
       const web = spawn(
         process.execPath,
@@ -166,6 +171,7 @@ globalThis.Date = new Proxy(RealDate, {
             FIRESTORE_EMBEDDING_SPACE: JSON.stringify(space),
             AUTH_URL: url,
             AUTH_SECRET: authSecret,
+            MOBILE_API_TOKEN: mobileToken,
             OWNER_EMAIL: ownerEmail,
             OWNER_AUTH_MODE: 'google',
             AUTH_GOOGLE_ID: 'synthetic.apps.googleusercontent.test',
@@ -348,14 +354,15 @@ globalThis.Date = new Proxy(RealDate, {
         }
         // Warm the normal route before launching Chrome to avoid overlapping
         // the cold webpack compile with browser startup.
-        await fetch(`${url}/tasks`, { signal: AbortSignal.timeout(240_000) });
+        if (!feedbackAcceptance)
+          await fetch(`${url}/tasks`, { signal: AbortSignal.timeout(240_000) });
         const cookie = await createBasic5AuthCookie({
           email: ownerEmail,
           subject: 'h3-synthetic-owner',
           formSessionScope: 'h3-synthetic-owner-session',
           secret: authSecret,
         });
-        if (process.env.H3_RATINGS_ACCEPTANCE === '1') {
+        if (feedbackAcceptance || process.env.H3_RATINGS_ACCEPTANCE === '1') {
           const warmed = await fetch(`${url}/chat/${primary.id}`, {
             headers: { cookie: `${cookie.name}=${cookie.value}` },
             signal: AbortSignal.timeout(300_000),
@@ -374,6 +381,88 @@ globalThis.Date = new Proxy(RealDate, {
           );
           const page = await context.newPage();
           page.setDefaultNavigationTimeout(180_000);
+          if (feedbackAcceptance) {
+            await context.addCookies([{ ...cookie, url, httpOnly: true }]);
+            includeCalendar = true;
+            await run(-2, 'event-lead delivered');
+            const initial = store
+              ? (
+                  await store.collection('pulseCardRatings').where('agentId', '==', agentId).get()
+                ).docs.map((doc) => decodeRecord<Records['pulseCardRatings']>(doc.data()))
+              : await db
+                  .select()
+                  .from(pulseCardRatings)
+                  .where(eq(pulseCardRatings.agentId, agentId));
+            expect(initial).toHaveLength(1);
+            const delivery = initial[0];
+            if (!delivery) throw new Error('No admitted rating delivery');
+            const phoneURL = `${url}/api/mobile/v1/chat/pulse-rating?${new URLSearchParams({
+              conversationId: primary.id,
+              messageId: delivery.messageId,
+              cardId: delivery.cardId,
+            })}`;
+            const headers = {
+              Authorization: `Bearer ${mobileToken}`,
+              'Content-Type': 'application/json',
+            };
+            const read = async () => {
+              const response = await fetch(phoneURL, { headers });
+              expect(response.status).toBe(200);
+              return (await response.json()) as PulseCardRatingResult;
+            };
+            expect((await fetch(phoneURL)).status).toBe(401);
+            const wrongCard = new URL(phoneURL);
+            wrongCard.searchParams.set('cardId', 'event-lead:unrelated');
+            expect((await fetch(wrongCard, { headers })).status).toBe(404);
+            const before = await read();
+            expect(before).toEqual({ receipt: { revision: 0, verdict: null }, conflict: false });
+            await page.goto(`${url}/chat/${primary.id}`, { waitUntil: 'domcontentloaded' });
+            const card = page.locator(`[id="message-${delivery.messageId}"] [data-response-card]`);
+            await card.getByRole('button', { name: 'Not useful', exact: true }).click();
+            await card.getByRole('button', { name: 'Cancel', exact: true }).click();
+            expect(await read()).toEqual(before);
+            await card.getByRole('button', { name: 'Not useful', exact: true }).click();
+            await card.getByLabel('Feedback reason').selectOption('wrong_or_outdated');
+            await card.getByRole('button', { name: 'Save feedback' }).click();
+            const confirmed = card.getByText('Reason saved · Wrong or outdated', { exact: true });
+            await confirmed.waitFor();
+            const saved = await read();
+            expect(saved).toMatchObject({
+              receipt: { revision: 1, verdict: 'not_useful' },
+              feedback: { reason: 'wrong_or_outdated', operationId: expect.any(String) },
+            });
+            if (!saved.feedback) throw new Error('Missing canonical feedback receipt');
+            const repeated = await fetch(phoneURL, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                verdict: 'not_useful',
+                expectedRevision: 0,
+                reason: saved.feedback.reason,
+                operationId: saved.feedback.operationId,
+              }),
+            });
+            expect(repeated.status).toBe(200);
+            expect(await repeated.json()).toEqual(saved);
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            await confirmed.waitFor();
+            await card.screenshot({ path: resolve(workspace, 'reason-reopened.png') });
+            await writeFile(
+              resolve(workspace, 'e4-feedback-readback.json'),
+              JSON.stringify(
+                {
+                  driver,
+                  cardId: delivery.cardId,
+                  messageId: delivery.messageId,
+                  before,
+                  saved,
+                },
+                null,
+                2,
+              ),
+            );
+            return;
+          }
           await page.goto(`${url}/tasks`, { timeout: 240_000, waitUntil: 'domcontentloaded' });
           await page.waitForURL('**/api/auth/signin*');
           expect(await page.getByRole('region', { name: deliveryRegion }).count()).toBe(0);
@@ -615,6 +704,16 @@ globalThis.Date = new Proxy(RealDate, {
               waitForVerdict(otherTab, billTitle, 'Not useful', false),
             ]);
             const choose = async (tab: Page, label: string, verdict: string) => {
+              const rating = ratingShell(tab, billTitle);
+              const submission = async () => {
+                await rating.getByRole('button', { name: label, exact: true }).click();
+                if (verdict !== 'not_useful') return;
+                const field = rating.locator('..').getByLabel('Feedback reason');
+                if (await field.isVisible()) {
+                  await field.selectOption('not_relevant');
+                  await rating.locator('..').getByRole('button', { name: 'Save feedback' }).click();
+                }
+              };
               const [response] = await Promise.all([
                 tab.waitForResponse((candidate) => {
                   const sent = candidate.request();
@@ -624,9 +723,7 @@ globalThis.Date = new Proxy(RealDate, {
                     sent.postData()?.includes(`"${verdict}"`) === true
                   );
                 }),
-                ratingShell(tab, billTitle)
-                  .getByRole('button', { name: label, exact: true })
-                  .click(),
+                submission(),
               ]);
               expect(response.ok()).toBe(true);
               await response.body();
@@ -702,11 +799,27 @@ globalThis.Date = new Proxy(RealDate, {
             const reopened = ratingShell(page, titleMarker);
             await waitForVerdict(page, titleMarker, 'Useful');
             await reopened.getByRole('button', { name: 'Not useful', exact: true }).click();
+            await reopened
+              .locator('..')
+              .getByRole('button', { name: 'Cancel', exact: true })
+              .click();
+            expect(await repository.rating(target)).toMatchObject({
+              receipt: { verdict: 'useful', revision: 1 },
+            });
+            await reopened.getByRole('button', { name: 'Not useful', exact: true }).click();
+            await reopened
+              .locator('..')
+              .getByLabel('Feedback reason')
+              .selectOption('wrong_or_outdated');
+            await reopened.locator('..').getByRole('button', { name: 'Save feedback' }).click();
             await waitForVerdict(page, titleMarker, 'Not useful');
-            expect(await repository.rating(target, originalChoice)).toEqual({
+            expect(await repository.rating(target, originalChoice)).toMatchObject({
               receipt: { verdict: 'not_useful', revision: 2 },
               conflict: true,
+              feedback: { reason: 'wrong_or_outdated', operationId: expect.any(String) },
             });
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            await reopened.locator('..').getByText('Reason saved · Wrong or outdated').waitFor();
             expect(
               (await readRatings()).find(({ messageId }) => messageId === secondBill.messageId),
             ).toEqual(secondBill);

@@ -1,10 +1,12 @@
 import {
+  isPulseMailFeedbackReason,
   matchesPulseRatingDelivery,
   type PulseCardRating,
   type PulseCardRatingChoice,
   type PulseCardRatingRepository,
   type PulseCardRatingTarget,
-  planPulseCardRating,
+  planPulseCardRatingWithReason,
+  pulseMailSource,
   type ReadPulseCardRatings,
   type Records,
 } from '@assistant/persistence';
@@ -45,19 +47,39 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
         const persisted = moment.exists
           ? decodeRecord<Records['proactiveMoments']>(moment.data())
           : null;
+        const savedMessage = decodeRecord<Records['messages']>(message.data());
         if (
           !persisted ||
           persisted.id !== rating.momentId ||
-          !matchesPulseRatingDelivery(
-            rating,
-            persisted,
-            decodeRecord<Records['messages']>(message.data()),
-          )
+          !matchesPulseRatingDelivery(rating, persisted, savedMessage)
         )
           return null;
         if (choice) await assertPrivacyErasureInactiveInTransaction(tx, this.store, agentId);
-        const { result, update } = planPulseCardRating(rating, choice, this.store.now());
+        const boundMail = pulseMailSource(savedMessage) !== undefined;
+        if (boundMail && choice?.reason) return null;
+        const feedbackRef = this.store.doc('pulseMailFeedback', messageId);
+        const snapshot = boundMail ? null : await tx.get(feedbackRef);
+        const stored = snapshot?.exists
+          ? decodeRecord<Records['pulseMailFeedback']>(snapshot.data())
+          : null;
+        if (
+          stored &&
+          (stored.agentId !== agentId || stored.cardId !== cardId || stored.messageId !== messageId)
+        )
+          return null;
+        const feedback =
+          stored && isPulseMailFeedbackReason(stored.reason)
+            ? { reason: stored.reason, operationId: stored.operationId, savedAt: stored.savedAt }
+            : undefined;
+        const { result, update, newFeedback } = planPulseCardRatingWithReason(
+          rating,
+          choice,
+          feedback,
+          this.store.now(),
+        );
         if (update) tx.update(ratingRef, encodeRecord(update));
+        if (newFeedback)
+          tx.create(feedbackRef, encodeRecord({ agentId, cardId, messageId, ...newFeedback }));
         return result;
       },
       choice ? undefined : { readOnly: true },

@@ -9,7 +9,10 @@ import { ResponseCards, responseCardPayloads } from './response-card';
 import { standaloneResponseCards } from './suggestion-context';
 
 vi.mock('../pulse-rating-actions', () => ({
-  pulseCardRatingAction: vi.fn(async () => ({ receipt: null })),
+  pulseCardRatingAction: vi.fn(async () => ({
+    receipt: { revision: 0, verdict: null },
+    conflict: false,
+  })),
 }));
 vi.mock('../news-feedback-actions', () => ({ newsStoryFeedbackAction: vi.fn() }));
 vi.mock('@/app/suggestions/actions', () => ({
@@ -125,6 +128,18 @@ it.skipIf(!directory).each(['postgres', 'firestore'])(
           expect(controls.includes('Open practice change email')).toBe(
             unit.kind === 'practice-change',
           );
+          const ratingButton = Array.from(
+            element.querySelectorAll<HTMLButtonElement>('fieldset button'),
+          ).find(
+            (button) =>
+              button.textContent?.trim() === 'Not useful' && button.hasAttribute('aria-pressed'),
+          );
+          let offersNewReason = false;
+          if (ratingButton && unit.kind !== 'mail-action') {
+            await act(async () => ratingButton.click());
+            offersNewReason =
+              element.querySelector('select[aria-label="Feedback reason"]') !== null;
+          }
           report.push({
             fixture: record.caseId,
             tick: record.tick,
@@ -132,12 +147,19 @@ it.skipIf(!directory).each(['postgres', 'firestore'])(
             controls,
             decision,
             billEmail,
+            offersNewReason,
           });
         }
       }
       expect(report).toHaveLength(15);
       expect(report.filter(({ decision }) => decision)).toHaveLength(8);
       expect(report.filter(({ billEmail }) => billEmail)).toHaveLength(4);
+      expect(
+        report.filter(({ offersNewReason }) => offersNewReason).map(({ kind }) => kind),
+      ).toEqual(['bill-due', 'bill-due', 'bill-due', 'bill-due']);
+      expect(
+        report.filter(({ decision, offersNewReason }) => decision || offersNewReason),
+      ).toHaveLength(12);
       writeFileSync(
         join(directory, `${driver}-web-inventory.json`),
         JSON.stringify(report, null, 2),
