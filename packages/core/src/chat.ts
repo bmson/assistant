@@ -109,6 +109,7 @@ import {
   sameNewsAuthority,
   savedEveningWeatherOccurrences,
   schoolDeadlineMomentKey,
+  validateMorningCalendarLeadKeys,
 } from '@assistant/persistence';
 import {
   and,
@@ -769,6 +770,7 @@ export async function postOwnerNoticeWithDecisionFence(
   store: Db | OwnerNoticeRepository,
   input: OwnerNoticeDecisionFenceInput,
 ): Promise<OwnerNoticeDecisionFenceResult> {
+  const calendarLeadKeys = validateMorningCalendarLeadKeys(input);
   const invitations = input.invitationReminders;
   if (
     invitations &&
@@ -838,6 +840,19 @@ export async function postOwnerNoticeWithDecisionFence(
       const saved = await readPostgresSavedBriefing(tx, input.agentId, input.taskId);
       if (saved) return { status: 'posted', ...saved, replayed: true };
     }
+    // Pulse admission takes the same owner-row lock before writing its receipt.
+    const priorCalendarLeads = calendarLeadKeys.length
+      ? await tx
+          .select({ key: proactiveMoments.momentKey })
+          .from(proactiveMoments)
+          .where(
+            and(
+              eq(proactiveMoments.agentId, input.agentId),
+              eq(proactiveMoments.kind, 'event-lead'),
+              inArray(proactiveMoments.momentKey, calendarLeadKeys),
+            ),
+          )
+      : [];
     const early = input.privateEarlyBriefing;
     if (early) {
       // Health consent changes share the privacy owner lock acquired above.
@@ -1510,6 +1525,7 @@ export async function postOwnerNoticeWithDecisionFence(
       inactiveSchoolChildIds.length ||
       inactiveSchoolCareChildIds.length ||
       inactiveMorningCommitmentIds.length ||
+      priorCalendarLeads.length ||
       inactiveBirthdayGift ||
       inactiveGroundedBill ||
       inactiveInvitationReminderKeys.length ||
@@ -1528,6 +1544,9 @@ export async function postOwnerNoticeWithDecisionFence(
         inactiveSecurityIncidents,
         ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
         ...(inactiveMorningCommitmentIds.length ? { inactiveMorningCommitmentIds } : {}),
+        ...(priorCalendarLeads.length
+          ? { inactiveMorningCalendarLeadKeys: priorCalendarLeads.map(({ key }) => key) }
+          : {}),
         ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
       } as const;
 

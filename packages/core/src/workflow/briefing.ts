@@ -2130,26 +2130,21 @@ async function composeBriefing(
     let { overlaps, conflicts, salient, briefingAgenda } = initialCalendar;
     const { duplicateListings } = initialCalendar;
     const rankingV2 = mailConfig.PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED;
-    const alreadyLedCalendar = new Set<BriefingCalendarEvent>();
-    if (rankingV2 && calendar?.complete && morningPulse?.rankingState) {
-      // Only Pulse's current fixed lead for this exact provider occurrence and
-      // facts qualifies. Legacy keys do not establish that the facts match.
-      const leads = salient.flatMap((candidate) => {
+    const calendarLeadKeys = new Map<BriefingCalendarEvent, string>();
+    const alreadyLedCalendar = new Set<string>();
+    if (rankingV2 && calendar?.complete && morningStack) {
+      // Legacy keys cannot prove that the fixed lead's current facts match.
+      for (const candidate of salient) {
         const [lead] = eventLeadMoments([candidate], now, true);
-        return lead?.key.startsWith('event-lead:v2:')
-          ? [{ key: lead.key, event: candidate.event }]
-          : [];
-      });
-      const keys = [...new Set(leads.map(({ key }) => key))];
+        if (lead?.key.startsWith('event-lead:v2:')) calendarLeadKeys.set(candidate.event, lead.key);
+      }
+      const keys = [...new Set(calendarLeadKeys.values())];
       if (keys.length) {
-        const history = await morningPulse.rankingState(agent.id, keys).catch(() => {
+        const history = await morningPulse?.rankingState?.(agent.id, keys).catch(() => {
           console.error('briefing: prior Calendar lead receipts unavailable');
           return null;
         });
-        const said = new Set(history?.saidKeys);
-        for (const { key, event } of leads) {
-          if (said.has(key)) alreadyLedCalendar.add(event);
-        }
+        for (const key of history?.saidKeys ?? []) alreadyLedCalendar.add(key);
       }
     }
     const selectStack = () =>
@@ -2163,11 +2158,12 @@ async function composeBriefing(
             promiseNomination,
             commitments: stackCommitments,
             calendar: calendar?.complete ? salient : [],
+            calendarLeadKeys,
             alreadyLedCalendar,
             displayEvent: displayCalendarEvent,
           })
-        : [];
-    let selected = selectStack();
+        : { cards: [], calendarLeadKeys: [] };
+    let stack = selectStack();
     const outdoorEvents = visibleOutdoorForecastEvents(
       outdoorCalendar?.events ?? [],
       now,
@@ -2277,7 +2273,7 @@ async function composeBriefing(
     [schoolPickups, schoolCare] = await Promise.all([readSchoolPickups(), readSchoolCare()]);
     const hasBriefingContent = (securityIncidents: number) =>
       Boolean(householdTravel) ||
-      selected.some(({ data }) => data.urgencyLabel === 'Upcoming') ||
+      stack.cards.some(({ data }) => data.urgencyLabel === 'Upcoming') ||
       schoolPickups.length > 0 ||
       schoolCare.length > 0 ||
       deliveries.length > 0 ||
@@ -2493,13 +2489,13 @@ async function composeBriefing(
         ),
       );
     };
-    const hasRankedLead = selected.some(
+    const hasRankedLead = stack.cards.some(
       ({ data }) =>
         data.category === 'calendar' ||
         (data.category === 'commitment' && data.urgencyLabel !== 'Upcoming'),
     );
     const leadOptions = hasRankedLead
-      ? selected.map(({ data }) => truncateAtBoundary(`${data.title}. ${data.summary}`, 240))
+      ? stack.cards.map(({ data }) => truncateAtBoundary(`${data.title}. ${data.summary}`, 240))
       : [];
     if (
       morningStack &&
@@ -2592,7 +2588,7 @@ async function composeBriefing(
     }
     const fallbackLead = () => {
       if (news && !hasBriefingContent(claimedSecurity.length)) return 'Here’s your personal news.';
-      const first = selected[0];
+      const first = stack.cards[0];
       if (first && !hasPrivateBooking) return first.data.title;
       if (
         !hasOtherNews(claimedSecurity.length, false) &&
@@ -2810,11 +2806,11 @@ async function composeBriefing(
     const buildBody = () =>
       [
         briefingMarkdown(lead, sections),
-        ...selected.map(
+        ...stack.cards.map(
           ({ data }) => `- ${data.title}. ${data.summary} ${data.details[0]?.value ?? ''}`,
         ),
         ...deliveries
-          .filter(({ momentKey }) => !selected.some(({ data }) => data.id === momentKey))
+          .filter(({ momentKey }) => !stack.cards.some(({ data }) => data.id === momentKey))
           .map(
             ({ shipmentReference, deliveryDate }) =>
               `- Delivery ${shipmentReference} expected today (${deliveryDate}). Is someone home?`,
@@ -2853,7 +2849,7 @@ async function composeBriefing(
                 'upcoming',
                 'Other deliveries today',
                 deliveries
-                  .filter(({ momentKey }) => !selected.some(({ data }) => data.id === momentKey))
+                  .filter(({ momentKey }) => !stack.cards.some(({ data }) => data.id === momentKey))
                   .map(({ shipmentReference, deliveryDate }) => ({
                     title: `Delivery ${shipmentReference} expected today`,
                     detail: `${deliveryDate} · Is someone home?`,
@@ -2862,7 +2858,7 @@ async function composeBriefing(
             ].filter((section): section is BriefingSection => section !== undefined)
           : []),
       ],
-      ...(morningStack ? { morningStackCount: selected.length } : {}),
+      ...(morningStack ? { morningStackCount: stack.cards.length } : {}),
     });
     let card = buildCard();
 
@@ -3008,7 +3004,7 @@ async function composeBriefing(
       if (
         morningStack &&
         (alreadyLedCalendar.size > 0 ||
-          selected.some(
+          stack.cards.some(
             ({ data }) => data.category === 'calendar' || data.category === 'commitment',
           ))
       ) {
@@ -3077,7 +3073,7 @@ async function composeBriefing(
             return result;
           }
           result.composedFallback = true;
-          selected = selectStack();
+          stack = selectStack();
           lead = fallbackLead();
           sections = await buildSections(true);
           body = buildBody();
@@ -3117,7 +3113,7 @@ async function composeBriefing(
             : {}),
           extraParts: [
             parts[0],
-            ...selected,
+            ...stack.cards,
             ...(householdTravel ? [householdTravel.part] : []),
             ...parts.slice(1),
             ...deliveryParts(),
@@ -3137,9 +3133,10 @@ async function composeBriefing(
             : {}),
           ...(morningStack
             ? {
+                morningCalendarLeadKeys: stack.calendarLeadKeys,
                 commitmentDigestIds: stackCommitments.filter(dueAfterToday).map(({ id }) => id),
                 morningCommitments: stackCommitments.filter((row) =>
-                  selected.some(
+                  stack.cards.some(
                     ({ data }) =>
                       data.category === 'commitment' && data.id === morningCommitmentKey(row),
                   ),
@@ -3205,6 +3202,9 @@ async function composeBriefing(
         const inactive = new Set(publication.inactiveMorningCommitmentIds);
         retainCommitments(stackCommitments.filter(({ id }) => !inactive.has(id)));
       }
+      for (const key of publication.inactiveMorningCalendarLeadKeys ?? []) {
+        alreadyLedCalendar.add(key);
+      }
       if (publication.inactiveBirthdayGift) giftIdea = null;
       if (publication.inactiveGiftThankYou) giftThanks = null;
       if (publication.inactiveGroundedBill) groundedBill = null;
@@ -3261,7 +3261,7 @@ async function composeBriefing(
       result.upcoming = upcoming.length;
       result.bookingCancellations = cancelledBookingProposals.length;
       result.securityIncidents = claimedSecurity.length;
-      selected = selectStack();
+      stack = selectStack();
       if (!news && !hasBriefingContent(claimedSecurity.length)) {
         result.outcome = quietOutcome;
         await settleSecurity(
@@ -3303,7 +3303,7 @@ async function composeBriefing(
     if (morningStack)
       result.morningStackCount = publicationReceipt.replayed
         ? publicationReceipt.morningStackCount
-        : selected.length;
+        : stack.cards.length;
     if (publicationReceipt.messageId)
       result.outcome = { kind: 'delivered', messageId: publicationReceipt.messageId };
     // A household coverage review belongs in the scheduled stack. An independently

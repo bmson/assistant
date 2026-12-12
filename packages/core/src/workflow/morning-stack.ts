@@ -5,6 +5,7 @@ import {
   type GroundedBill,
   horizonUrgency,
   inMomentHorizon,
+  MAX_MORNING_STACK_CARDS,
   morningPromiseRevision,
   ownerLocalDay,
   type Records,
@@ -21,7 +22,6 @@ import {
 import { hasVerifiedEventStart } from './outdoor-event-weather.js';
 
 export const MORNING_STACK_TARGET = 3;
-const MAX_CARDS = 7;
 const text = (value: string) => truncateAtBoundary(collapseWhitespace(value), 180);
 
 function moment(
@@ -33,10 +33,12 @@ function moment(
   nextStep: string,
   timeZone: string,
   score: number,
+  calendarLeadKey?: string,
 ) {
   return {
     due,
     score,
+    calendarLeadKey,
     part: {
       type: 'data-card' as const,
       data: {
@@ -71,7 +73,8 @@ export function selectMorningStack(input: {
   promiseNomination?: string | null;
   commitments: readonly Records['commitments'][];
   calendar: readonly EventSalience[];
-  alreadyLedCalendar: ReadonlySet<BriefingCalendarEvent>;
+  calendarLeadKeys: ReadonlyMap<BriefingCalendarEvent, string>;
+  alreadyLedCalendar: ReadonlySet<string>;
   displayEvent: (event: BriefingCalendarEvent) => BriefingCalendarEvent;
 }) {
   const { now, timeZone } = input;
@@ -155,7 +158,7 @@ export function selectMorningStack(input: {
     ? corroboratedSubjectOverlaps(calendar.map(({ event }) => event))
     : new Set();
   const unsaidEvents = calendar.flatMap(({ event }) =>
-    input.alreadyLedCalendar.has(event) ? [] : [event],
+    input.alreadyLedCalendar.has(input.calendarLeadKeys.get(event) ?? '') ? [] : [event],
   );
   const calendarMoments = canonicalOccurrenceGroups(unsaidEvents).flatMap((group) => {
     const event = group.sort((a, b) =>
@@ -184,6 +187,7 @@ export function selectMorningStack(input: {
           novelty: 1,
           preference: 1,
         }),
+        input.calendarLeadKeys.get(event),
       ),
     ];
   });
@@ -199,11 +203,17 @@ export function selectMorningStack(input: {
       a.part.data.id.localeCompare(b.part.data.id)
     );
   });
-  return [
+  const selected = [
     ...new Map(
       ranked
         .filter((candidate) => !input.rankingV2 || candidate.score > 0)
-        .map(({ part }) => [part.data.id, part]),
+        .map((candidate) => [candidate.part.data.id, candidate]),
     ).values(),
-  ].slice(0, MAX_CARDS);
+  ].slice(0, MAX_MORNING_STACK_CARDS);
+  return {
+    cards: selected.map(({ part }) => part),
+    calendarLeadKeys: selected.flatMap(({ calendarLeadKey }) =>
+      calendarLeadKey ? [calendarLeadKey] : [],
+    ),
+  };
 }

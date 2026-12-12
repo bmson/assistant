@@ -819,9 +819,11 @@ async function exerciseCalendarLeadNovelty(fixture: Fixture) {
     if (!schedule) throw new Error('Missing briefing schedule');
     const [hour, minute] = [schedule.cron.split(' ')[1], schedule.cron.split(' ')[0]];
 
-    for (const firstOpen of [false, true]) {
+    for (const [day, scenario] of ['prior-lead', 'venue-revision', 'racing-lead'].entries()) {
+      const firstOpen = scenario === 'venue-revision';
+      const race = scenario === 'racing-lead';
       const due = new Date();
-      if (firstOpen) due.setUTCDate(due.getUTCDate() + 1);
+      due.setUTCDate(due.getUTCDate() + day);
       due.setUTCHours(Number(hour), Number(minute), 0, 0);
       const morning = firstOpen ? new Date(+due - HOUR) : due;
       const before = new Date(+morning - 60_000);
@@ -830,10 +832,10 @@ async function exerciseCalendarLeadNovelty(fixture: Fixture) {
       await fixture.makeDue(schedule.id, due);
 
       const event = {
-        eventId: firstOpen ? 'first-open-lead' : 'cron-lead',
+        eventId: scenario,
         calendarId: 'synthetic-calendar',
         calendar: 'Synthetic schedule',
-        summary: firstOpen ? 'Library appointment' : 'Workshop appointment',
+        summary: `Appointment ${day + 1}`,
         location: 'Example hall',
         attendees: [
           'a@example.invalid',
@@ -850,14 +852,30 @@ async function exerciseCalendarLeadNovelty(fixture: Fixture) {
         end: new Date(+morning + 35 * 60_000).toISOString(),
       };
       let events = [event];
-      const calendarReader = async () => ({ complete: true, events });
-      const pulse = await runPulse({ ...deps, calendarReader }, { agentId, now: before });
-      expect(pulse.delivered, JSON.stringify(pulse)).toBe('event-lead');
-      const receipts = await (
-        deps.persistence?.pulse ?? postgresPulseRepository(deps.db)
-      ).momentKeys(agentId, 'event-lead');
-      expect(receipts).toHaveLength(firstOpen ? 2 : 1);
-      expect(receipts).toEqual(expect.arrayContaining([expect.stringMatching(/^event-lead:v2:/)]));
+      let publishRacingLead = false;
+      const publishPulse = async (at: Date) => {
+        const pulse = await runPulse(
+          { ...deps, calendarReader: async () => ({ complete: true, events: [event] }) },
+          { agentId, now: at },
+        );
+        expect(pulse.delivered, JSON.stringify(pulse)).toBe('event-lead');
+        const receipts = await (
+          deps.persistence?.pulse ?? postgresPulseRepository(deps.db)
+        ).momentKeys(agentId, 'event-lead');
+        expect(receipts).toHaveLength(day + 1);
+        expect(receipts).toEqual(
+          expect.arrayContaining([expect.stringMatching(/^event-lead:v2:/)]),
+        );
+      };
+      const calendarReader = async () => {
+        if (publishRacingLead) {
+          publishRacingLead = false;
+          // This is the post-model source recheck immediately before the real notice publisher.
+          await publishPulse(morning);
+        }
+        return { complete: true, events };
+      };
+      if (!race) await publishPulse(before);
 
       // A venue revision has the same provider row and start as the delivered
       // lead. It still deserves a new ranking decision.
@@ -885,11 +903,14 @@ async function exerciseCalendarLeadNovelty(fixture: Fixture) {
       );
       if (!occurrence) throw new Error('Missing ordinary briefing occurrence');
 
-      const draft = vi.fn(async (_role: string, { prompt }: { prompt: string }) => ({
-        ok: true,
-        modelId: 'synthetic',
-        object: { lead: (JSON.parse(prompt) as string[])[0] },
-      }));
+      const draft = vi.fn(async (_role: string, { prompt }: { prompt: string }) => {
+        publishRacingLead = race;
+        return {
+          ok: true,
+          modelId: 'synthetic',
+          object: { lead: (JSON.parse(prompt) as string[])[0] },
+        };
+      });
       const briefingDeps = {
         ...deps,
         calendarReader,
@@ -921,7 +942,11 @@ async function exerciseCalendarLeadNovelty(fixture: Fixture) {
         parts.filter(({ data }) => data?.kind === 'proactive-alert').map(({ data }) => data?.title),
       ).toEqual(expected);
       expect(draft).toHaveBeenCalledOnce();
-      expect(draft.mock.calls[0]?.[1].prompt.includes(event.summary)).toBe(firstOpen);
+      expect(draft.mock.calls[0]?.[1].prompt.includes(event.summary)).toBe(firstOpen || race);
+      if (race) {
+        expect(publishRacingLead).toBe(false);
+        expect(briefing).toMatchObject({ lead: events[1]?.summary });
+      }
       if (firstOpen) expect(draft.mock.calls[0]?.[1].prompt).toContain('Revised venue');
 
       // Canonical replay resolves the saved message even after the source disappears.
