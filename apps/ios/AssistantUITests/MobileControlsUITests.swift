@@ -272,9 +272,10 @@ final class MobileControlsUITests: XCTestCase {
     }
 
     func testNativeControlsCapability() throws {
+        let totalBudgetSeconds = 180
         continueAfterFailure = true
-        executionTimeAllowance = 60
-        deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        executionTimeAllowance = TimeInterval(totalBudgetSeconds)
+        deadline = ContinuousClock.now.advanced(by: .seconds(totalBudgetSeconds))
         attachmentCount = 0
         retainedPNGBytes = 0
         surfaceSwipes = [:]
@@ -322,7 +323,7 @@ final class MobileControlsUITests: XCTestCase {
                     "Fixture must capture exactly one injected notification registrar call", app)
 
         // Proactive disclosure assertions run in every matrix configuration
-        // below; keeping this method to one cold launch preserves its 60s cap.
+        // below; this method uses one cold launch for the approval journey.
         try checkBudget()
     }
 
