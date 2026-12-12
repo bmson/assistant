@@ -1,12 +1,21 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { type ExecutorDeps, executeTask, runBriefing } from '@assistant/core';
 import type { Db } from '@assistant/db';
-import { createFirestoreExecutionPersistence, suggestionIdFor } from '@assistant/firestore';
+import {
+  createFirestoreExecutionPersistence,
+  FirestoreSuggestionDecisionRepository,
+  suggestionIdFor,
+} from '@assistant/firestore';
 import type { ExecutionPersistence } from '@assistant/persistence';
-import { emailBookingKey } from '@assistant/persistence';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { emailBookingKey, emailBookingOccurrenceId } from '@assistant/persistence';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { compactChatMessageParts } from '../../../packages/core/src/chat-card.js';
 import { encodeRecord, type InstallationStore } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import { ToolDispatcher } from '../../../packages/tools/src/dispatcher.js';
+import { registerAccountAwareCalendarTools } from '../../../packages/tools/src/google/calendar-connection.js';
+import { GoogleClient } from '../../../packages/tools/src/google/client.js';
+import { ToolRegistry } from '../../../packages/tools/src/registry.js';
 
 const HOUR = 3_600_000;
 const SPACE = { provider: 'synthetic', model: 'briefing-fixture', dimensions: 1536, revision: '1' };
@@ -95,10 +104,11 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     });
   }
 
-  async function seedDay() {
+  async function seedBooking(allDay = true) {
     const inTwoDays = new Date(now + 48 * HOUR).toISOString();
     const bookingIdentity = 'dentist-cleaning-appointment';
     const bookingKey = emailBookingKey(agentId, bookingIdentity);
+    const bookingId = emailBookingOccurrenceId(agentId, bookingKey);
     const bookingSource = 'gmail:mail-dentist';
     await put('emailIngest', {
       id: randomUUID(),
@@ -113,29 +123,36 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
       createdAt: hoursAgo(3),
       updatedAt: hoursAgo(3),
     });
-    await put('emailBookingOccurrences', {
-      id: bookingKey,
-      agentId,
-      bookingKey,
-      lifecycle: 'confirmed',
-      dates: [
-        {
-          iso: inTwoDays,
-          what: 'Dental cleaning',
-          dateRole: 'event_start',
-          precision: 'date',
-          civilDate: inTwoDays.slice(0, 10),
-          lifecycle: 'confirmed',
-          bookingIdentity,
-        },
-      ],
-      sourceChannelMessageId: bookingSource,
-      sourceReceivedAt: hoursAgo(3),
-      sourceAuthenticated: true,
-      version: 1,
-      createdAt: hoursAgo(3),
-      updatedAt: hoursAgo(3),
-    });
+    const booking = store.doc('emailBookingOccurrences', bookingId);
+    await booking.set(
+      encodeRecord({
+        id: booking.id,
+        agentId,
+        bookingKey,
+        lifecycle: 'confirmed',
+        dates: [
+          {
+            iso: inTwoDays,
+            what: 'Dental cleaning',
+            dateRole: 'event_start',
+            ...(allDay ? { precision: 'date', civilDate: inTwoDays.slice(0, 10) } : {}),
+            lifecycle: 'confirmed',
+            bookingIdentity,
+          },
+        ],
+        sourceChannelMessageId: bookingSource,
+        sourceReceivedAt: hoursAgo(3),
+        sourceAuthenticated: true,
+        version: 1,
+        createdAt: hoursAgo(3),
+        updatedAt: hoursAgo(3),
+      }),
+    );
+    return { bookingKey, bookingId, start: allDay ? inTwoDays.slice(0, 10) : inTwoDays };
+  }
+
+  async function seedDay() {
+    await seedBooking();
     await put('emailIngest', {
       id: randomUUID(),
       agentId,
@@ -323,6 +340,228 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
       .get();
     expect(suggestions.size).toBe(1);
   });
+
+  it.each([
+    'approved',
+    'approved timed',
+    'denied',
+    'booking changed',
+    'unexpected attendee',
+    'different date',
+  ] as const)(
+    'handles Add to calendar from the saved briefing when %s',
+    async (disposition) => {
+      const allDay = disposition !== 'approved timed';
+      const { bookingKey, bookingId, start } = await seedBooking(allDay);
+      await runJob();
+      const [saved] = await notices();
+      if (!saved) throw new Error('Missing saved briefing');
+      const parts = compactChatMessageParts(saved.text, saved.parts) as Array<{
+        type?: string;
+        suggestionId?: string;
+        actionLabel?: string;
+      }>;
+      const suggestion = parts.find(({ type }) => type === 'suggestion');
+      if (!suggestion?.suggestionId) throw new Error('Missing saved Calendar proposal');
+      expect(suggestion.actionLabel).toBe('Add to calendar');
+
+      const suggestions = new FirestoreSuggestionDecisionRepository(store, agentId);
+      const accepted = await suggestions.decide(suggestion.suggestionId, 'accepted');
+      if (!accepted.ok || !accepted.taskId) throw new Error('No task for the saved proposal');
+      const taskId = accepted.taskId;
+      expect(await suggestions.decide(suggestion.suggestionId, 'accepted')).toEqual(accepted);
+      const primary = await store.doc('primaryConversations', agentId).get();
+      expect(primary.exists).toBe(true);
+      expect(await persistence.tasks.getTask(taskId)).toMatchObject({
+        conversationId: primary.get('conversationId'),
+        trigger: {
+          payload: {
+            suggestionId: suggestion.suggestionId,
+            bookingOccurrence: { agentId, bookingKey, version: 1 },
+          },
+        },
+      });
+
+      const calendarId = 'owner-calendar@example.test';
+      const connectionId = randomUUID();
+      const client = new GoogleClient({
+        clientId: 'calendar-fixture',
+        clientSecret: 'fixture-only-calendar-secret',
+        refreshToken: 'fixture-only',
+      });
+      const calendar = {
+        summary: 'Booking',
+        start,
+        end: allDay
+          ? new Date(Date.parse(start) + 24 * HOUR).toISOString().slice(0, 10)
+          : new Date(Date.parse(start) + HOUR).toISOString(),
+        allDay,
+      };
+      const writes: Array<Record<string, unknown>> = [];
+      const readback = vi.fn();
+      client.api = async (path, init) => {
+        const url = new URL(path);
+        expect(url.hostname).toBe('www.googleapis.com');
+        const encodedId = encodeURIComponent(calendarId);
+        if (url.pathname.endsWith('/calendarList/primary')) {
+          return { id: calendarId, summary: 'Personal calendar', accessRole: 'owner' } as never;
+        }
+        if (init?.method === 'POST') {
+          expect(url.pathname).toBe(`/calendar/v3/calendars/${encodedId}/events`);
+          const event = JSON.parse(String(init.body)) as Record<string, unknown>;
+          writes.push(event);
+          return event as never;
+        }
+        const [event] = writes;
+        expect(event).toBeDefined();
+        expect(url.pathname).toBe(`/calendar/v3/calendars/${encodedId}/events/${event?.id}`);
+        readback();
+        return {
+          ...event,
+          status: 'confirmed',
+          htmlLink: 'https://calendar.google.com/calendar/event?eid=synthetic',
+        } as never;
+      };
+      const registry = registerAccountAwareCalendarTools(new ToolRegistry(), {
+        client,
+        botEmail: 'assistant@example.test',
+        ownerEmail: 'ada@assistant.test',
+        creationExecution: persistence.toolExecution,
+        personalAccount: async () => ({
+          client,
+          connectionId,
+          subject: 'calendar-fixture-subject',
+          email: 'ada@assistant.test',
+          calendarWrite: true,
+        }),
+      });
+      const fixtureDeps: ExecutorDeps = {
+        ...deps,
+        dispatcher: new ToolDispatcher(
+          deps.db,
+          registry,
+          persistence.toolExecution,
+          persistence.costs,
+          persistence.approvals,
+          persistence.approvalPolicies,
+        ),
+        router: {
+          object: async () => ({
+            ok: true,
+            object: { action: 'workflow', reasoning: '', steps: ['create event'], missingInfo: [] },
+          }),
+          step: vi
+            .fn()
+            .mockResolvedValueOnce({
+              ok: true,
+              modelId: 'fixture',
+              text: '',
+              toolCalls: [
+                {
+                  toolCallId: 'fixture-calendar-call',
+                  toolName: 'calendar.create_event',
+                  input: {
+                    ...calendar,
+                    ...(disposition === 'unexpected attendee'
+                      ? { attendees: ['other@example.test'] }
+                      : {}),
+                    ...(disposition === 'different date'
+                      ? {
+                          start: calendar.end,
+                          end: new Date(Date.parse(calendar.end) + 24 * HOUR)
+                            .toISOString()
+                            .slice(0, 10),
+                        }
+                      : {}),
+                  },
+                },
+              ],
+            })
+            .mockResolvedValue({
+              ok: true,
+              modelId: 'fixture',
+              text: 'Calendar review complete.',
+              toolCalls: [],
+            }),
+          embed: async (texts: string[]) => texts.map(() => Array(1536).fill(0.01)),
+          embeddingSpace: async () => SPACE,
+        } as unknown as ExecutorDeps['router'],
+      };
+
+      const dispatch = vi.spyOn(fixtureDeps.dispatcher, 'dispatch');
+      const prepared = await executeTask(fixtureDeps, taskId);
+      const [gate] = await Promise.all(dispatch.mock.results.map(({ value }) => value));
+      if (disposition === 'unexpected attendee' || disposition === 'different date') {
+        expect(gate).toMatchObject({ kind: 'rejected' });
+        expect(writes).toHaveLength(0);
+        return;
+      }
+      expect(prepared.outcome, JSON.stringify(gate)).toBe('parked');
+      const inbox = await persistence.approvals.listInbox(agentId, { now: new Date() });
+      const pending = inbox.pending.find(({ approval }) => approval.taskId === taskId);
+      if (!pending) throw new Error('Missing approval for the exact saved proposal');
+      expect(pending.toolName).toBe('calendar.create_event');
+      expect(pending.approval.summary).toContain(
+        `${calendar.summary}" on Personal calendar (${calendarId}), personal account ada@assistant.test; ${calendar.start} to ${calendar.end}; attendees: none`,
+      );
+      expect(writes).toHaveLength(0);
+      expect(
+        await persistence.emailSync?.isBookingOccurrenceCurrent({
+          agentId,
+          bookingKey,
+          expectedVersion: 1,
+          allowedLifecycle: ['confirmed', 'rescheduled'],
+        }),
+      ).toBe(true);
+
+      if (disposition === 'booking changed') {
+        await store.doc('emailBookingOccurrences', bookingId).update({
+          lifecycle: 'cancelled',
+          version: 2,
+        });
+      }
+      expect(
+        await persistence.approvals.resolve({
+          approvalId: pending.approval.id,
+          expectedAgentId: agentId,
+          decision: disposition === 'denied' ? 'denied' : 'approved',
+          via: 'web',
+          deferNotification: true,
+        }),
+      ).toMatchObject({ ok: true });
+      const finished = await executeTask(fixtureDeps, taskId);
+      const resolvedCalls = await store.collection('toolCalls').where('taskId', '==', taskId).get();
+      const [receipt] = resolvedCalls.docs;
+      expect(resolvedCalls.size).toBe(1);
+      expect(await suggestions.decide(suggestion.suggestionId, 'accepted')).toEqual(accepted);
+      const approved = disposition === 'approved' || disposition === 'approved timed';
+      expect(writes, JSON.stringify({ finished, error: receipt?.get('error') })).toHaveLength(
+        approved ? 1 : 0,
+      );
+      expect(readback).toHaveBeenCalledTimes(approved ? 1 : 0);
+      if (approved) {
+        expect(receipt?.get('status')).toBe('succeeded');
+        expect(receipt?.get('result')).toMatchObject({
+          sameOperationReadback: true,
+          calendarId,
+          invited: [],
+        });
+        expect(writes[0]).toMatchObject({
+          summary: calendar.summary,
+          start: allDay ? { date: calendar.start } : { dateTime: calendar.start },
+          end: allDay ? { date: calendar.end } : { dateTime: calendar.end },
+        });
+        expect(writes[0]?.attendees ?? []).toEqual([]);
+      }
+      if (disposition === 'booking changed') {
+        expect(receipt?.get('status')).toBe('failed');
+        expect(receipt?.get('error')).toContain(
+          'booking changed after the suggestion was accepted',
+        );
+      }
+    },
+    30_000,
+  );
 
   it('checks briefing sharing after composition and stores only the authorized reference', async () => {
     await seedDay();

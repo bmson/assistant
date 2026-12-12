@@ -250,6 +250,7 @@ export function registerPersonalCalendarCreation(
       if (
         !calendar.id ||
         !['owner', 'writer'].includes(calendar.accessRole ?? '') ||
+        (ctx.acceptedBookingCalendarProposal && calendar.accessRole !== 'owner') ||
         (a.calendarId !== 'primary' && calendar.id !== a.calendarId)
       )
         throw new Error('The selected personal calendar is not writable.');
