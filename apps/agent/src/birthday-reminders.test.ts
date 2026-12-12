@@ -514,6 +514,72 @@ for (const driver of ['postgres', 'firestore'] as const) {
           'Late Fixture’s birthday',
           'Wish them a happy birthday today.',
         );
+
+        const shippingDateEdit = await seed('Redated Shipping Fixture', 1, 25, 14);
+        const shippingWithdrawal = await seed('Withdrawn Shipping Fixture', 1, 25, 14);
+        const shippingTask = await fire('2031-01-11T15:45:00Z');
+        const taskMessages = async (taskId: string) =>
+          store
+            ? (await store.collection('messages').where('taskId', '==', taskId).get()).docs.map(
+                (doc) => decodeRecord<Records['messages']>(doc.data()).id,
+              )
+            : (
+                await db
+                  .select({ id: messages.id })
+                  .from(messages)
+                  .where(eq(messages.taskId, taskId))
+              ).map(({ id }) => id);
+        const commitSourceChanges = vi.fn(async () => {
+          expect(await taskMessages(shippingTask.id)).toEqual([]);
+          await update(shippingDateEdit.id, { day: 26, updatedAt: now });
+          await update(shippingWithdrawal.id, {
+            ownerConfirmed: false,
+            originTrust: 'assistant',
+            updatedAt: now,
+          });
+          expect(await readOccasion(shippingDateEdit.id)).toMatchObject({ day: 26 });
+          expect(await readOccasion(shippingWithdrawal.id)).toMatchObject({
+            ownerConfirmed: false,
+          });
+        });
+        draft.mockClear();
+        notifyOwner.mockClear();
+        const staleAttempt = await brief(shippingTask, commitSourceChanges);
+        const staleMessages = await Promise.all((await taskMessages(shippingTask.id)).map(read));
+        expect(staleMessages.map((message) => message?.parts)).toEqual([]);
+        expect(staleAttempt.outcome).toEqual({ kind: 'quiet' });
+        expect(commitSourceChanges).toHaveBeenCalledTimes(1);
+        expect((await brief(shippingTask)).outcome).toEqual({ kind: 'quiet' });
+        expect(await runScheduleBatch(repo, timeZone, { now })).toEqual([]);
+        expect(await taskMessages(shippingTask.id)).toEqual([]);
+        for (const id of [shippingDateEdit.id, shippingWithdrawal.id])
+          expect((await readOccasion(id))?.shipReminderOccurrence ?? null).toBeNull();
+        expect(draft).not.toHaveBeenCalled();
+        expect(notifyOwner).not.toHaveBeenCalled();
+
+        const correctedShippingTask = await fire('2031-01-12T15:45:00Z');
+        const correctedShipping = await item(
+          await brief(correctedShippingTask),
+          'Ship by January 12 · Redated Shipping Fixture’s birthday',
+          detail,
+        );
+        expect(await taskMessages(correctedShippingTask.id)).toEqual([correctedShipping.id]);
+        expect(JSON.stringify((await read(correctedShipping.id))?.parts)).not.toContain(
+          'Withdrawn Shipping Fixture',
+        );
+        expect(await readOccasion(shippingDateEdit.id)).toMatchObject({
+          day: 26,
+          shipReminderOccurrence: '2031-01-26',
+        });
+        expect(
+          (await readOccasion(shippingWithdrawal.id))?.shipReminderOccurrence ?? null,
+        ).toBeNull();
+        expect((await brief(correctedShippingTask)).outcome).toMatchObject({
+          kind: 'delivered',
+          messageId: correctedShipping.id,
+        });
+        expect(await taskMessages(correctedShippingTask.id)).toEqual([correctedShipping.id]);
+
         console.log(
           'D6_SAVED_CARDS',
           JSON.stringify({
@@ -529,6 +595,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
             newYearPreparation,
             januaryWish,
             changedPreparation,
+            quietShippingTaskId: shippingTask.id,
+            correctedShipping,
           }),
         );
       } finally {
