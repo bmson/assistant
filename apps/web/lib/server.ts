@@ -84,8 +84,6 @@ import {
   editAssistantSkill,
   exportLongTermMemoryData,
   forgetLongTermMemory,
-  getAssistantIdentity,
-  getAssistantTimezone,
   getChatConversationView,
   getCostsDashboard,
   getDocument,
@@ -233,7 +231,6 @@ import {
   createPostgresHouseholdCalendarConsentRepository,
   createPostgresHouseholdMailConsentRepository,
   createPostgresMcpOAuthRepository,
-  createPostgresModelCatalogRepository,
   createPostgresModelConnectionRepository,
   createPostgresModelRoutingRepository,
   createPostgresNewsProfileRepository,
@@ -417,14 +414,9 @@ export function encryptMcpConnectionBearerToken(token: string): string {
  */
 export function getModelProviderPorts(): ModelProviderPorts {
   const config = loadConfig();
-  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
   return {
-    connections: firestore
-      ? new FirestoreModelConnectionRepository(getFirestoreInstallationStore())
-      : createPostgresModelConnectionRepository(getDb()),
-    catalog: firestore
-      ? new FirestoreModelCatalogRepository(getFirestoreInstallationStore())
-      : createPostgresModelCatalogRepository(getDb()),
+    connections: new FirestoreModelConnectionRepository(getFirestoreInstallationStore()),
+    catalog: new FirestoreModelCatalogRepository(getFirestoreInstallationStore()),
     config,
     seal: encryptStoredCredential,
     open: decryptStoredCredential,
@@ -866,31 +858,18 @@ export function getEstimatedCostApprovalService() {
   });
 }
 
-export function getPostgresPersonAgendaPeople(ownerId: string) {
-  return createPostgresProfilePeopleReadRepository(getDb(), ownerId, undefined, {
-    browseOnly: true,
-  });
-}
-
 /**
  * The owner's timezone (from the agent row), for rendering local timestamps.
  * cache() dedupes it to one query per request across all server components.
  * Falls back to UTC if the agent can't be read.
  */
 export const getAgentTimezone = cache(async (required = false): Promise<string> => {
-  if (required) {
-    return loadConfig().PERSISTENCE_DRIVER === 'firestore'
-      ? getFirestoreChatApplication().getAgentTimezone()
-      : (await getAgent(getDb())).timezone || 'UTC';
+  if (required) return getFirestoreChatApplication().getAgentTimezone();
+  try {
+    return await getFirestoreChatApplication().getAgentTimezone();
+  } catch {
+    return 'UTC';
   }
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    try {
-      return await getFirestoreChatApplication().getAgentTimezone();
-    } catch {
-      return 'UTC';
-    }
-  }
-  return getAssistantTimezone(getDb());
 });
 
 /**
@@ -899,12 +878,8 @@ export const getAgentTimezone = cache(async (required = false): Promise<string> 
  * the dashboard displays it wherever the assistant "speaks".
  */
 export const getAgentIdentity = cache(
-  async (): Promise<{ id: string; name: string; avatarUrl: string | null }> => {
-    if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-      return getFirestoreChatApplication().getAgentIdentity();
-    }
-    return getAssistantIdentity(getDb());
-  },
+  async (): Promise<{ id: string; name: string; avatarUrl: string | null }> =>
+    getFirestoreChatApplication().getAgentIdentity(),
 );
 
 /** Compose the private Home preference against the configured owner. */
@@ -2695,11 +2670,9 @@ export function correctOwnerKnowledgeGraphFactForCurrentPersistence(
   return correctKnowledgeGraphRelation(getDb(), getRouter(), relationId, input);
 }
 
-/** The mobile workspace settings section, backed by the configured owner in either driver. */
+/** The mobile workspace settings section for the configured owner. */
 export function getWorkspaceSettings() {
-  return loadConfig().PERSISTENCE_DRIVER === 'firestore'
-    ? getFirestoreChatApplication().getWorkspaceSettings()
-    : getApplication().getSettings();
+  return getFirestoreChatApplication().getWorkspaceSettings();
 }
 
 /** Record an owner location ping and run the arrival hook with the configured driver. */

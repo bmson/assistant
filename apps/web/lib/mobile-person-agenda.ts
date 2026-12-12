@@ -10,7 +10,6 @@ import {
   getAgentTimezone,
   getFirestoreInstallationStore,
   getGoogleHouseholdCalendarService,
-  getPostgresPersonAgendaPeople,
 } from './server';
 
 const unavailableCalendar = { state: 'unavailable', unresolved: false, events: [] } as const;
@@ -34,12 +33,9 @@ export async function readMobilePersonAgenda(
   const { ownerId } = owner;
   try {
     const config = loadConfig();
-    const store =
-      config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreInstallationStore() : null;
-    const fence = store ? await readPrivacyErasureFence(store, ownerId) : null;
-    const people = store
-      ? new FirestoreProfilePeopleReadRepository(store, ownerId)
-      : getPostgresPersonAgendaPeople(ownerId);
+    const store = getFirestoreInstallationStore();
+    const fence = await readPrivacyErasureFence(store, ownerId);
+    const people = new FirestoreProfilePeopleReadRepository(store, ownerId);
     const person = await people.getContact(personId);
     if (!person || person.trust === 'owner')
       return mobileJson({ error: 'Person unavailable' }, { status: 404 });
@@ -66,7 +62,7 @@ export async function readMobilePersonAgenda(
     if (!current) return mobileJson({ error: 'Person unavailable' }, { status: 404 });
     if (current.identityRevision !== person.identityRevision)
       return mobileJson({ error: 'Person changed' }, { status: 409 });
-    if (store) await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
+    await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
     return mobileJson({
       personId,
       name: person.name,

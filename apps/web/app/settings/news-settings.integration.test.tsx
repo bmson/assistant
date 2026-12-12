@@ -69,7 +69,11 @@ const email = 'news-fixture@example.test';
 const secret = 'synthetic-news-authority-key-for-test';
 const emulator = /^(127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? '');
 
-for (const driver of ['postgres', 'firestore'] as const) {
+// The Settings page reads Firestore only since PostgreSQL retirement stage 2b.
+// The PostgreSQL branches left in this test and its fixture go in stage 4.
+const drivers: readonly ('postgres' | 'firestore')[] = ['firestore'];
+
+for (const driver of drivers) {
   it.skipIf(driver === 'firestore' && !emulator)(
     `runs signed-in News Settings and scheduled briefing in ${driver}`,
     async ({ onTestFinished }) => {
