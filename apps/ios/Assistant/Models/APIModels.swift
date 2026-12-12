@@ -497,10 +497,7 @@ struct SuggestionReceiptPresentation {
 
     init(part: MessagePart) {
         isSnoozed = part.suggestionStatus == .snoozed
-        returnDate = isSnoozed ? part.snoozedUntil.flatMap {
-            ISO8601DateFormatter.assistant.date(from: $0)
-                ?? AssistantFormatters.internetDateTime.date(from: $0)
-        } : nil
+        returnDate = isSnoozed ? part.snoozedUntil.flatMap { GeneratedCardValue.instant($0)?.date } : nil
         switch part.suggestionStatus {
         case .accepted:
             title = SuggestionTaskReceipt.title(for: part.acceptedTaskStatus)
@@ -531,10 +528,11 @@ struct SuggestionReceiptPresentation {
 
     /// An absolute local date stays unambiguous across midnight, travel, and
     /// delayed reads. Date.FormatStyle reuses its formatter infrastructure.
-    func returnLabel(locale: Locale = .autoupdatingCurrent, timeZone: TimeZone = .autoupdatingCurrent) -> String? {
+    func returnLabel(locale: Locale = .autoupdatingCurrent, timeZone: TimeZone? = nil) -> String? {
         guard isSnoozed else { return nil }
-        guard let returnDate else { return "Return time unavailable" }
+        guard let returnDate, let timeZone else { return "Return time unavailable" }
         let style = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: timeZone)
+            .timeZone(.localizedGMT(.short))
         return "Returns \(returnDate.formatted(style))"
     }
 }

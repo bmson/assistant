@@ -163,7 +163,10 @@ struct MessageBubble: View {
         // Parse composed cards once for this render pass. The resulting value
         // is shared by card/prose selection, rendering, and the sources footer;
         // each of those paths used to decode the same explicit payload again.
-        let resolution = message.bubbleResponseCardResolution(formRendererAvailable: cardFormActions != nil)
+        let resolution = message.bubbleResponseCardResolution(
+            formRendererAvailable: cardFormActions != nil,
+            ownerTimeZone: (model?.bootstrap?.conversation.agentTimezone).flatMap(TimeZone.init(identifier:))
+        )
         let responseCards = message.role == .assistant ? resolution.cards : []
         // The inner menus below cover the prose bubbles; this one catches every
         // other card the stream can draw — decisions, receipts, rich cards — so
@@ -322,6 +325,7 @@ struct MessageBubble: View {
             if message.role == .assistant, !message.suggestionParts.isEmpty {
                 SuggestionCard(
                     parts: message.suggestionParts,
+                    ownerTimeZone: (model?.bootstrap?.conversation.agentTimezone).flatMap(TimeZone.init(identifier:)),
                     decide: decideSuggestion,
                     openActivity: openActivity
                 )
@@ -1188,11 +1192,15 @@ extension ChatMessage {
         bubbleResponseCardResolution(formRendererAvailable: formRendererAvailable).cards
     }
 
-    func bubbleResponseCardResolution(formRendererAvailable: Bool) -> (cards: [MessageResponseCard], hasUnavailableCard: Bool) {
+    func bubbleResponseCardResolution(
+        formRendererAvailable: Bool, ownerTimeZone: TimeZone? = nil
+    ) -> (cards: [MessageResponseCard], hasUnavailableCard: Bool) {
         var explicit: [MessageResponseCard] = []
         var unavailable = false
         for part in parts {
-            if let card = MessageResponseCard(part: part, formRendererAvailable: formRendererAvailable) {
+            if let card = MessageResponseCard(
+                part: part, formRendererAvailable: formRendererAvailable, ownerTimeZone: ownerTimeZone
+            ) {
                 explicit.append(card)
             } else if part.type == "data-card" {
                 unavailable = true
@@ -1778,7 +1786,7 @@ enum MessageResponseCard: Identifiable {
         self.init(part: part, formRendererAvailable: false)
     }
 
-    init?(part: MessagePart, formRendererAvailable: Bool) {
+    init?(part: MessagePart, formRendererAvailable: Bool, ownerTimeZone: TimeZone? = nil) {
         guard part.type == "data-card", case let .object(data)? = part.data,
               let kind = data["kind"]?.string else { return nil }
         switch kind {
@@ -1787,15 +1795,15 @@ enum MessageResponseCard: Identifiable {
             let rawStart = data["start"]?.string ?? ""
             let allDay = data["allDay"] == .bool(true)
             let start = allDay ? String(rawStart.prefix(10)) : rawStart
-            let timeZone = data["timeZone"]?.string.flatMap(TimeZone.init(identifier:))
+            let timeZone = ownerTimeZone ?? data["timeZone"]?.string.flatMap(TimeZone.init(identifier:))
             let fallback = data["time"]?.string ?? "Time unavailable"
             let time: String
             if allDay {
                 time = "All day"
-            } else if timeZone != nil {
-                time = fallback
+            } else if let timeZone {
+                time = CalendarEventPresentation.timeLabel(start: start, end: data["end"]?.string, fallback: fallback, timeZone: timeZone)
             } else {
-                time = CalendarEventPresentation.timeLabel(start: start, end: data["end"]?.string, fallback: fallback)
+                time = GeneratedCardValue.instant(start) == nil ? fallback : "Time unavailable"
             }
             let attendees = data["attendees"]?.arrayStrings ?? []
             let calendars = data["calendars"]?.arrayStrings ?? []
@@ -2661,8 +2669,7 @@ enum WeatherPresentation {
     }
 }
 
-/// Persisted labels may have been formatted in the server's timezone. Native
-/// schedules use device-local instants, while date-only events keep their day.
+/// Calendar instants use the supplied zone. Date-only events keep their day.
 enum CalendarEventPresentation {
     static func timestamp(_ value: String) -> Date? {
         ISO8601DateFormatter.assistant.date(from: value)
@@ -2672,33 +2679,36 @@ enum CalendarEventPresentation {
     static func timeLabel(start: String, end: String?, fallback: String,
                           timeZone: TimeZone = .current, locale: Locale = .autoupdatingCurrent) -> String {
         if start.count == 10, AssistantFormatters.calendarDay.date(from: start) != nil { return "All day" }
-        guard let date = timestamp(start) else { return fallback }
+        guard let date = GeneratedCardValue.instant(start)?.date else { return fallback }
         let style = Date.FormatStyle(locale: locale, timeZone: timeZone).hour().minute()
         let first = date.formatted(style)
-        guard let end, let last = timestamp(end), last > date else { return first }
+        guard let end, let last = GeneratedCardValue.instant(end)?.date, last > date else { return first }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
-        guard !calendar.isDate(date, inSameDayAs: last) else {
+        let changesOffset = timeZone.secondsFromGMT(for: date) != timeZone.secondsFromGMT(for: last)
+        if calendar.isDate(date, inSameDayAs: last), !changesOffset {
             return "\(first)–\(last.formatted(style))"
         }
-        let datedStyle = Date.FormatStyle(locale: locale, timeZone: timeZone)
+        var datedStyle = Date.FormatStyle(locale: locale, timeZone: timeZone)
             .weekday(.abbreviated).month(.abbreviated).day().year().hour().minute()
+        if changesOffset { datedStyle = datedStyle.timeZone(.localizedGMT(.short)) }
         return "\(date.formatted(datedStyle)) – \(last.formatted(datedStyle))"
     }
 
-    static func dateCaption(_ start: String, timeZone: TimeZone = .current,
+    static func dateCaption(_ start: String, timeZone: TimeZone?,
                             locale: Locale = .autoupdatingCurrent) -> String? {
-        var zone = timeZone
-        let date: Date?
-        if start.count == 10 {
-            // Noon UTC makes a date-only value a calendar day, never an instant
-            // to shift into the previous day in the Americas.
-            date = timestamp("\(start)T12:00:00Z")
-            zone = TimeZone(secondsFromGMT: 0)!
+        let zone: TimeZone
+        let date: Date
+        if let day = GeneratedCardValue.literalDate(start) {
+            date = day
+            zone = .gmt
+        } else if let timeZone, let instant = GeneratedCardValue.instant(start) {
+            date = instant.date
+            zone = timeZone
         } else {
-            date = timestamp(start)
+            return nil
         }
-        return date?.formatted(Date.FormatStyle(locale: locale, timeZone: zone)
+        return date.formatted(Date.FormatStyle(locale: locale, timeZone: zone)
             .weekday(.abbreviated).month(.abbreviated).day().year())
     }
 }
@@ -3013,7 +3023,8 @@ struct RichResponseCards: View {
             case let .search(_, title, query, results):
                 searchResultsCard(title: title, query: query, results: results)
             case let .availability(_, timeMin, timeMax, busy, calendarsChecked, complete, note, timeZone):
-                availabilityCard(timeMin: timeMin, timeMax: timeMax, busy: busy, calendarsChecked: calendarsChecked, complete: complete, note: note, timeZone: timeZone ?? .current)
+                let ownerZone = (model?.bootstrap?.conversation.agentTimezone).flatMap(TimeZone.init(identifier:))
+                availabilityCard(timeMin: timeMin, timeMax: timeMax, busy: busy, calendarsChecked: calendarsChecked, complete: complete, note: note, timeZone: ownerZone ?? timeZone)
             case let .thread(_, subject, messageCount, messages):
                 threadCard(subject: subject, messageCount: messageCount, messages: messages)
             case let .sheetRows(_, sheetName, rows, totalRows, linkURL):
@@ -3069,7 +3080,7 @@ struct RichResponseCards: View {
         var order: [String] = []
         var byDate: [String: [EventRow]] = [:]
         for row in eventRows {
-            let key = CalendarEventPresentation.dateCaption(row.start, timeZone: row.timeZone ?? .current) ?? ""
+            let key = CalendarEventPresentation.dateCaption(row.start, timeZone: row.timeZone) ?? ""
             if byDate[key] == nil { order.append(key) }
             byDate[key, default: []].append(row)
         }
@@ -3946,7 +3957,7 @@ struct RichResponseCards: View {
         calendarsChecked: [String],
         complete: Bool,
         note: String?,
-        timeZone: TimeZone
+        timeZone: TimeZone?
     ) -> some View {
         let spansMultipleDays = availabilitySpansMultipleDays(timeMin: timeMin, timeMax: timeMax, timeZone: timeZone)
         return VStack(alignment: .leading, spacing: 24) {
@@ -4026,14 +4037,19 @@ struct RichResponseCards: View {
 
     /// Multi-day windows prefix each block with its weekday so "Tue" never
     /// reads as if it belonged to the first day of the range.
-    private func availabilityTimeLabel(start: String, end: String, spansMultipleDays: Bool, timeZone: TimeZone) -> String {
-        let range = "\(cardTime(start, timeZone: timeZone))–\(cardTime(end, timeZone: timeZone))"
-        guard spansMultipleDays, let date = cardTimestamp(start) else { return range }
+    private func availabilityTimeLabel(start: String, end: String, spansMultipleDays: Bool, timeZone: TimeZone?) -> String {
+        guard let timeZone, let date = GeneratedCardValue.instant(start)?.date,
+              let last = GeneratedCardValue.instant(end)?.date else { return "Time unavailable" }
+        let range = CalendarEventPresentation.timeLabel(start: start, end: end, fallback: "Time unavailable", timeZone: timeZone)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        guard spansMultipleDays, calendar.isDate(date, inSameDayAs: last),
+              timeZone.secondsFromGMT(for: date) == timeZone.secondsFromGMT(for: last) else { return range }
         return "\(date.formatted(Date.FormatStyle(timeZone: timeZone).weekday(.abbreviated))) · \(range)"
     }
 
-    private func availabilityWindowCaption(timeMin: String, timeMax: String, timeZone: TimeZone) -> String {
-        let start = CalendarEventPresentation.dateCaption(timeMin, timeZone: timeZone) ?? timeMin
+    private func availabilityWindowCaption(timeMin: String, timeMax: String, timeZone: TimeZone?) -> String {
+        let start = CalendarEventPresentation.dateCaption(timeMin, timeZone: timeZone) ?? "Time unavailable"
         guard availabilitySpansMultipleDays(timeMin: timeMin, timeMax: timeMax, timeZone: timeZone),
               let end = CalendarEventPresentation.dateCaption(timeMax, timeZone: timeZone) else {
             return start
@@ -4041,8 +4057,9 @@ struct RichResponseCards: View {
         return "\(start) – \(end)"
     }
 
-    private func availabilitySpansMultipleDays(timeMin: String, timeMax: String, timeZone: TimeZone) -> Bool {
-        guard let start = cardTimestamp(timeMin), let end = cardTimestamp(timeMax) else {
+    private func availabilitySpansMultipleDays(timeMin: String, timeMax: String, timeZone: TimeZone?) -> Bool {
+        guard let timeZone, let start = GeneratedCardValue.instant(timeMin)?.date,
+              let end = GeneratedCardValue.instant(timeMax)?.date else {
             return false
         }
         var calendar = Calendar.current
@@ -4228,8 +4245,9 @@ struct RichResponseCards: View {
         timeZone: TimeZone?,
         details: [MessageResponseCard.Detail]
     ) -> some View {
+        let ownerZone = (model?.bootstrap?.conversation.agentTimezone).flatMap(TimeZone.init(identifier:))
         let alert = ProactiveAlertContent(category: category, urgency: urgency, title: title, summary: summary,
-            startsAt: startsAt, dueAt: dueAt, timeZone: timeZone, details: details)
+            startsAt: startsAt, dueAt: dueAt, timeZone: timeZone ?? ownerZone, details: details)
         return Group {
             if let deliveryNotice, id.hasPrefix("delivery-today:gmail:") {
                 DeliveryNoticeCard(title: title, load: { try await deliveryNotice.load(id, $0) }) {
@@ -4470,7 +4488,7 @@ struct RichResponseCards: View {
                             .padding(.top, 5)
                             VStack(alignment: .leading, spacing: CardStyle.labelSpacing) {
                                 CardEyebrow(fact.label)
-                                generatedFactValue(fact, prominent: false, showOwnerTime: true)
+                                generatedFactValue(fact, prominent: false)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.bottom, index < ids.count - 1 ? 16 : 0)
@@ -4524,16 +4542,16 @@ struct RichResponseCards: View {
 
     @ViewBuilder
     private func generatedFactValue(
-        _ fact: MessageResponseCard.GeneratedFact, prominent: Bool, showOwnerTime: Bool = false
+        _ fact: MessageResponseCard.GeneratedFact, prominent: Bool
     ) -> some View {
         if fact.sensitive {
             // It used to be a disclosure labeled "Reveal" — no idea what it was
             // about to reveal, and no way to put the number away again.
             SensitiveCardValue(fact: fact, prominent: prominent)
         } else {
-            let ownerTime = showOwnerTime ? GeneratedCardValue.displayInstant(
+            let ownerTime = GeneratedCardValue.displayInstant(
                 fact.value, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone
-            ) : nil
+            )
             Text(ownerTime ?? fact.value)
                 .font(prominent ? .title3.weight(.semibold) : CardStyle.value)
                 .foregroundStyle(AssistantTheme.ink(for: colorScheme))
@@ -4958,18 +4976,14 @@ struct ProactiveAlertContent: View {
         }
     }
 
-    static func temporalLabel(_ value: String, timeZone: TimeZone,
+    static func temporalLabel(_ value: String, timeZone: TimeZone?,
                               locale: Locale = .autoupdatingCurrent) -> String? {
         guard !value.isEmpty else { return nil }
-        if value.count == 10,
-           let day = CalendarEventPresentation.dateCaption(value, timeZone: timeZone, locale: locale) {
+        if GeneratedCardValue.literalDate(value) != nil,
+           let day = CalendarEventPresentation.dateCaption(value, timeZone: nil, locale: locale) {
             return day
         }
-        guard let instant = CalendarEventPresentation.timestamp(value) else { return value }
-        return instant.formatted(
-            Date.FormatStyle(locale: locale, timeZone: timeZone)
-                .month(.abbreviated).day().hour().minute()
-        )
+        return GeneratedCardValue.displayInstant(value, ownerTimeZoneID: timeZone?.identifier, locale: locale) ?? "Time unavailable"
     }
 
     var body: some View {
@@ -5035,13 +5049,13 @@ struct ProactiveAlertContent: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             let temporal = startsAt.isEmpty ? dueAt : startsAt
-            if let date = Self.temporalLabel(temporal, timeZone: timeZone ?? .current) {
+            if let date = Self.temporalLabel(temporal, timeZone: timeZone) {
                 Label("\(startsAt.isEmpty ? "Due" : "Starts") \(date)", systemImage: "clock")
                     .assistantTextStyle(.supporting)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             }
             if !startsAt.isEmpty, !dueAt.isEmpty, dueAt != startsAt,
-               let due = Self.temporalLabel(dueAt, timeZone: timeZone ?? .current) {
+               let due = Self.temporalLabel(dueAt, timeZone: timeZone) {
                 Label("Due \(due)", systemImage: "clock")
                     .assistantTextStyle(.supporting)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
@@ -5075,6 +5089,7 @@ struct ProactiveAlertContent: View {
 /// It does not itself approve external actions or alter the approval inbox.
 struct SuggestionCard: View {
     let parts: [MessagePart]
+    var ownerTimeZone: TimeZone? = nil
     let decide: ((String, SuggestionDecision) async -> String?)?
     let openActivity: (() -> Void)?
 
@@ -5087,7 +5102,6 @@ struct SuggestionCard: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.locale) private var locale
-    @Environment(\.timeZone) private var timeZone
 
     var body: some View {
         if parts.contains(where: { $0.suggestionStatus.isOpen }) {
@@ -5136,7 +5150,7 @@ struct SuggestionCard: View {
         return VStack(alignment: .leading, spacing: 24) {
             if case let .proactiveAlert(_, category, urgency, title, summary, startsAt, dueAt, timeZone, details)? = part.suggestionContext {
                 ProactiveAlertContent(category: category, urgency: urgency, title: title, summary: summary,
-                    startsAt: startsAt, dueAt: dueAt, timeZone: timeZone, details: details, actionSummary: part.summary)
+                    startsAt: startsAt, dueAt: dueAt, timeZone: timeZone ?? ownerTimeZone, details: details, actionSummary: part.summary)
             } else {
                 Text(AssistantMarkdown.inlineAttributed(part.summary ?? part.proposedAction ?? "The assistant has a suggestion."))
                     .assistantTextStyle(.body)
@@ -5231,7 +5245,7 @@ struct SuggestionCard: View {
                 .assistantTextStyle(.supporting)
                 .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
-            if let returnLabel = receipt.returnLabel(locale: locale, timeZone: timeZone) {
+            if let returnLabel = receipt.returnLabel(locale: locale, timeZone: ownerTimeZone) {
                 Text(returnLabel).assistantTextStyle(.supporting)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)

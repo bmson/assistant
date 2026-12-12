@@ -2193,6 +2193,79 @@ describe('WEB14 generated card compatibility and privacy', () => {
   });
 });
 
+describe('saved card time authority', () => {
+  const ownerZone = 'America/Los_Angeles';
+
+  it('keeps literal alert dates and distinguishes an explicit venue zone from the owner zone', () => {
+    const html = renderToStaticMarkup(
+      <ResponseCards
+        timeZone={ownerZone}
+        cards={[
+          {
+            kind: 'proactive-alert',
+            id: 'literal',
+            title: 'Literal due date',
+            dueAt: '2026-11-26',
+          },
+          {
+            kind: 'proactive-alert',
+            id: 'owner',
+            title: 'Owner due clock',
+            dueAt: '2026-11-26T07:45:00Z',
+            timeZone: 'invalid',
+          },
+          {
+            kind: 'proactive-alert',
+            id: 'venue',
+            title: 'Venue clock',
+            startsAt: '2026-11-26T07:45:00Z',
+            timeZone: 'Europe/Paris',
+          },
+          {
+            kind: 'proactive-alert',
+            id: 'ambiguous',
+            title: 'Unknown due time',
+            dueAt: '2026-11-26T07:45:00',
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain('>Nov 26, 2026<');
+    expect(html).toContain('Nov 25, 2026, 11:45 PM GMT-8');
+    expect(html).toContain('Nov 26, 2026, 8:45 AM GMT+1');
+    expect(html).toContain('Time unavailable');
+  });
+
+  it('keeps the two 1:30 occurrences separate in grouped saved calendar events', () => {
+    const html = renderToStaticMarkup(
+      <ResponseCards
+        timeZone={ownerZone}
+        cards={[
+          {
+            kind: 'calendar-event',
+            id: 'fall',
+            title: 'Fictional calendar crossing',
+            start: '2026-11-01T08:30:00Z',
+            end: '2026-11-01T09:30:00Z',
+            time: '8:30 AM–9:30 AM',
+          },
+          {
+            kind: 'calendar-event',
+            id: 'lit',
+            title: 'Fixture day',
+            start: '2026-11-26',
+            allDay: true,
+            time: 'All day',
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain('Nov 1, 2026, 1:30 AM GMT-7–Nov 1, 2026, 1:30 AM GMT-8');
+    expect(html).toContain('Thursday, Nov 26');
+    expect(html).toContain('All day');
+  });
+});
+
 describe('saved generated card clocks', () => {
   function render(timeZone: string) {
     const facts = [
@@ -2245,6 +2318,40 @@ describe('saved generated card clocks', () => {
     expect(html).toContain('>2026-11-26T07:45:00<');
     expect(html).toContain('>2026-11-26T07:45:00+25:00<');
     expect(html).not.toContain('2026-11-27T07:45:00Z');
+  });
+
+  it('converts exact instants in ordinary facts and table cells and keeps literal or opaque values', () => {
+    const card = {
+      kind: 'generated-card',
+      id: 'generic-time-values',
+      spec: {
+        version: 1,
+        title: 'Fictional values',
+        facts: [
+          { id: 'midnight', label: 'Boundary', value: '2026-11-26T07:45:00Z' },
+          { id: 'first', label: 'First', value: '2026-11-01T08:30:00Z' },
+          { id: 'second', label: 'Second', value: '2026-11-01T01:30-0800' },
+          { id: 'literal', label: 'Literal', value: '2026-11-26' },
+          { id: 'unknown', label: 'Unanchored', value: '2026-11-26T07:45:00' },
+        ],
+        blocks: [
+          { type: 'facts', factIds: ['midnight'] },
+          {
+            type: 'table',
+            columns: ['First', 'Second', 'Literal', 'Unanchored'],
+            rows: [['first', 'second', 'literal', 'unknown']],
+          },
+        ],
+      },
+    };
+    const html = renderToStaticMarkup(
+      <ResponseCards cards={[card]} timeZone="America/Los_Angeles" />,
+    );
+    expect(html).toContain('Nov 25, 2026, 11:45 PM GMT-8');
+    expect(html).toContain('Nov 1, 2026, 1:30 AM GMT-7');
+    expect(html).toContain('Nov 1, 2026, 1:30 AM GMT-8');
+    expect(html).toContain('>2026-11-26<');
+    expect(html).toContain('>2026-11-26T07:45:00<');
   });
 
   it.each(['', 'Not/A_TimeZone'])('preserves source text when the owner zone is %s', (zone) => {

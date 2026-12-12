@@ -72,7 +72,12 @@ import type { ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import { ConfirmCalendarEncounter } from '@/app/people/reconnect-encounter';
-import { ownerCardTimeLabel, savedCardInstant } from '@/lib/saved-card-time';
+import {
+  ownerCardTimeLabel,
+  savedCardInstant,
+  savedCardRangeLabels,
+  savedCardTemporalLabel,
+} from '@/lib/saved-card-time';
 import { chip, focusRing, microLabelClass } from '@/lib/ui';
 import {
   CalendarHouseholdComparison,
@@ -213,9 +218,8 @@ export function generatedFactRevealKey(revision: string, id: string, value: stri
 }
 
 function availabilityInterval(start: string, end: string, timeZone: string): string {
-  const startMs = Date.parse(start);
-  const endMs = Date.parse(end);
-  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return 'Time unavailable';
+  const clocks = savedCardRangeLabels(start, end, timeZone);
+  if (!clocks) return 'Time unavailable';
   const dateLabel = (value: string) =>
     new Intl.DateTimeFormat('en-US', {
       month: 'short',
@@ -223,10 +227,8 @@ function availabilityInterval(start: string, end: string, timeZone: string): str
       year: 'numeric',
       timeZone,
     }).format(new Date(value));
-  const startDate = dateLabel(start);
-  const endDate = dateLabel(end);
-  const times = timeRange(start, end, timeZone);
-  return startDate === endDate ? `${startDate} · ${times}` : `${startDate} ${times} → ${endDate}`;
+  const times = `${clocks.start}–${clocks.end}`;
+  return clocks.includesDate ? times : `${dateLabel(start)} · ${times}`;
 }
 
 function shortDate(value: string, timeZone: string, showOffset = false): string {
@@ -1352,13 +1354,13 @@ function CalendarEncounterAction({ event, timeZone }: { event: Raw; timeZone?: s
   );
 }
 
-function CalendarEventCard({ data }: { data: Raw }) {
+function CalendarEventCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const calendar = link(data.calendarLink);
   const meeting = link(data.meetingLink);
   const attendees = strs(data.attendees).slice(0, 3);
   const calendars = strs(data.calendars);
   return (
-    <CardShell icon={CalendarDays} label={str(data.time) || 'Event'}>
+    <CardShell icon={CalendarDays} label={calendarEventTime(data, timeZone) || 'Event'}>
       <p className="text-sm font-medium text-strong">{str(data.title) || 'Untitled event'}</p>
       <div className="mt-1.5 flex flex-col gap-1 text-xs text-muted">
         {str(data.location) ? (
@@ -1394,24 +1396,33 @@ function CalendarEventCard({ data }: { data: Raw }) {
 }
 
 function calendarDayLabel(value: string, timeZone: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.valueOf())) return 'Schedule';
-  return new Intl.DateTimeFormat('en-US', {
-    weekday: 'long',
-    month: 'short',
-    day: 'numeric',
-    // Date-only all-day events are calendar dates, not UTC instants.
-    timeZone: /^\d{4}-\d{2}-\d{2}$/.test(value) ? 'UTC' : timeZone,
-  }).format(date);
+  const literal = z.iso.date().safeParse(value).success;
+  const day = literal ? Date.parse(value) : savedCardInstant(value);
+  if (day === undefined || (!literal && !timeZone)) return 'Schedule';
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      weekday: 'long',
+      month: 'short',
+      day: 'numeric',
+      timeZone: literal ? 'UTC' : timeZone,
+    }).format(day);
+  } catch (error) {
+    if (error instanceof RangeError) return 'Schedule';
+    throw error;
+  }
 }
 
 function calendarEventTime(event: Raw, timeZone: string): string {
   const start = str(event.start);
-  if (event.allDay === true || /^\d{4}-\d{2}-\d{2}$/.test(start)) return 'All day';
+  if (event.allDay === true || /^\d{4}-\d{2}-\d{2}$/.test(start))
+    return str(event.time).startsWith('All day') ? str(event.time) : 'All day';
   // Older cards saved the source clock (often UTC) alongside the timestamp.
   // Recompute from an absolute instant in the same zone used for its day heading.
-  if (/(?:Z|[+-]\d{2}:\d{2})$/i.test(start) && Number.isFinite(Date.parse(start))) {
-    return timeRange(start, str(event.end), timeZone);
+  if (savedCardInstant(start) !== undefined) {
+    const range = savedCardRangeLabels(start, str(event.end), timeZone);
+    return range
+      ? `${range.start}–${range.end}`
+      : (ownerCardTimeLabel(start, timeZone) ?? 'Time unavailable');
   }
   return str(event.time);
 }
@@ -1505,21 +1516,36 @@ function ProactiveAlertCard({
   const details = pairs(data.details);
   const startsAt = str(data.startsAt);
   const dueAt = str(data.dueAt);
-  const temporal = startsAt || dueAt;
+  const cardTimeZone = str(data.timeZone);
+  const clocks = [
+    { label: 'Starts', raw: startsAt },
+    { label: 'Due', raw: dueAt === startsAt ? '' : dueAt },
+  ].flatMap(({ label, raw }) =>
+    raw
+      ? [
+          {
+            label,
+            value: savedCardTemporalLabel(raw, timeZone, cardTimeZone) ?? 'Time unavailable',
+          },
+        ]
+      : [],
+  );
   return (
     <CardShell icon={Icon} label={str(data.urgencyLabel) || 'Worth your attention'}>
       <p className="text-base font-semibold leading-6 text-strong">{str(data.title)}</p>
       {str(data.summary) ? (
         <p className="mt-1 text-sm leading-6 text-muted">{str(data.summary)}</p>
       ) : null}
-      {temporal || details.length > 0 ? (
+      {clocks.length || details.length > 0 ? (
         <div className="mt-3 border-t border-edge/55 pt-3">
           <DetailRows
             items={[
-              ...(temporal
-                ? [{ label: startsAt ? 'Starts' : 'Due', value: shortDate(temporal, timeZone) }]
-                : []),
-              ...details.filter((item) => item.label !== 'Due'),
+              ...clocks,
+              ...details.filter(
+                ({ label, value }) =>
+                  !(label === 'Starts' && value === startsAt) &&
+                  !(label === 'Due' && value === dueAt),
+              ),
             ]}
           />
         </div>
@@ -2609,7 +2635,7 @@ function GeneratedCard({
                   {publicText(item.label) || 'Detail'}
                 </dt>
                 <dd className="mt-0.5 break-words text-sm font-medium text-strong [overflow-wrap:anywhere]">
-                  {shownValue(item.id, 'text-sm font-medium')}
+                  {shownDateValue(item.id, 'text-sm font-medium')}
                 </dd>
               </div>
             );
@@ -2691,7 +2717,7 @@ function GeneratedCard({
     if (type === 'note')
       return (
         <p key={blockKey} className="text-sm leading-6 text-muted">
-          {shownValue(block.factId)}
+          {shownDateValue(block.factId)}
         </p>
       );
     if (type === 'metrics') {
@@ -2701,7 +2727,7 @@ function GeneratedCard({
             <div key={id} className="min-w-0">
               <dt className="text-xs text-muted">{publicText(fact(id)?.label) || 'Metric'}</dt>
               <dd className="mt-1 break-words text-lg font-semibold tabular-nums text-strong">
-                {shownValue(id)}
+                {shownDateValue(id)}
               </dd>
             </div>
           ))}
@@ -2850,7 +2876,7 @@ function GeneratedCard({
                       key={`${column}-${id}`}
                       className="border-b border-edge/50 py-2 pr-4 align-top text-strong"
                     >
-                      {shownValue(id)}
+                      {shownDateValue(id)}
                     </td>
                   ))}
                 </tr>
@@ -3274,7 +3300,7 @@ function ResponseCardView({
         </CardShell>
       );
     case 'calendar-event':
-      return <CalendarEventCard data={data} />;
+      return <CalendarEventCard data={data} timeZone={timeZone} />;
     case 'email-results':
       return <EmailResultsCard data={data} timeZone={timeZone} />;
     case 'email-thread':
