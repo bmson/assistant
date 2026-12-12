@@ -14,6 +14,7 @@ import { nextRun, runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
   agents,
   assertPostgresInstallationOwner,
+  commitmentDigestMentions,
   commitments,
   conversations,
   createPostgresExecutionPersistence,
@@ -45,9 +46,11 @@ import {
   BRIEFING_DEADLINE_MS,
   briefingMessageKey,
   changeDerivedHealthConsent,
+  commitmentDigestMomentKey,
   commitmentDueMomentKey,
   DAILY_BRIEFING,
   GOOGLE_CALENDAR_READ_SCOPE,
+  momentReceiptId,
   ownerDerivedHealthScope,
   readDerivedHealth,
   type ScheduleRepository,
@@ -70,6 +73,13 @@ import { executorDeps } from './executor-deps.js';
 import { runFirestoreSweep } from './firestore-sweep.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 import { runPostgresSweep } from './postgres-sweep.js';
+
+interface DeliveredCommitment {
+  momentKey: string;
+  messageId: string;
+  deliveredAt: Date;
+  digest: boolean;
+}
 
 interface Fixture {
   databaseUrl?: string;
@@ -95,6 +105,7 @@ interface Fixture {
     withdraw(at: Date): Promise<void>;
     move(at: Date): Promise<void>;
   }>;
+  seedDeliveredCommitments(rows: DeliveredCommitment[]): Promise<void>;
   countMoment(key: string): Promise<number>;
   commitmentBriefingReceipts(from: Date, until: Date): Promise<Array<{ digest: string; at: Date }>>;
   getSaved(
@@ -195,6 +206,31 @@ async function postgresFixture(): Promise<Fixture> {
           await db.update(commitments).set({ dueAt: at }).where(eq(commitments.id, commitment.id));
         },
       };
+    },
+    async seedDeliveredCommitments(rows) {
+      await db.insert(proactiveMoments).values(
+        rows
+          .filter(({ digest }) => !digest)
+          .map(({ momentKey, deliveredAt }) => ({
+            agentId,
+            kind: 'commitment-due',
+            momentKey,
+            summary: 'Synthetic prior commitment',
+            pinged: false,
+            deliveredAt,
+          })),
+      );
+      await db.insert(commitmentDigestMentions).values(
+        rows
+          .filter(({ digest }) => digest)
+          .map(({ momentKey, messageId, deliveredAt }) => ({
+            id: momentReceiptId(agentId, momentKey),
+            agentId,
+            momentKey,
+            messageId,
+            deliveredAt,
+          })),
+      );
     },
     commitmentBriefingReceipts: (from, until) =>
       createPostgresWeeklySignalAudit(db).commitmentBriefingReceipts?.(agentId, from, until) ??
@@ -329,6 +365,33 @@ async function firestoreFixture(): Promise<Fixture> {
           await ref.update({ dueAt: at });
         },
       };
+    },
+    async seedDeliveredCommitments(rows) {
+      const batch = store.db.batch();
+      for (const { momentKey, messageId, deliveredAt, digest } of rows) {
+        const id = momentReceiptId(agentId, momentKey);
+        if (digest) {
+          batch.set(store.doc('commitmentDigestMentions', id), {
+            id,
+            agentId,
+            momentKey,
+            messageId,
+            deliveredAt,
+          });
+        } else {
+          // Historical imports need not use the current document ID scheme.
+          batch.set(store.doc('proactiveMoments', id), {
+            id,
+            agentId,
+            kind: 'commitment-due',
+            momentKey,
+            summary: 'Synthetic prior commitment',
+            pinged: false,
+            deliveredAt,
+          });
+        }
+      }
+      await batch.commit();
     },
     commitmentBriefingReceipts: (from, until) =>
       createFirestoreWeeklySignalAudit(store).commitmentBriefingReceipts?.(agentId, from, until) ??
@@ -655,6 +718,41 @@ async function exerciseRankedStack(fixture: Fixture) {
       },
     ];
     withdraw = false;
+    prompts = [];
+
+    // More old receipts than the write-time retry loop can clear. These
+    // candidates must never fill the ranked capacity or become model input.
+    if (!capped) throw new Error('Missing prior publication');
+    const prior: DeliveredCommitment[] = [];
+    const deliveredAt = new Date(clock.getTime() - HOUR);
+    for (let index = 0; index < 22; index++) {
+      const dueAt = new Date(clock.getTime() + 2 * HOUR + index * 60_000);
+      const { id } = await fixture.seedCommitment(dueAt, `Already delivered ${index}`);
+      prior.push({
+        momentKey: commitmentDueMomentKey(id, dueAt),
+        messageId: capped.id,
+        deliveredAt,
+        digest: false,
+      });
+    }
+    const futureDue = new Date(due.getTime() + 30 * HOUR);
+    const oldDigest = await fixture.seedCommitment(futureDue, 'Already in the digest');
+    prior.push({
+      momentKey: commitmentDigestMomentKey(oldDigest.id, futureDue),
+      messageId: capped.id,
+      deliveredAt,
+      digest: true,
+    });
+    const freshDue = new Date(clock.getTime() + 3 * HOUR);
+    const fresh = await fixture.seedCommitment(freshDue, 'Fresh commitment today');
+    prior.push({
+      momentKey: commitmentDigestMomentKey(fresh.id, freshDue),
+      messageId: capped.id,
+      deliveredAt,
+      digest: true,
+    });
+    await fixture.seedDeliveredCommitments(prior);
+
     expect(await fixture.open()).toEqual({ ok: true, wakeBriefFired: true });
     expect(await runScheduleBatch(repo, 'UTC', { now: due })).toEqual([]);
     const wakeId = `schedule:${schedule.id}:wake:${clock.toISOString().slice(0, 10)}`;
@@ -665,12 +763,16 @@ async function exerciseRankedStack(fixture: Fixture) {
     if (!wake) throw new Error('Missing first-open occurrence');
     const wakeResult = await executeTask(stackDeps, wake.id);
     expect(wakeResult.outcome, wakeResult.detail).toBe('done');
-    const wakeMessage = await readStack(wake.id, [event.summary]);
+    const wakeMessage = await readStack(wake.id, ['Fresh commitment today', event.summary]);
+    expect(JSON.stringify(wakeMessage)).not.toMatch(/Already delivered|Already in the digest/);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).not.toMatch(/Already delivered|Already in the digest/);
+    expect(await fixture.countMoment(commitmentDueMomentKey(fresh.id, freshDue))).toBe(1);
     expect(
       await runBriefing(stackDeps, { agentId, taskId: wake.id, trigger: wake.trigger }),
     ).toMatchObject({
       outcome: { kind: 'delivered', messageId: wakeMessage?.id },
-      morningStackCount: 1,
+      morningStackCount: 2,
       pinged: false,
     });
     expect(await fixture.countSaved(wake.id)).toBe(1);
