@@ -100,13 +100,30 @@ function briefingItems(parts: unknown) {
   return (
     parts as Array<{
       type: string;
-      data?: { kind?: string; sections?: Array<{ items?: BriefingItem[] }> };
+      data?: {
+        kind?: string;
+        id?: string;
+        title?: string;
+        summary?: string;
+        date?: string;
+        precision?: string;
+        source?: unknown;
+        sections?: Array<{ items?: BriefingItem[] }>;
+      };
     }>
-  ).flatMap(({ type, data }) =>
-    type === 'data-card' && data?.kind === 'briefing'
-      ? (data.sections ?? []).flatMap(({ items }) => items ?? [])
-      : [],
-  );
+  ).flatMap<BriefingItem>(({ type, data }) => {
+    if (type !== 'data-card' || !data) return [];
+    if (data.kind === 'briefing') return (data.sections ?? []).flatMap(({ items }) => items ?? []);
+    if (
+      data.kind === 'proactive-alert' &&
+      data.id?.startsWith('school-form-deadline:') &&
+      data.title
+    ) {
+      const { title, summary: detail, date, precision, source } = data;
+      return [{ title, detail, date, precision, source }];
+    }
+    return [];
+  });
 }
 
 for (const driver of ['postgres', 'firestore'] as const) {

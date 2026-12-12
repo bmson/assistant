@@ -679,6 +679,13 @@ function sourceMessageLink(value: unknown, label = 'Open source message') {
   );
 }
 
+function briefingInvitationAction(item: Raw, conversationId?: string, messageId?: string) {
+  const signalId = str(rec(item.invitationEmailReply ?? item.invitationProviderRsvp)?.signalId);
+  return conversationId && messageId && /^[a-f0-9]{64}$/.test(signalId) ? (
+    <InvitationRsvp conversationId={conversationId} messageId={messageId} signalId={signalId} />
+  ) : null;
+}
+
 function BriefingList({
   section,
   conversationId,
@@ -707,19 +714,7 @@ function BriefingList({
                   </span>
                 ) : null}
                 {sourceMessageLink(item.source, sourceMailLabel(rec(item.source)?.label))}
-                {conversationId &&
-                messageId &&
-                /^[a-f0-9]{64}$/.test(
-                  str(rec(item.invitationEmailReply ?? item.invitationProviderRsvp)?.signalId),
-                ) ? (
-                  <InvitationRsvp
-                    conversationId={conversationId}
-                    messageId={messageId}
-                    signalId={str(
-                      rec(item.invitationEmailReply ?? item.invitationProviderRsvp)?.signalId,
-                    )}
-                  />
-                ) : null}
+                {briefingInvitationAction(item, conversationId, messageId)}
               </span>
               {str(item.meta) ? (
                 <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted">
@@ -1549,6 +1544,15 @@ function ProactiveAlertCard({
             ]}
           />
         </div>
+      ) : null}
+      {messageId && category === 'school' && str(data.id).startsWith('school-form-deadline:')
+        ? sourceMessageLink(data.source)
+        : null}
+      {messageId && category === 'invitation' && str(data.id).startsWith('rsvp-pending:') ? (
+        <>
+          {sourceMessageLink(data.source, 'Review invitation')}
+          {briefingInvitationAction(data, conversationId, messageId)}
+        </>
       ) : null}
       {messageId && str(data.id).startsWith('bill-due:')
         ? sourceMessageLink({ href: data.billSourceURL }, 'Open bill email')
