@@ -2,6 +2,7 @@ import type { Records } from './records.js';
 
 export const planReviewMomentKind = 'situation-change';
 export const planningSuggestions = {
+  'mail-action': 'Mail actions',
   'trip-pack': 'Trip plans',
   'thanksgiving-pack': 'Thanksgiving plans',
 } as const;
@@ -10,6 +11,19 @@ export type DismissiblePulseKind = typeof planReviewMomentKind | keyof typeof pl
 export function planningSuggestionOrigin(kind: string) {
   return kind === 'trip-pack' ? 'trip-pack' : 'pulse';
 }
+export const mailActionKeyPrefix = 'mail-action:';
+
+export function planningSuggestionCategory(kind: string) {
+  return kind === 'mail-action' ? 'email' : 'commitment';
+}
+
+function planningSuggestionSource(kind: string, key: string) {
+  if (kind !== 'mail-action') return key;
+  return key.startsWith(mailActionKeyPrefix) && key.length > mailActionKeyPrefix.length
+    ? `pulse:${key.slice(mailActionKeyPrefix.length)}`
+    : null;
+}
+
 export const planReviewReadLimit = 500;
 
 export function planReviewDeliveryStart(asOf: Date): Date {
@@ -27,13 +41,21 @@ export type ReadPlanReviewDismissals = (
   kind?: DismissiblePulseKind,
 ) => Promise<PlanReviewDismissals>;
 
-export function attachedPlanReviewSuggestion(parts: unknown, cardId: string): string | null {
+export function attachedPlanReviewSuggestion(
+  parts: unknown,
+  cardId: string,
+  kind: string = planReviewMomentKind,
+): string | null {
   if (!Array.isArray(parts)) return null;
   let cardCount = 0;
   const suggestions: unknown[] = [];
   for (const part of parts) {
     if (part?.type === 'data-card' && part.data?.id === cardId) {
-      if (part.data.kind !== 'proactive-alert' || part.data.category !== 'commitment') return null;
+      if (
+        part.data.kind !== 'proactive-alert' ||
+        part.data.category !== planningSuggestionCategory(kind)
+      )
+        return null;
       cardCount++;
     }
     if (part?.type === 'suggestion') suggestions.push(part.suggestionId);
@@ -60,7 +82,8 @@ export function matchesPlanReviewSuggestion(
 ): boolean {
   return (
     suggestion.agentId === moment.agentId &&
-    suggestion.sourceRef === moment.momentKey &&
+    suggestion.sourceRef != null &&
+    suggestion.sourceRef === planningSuggestionSource(moment.kind, moment.momentKey) &&
     suggestion.origin === planningSuggestionOrigin(moment.kind) &&
     suggestion.conversationId === message.conversationId &&
     message.hiddenAt == null &&
@@ -68,7 +91,7 @@ export function matchesPlanReviewSuggestion(
     message.origin === 'assistant' &&
     message.createdAt.getTime() === moment.deliveredAt.getTime() &&
     suggestion.createdAt.getTime() === moment.deliveredAt.getTime() &&
-    attachedPlanReviewSuggestion(message.parts, moment.momentKey) === suggestion.id
+    attachedPlanReviewSuggestion(message.parts, moment.momentKey, moment.kind) === suggestion.id
   );
 }
 

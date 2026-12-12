@@ -62,6 +62,8 @@ export {
   curiosityMessageId,
   curiosityNudgeChannel,
   curiosityNudgePingId,
+  curiosityPublication,
+  curiosityPublicationKind,
   notificationOutboxLegId,
   pushDeviceKey,
 } from './curiosity-identity.js';

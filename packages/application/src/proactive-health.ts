@@ -106,6 +106,7 @@ export async function proactiveCanaryView(
 }
 
 const pulseDeliveryLabels = {
+  curiosity: 'Curiosity questions',
   'event-lead': 'Upcoming events',
   'mail-action': 'Mail actions',
   'practice-change': 'Practice changes',

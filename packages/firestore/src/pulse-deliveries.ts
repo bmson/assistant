@@ -1,5 +1,7 @@
 import {
   commitmentClosedKind,
+  curiosityMessageId,
+  curiosityPublication,
   hasPulseNoticeCard,
   hasRenewalDigestNotice,
   isCommitmentClosedGroup,
@@ -144,6 +146,49 @@ async function readCommitmentClosureClaims(
   );
 }
 
+/** The Firestore publisher saves the asked-gap marker and Chat message atomically. */
+export async function firestoreCuriosityPublications(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  start: Date,
+  asOf: Date,
+) {
+  const markers = await tx.get(
+    store
+      .collection('suggestions')
+      .where('createdAt', '>=', start)
+      .where('createdAt', '<', asOf)
+      .select('id', 'agentId', 'origin', 'sourceRef', 'createdAt', 'conversationId')
+      .limit(pulseDeliveryReadLimit + 1),
+  );
+  if (markers.size > pulseDeliveryReadLimit)
+    throw new Error('Curiosity marker read exceeded its bound');
+  const results = await Promise.all(
+    markers.docs.map(async (doc) => {
+      const row = decodeRecord<Records['suggestions']>(doc.data());
+      if (
+        row.agentId !== agentId ||
+        row.origin !== 'curiosity' ||
+        typeof row.id !== 'string' ||
+        doc.id !== documentKey(row.id) ||
+        typeof row.sourceRef !== 'string' ||
+        !row.sourceRef ||
+        !(row.createdAt instanceof Date)
+      )
+        return null;
+      const id = curiosityMessageId(agentId, row.sourceRef);
+      const notice = await savedOwnedChatNotice(tx, store, id, agentId);
+      return notice &&
+        notice.conversationId === row.conversationId &&
+        notice.createdAt.getTime() === row.createdAt.getTime()
+        ? curiosityPublication(agentId, row.sourceRef, notice)
+        : null;
+    }),
+  );
+  return results.filter((publication) => publication !== null);
+}
+
 export function firestoreSavedPulseDeliveryClaims(
   store: InstallationStore,
 ): ReadSavedPulseDeliveryClaims {
@@ -263,7 +308,15 @@ export function firestoreSavedPulseDeliveryClaims(
           )
             claims.push({ momentKey, kind: shipmentDeliveryKind, hasSavedNotice: true });
         }
-        return [...claims, ...(await readCommitmentClosureClaims(tx, store, agentId, start, asOf))];
+        const [closure, curiosity] = await Promise.all([
+          readCommitmentClosureClaims(tx, store, agentId, start, asOf),
+          firestoreCuriosityPublications(tx, store, agentId, start, asOf),
+        ]);
+        return [
+          ...claims,
+          ...closure,
+          ...curiosity.map(({ momentKey, kind }) => ({ momentKey, kind, hasSavedNotice: true })),
+        ];
       },
       { readOnly: true },
     );

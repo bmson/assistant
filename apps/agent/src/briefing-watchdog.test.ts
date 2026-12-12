@@ -23,6 +23,7 @@ import {
   createPostgresWeeklySignalAudit,
   type Db,
   messages,
+  postgresBriefingCostPublications,
   postgresDerivedHealth,
   proactiveMoments,
   proactivePings,
@@ -37,6 +38,7 @@ import {
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
   FirestoreSettingsRepository,
+  firestoreBriefingCostPublications,
   firestoreDerivedHealth,
   type InstallationStore,
   readFirestoreSavedBriefing,
@@ -49,8 +51,10 @@ import {
   DAILY_BRIEFING,
   GOOGLE_CALENDAR_READ_SCOPE,
   ownerDerivedHealthScope,
+  type ReadBriefingCostPublications,
   readDerivedHealth,
   type ScheduleRepository,
+  savedScheduledPublicationClaims,
   weeklyAuditHash,
   writeDerivedHealthSummary,
 } from '@assistant/persistence';
@@ -97,6 +101,7 @@ interface Fixture {
   }>;
   countMoment(key: string): Promise<number>;
   commitmentBriefingReceipts(from: Date, until: Date): Promise<Array<{ digest: string; at: Date }>>;
+  readPublications: ReadBriefingCostPublications;
   getSaved(
     taskId: string,
   ): Promise<{ conversationId: string; messageId: string; createdAt: Date } | null>;
@@ -207,6 +212,7 @@ async function postgresFixture(): Promise<Fixture> {
           .where(and(eq(proactiveMoments.agentId, agentId), eq(proactiveMoments.momentKey, key)))
       ).length;
     },
+    readPublications: postgresBriefingCostPublications(db),
     getSaved: (taskId) => readPostgresSavedBriefing(db, agentId, taskId),
     reopen: (id) => getChatConversationView(db, id, {}),
     setClock: () => {},
@@ -342,6 +348,7 @@ async function firestoreFixture(): Promise<Fixture> {
           .get()
       ).size;
     },
+    readPublications: firestoreBriefingCostPublications(store),
     getSaved: (taskId) => readFirestoreSavedBriefing(store, agentId, taskId),
     reopen: (id) =>
       getChatConversationView(new FirestoreApplicationChatPersistence(store, agentId), id, {}),
@@ -1399,6 +1406,21 @@ async function exerciseAcceptedSleepSummary(fixture: Fixture, calendarOnly = fal
       expect(await added()).toHaveLength(1);
       expect(await fixture.countSaved(taskId)).toBe(1);
       expect(await run(taskId)).toMatchObject({ outcome: 'not_claimable' });
+      if (calendarOnly) {
+        const receipt = await fixture.getSaved(taskId);
+        if (!receipt) throw new Error('Missing saved Calendar briefing');
+        const publications = await fixture.readPublications(agentId, new Date(+due + 1));
+        expect(publications.filter((row) => row.taskId === taskId)).toEqual([
+          expect.objectContaining({ messageId: receipt.messageId, canonicalPublication: true }),
+        ]);
+        expect(
+          savedScheduledPublicationClaims(publications).filter(
+            ({ momentKey }) => momentKey === briefingMessageKey(taskId),
+          ),
+        ).toEqual([
+          { kind: 'morning-briefing', momentKey: briefingMessageKey(taskId), hasSavedNotice: true },
+        ]);
+      }
       syntheticPhone.mockClear();
     }
     if (calendarOnly) expect(new Set(eventReads)).toEqual(new Set([wakeCalendar.id]));

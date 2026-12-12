@@ -11,6 +11,7 @@ import { loadConfig } from '@assistant/config';
 import { runBriefing } from '@assistant/core';
 import { getAgent, postOwnerNoticeWithDecisionFence } from '@assistant/core/chat';
 import {
+  admitPostgresCuriosityQuestion,
   agents,
   commitmentDigestMentions,
   commitments,
@@ -23,8 +24,11 @@ import {
   emailIngest,
   messages,
   notificationPrefs,
+  postgresBriefingCostPublications,
   postgresPlanReviewDismissals,
   postgresPrivacyObservationFence,
+  postgresPulseCardRatings,
+  postgresPulsePhoneHoldClaims,
   postgresSavedPulseDeliveryClaims,
   proactiveMoments,
   schedules,
@@ -35,20 +39,26 @@ import { assertAllocatedTestTarget } from '@assistant/db/test-target';
 import {
   createFirestoreExecutionPersistence,
   createInstallationStore,
+  FirestoreGraphCuriosityRepository,
   FirestoreNotificationOutboxRepository,
   FirestorePulseCardRatingRepository,
   FirestorePulseRepository,
   FirestoreSuggestionDecisionRepository,
+  firestoreBriefingCostPublications,
   firestorePlanReviewDismissals,
+  firestorePulseCardRatings,
+  firestorePulsePhoneHoldClaims,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
+  curiosityMessageId,
   momentReceiptId,
   nextCivilDay,
   ownerLocalDay,
   ownerLocalMinutes,
   pulseNoticeMessageId,
   renewalDigestMomentKey,
+  savedScheduledPublicationClaims,
   shipmentNoticeKeys,
   TOMORROW_CHECK_SCHEDULE,
   WATCHDOG_OUTAGE_TEXT,
@@ -67,12 +77,18 @@ import {
   recordFirestoreWatchdogEpisode,
   recordPostgresWatchdogEpisode,
 } from '../apps/agent/src/watchdog-episode.js';
+import {
+  pulseCardRatingsView,
+  pulsePhoneHoldsView,
+} from '../packages/application/src/proactive-health.js';
 import { decideSuggestion } from '../packages/application/src/suggestions.js';
+import { proactivePublishingCostsView } from '../packages/application/src/tasks/proactive-publishing-costs.js';
 import { savedPulseDeliveriesView } from '../packages/application/src/tasks/pulse-deliveries.js';
 import { runEveningLookAhead } from '../packages/core/src/proactive/evening-look-ahead.js';
 import {
   commitmentMoment,
   eventLeadMoments,
+  mailMoment,
   type PulseMoment,
   persistNextPulseMoment,
   situationChangeMoment,
@@ -90,7 +106,7 @@ import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js'
 const ownerEmail = 'h3-fixture@example.test';
 const hour = 3_600_000;
 const activityOnly = process.env.H3_ACTIVITY_READBACK_ONLY === '1';
-const savedDeliveryCount = activityOnly ? 15 : 14;
+const savedDeliveryCount = activityOnly ? 17 : 16;
 const retainedMeeting = 'Synthetic planning meeting';
 const withdrawnBirthday = 'Fixture Cousin’s birthday';
 const withdrawnMeetings = ['Synthetic kickoff', 'Synthetic workshop'];
@@ -115,9 +131,13 @@ async function dismissInChat(input: {
   readStatus: () => Promise<unknown>;
   saveDismissal: () => Promise<unknown>;
   settleBriefingCost: () => Promise<void>;
+  dismissMail: () => Promise<void>;
+  setMailHidden: (hidden: boolean) => Promise<void>;
   setNewPublicationsHidden: (hidden: boolean) => Promise<void>;
   commitment: { momentId: string; messageId: string; cardId: string };
   extraDeliveries: {
+    curiosity: { messageId: string; holdId: string };
+    mail: { messageId: string; suggestionId: string };
     evening: { messageId: string; conversationId: string; publicationKey: string };
     renewal: { messageId: string; momentId: string; key: string };
     closure: { messageId: string; receiptId: string; key: string };
@@ -247,6 +267,8 @@ async function dismissInChat(input: {
     await deliveries.getByText('School closures · 1 delivered').waitFor();
     await deliveries.getByText('Evening look-ahead · 1 delivered').waitFor();
     const publicationLabels = ['Monthly renewals', 'Tracked email work closed'];
+    await deliveries.getByText('Curiosity questions · 1 delivered', { exact: true }).waitFor();
+    await activity.getByText('Mail actions · 0 of 1 dismissed', { exact: true }).waitFor();
     for (const label of publicationLabels)
       await deliveries.getByText(`${label} · 1 delivered`, { exact: true }).waitFor();
     await input.setNewPublicationsHidden(true);
@@ -265,6 +287,8 @@ async function dismissInChat(input: {
     const holds = page.getByRole('region', { name: 'Phone alerts held' });
     await holds.getByRole('heading', { name: 'Watchdog outage' }).waitFor();
     await holds.getByText('Sleep window', { exact: true }).waitFor();
+    await holds.getByRole('heading', { name: 'Curiosity questions' }).waitFor();
+    await holds.getByText('Quiet hours', { exact: true }).waitFor();
     const usefulness = page.getByRole('region', { name: 'Pulse card usefulness' });
     // A saved ranked Calendar card has no Pulse rating of its own.
     await expect
@@ -274,7 +298,7 @@ async function dismissInChat(input: {
           .getByRole('cell')
           .allTextContents(),
       )
-      .toEqual(activityOnly ? ['1', '1', '1', '100%'] : ['0', '0', '0', '—']);
+      .toEqual(activityOnly ? ['1', '1', '1', '0', '100%'] : ['0', '0', '0', '0', '—']);
     await expect
       .poll(() =>
         usefulness
@@ -282,7 +306,20 @@ async function dismissInChat(input: {
           .getByRole('cell')
           .allTextContents(),
       )
-      .toEqual(activityOnly ? ['1', '1', '1', '100%'] : ['1', '0', '0', '0%']);
+      .toEqual(activityOnly ? ['1', '1', '1', '0', '100%'] : ['1', '0', '0', '0', '0%']);
+    const mailCells = () =>
+      usefulness.getByRole('row', { name: 'Mail actions' }).getByRole('cell').allTextContents();
+    await expect.poll(mailCells).toEqual(['1', '1', '0', '1', '0%']);
+    await input.setMailHidden(true);
+    try {
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await usefulness.getByRole('row', { name: 'Mail actions' }).waitFor({ state: 'hidden' });
+    } finally {
+      await input.setMailHidden(false);
+    }
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect.poll(mailCells).toEqual(['1', '1', '0', '1', '0%']);
+
     await deliveries.getByText('Scheduled checks resumed · 1 delivered · 1 record-only').waitFor();
     await deliveries.getByText('Watchdog outage · 1 delivered · 1 record-only').waitFor();
     const priorDeliveries = await deliveries.textContent();
@@ -300,7 +337,7 @@ async function dismissInChat(input: {
       .poll(() => shipmentCost.getByRole('cell').allTextContents())
       .toEqual(['2', '0', '2', '0', '—']);
     await cost.getByText('Partial Briefing totals · $0.012000 provider-reported').waitFor();
-    for (const label of publicationLabels) {
+    for (const label of [...publicationLabels, 'Curiosity questions', 'Mail actions']) {
       const header = cost.getByRole('rowheader', { name: label, exact: true });
       await header.waitFor();
       expect(await header.locator('..').getByRole('cell').allTextContents()).toEqual([
@@ -402,7 +439,10 @@ async function dismissInChat(input: {
       postStatus = response.status();
       replayStatus = retry.status();
     }
+    await input.dismissMail();
+    await input.dismissMail();
     await page.goto(`${origin}/tasks`, { waitUntil: 'domcontentloaded' });
+    await activity.getByText('Mail actions · 1 of 1 dismissed', { exact: true }).waitFor();
     await activity.getByText(/1 of 2 dismissed/).waitFor();
     await deliveries.getByText(`${savedDeliveryCount} saved Chat deliveries`).waitFor();
     expect(await deliveries.textContent()).toBe(priorDeliveries);
@@ -1438,6 +1478,178 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expired.filter(({ kind }) => kind === 'renewal' || kind === 'commitment-closed'),
       ).toEqual([]);
 
+      const reportAt = () => new Date(Date.now() + 1);
+      const readBriefings = store
+        ? firestoreBriefingCostPublications(store)
+        : postgresBriefingCostPublications(required(db));
+      const briefings = await readBriefings(owner, reportAt());
+      expect(briefings.map(({ messageId }) => messageId).sort()).toEqual(
+        [extraDeliveries.briefing.messageId, extraDeliveries.evening.messageId].sort(),
+      );
+      expect(await readBriefings(foreign, reportAt())).toEqual([]);
+      const whole = await savedPulseDeliveriesView(
+        async () => savedScheduledPublicationClaims(briefings),
+        owner,
+        reportAt(),
+      );
+      expect(whole.byKind).toEqual(
+        expect.arrayContaining([
+          { label: 'Morning Briefing', delivered: 1, recordOnly: 0 },
+          { label: 'Evening look-ahead', delivered: 1, recordOnly: 0 },
+        ]),
+      );
+      expect(proactivePublishingCostsView([], briefings)).toMatchObject({
+        briefing: { saved: 1, known: 0, partialReportedMicros: 12_000 },
+        evening: { saved: 1, unknown: 1 },
+      });
+
+      // The production curiosity admission commits both an owned Chat message and a
+      // policy receipt. The asked-gap marker starts dismissed and isn't owner feedback.
+      const minute = ownerLocalMinutes('UTC', new Date());
+      const quiet = { quietStartMin: (minute + 1_430) % 1_440, quietEndMin: (minute + 10) % 1_440 };
+      if (store) await store.doc('notificationPrefs', owner).update(quiet);
+      else
+        await required(db)
+          .update(notificationPrefs)
+          .set(quiet)
+          .where(eq(notificationPrefs.agentId, owner));
+      const graph = store && new FirestoreGraphCuriosityRepository(store, owner);
+      const question = {
+        agentId: owner,
+        key: `synthetic-gap:${randomUUID()}`,
+        question: 'Is the fixture familiar?',
+        now: new Date(),
+        observationFence: graph
+          ? await graph.observationFence(owner)
+          : await postgresPrivacyObservationFence(required(db), owner),
+      };
+      const admit = () =>
+        graph
+          ? graph.admitQuestion(question)
+          : admitPostgresCuriosityQuestion(required(db), question);
+      const curiosity = await admit();
+      if (curiosity.status !== 'posted') throw new Error('Missing curiosity publication');
+      issued.messages.push(curiosity.messageId);
+      expect(curiosity.messageId).toBe(curiosityMessageId(owner, question.key));
+      expect(curiosity.pushAdmission).toEqual({ status: 'held', reason: 'quiet-hours' });
+      expect(await admit()).toEqual({
+        status: 'already-posted',
+        conversationId: curiosity.conversationId,
+        messageId: curiosity.messageId,
+      });
+      const readHolds = store
+        ? firestorePulsePhoneHoldClaims(store)
+        : postgresPulsePhoneHoldClaims(required(db));
+      const curiosityHolds = async () =>
+        (
+          await readHolds({
+            agentId: owner,
+            since: new Date(+question.now - hour),
+            until: reportAt(),
+            limit: 501,
+          })
+        ).filter(({ reason }) => reason === 'quiet-hours');
+      const [hold] = await curiosityHolds();
+      expect(await curiosityHolds()).toEqual([
+        expect.objectContaining({
+          id: required(hold).id,
+          reason: 'quiet-hours',
+          moment: { kind: 'curiosity', momentKey: `curiosity:${curiosity.messageId}` },
+        }),
+      ]);
+      const setHidden = async (id: string, hidden: boolean) => {
+        const change = { hiddenAt: hidden ? new Date() : null };
+        if (store) await store.doc('messages', id).update(encodeRecord(change));
+        else await required(db).update(messages).set(change).where(eq(messages.id, id));
+      };
+      const verifyCuriosity = async (saved: boolean) => {
+        const claims = await readDeliveries(owner, reportAt());
+        expect(claims.filter(({ kind }) => kind === 'curiosity')).toHaveLength(saved ? 1 : 0);
+        expect(
+          (await readDeliveries(foreign, reportAt())).filter(({ kind }) => kind === 'curiosity'),
+        ).toEqual([]);
+        const holds = await pulsePhoneHoldsView(readHolds, owner, reportAt());
+        expect(holds?.byKind.some(({ label }) => label === 'Curiosity questions')).toBe(saved);
+      };
+      await verifyCuriosity(true);
+      await setHidden(curiosity.messageId, true);
+      await verifyCuriosity(false);
+      expect(await curiosityHolds()).toEqual([expect.objectContaining({ moment: null })]);
+      await setHidden(curiosity.messageId, false);
+      await verifyCuriosity(true);
+
+      const mailAt = new Date();
+      const mail = mailMoment(
+        {
+          channelMessageId: `gmail:${randomUUID()}`,
+          fromEmail: 'sender@example.test',
+          fromName: null,
+          subject: 'Synthetic mail requiring review',
+          category: 'personal',
+          importance: 4,
+        },
+        'UTC',
+        mailAt,
+      );
+      const mailNotice = await pulse.admitNotice({
+        agentId: owner,
+        observationFence: question.observationFence,
+        moment: { key: mail.key, kind: mail.kind, summary: mail.text },
+        now: mailAt,
+        pacing: { gapSince: mailAt, windowSince: mailAt, dailyCap: 6 },
+        notice: { text: mail.text, extraParts: [{ type: 'data-card', data: mail.card }] },
+        suggestion: {
+          ...required(mail.suggestion),
+          origin: 'pulse',
+          expiresAt: new Date(+mailAt + hour),
+        },
+      });
+      if (mailNotice.status !== 'persisted')
+        throw new Error(`Missing saved mail action: ${mailNotice.status}`);
+      issued.messages.push(mailNotice.messageId);
+      issued.moments.push(mailNotice.momentId);
+      const mailSuggestion = await suggestionId(mailNotice.messageId);
+      const setMailHidden = (hidden: boolean) => setHidden(mailNotice.messageId, hidden);
+      const dismissMail = async () => {
+        const result = store
+          ? await new FirestoreSuggestionDecisionRepository(store, owner).decide(
+              mailSuggestion,
+              'dismissed',
+            )
+          : await decideSuggestion(required(db), mailSuggestion, 'dismissed');
+        expect(result).toMatchObject({ ok: true });
+        expect(await savedRow(mailSuggestion)).toMatchObject({ status: 'dismissed' });
+      };
+      const rating = store
+        ? new FirestorePulseCardRatingRepository(store)
+        : createPostgresPulseCardRatingRepository(required(db));
+      expect(
+        await rating.rating(
+          {
+            agentId: owner,
+            conversationId: mailNotice.conversationId,
+            messageId: mailNotice.messageId,
+            cardId: mail.key,
+          },
+          { verdict: 'not_useful', operationId: randomUUID(), expectedRevision: 0 },
+        ),
+      ).toMatchObject({
+        conflict: false,
+        receipt: { verdict: 'not_useful', revision: 1 },
+      });
+      const readRatings = store
+        ? firestorePulseCardRatings(store)
+        : postgresPulseCardRatings(required(db));
+      const mailRating = async () =>
+        (await pulseCardRatingsView(readRatings, owner, reportAt()))?.find(
+          ({ label }) => label === 'Mail actions',
+        );
+      expect(await mailRating()).toMatchObject({ eligible: 1, rated: 1, useful: 0 });
+      expect(await read(owner, reportAt(), 'mail-action')).toEqual({ eligible: 1, dismissed: 0 });
+      await setMailHidden(true);
+      expect(await mailRating()).toBeUndefined();
+      expect(await read(owner, reportAt(), 'mail-action')).toEqual({ eligible: 0, dismissed: 0 });
+      await setMailHidden(false);
       trace('saved shipment, recovery, outage and transport controls verified');
       if (process.env.H3_PLAN_REVIEW_BROWSER === '1') {
         if (activityOnly) {
@@ -1542,6 +1754,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
               : decideSuggestion(required(db), selected, 'dismissed'),
           extraDeliveries: {
             ...extraDeliveries,
+            curiosity: { messageId: curiosity.messageId, holdId: required(hold).id },
+            mail: { messageId: mailNotice.messageId, suggestionId: mailSuggestion },
             renewal: { messageId: renewal.messageId, momentId: renewal.momentId, key: renewalKey },
             closure: {
               messageId: closureId,
@@ -1550,6 +1764,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
             },
           },
           settleBriefingCost,
+          dismissMail,
+          setMailHidden,
           setNewPublicationsHidden,
           commitment: {
             momentId: published.momentId,
@@ -1558,6 +1774,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
           },
         });
       } else {
+        await dismissMail();
+        await dismissMail();
         const dismiss = store
           ? () =>
               new FirestoreSuggestionDecisionRepository(store, owner).decide(selected, 'dismissed')
@@ -1569,6 +1787,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(await savedRow(selected)).toEqual(saved);
       }
       expect(await read(owner, new Date())).toEqual({ dismissed: 1, eligible: 2 });
+      expect(await read(owner, reportAt(), 'mail-action')).toEqual({ eligible: 1, dismissed: 1 });
       expect(await savedRow(acceptedId)).toMatchObject({ status: 'accepted' });
       trace('saved dismissal and accepted suggestion read back');
     } catch (error) {
