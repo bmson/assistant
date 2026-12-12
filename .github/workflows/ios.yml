@@ -35,7 +35,6 @@ on:
       - "infra/ios-native-controls.py"
   workflow_dispatch:
 
-
 # One run per pull request or branch: a new push cancels the run it replaces.
 # A main build is never cancelled once it has started; a newer push only replaces
 # one still waiting for a runner. A cancelled run counts as a new push, not a
