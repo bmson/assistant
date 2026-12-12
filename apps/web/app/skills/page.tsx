@@ -5,7 +5,6 @@ import { FirestoreSkillLibraryRepository } from '@assistant/firestore/skill-libr
 import { SkillsPanel, type SkillView } from '@/app/skills/skills-panel';
 import { requireOwner } from '@/auth';
 import { relativeTime } from '@/lib/format';
-import { getApplication } from '@/lib/server';
 import { PageHeader, PageShell } from '@/lib/ui';
 
 export const metadata = { title: 'Skills' };
@@ -17,39 +16,22 @@ export default async function SkillsPage() {
   const now = new Date();
   const config = loadConfig();
   let skills: SkillView[];
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const store = createInstallationStore({
-      projectId: config.GCP_PROJECT,
-      installationId: config.ASSISTANT_WORKSPACE_ID,
-      databaseId: config.FIRESTORE_DATABASE_ID,
-    });
-    try {
-      const rows = await listMobileWorkspaceSkills(
-        new FirestoreSkillLibraryRepository(store),
-        config.FIRESTORE_AGENT_ID,
-      );
-      skills = rows.map((skill) => ({
-        ...skill,
-        createdLabel: `Updated ${relativeTime(new Date(skill.updatedAt), now)}`,
-      }));
-    } finally {
-      await store.db.terminate();
-    }
-  } else {
-    const rows = await getApplication().listSkills();
-    skills = rows.map((s) => ({
-      id: s.id,
-      name: s.name,
-      preconditions: s.preconditions,
-      steps: s.steps,
-      gotchas: s.gotchas,
-      ownerAuthored: s.ownerAuthored,
-      deprecated: s.deprecated,
-      useCount: s.useCount,
-      successCount: s.successCount,
-      failureCount: s.failureCount,
-      createdLabel: `Added ${relativeTime(s.createdAt, now)}`,
+  const store = createInstallationStore({
+    projectId: config.GCP_PROJECT,
+    installationId: config.ASSISTANT_WORKSPACE_ID,
+    databaseId: config.FIRESTORE_DATABASE_ID,
+  });
+  try {
+    const rows = await listMobileWorkspaceSkills(
+      new FirestoreSkillLibraryRepository(store),
+      config.FIRESTORE_AGENT_ID,
+    );
+    skills = rows.map((skill) => ({
+      ...skill,
+      createdLabel: `Updated ${relativeTime(new Date(skill.updatedAt), now)}`,
     }));
+  } finally {
+    await store.db.terminate();
   }
 
   return (

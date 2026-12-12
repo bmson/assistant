@@ -441,6 +441,8 @@ vi.mock('@/lib/server', () => ({
   getGeneratedCards: () => ({}),
   getCallsPorts: async () => ({}),
   getBillingOverview: async () => billingForVisualFixture(),
+  getFirestoreInstallationStore: () => ({}),
+  getWorkspace: () => ({}),
   getApplication: () => ({
     listClosedCommitments: async () =>
       state.empty
@@ -455,76 +457,6 @@ vi.mock('@/lib/server', () => ({
               dueAt: null,
               status: 'resolved',
               updatedAt: new Date(visualNow),
-            },
-          ],
-    getDocuments: async () => ({
-      documents: state.empty
-        ? []
-        : [
-            {
-              id: visualId,
-              title: 'Apartment lease',
-              mime: 'application/pdf',
-              source: 'upload',
-              trust: 'owner',
-              status: 'ready',
-              extractor: 'pdf',
-              chunkCount: 12,
-              bytes: 42800,
-              error: null,
-              createdAt: new Date(visualNow),
-            },
-          ],
-      stats: {
-        total: state.empty ? 0 : 1,
-        ready: state.empty ? 0 : 1,
-        chunks: state.empty ? 0 : 12,
-        pending: 0,
-      },
-      primaryConversationId: visualId,
-    }),
-    getImports: async () => ({
-      sources: state.empty
-        ? []
-        : [
-            {
-              id: visualId,
-              source: 'Old work email',
-              workspacePath: 'import/work-email.mbox',
-              kind: 'email',
-              status: 'done',
-              itemsTotal: 42,
-              itemsProcessed: 42,
-              memoriesSaved: 18,
-              taskId: visualId,
-              error: null,
-              updatedAt: new Date(visualNow),
-            },
-          ],
-      quarantineBySource: { 'Old work email': 2 },
-      unstartedFiles: state.empty ? [] : [{ name: 'family-notes.txt', dir: false }],
-      sourcePagination: { consistency: 'live-keyset', hasMore: false, nextCursor: null },
-      filesPagination: { consistency: 'process-snapshot', hasMore: false, nextCursor: null },
-      sourceAvailability: { status: 'available', version: 1 },
-      filesAvailability: { status: 'available', version: 1 },
-    }),
-    listSkills: async () =>
-      state.empty
-        ? []
-        : [
-            {
-              id: visualId,
-              name: 'Plan a weekend away',
-              preconditions: 'When the owner asks for a short family trip.',
-              steps:
-                'Confirm dates and budget. Offer two places with travel times. Ask before booking.',
-              gotchas: 'Leave space for rest and unplanned time.',
-              ownerAuthored: true,
-              deprecated: false,
-              useCount: 3,
-              successCount: 2,
-              failureCount: 0,
-              createdAt: new Date(visualNow),
             },
           ],
   }),
@@ -578,9 +510,13 @@ vi.mock('@assistant/application/approvals', () => ({
   listApprovalInbox: async () => data().approval,
 }));
 vi.mock('@assistant/application/imports', () => ({
-  getImportOverview: async () => {
-    throw new Error('Firestore import reads are outside this presentation fixture.');
-  },
+  getImportOverview: async () => visualImportOverview(),
+}));
+vi.mock('@/lib/firestore-documents', () => ({
+  getFirestoreDocumentsOverview: async () => visualDocumentsOverview(),
+}));
+vi.mock('@assistant/firestore/skill-library', () => ({
+  FirestoreSkillLibraryRepository: class {},
 }));
 vi.mock('@assistant/application/cards', () => ({
   listSavedCards: async () => data().cards,
@@ -609,7 +545,7 @@ vi.mock('@assistant/application/provider-billing', async () => {
   return { billingCoverageProjection: actual.billingCoverageProjection };
 });
 vi.mock('@assistant/application/goals', () => ({
-  listGoalsDashboard: async () => data().goals,
+  listGoalsDashboardWithRepository: async () => data().goals,
 }));
 vi.mock('@assistant/application/people', () => ({
   listPeopleDirectory: async () => data().people,
@@ -638,9 +574,20 @@ vi.mock('@assistant/application', async () => ({
   getKnowledgeCleanupFindings: async () => data().findings,
   getKnowledgeWorkspaceOverview: async () => data().workspace,
   getKnowledgeMapSnapshot: async () => data().map,
+  listMobileWorkspaceSkills: async () => visualSkillRows(),
 }));
 vi.mock('@assistant/firestore', () => ({
-  createInstallationStore: () => ({ db: { terminate: async () => {} } }),
+  // One configured owner, so the import page's owner check passes without a database.
+  createInstallationStore: () => ({
+    db: { terminate: async () => {} },
+    collection: () => ({
+      limit: () => ({ get: async () => ({ size: 1, docs: [{ get: () => visualId }] }) }),
+    }),
+  }),
+  readPrivacyErasureFence: async () => null,
+  assertPrivacyErasureFenceUnchanged: async () => {},
+  FirestoreGoalReadRepository: class {},
+  FirestoreImportOverviewRepository: class {},
   FirestoreProfileMemoryHubRepository: class {},
 }));
 vi.mock('@assistant/application/tasks', () => ({
@@ -1067,6 +1014,14 @@ it.each(fixtureStates)(
       searchParams: Promise.resolve(page.query ?? {}),
     });
     const html = renderToString(await fixtureLayout(child));
+    // These pages read Firestore only, so the synthetic rows must arrive through that path.
+    const firestoreRow = {
+      documents: 'Apartment lease',
+      goals: 'Plan a relaxed family weekend',
+      import: 'Old work email',
+      skills: 'Plan a weekend away',
+    }[page.productName as string];
+    if (firestoreRow && !page.empty) expect(html).toContain(firestoreRow);
     if (page.productName === 'activity') {
       expect(html).toContain('Plan needs review suggestions');
       expect(html).toContain('Proactive in-app deliveries');
@@ -1275,3 +1230,83 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
   expect(html).toContain('Pulse delivery counts are unavailable.');
   expect(html).not.toContain('0 saved Chat deliveries');
 });
+
+function visualDocumentsOverview() {
+  return {
+    documents: state.empty
+      ? []
+      : [
+          {
+            id: visualId,
+            title: 'Apartment lease',
+            mime: 'application/pdf',
+            source: 'upload',
+            trust: 'owner',
+            status: 'ready',
+            extractor: 'pdf',
+            chunkCount: 12,
+            bytes: 42800,
+            error: null,
+            createdAt: new Date(visualNow),
+          },
+        ],
+    stats: {
+      total: state.empty ? 0 : 1,
+      ready: state.empty ? 0 : 1,
+      chunks: state.empty ? 0 : 12,
+      pending: 0,
+    },
+    primaryConversationId: visualId,
+  };
+}
+
+function visualImportOverview() {
+  return {
+    sources: state.empty
+      ? []
+      : [
+          {
+            id: visualId,
+            source: 'Old work email',
+            workspacePath: 'import/work-email.mbox',
+            kind: 'email',
+            status: 'done',
+            itemsTotal: 42,
+            itemsProcessed: 42,
+            memoriesSaved: 18,
+            taskId: visualId,
+            error: null,
+            updatedAt: new Date(visualNow),
+          },
+        ],
+    quarantineBySource: { 'Old work email': 2 },
+    unstartedFiles: state.empty ? [] : [{ name: 'family-notes.txt', dir: false }],
+    sourcePagination: { consistency: 'live-keyset', hasMore: false, nextCursor: null },
+    filesPagination: { consistency: 'process-snapshot', hasMore: false, nextCursor: null },
+    sourceAvailability: { status: 'available', version: 1 },
+    filesAvailability: { status: 'available', version: 1 },
+  };
+}
+
+function visualSkillRows() {
+  return (
+    state.empty
+      ? []
+      : [
+          {
+            id: visualId,
+            name: 'Plan a weekend away',
+            preconditions: 'When the owner asks for a short family trip.',
+            steps:
+              'Confirm dates and budget. Offer two places with travel times. Ask before booking.',
+            gotchas: 'Leave space for rest and unplanned time.',
+            ownerAuthored: true,
+            deprecated: false,
+            useCount: 3,
+            successCount: 2,
+            failureCount: 0,
+            createdAt: new Date(visualNow),
+          },
+        ]
+  ).map(({ createdAt, ...skill }) => ({ ...skill, updatedAt: createdAt.toISOString() }));
+}

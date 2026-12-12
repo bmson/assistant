@@ -1,19 +1,14 @@
 'use server';
 
-import {
-  decideSuggestion,
-  type SuggestionDecision,
-  snoozeSuggestionUntil,
-} from '@assistant/application/suggestions';
+import type { SuggestionDecision } from '@assistant/application/suggestions';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import { FirestoreSuggestionDecisionRepository } from '@assistant/firestore';
 import { revalidatePath } from 'next/cache';
 import { requireOwner } from '@/auth';
-import { getDb, getFirestoreInstallationStore } from '@/lib/server';
+import { getFirestoreInstallationStore } from '@/lib/server';
 
-function firestoreDecisions(): FirestoreSuggestionDecisionRepository | null {
+function firestoreDecisions(): FirestoreSuggestionDecisionRepository {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER !== 'firestore') return null;
   const problems = validateAgentPersistenceConfig(config);
   if (problems.length) throw new Error(problems.join('; '));
   return new FirestoreSuggestionDecisionRepository(
@@ -34,10 +29,7 @@ export async function decideSuggestionInline(
   decision: SuggestionDecision,
 ): Promise<{ ok: boolean; taskId?: string; error?: string }> {
   await requireOwner();
-  const firestore = firestoreDecisions();
-  const result = firestore
-    ? await firestore.decide(suggestionId, decision)
-    : await decideSuggestion(getDb(), suggestionId, decision);
+  const result = await firestoreDecisions().decide(suggestionId, decision);
   revalidatePath('/');
   revalidatePath('/tasks');
   revalidatePath('/chat', 'layout');
@@ -55,10 +47,7 @@ export async function snoozeSuggestionInline(
   suggestionId: string,
 ): Promise<{ ok: boolean; snoozedUntil?: string; error?: string }> {
   await requireOwner();
-  const firestore = firestoreDecisions();
-  const result = firestore
-    ? await firestore.decide(suggestionId, 'snoozed')
-    : await snoozeSuggestionUntil(getDb(), suggestionId);
+  const result = await firestoreDecisions().decide(suggestionId, 'snoozed');
   revalidatePath('/chat', 'layout');
   return result.ok
     ? { ok: true, snoozedUntil: result.snoozedUntil }
