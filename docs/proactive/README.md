@@ -137,7 +137,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | D2  | 14-day change detection and change digest                              | 3     | M    | D1         | [operator opt-in](d2-calendar-change-digest.md)                              |
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | Household conflict review, timed trip estimates and approved handoffs        |
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | [installed worker, synthetic qualification](d4-leave-times.md)               |
-| D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | Outdoor forecasts in both briefs; evening source checks at append in review |
+| D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | Outdoor forecasts in both briefs; evening source checks at append in review  |
 | D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | in review (birthday logistics, gift idea and thank-you merged)               |
 | D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | synthetic delivery (paycheck, charges, bills, renewals)                      |
 | D8  | School: early dismissal, closures, breaks, forms                       | 3     | M    | C2, C6, C7 | Explicit Sunday and daily pickup, school forms and care gaps                 |
