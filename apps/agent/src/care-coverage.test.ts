@@ -323,7 +323,10 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
           text = 'Show me school and care next week',
           askedAt = now,
           source: 'fixture' | 'durable' = 'fixture',
-          beforeMessage?: () => Promise<unknown>,
+          beforeMessage?: (
+            input: import('@assistant/persistence').AppendMessageInput,
+          ) => Promise<unknown>,
+          capture?: (reply: { id: string; taskId: string; text: string }) => void,
         ) => {
           fixtureTime = askedAt;
           const router = new Proxy(agent.router, {
@@ -359,7 +362,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                     messages: {
                       ...persistence.messages,
                       async append(input) {
-                        if (input.weeklyCareFences?.length) await beforeMessage();
+                        if (input.weeklyCareFences?.length) await beforeMessage(input);
                         return persistence.messages.append(input);
                       },
                     },
@@ -372,11 +375,18 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
           );
           expect(reply).toMatchObject({ outcome: 'done' });
           const history = await chat.listMessages(ownerId, conversationId);
-          const answer = history?.messages.findLast(
-            (message) => message.taskId === taskId && message.role === 'assistant',
-          )?.text;
-          if (!answer) throw new Error('Expected a persisted chat answer');
-          return answer;
+          const answers =
+            history?.messages.filter(
+              (message) => message.taskId === taskId && message.role === 'assistant',
+            ) ?? [];
+          expect(answers).toHaveLength(1);
+          const [answer] = answers;
+          if (!answer?.text) throw new Error('Expected a persisted chat answer');
+          const [reopened] =
+            (await chat.listMessagesByIds(ownerId, conversationId, [answer.id])) ?? [];
+          expect(reopened).toMatchObject({ id: answer.id, taskId, text: answer.text });
+          capture?.({ id: answer.id, taskId, text: answer.text });
+          return answer.text;
         };
 
         // Save school authority and the weekly plan before the morning lead slot.
@@ -801,6 +811,54 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             } else {
               expect(JSON.stringify(morningCard ?? null)).not.toContain('School care');
             }
+            const chatReadbacks: Array<{ id: string; taskId: string; text: string }> = [];
+            if (scenario === 'Caregiver covered') {
+              const question = 'School and care this week';
+              const assertFence = async (
+                input: import('@assistant/persistence').AppendMessageInput,
+              ) => {
+                expect(input.weeklyCaregiverFences).toEqual([
+                  {
+                    ownerId,
+                    revision: consentRevision,
+                    recoveryEpoch: caregiverEpoch,
+                    sourceId,
+                    expiresAt: grant.participant.confirmedCare.selection.window.timeMax,
+                  },
+                ]);
+              };
+              const capture = (reply: (typeof chatReadbacks)[number]) => chatReadbacks.push(reply);
+              const active = await readInChat(
+                question,
+                fixtureTime,
+                'durable',
+                assertFence,
+                capture,
+              );
+              expect(active).toMatch(/2026-11-27[^\n]*Covered 9:00 AM–5:00 PM/);
+              const stale = await readInChat(
+                question,
+                fixtureTime,
+                'durable',
+                async (input) => {
+                  await assertFence(input);
+                  expect(input.text).toMatch(/2026-11-27[^\n]*Covered 9:00 AM–5:00 PM/);
+                  await revokeCaregiver();
+                },
+                capture,
+              );
+              expect(stale).toBe(
+                'Coverage unverified. The care plan or sharing permission changed before this answer was saved.',
+              );
+              if (actualStore) {
+                for (const reply of chatReadbacks) {
+                  const record = (await actualStore.doc('messages', reply.id).get()).data();
+                  expect(record?.text).toBe(reply.text);
+                  expect(record).not.toHaveProperty('weeklyCareFences');
+                  expect(record).not.toHaveProperty('weeklyCaregiverFences');
+                }
+              }
+            }
             expect(fetcher).not.toHaveBeenCalled();
             const proof = process.env.ASSISTANT_C7_ROTA_PROOF_DIR;
             if (proof)
@@ -815,6 +873,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                     sundayCard,
                     morningCard,
                     providerCalls: fetcher.mock.calls.length,
+                    chatReadbacks,
                   },
                   null,
                   2,

@@ -11,6 +11,7 @@ import {
   type SavedNoticeLookup,
   WeeklyCarePlanChanged,
 } from '@assistant/persistence';
+import { firestoreConfirmedCareCurrent } from './household-calendar-consent.js';
 import {
   assertPrivacyErasureGenerationInTransaction,
   assertPrivacyErasureInactiveInTransaction,
@@ -27,6 +28,8 @@ export function messageRecord(
   const {
     notificationOutboxFence: _notificationOutboxFence,
     applicationConfirmationNoticeFence: _applicationConfirmationNoticeFence,
+    weeklyCareFences: _weeklyCareFences,
+    weeklyCaregiverFences: _weeklyCaregiverFences,
     ...messageInput
   } = input;
   const row = {
@@ -160,7 +163,7 @@ export class FirestoreMessageRepository implements MessageRepository {
       const now = this.store.now();
       const row = messageRecord(input, id, now);
       const ownerId = parent.get('agentId');
-      if (input.weeklyCareFences?.length) {
+      if (input.weeklyCareFences?.length || input.weeklyCaregiverFences?.length) {
         if (
           typeof ownerId !== 'string' ||
           input.role !== 'assistant' ||
@@ -168,10 +171,18 @@ export class FirestoreMessageRepository implements MessageRepository {
         )
           throw new WeeklyCarePlanChanged();
         await assertPrivacyErasureInactiveInTransaction(tx, this.store, ownerId);
-        for (const binding of input.weeklyCareFences) {
+        for (const binding of input.weeklyCareFences ?? []) {
           if (
             binding.ownerId !== ownerId ||
             !(await firestoreWeeklyCareCurrent(tx, this.store, binding, now))
+          )
+            throw new WeeklyCarePlanChanged();
+        }
+        for (const binding of input.weeklyCaregiverFences ?? []) {
+          if (
+            !(await firestoreConfirmedCareCurrent(tx, this.store, ownerId, binding, () =>
+              this.store.now(),
+            ))
           )
             throw new WeeklyCarePlanChanged();
         }
