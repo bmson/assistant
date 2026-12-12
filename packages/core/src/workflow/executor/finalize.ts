@@ -245,6 +245,7 @@ async function persistFinalConversationOnce(
   cues?: Cue[],
   prepareCards?: () => Promise<Record<string, unknown>[] | undefined>,
   weeklyCareFences?: PendingFinal['weeklyCareFences'],
+  weeklyCaregiverFences?: PendingFinal['weeklyCaregiverFences'],
 ): Promise<boolean | null> {
   let conversationId = task.conversationId;
   let body = text;
@@ -280,6 +281,7 @@ async function persistFinalConversationOnce(
     }),
     text: body,
     weeklyCareFences,
+    weeklyCaregiverFences,
   };
   // Stop may have revoked the lease while the existence lookup was awaiting.
   // Recheck immediately before starting this write; an already-started append
@@ -287,7 +289,8 @@ async function persistFinalConversationOnce(
   if (!(await canAppend())) return null;
   if (messageRepository) await messageRepository.append(message);
   else {
-    if (weeklyCareFences?.length) throw new WeeklyCarePlanChanged();
+    if (weeklyCareFences?.length || weeklyCaregiverFences?.length)
+      throw new WeeklyCarePlanChanged();
     await persistMessage(db, message);
   }
   return true;
@@ -397,6 +400,7 @@ export async function finalizePendingResponse(
         });
       },
       pending.weeklyCareFences,
+      pending.weeklyCaregiverFences,
     );
   let conversationDelivered: boolean | null;
   try {
@@ -405,8 +409,9 @@ export async function finalizePendingResponse(
     if (!(error instanceof WeeklyCarePlanChanged)) throw error;
     const state = checkpointState ?? taskState(task);
     pending.text =
-      'Coverage unverified. The weekly care plan changed before this answer was saved.';
+      'Coverage unverified. The care plan or sharing permission changed before this answer was saved.';
     pending.weeklyCareFences = undefined;
+    pending.weeklyCaregiverFences = undefined;
     state.pendingFinal = pending;
     if (!(await checkpointTask(deps.persistence?.tasks ?? deps.db, task, state))) return LOST_LEASE;
     conversationDelivered = await appendFinal();

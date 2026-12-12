@@ -174,6 +174,7 @@ export interface AppendMessageInput {
   /** Actual write instant sampled by a transactional notice producer. */
   createdAt?: Date;
   weeklyCareFences?: import('./weekly-care-plan.js').WeeklyCarePlanFence[];
+  weeklyCaregiverFences?: import('./household-calendar-consent.js').ConfirmedCareFence[];
   /** Present only for dashboard notification append; checked inside the message transaction. */
   notificationOutboxFence?: import('./generated-cards.js').NotificationOutboxAppendFence;
   /** A delayed application-confirmation task result; checked in the same append transaction. */
