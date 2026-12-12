@@ -257,6 +257,14 @@ jobs:
         with:
           node-version: 26
           cache: pnpm
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
+        with:
+          version: "576.0.0"
+          install_components: cloud-firestore-emulator
       - run: pnpm install --frozen-lockfile
       - name: Restore build caches
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -293,11 +301,29 @@ jobs:
             cat "$RUNNER_TEMP/assistant-agent.log"
             exit 1
           fi
-      - name: Exercise mobile administration in a real browser
+      - name: Exercise mobile administration in a real browser on Firestore
+        shell: bash
         env:
           SMOKE_BROWSER_CHANNEL: chrome
-          TEST_DATABASE_URL: postgres://assistant:assistant@127.0.0.1:5432/assistant
-        run: pnpm smoke:mobile
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8789
+        run: |
+          gcloud emulators firestore start --host-port="$FIRESTORE_EMULATOR_HOST" --quiet > "$RUNNER_TEMP/firestore.log" 2>&1 &
+          assistant_emulator_pid=$!
+          trap 'kill "$assistant_emulator_pid" 2>/dev/null || true' EXIT
+          assistant_emulator_ready=false
+          for assistant_attempt in {1..60}; do
+            if curl --fail --silent --output /dev/null "http://$FIRESTORE_EMULATOR_HOST"; then
+              assistant_emulator_ready=true
+              break
+            fi
+            if ! kill -0 "$assistant_emulator_pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          if [ "$assistant_emulator_ready" != true ]; then
+            cat "$RUNNER_TEMP/firestore.log"
+            exit 1
+          fi
+          pnpm smoke:mobile
       - name: Remove owned PostgreSQL service
         if: always()
         run: bash infra/ci/postgres-service.sh cleanup
