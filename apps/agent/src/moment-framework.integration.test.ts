@@ -251,7 +251,7 @@ describe('D1 moment framework', () => {
               db,
               persistence,
               router: {} as ExecutorDeps['router'],
-              dispatcher: { toolDefs: () => [] } as ExecutorDeps['dispatcher'],
+              dispatcher: { toolDefs: () => [] } as unknown as ExecutorDeps['dispatcher'],
               pulseConflictCalendarReader,
               notifyOwner,
             };
