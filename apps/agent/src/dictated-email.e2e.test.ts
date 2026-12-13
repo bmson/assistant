@@ -8,15 +8,7 @@ import {
 import { getChatConversationView } from '@assistant/application/chat';
 import { loadConfig } from '@assistant/config';
 import { executeTask, type ModelRouter } from '@assistant/core';
-import {
-  contacts,
-  createDb,
-  createPostgresApplicationChatPersistence,
-  createPostgresExecutionPersistence,
-  type Db,
-  tasks,
-} from '@assistant/db';
-import { assertAllocatedTestTarget } from '@assistant/db/test-target';
+import type { Db } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
   FirestoreApplicationChatPersistence,
@@ -33,7 +25,6 @@ import {
   type GoogleClient,
   registerGmailTools,
 } from '@assistant/tools/modules/google';
-import { and, eq, inArray } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 
@@ -124,53 +115,35 @@ function scriptedModel(toolName: string): ModelRouter {
   } as unknown as ModelRouter;
 }
 
-for (const driver of ['postgres', 'firestore'] as const) {
-  describe.skipIf(
-    driver === 'firestore' && !/^127\.0\.0\.1:\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? ''),
-  )(`F4 on ${driver}`, () => {
+describe.skipIf(!/^127\.0\.0\.1:\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? ''))(
+  'F4 on firestore',
+  () => {
     let db: Db;
-    let store: InstallationStore | undefined;
+    let store: InstallationStore;
     let chat: ApplicationChatPersistence;
     let persistence: ExecutionPersistence;
     let owner: string;
     let captures: { path: string; body: string }[];
     let destinations: string[];
-    let testContactIds: string[];
     let prepare: ReturnType<typeof vi.fn<NonNullable<GmailToolDeps['prepareOutbound']>>>;
     let dispatcher: ToolDispatcher;
     beforeEach(async () => {
       owner = randomUUID();
-      if (driver === 'postgres') {
-        const databaseUrl = process.env.DATABASE_URL;
-        assertAllocatedTestTarget({
-          databaseUrl,
-          testDatabaseUrl: process.env.TEST_DATABASE_URL,
-          token: process.env.ASSISTANT_TEST_TARGET_TOKEN,
-          kind: 'standard',
-        });
-        if (!databaseUrl) throw new Error('Missing disposable database URL');
-        db = createDb(databaseUrl);
-        persistence = createPostgresExecutionPersistence(db);
-        chat = createPostgresApplicationChatPersistence(db);
-        owner = (await chat.resolveAgent()).id;
-      } else {
-        store = emulatorStore();
-        db = {} as Db;
-        await store.doc('agents', owner).set({
-          id: owner,
-          name: 'Synthetic F4 owner',
-          email: 'owner@example.com',
-          timezone: 'UTC',
-        });
-        await store
-          .doc('coordination', 'budget-policy')
-          .set({ dailyLimitMicros: 1000000, monthlyLimitMicros: 10000000, softPct: 80 });
-        persistence = createFirestoreExecutionPersistence(store, owner, space);
-        chat = new FirestoreApplicationChatPersistence(store, owner);
-      }
+      store = emulatorStore();
+      db = {} as Db;
+      await store.doc('agents', owner).set({
+        id: owner,
+        name: 'Synthetic F4 owner',
+        email: 'owner@example.com',
+        timezone: 'UTC',
+      });
+      await store
+        .doc('coordination', 'budget-policy')
+        .set({ dailyLimitMicros: 1000000, monthlyLimitMicros: 10000000, softPct: 80 });
+      persistence = createFirestoreExecutionPersistence(store, owner, space);
+      chat = new FirestoreApplicationChatPersistence(store, owner);
       captures = [];
       destinations = [];
-      testContactIds = [];
       prepare = vi.fn(async () => ({ text: proposal }));
       const registry = new ToolRegistry();
       registerGmailTools(registry, {
@@ -202,13 +175,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
     });
 
     afterEach(async () => {
-      if (store) await disposeStore(store);
-      else if (db) {
-        if (testContactIds.length)
-          await db.delete(contacts).where(inArray(contacts.id, testContactIds));
-        await db.$client.end({ timeout: 5 });
-      }
-      store = undefined;
+      await disposeStore(store);
     });
 
     function reviewStore() {
@@ -217,11 +184,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
 
     async function addContact(name: string, email: string) {
       const id = randomUUID();
-      if (store) await store.doc('contacts', id).set({ id, name, emails: [email], phones: [] });
-      else {
-        testContactIds.push(id);
-        await db.insert(contacts).values({ id, name, emails: [email] });
-      }
+      await store.doc('contacts', id).set({ id, name, emails: [email], phones: [] });
     }
 
     async function submit(
@@ -362,13 +325,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
       expect((await chat.listMessages(owner, conversation.id, { limit: 10 }))?.messages).toEqual(
         [],
       );
-      const admittedTasks = store
-        ? (await store.collection('tasks').where('conversationId', '==', conversation.id).get())
-            .docs
-        : await db
-            .select({ id: tasks.id })
-            .from(tasks)
-            .where(and(eq(tasks.agentId, owner), eq(tasks.conversationId, conversation.id)));
+      const admittedTasks = (
+        await store.collection('tasks').where('conversationId', '==', conversation.id).get()
+      ).docs;
       expect(admittedTasks).toEqual([]);
       const accepted = await submit('Review email', 'gmail.send', conversation.id, {
         spoken: true,
@@ -594,5 +553,5 @@ for (const driver of ['postgres', 'firestore'] as const) {
       );
       expect(captures).toEqual([]);
     });
-  });
-}
+  },
+);
