@@ -98,7 +98,7 @@ On Firestore, the owner can separately turn on **Weekly renewal reminders** in S
 
 Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 2–4 days, L 1–2 weeks.
 
-A13 saved iPhone briefing fallback is in review. Both agenda layouts use the authenticated owner zone when a saved card has no valid zone.
+A13 saved web and iPhone agendas recompute timed rows from stored instants, using the authenticated owner zone when a saved card has no valid zone. Repeated hours carry their UTC offsets. Historical all-day and local labels stay readable.
 
 Saved Calendar conflicts use the card time zone or the authenticated owner zone on web and iPhone. In saved iPhone chat, Calendar details and Sources and details reopen the supporting results under the reply.
 

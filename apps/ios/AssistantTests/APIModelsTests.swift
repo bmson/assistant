@@ -2580,7 +2580,7 @@ final class APIModelsTests: XCTestCase {
         }
         XCTAssertEqual(labels, ["10:30 AM – 11:45 AM", "11:30 AM", "9:00 AM", "All day · through November 19"])
         XCTAssertEqual(items.map(\.timeCategory), [.timed, .timed, .timed, .allDay])
-        XCTAssertEqual(items[0].localTimeLabel(timeZone: nil), "18:30–19:45 UTC")
+        XCTAssertEqual(items[0].localTimeLabel(timeZone: nil), "Time unavailable")
     }
 
     func testBriefingAgendaUsesTrustedOwnerZoneWhenSavedCardZoneIsMissing() throws {
@@ -2591,6 +2591,8 @@ final class APIModelsTests: XCTestCase {
              "start":"2026-11-19T07:45:00Z","end":"2026-11-19T08:15:00Z"},
             {"day":"Timed","title":"Fall-back fixture","time":"07:45–09:15 UTC",
              "start":"2026-11-01T07:45:00Z","end":"2026-11-01T09:15:00Z"},
+            {"day":"Timed","title":"First repeated 1:30","start":"2026-11-01T08:30:00Z"},
+            {"day":"Timed","title":"Second repeated 1:30","start":"2026-11-01T09:30:00Z"},
             {"day":"Timed","title":"Spring-forward fixture","time":"09:45–10:15 UTC",
              "start":"2026-03-08T09:45:00Z","end":"2026-03-08T10:15:00Z"},
             {"day":"All day","title":"All-day fixture","time":"All day · through November 19",
@@ -2604,13 +2606,15 @@ final class APIModelsTests: XCTestCase {
         let ownerZone = "America/Los_Angeles"
         let ownerLabels = [
             "Nov 18, 2026 at 11:45 PM – Nov 19, 2026 at 12:15 AM",
-            "12:45 AM – 1:15 AM",
-            "1:45 AM – 3:15 AM",
+            "12:45 AM GMT-7 – 1:15 AM GMT-8",
+            "1:30 AM GMT-7",
+            "1:30 AM GMT-8",
+            "1:45 AM GMT-8 – 3:15 AM GMT-7",
             "All day · through November 19",
             "9:00 AM",
         ]
-        let storedLabels = ["07:45–08:15 UTC", "07:45–09:15 UTC", "09:45–10:15 UTC",
-                            "All day · through November 19", "9:00 AM"]
+        let storedLabels = Array(repeating: "Time unavailable", count: 5) +
+            ["All day · through November 19", "9:00 AM"]
 
         for presentation in [nil, MessageResponseCard.BriefingCard.Presentation.calendarAgenda] {
             var payload = data
@@ -2634,7 +2638,7 @@ final class APIModelsTests: XCTestCase {
             XCTAssertEqual(try labels(cardZone: "Not/AZone", ownerZone: ownerZone), ownerLabels)
             XCTAssertEqual(try labels(cardZone: ownerZone, ownerZone: nil), ownerLabels)
             XCTAssertEqual(try labels(cardZone: "Asia/Tokyo", ownerZone: ownerZone),
-                           ["4:45 PM – 5:15 PM", "4:45 PM – 6:15 PM", "6:45 PM – 7:15 PM",
+                           ["4:45 PM – 5:15 PM", "4:45 PM – 6:15 PM", "5:30 PM", "6:30 PM", "6:45 PM – 7:15 PM",
                             "All day · through November 19", "9:00 AM"])
             XCTAssertEqual(try labels(cardZone: nil, ownerZone: nil), storedLabels)
             XCTAssertEqual(try labels(cardZone: nil, ownerZone: "Not/AZone"), storedLabels)

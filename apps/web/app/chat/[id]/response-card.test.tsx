@@ -253,6 +253,75 @@ describe('calendar agenda briefing', () => {
   const renderAgenda = (card: Record<string, unknown>) =>
     renderToStaticMarkup(<ResponseCards cards={[card]} timeZone="UTC" />);
 
+  it.each(['daily briefing', 'calendar-agenda', 'legacy agenda'] as const)(
+    'reopens %s using trusted clocks rather than UTC labels',
+    (layout) => {
+      const items = [
+        {
+          day: 'Timed',
+          title: 'First repeated hour',
+          time: '08:30 UTC',
+          start: '2026-11-01T08:30:00Z',
+        },
+        { day: 'Timed', title: 'Second repeated hour', start: '2026-11-01T09:30:00Z' },
+        {
+          day: 'Timed',
+          title: 'Crossing midnight',
+          start: '2026-11-19T07:45:00Z',
+          end: '2026-11-19T08:15:00Z',
+        },
+        {
+          day: 'Timed',
+          title: 'Spring transition',
+          start: '2026-03-08T09:45:00Z',
+          end: '2026-03-08T10:15:00Z',
+        },
+        {
+          day: 'All day',
+          title: 'Civil date',
+          time: 'All day · through November 19',
+          start: '2026-11-19T08:00:00Z',
+        },
+        {
+          day: 'Timed',
+          title: 'Unanchored source clock',
+          time: '13:45 UTC',
+          start: '2026-11-19T13:45:00',
+        },
+      ];
+      const card = {
+        kind: layout === 'legacy agenda' ? 'agenda' : 'briefing',
+        id: 'saved-boundaries',
+        presentation: layout === 'calendar-agenda' ? 'calendar-agenda' : undefined,
+        timeZone: 'Invalid/Zone',
+        ...(layout === 'legacy agenda'
+          ? { items }
+          : {
+              sections: [{ type: 'agenda', title: 'Saved events', items }],
+            }),
+      };
+      const render = (timeZone: string, candidate = card) =>
+        renderToStaticMarkup(<ResponseCards cards={[candidate]} timeZone={timeZone} />);
+      const owner = render('America/Los_Angeles');
+      expect(owner).toContain('1:30 AM GMT-7');
+      expect(owner).toContain('1:30 AM GMT-8');
+      expect(owner).toContain('Nov 18, 2026');
+      expect(owner).toContain('11:45 PM');
+      expect(owner).toContain('Nov 19, 2026');
+      expect(owner).toContain('12:15 AM');
+      expect(owner).toContain('1:45 AM GMT-8');
+      expect(owner).toContain('3:15 AM GMT-7');
+      expect(owner).toContain('All day · through November 19');
+      expect(owner).toContain('Unanchored source clock');
+      expect(owner).toContain('Time unavailable');
+      expect(owner).not.toContain('08:30 UTC');
+      expect(owner).not.toContain('13:45 UTC');
+      expect(render('Not/AZone')).not.toContain('08:30 UTC');
+      const explicit = render('Asia/Tokyo', { ...card, timeZone: 'America/Los_Angeles' });
+      expect(explicit).toBe(owner);
+    },
+  );
+
   it('shows one compact recovery line and keeps source details in a closed disclosure', () => {
     const card = makeCard(1);
     card.compactCoverage =
