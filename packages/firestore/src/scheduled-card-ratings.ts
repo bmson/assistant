@@ -104,9 +104,14 @@ export function prepareScheduledCardRatings(
   });
   const sourceEnvelope =
     source === 'morning-stack' ? morningSourceRatingEnvelope(parts, taskId) : null;
-  const sources = (sourceEnvelope?.rows ?? []).flatMap(({ cardId, kind }) => {
+  const sourceMarkers = new Set<number>();
+  const embeddedSourceIds: string[] = [];
+  const sources = (sourceEnvelope?.rows ?? []).flatMap(({ cardId, kind, standalone }) => {
     const proof = sourceProofs?.get(cardId);
-    return proof?.kind === kind ? [{ cardId, morningSourceProof: proof }] : [];
+    if (proof?.kind !== kind) return [];
+    if (standalone) sourceMarkers.add(standalone.index);
+    else embeddedSourceIds.push(cardId);
+    return [{ cardId, morningSourceProof: proof }];
   });
   const weatherEnvelope =
     source === 'evening-look-ahead' && eveningWeather
@@ -144,6 +149,7 @@ export function prepareScheduledCardRatings(
       const target = targets.get(index);
       if (
         !target &&
+        !sourceMarkers.has(index) &&
         envelope?.index !== index &&
         sourceEnvelope?.index !== index &&
         weatherEnvelope?.index !== index
@@ -152,7 +158,7 @@ export function prepareScheduledCardRatings(
       const cardPart = part as { type: string; data: Record<string, unknown> };
       const data = { ...cardPart.data };
       if (target?.kind === newsDigestKind) data.newsDigestRatingId = target.cardId;
-      else if (target) data.pulseRatingAvailable = true;
+      else if (target || sourceMarkers.has(index)) data.pulseRatingAvailable = true;
       if (envelope?.index === index) {
         delete data.ordinaryCommitmentRatingIds;
         if (ordinary.length)
@@ -160,7 +166,7 @@ export function prepareScheduledCardRatings(
       }
       if (sourceEnvelope?.index === index) {
         delete data.morningSourceRatingIds;
-        if (sources.length) data.morningSourceRatingIds = sources.map(({ cardId }) => cardId);
+        if (embeddedSourceIds.length) data.morningSourceRatingIds = embeddedSourceIds;
       }
       if (weatherEnvelope?.index === index) {
         delete data.eveningWeatherRatingIds;

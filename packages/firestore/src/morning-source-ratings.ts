@@ -1,21 +1,28 @@
 import {
   type BirthdayGiftReference,
   type BirthdayReminder,
+  type BriefingDelivery,
   birthdayGiftOrderTarget,
   birthdayReminderIsCurrent,
   birthdayStackLeadMomentKey,
+  briefingDeliveryFromSource,
   currentSchoolDeadlineCandidates,
   type InvitationReminderSlot,
   momentReceiptId,
+  ownerLocalDay,
+  parseSignal,
   type Records,
+  readDeliveryNoticeCard,
   type SchoolDeadlineCandidate,
   sameBirthdayGift,
   sameBirthdayGiftTarget,
+  sameBriefingDelivery,
   savedMorningStackParts,
   schoolDeadlineMomentKey,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
 import { readFirestoreBirthdayOrderFeedbackAuthority } from './birthday-gift-idea.js';
+import { readFirestoreDeliveryText } from './briefing.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
 import { readFirestoreSchoolDeadlines } from './school-deadline-briefing.js';
 import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
@@ -27,6 +34,7 @@ type SchoolProof = Pick<
   'ingestId' | 'messageId' | 'providerMessageId' | 'revision' | 'bodyHash'
 >;
 export type MorningSourceRatingProof =
+  | { kind: 'delivery-today'; delivery: BriefingDelivery }
   | {
       kind: 'school-form-deadline';
       deadline: SchoolProof;
@@ -44,7 +52,12 @@ export type MorningSourceRatingProof =
       gift: BirthdayGiftReference;
     };
 
-type Row = { title?: unknown; publishedMomentKey?: unknown; source?: { href?: unknown } };
+type Row = {
+  title?: unknown;
+  detail?: unknown;
+  publishedMomentKey?: unknown;
+  source?: { href?: unknown };
+};
 const sectionsForRating = [
   {
     title: 'School deadlines',
@@ -70,7 +83,20 @@ const sectionsForRating = [
     kind: 'occasion-lead',
     key: /^occasion-lead:gift-order:/,
   },
+  {
+    title: 'Other deliveries today',
+    type: 'upcoming',
+    kind: 'delivery-today',
+    key: /^delivery-today:gmail:[^\s/]{1,180}$/,
+  },
 ] as const;
+
+type MorningSourceRow = {
+  cardId: string;
+  kind: MorningSourceRatingProof['kind'];
+  row: Row;
+  standalone?: { index: number; available: boolean; date: string };
+};
 
 export function morningSourceRatingEnvelope(parts: readonly unknown[], taskId: string) {
   const stack = savedMorningStackParts(parts, taskId);
@@ -90,7 +116,7 @@ export function morningSourceRatingEnvelope(parts: readonly unknown[], taskId: s
     if (Array.isArray(section?.items))
       for (const row of section.items) count(row?.publishedMomentKey);
   }
-  const rows = sections.flatMap((section) => {
+  const rows: MorningSourceRow[] = sections.flatMap((section) => {
     const matches = sectionsForRating.filter(
       ({ type, title }) => section?.type === type && section.title === title,
     );
@@ -115,6 +141,29 @@ export function morningSourceRatingEnvelope(parts: readonly unknown[], taskId: s
         : [];
     });
   });
+  const supportingCards = parts.slice(stack.firstCardIndex + stack.cards.length);
+  for (const [offset, part] of supportingCards.entries()) {
+    const data = (part as { data?: { id?: unknown; pulseRatingAvailable?: unknown } } | null)?.data;
+    const id = data?.id;
+    if (
+      typeof id !== 'string' ||
+      counts.get(id) !== 1 ||
+      !/^delivery-today:gmail:[^\s/]{1,180}$/.test(id)
+    )
+      continue;
+    const card = readDeliveryNoticeCard([part], id);
+    if (!card) continue;
+    rows.push({
+      cardId: id,
+      kind: 'delivery-today',
+      row: { title: card.data.title },
+      standalone: {
+        index: stack.firstCardIndex + stack.cards.length + offset,
+        available: data?.pulseRatingAvailable === true,
+        date: card.date,
+      },
+    });
+  }
   return { index, rows, marker: data.morningSourceRatingIds };
 }
 
@@ -122,16 +171,14 @@ export function savedMorningSourceRatingRows(parts: unknown, taskId: string) {
   if (!Array.isArray(parts)) return [];
   const envelope = morningSourceRatingEnvelope(parts, taskId);
   const ids = envelope?.marker;
-  if (
-    !envelope ||
-    !Array.isArray(ids) ||
-    !ids.length ||
-    ids.length > 21 ||
-    new Set(ids).size !== ids.length
-  )
-    return [];
-  const rows = envelope.rows.filter(({ cardId }) => ids.includes(cardId));
-  return rows.length === ids.length ? rows : [];
+  if (!envelope) return [];
+  const standalone = envelope.rows.filter(({ standalone }) => standalone?.available === true);
+  if (!Array.isArray(ids) || !ids.length || ids.length > 28 || new Set(ids).size !== ids.length)
+    return standalone;
+  const rows = envelope.rows.filter(
+    ({ cardId, standalone }) => !standalone && ids.includes(cardId),
+  );
+  return rows.length === ids.length ? [...rows, ...standalone] : standalone;
 }
 
 type SavedRow = ReturnType<typeof savedMorningSourceRatingRows>[number];
@@ -160,12 +207,15 @@ export async function liveMorningSourceRatingKeys(
     entries.map(async ({ row, proof }) => {
       if (!proof || proof.kind !== row.kind) return null;
       const { cardId } = row;
-      const school = proof.kind === 'school-form-deadline';
-      const id = school
+      const momentKind =
+        proof.kind === 'school-form-deadline' || proof.kind === 'delivery-today'
+          ? proof.kind
+          : null;
+      const id = momentKind
         ? proactiveMomentDocumentId(agentId, cardId)
         : momentReceiptId(agentId, cardId);
       const scan = await tx.get(
-        store.doc(school ? 'proactiveMoments' : 'commitmentDigestMentions', id),
+        store.doc(momentKind ? 'proactiveMoments' : 'commitmentDigestMentions', id),
       );
       const receipt = decodeRecord<Records['commitmentDigestMentions'] | undefined>(scan.data());
       if (
@@ -174,10 +224,47 @@ export async function liveMorningSourceRatingKeys(
         receipt.momentKey !== cardId ||
         receipt.messageId !== message.id ||
         !(receipt.deliveredAt instanceof Date) ||
-        +receipt.deliveredAt !== +message.createdAt ||
-        (school && scan.get('kind') !== 'school-form-deadline')
+        (proof.kind !== 'delivery-today' && +receipt.deliveredAt !== +message.createdAt) ||
+        (momentKind && scan.get('kind') !== momentKind)
       )
         return null;
+      if (proof.kind === 'delivery-today') {
+        const expected = proof.delivery;
+        if (
+          expected?.momentKey !== cardId ||
+          !/^[a-f0-9]{64}$/.test(expected.signalId) ||
+          typeof expected.ingestId !== 'string' ||
+          !expected.ingestId ||
+          expected.ingestId.length > 512 ||
+          ownerLocalDay(owner.timezone, receipt.deliveredAt) !== expected.deliveryDate ||
+          row.row.title !== `Delivery ${expected.shipmentReference} expected today` ||
+          (row.standalone
+            ? row.standalone.date !== expected.deliveryDate
+            : row.row.detail !== `${expected.deliveryDate} · Is someone home?`)
+        )
+          return null;
+        const [signalDoc, ingestDoc] = await tx.getAll(
+          store.doc('signals', expected.signalId),
+          store.doc('emailIngest', expected.ingestId),
+        );
+        const ingest = decodeRecord<Records['emailIngest'] | undefined>(ingestDoc?.data());
+        if (ingest?.id !== expected.ingestId || !signalDoc?.exists) return null;
+        const text = await readFirestoreDeliveryText(store, agentId, ingest, tx, true);
+        return text !== null &&
+          sameBriefingDelivery(
+            briefingDeliveryFromSource(
+              parseSignal(decodeRecord(signalDoc.data())),
+              ingest,
+              text,
+              agentId,
+              expected.deliveryDate,
+              store.now(),
+            ),
+            expected,
+          )
+          ? cardId
+          : null;
+      }
       if (proof.kind === 'school-form-deadline') {
         const preference = await readFirestoreSchoolDeadlinePreference(store, agentId, tx);
         if (

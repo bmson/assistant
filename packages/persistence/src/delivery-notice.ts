@@ -56,7 +56,7 @@ export type DeliveryNoticeTarget = {
   choice?: DeliveryNoticeChoice;
 };
 
-function readDeliveryNoticeCard(parts: readonly unknown[], cardId: string) {
+export function readDeliveryNoticeCard(parts: readonly unknown[], cardId: string) {
   const matches = parts.flatMap((part, index) => {
     const parsed = cardSchema.safeParse(part);
     return parsed.success && parsed.data.data.id === cardId

@@ -1243,7 +1243,8 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           inactiveDeliveryKeys.push(momentKey);
           continue;
         }
-        if (!isEvening)
+        if (!isEvening) {
+          morningSourceRatings.set(momentKey, { kind: 'delivery-today', delivery });
           deliveryMoments.push({
             id,
             agentId: this.agentId,
@@ -1253,6 +1254,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             pinged: false,
             deliveredAt: input.now,
           });
+        }
       }
       const school = input.schoolDeadlines;
       const schoolPref = school
@@ -1880,7 +1882,10 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           }),
         );
       for (const moment of deliveryMoments)
-        tx.create(this.store.doc('proactiveMoments', moment.id), encodeRecord(moment));
+        tx.create(
+          this.store.doc('proactiveMoments', moment.id),
+          encodeRecord({ ...moment, messageId }),
+        );
       if (grounded && groundedMoment) {
         tx.create(
           groundedMoment,
