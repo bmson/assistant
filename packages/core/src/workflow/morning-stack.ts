@@ -311,6 +311,7 @@ export function selectMorningStack(input: {
   timeZone: string;
   deliveries: readonly BriefingDelivery[];
   rankingV2?: boolean;
+  preferenceWeights?: ReadonlyMap<string, number>;
   groundedBill: GroundedBill | null;
   promiseNomination?: string | null;
   commitments: readonly Records['commitments'][];
@@ -762,6 +763,13 @@ export function selectMorningStack(input: {
     };
   });
 
+  const rankedScore = ({
+    score,
+    activityKind,
+  }: {
+    score: number;
+    activityKind: MorningStackActivityKind;
+  }) => score * (input.preferenceWeights?.get(activityKind) ?? 1);
   const ranked = [
     ...(invoice ? [invoice] : []),
     ...shipments,
@@ -784,7 +792,7 @@ export function selectMorningStack(input: {
     if (a.due < 0 || b.due < 0)
       return a.due - b.due || a.part.data.id.localeCompare(b.part.data.id);
     return (
-      (input.rankingV2 ? b.score - a.score : 0) ||
+      (input.rankingV2 ? rankedScore(b) - rankedScore(a) : 0) ||
       a.due - b.due ||
       a.part.data.id.localeCompare(b.part.data.id)
     );

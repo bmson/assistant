@@ -59,8 +59,8 @@ export type ReadPulseCardRatings = (input: {
   since: Date;
   until: Date;
   limit: number;
-  /** Preference learning uses only explicit Pulse votes saved before the decision. */
-  source?: 'pulse';
+  /** Ranking uses explicit votes from its own surface, saved before the decision. */
+  source?: 'pulse' | 'morning-stack';
 }) => Promise<{ kind: string; verdict: PulseCardVerdict | null }[]>;
 
 const rankedCards = {

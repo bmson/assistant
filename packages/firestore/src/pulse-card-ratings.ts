@@ -137,14 +137,21 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
         );
         if (snapshot.size >= limit) throw new Error('Pulse rating read exceeded its bound');
         const scheduled = snapshot.docs.flatMap((doc) => {
-          if (source === 'pulse' || !isScheduledCardRatingSource(doc.get('source'))) return [];
+          const surface = doc.get('source');
+          if (
+            source === 'pulse' ||
+            !isScheduledCardRatingSource(surface) ||
+            (source && surface !== source)
+          )
+            return [];
           const binding = decodeRecord<ScheduledCardRatings>(doc.data());
           return typeof binding.messageId === 'string' && doc.id === documentKey(binding.messageId)
             ? [binding]
             : [];
         });
         const ratings = snapshot.docs.flatMap((doc) => {
-          if (isScheduledCardRatingSource(doc.get('source'))) return [];
+          if (source === 'morning-stack' || isScheduledCardRatingSource(doc.get('source')))
+            return [];
           const rating = decodeRecord<PulseCardRating>(doc.data());
           if (
             source === 'pulse' &&
@@ -200,11 +207,14 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             );
             if (!message?.conversationId) return [];
             const cards = await readScheduledCardRatings(tx, store, agentId, binding, message);
-            return cards.map(({ card, kind }) => ({
-              kind,
-              verdict: card.verdict,
-              chatId: message.conversationId,
-            }));
+            return cards.flatMap(({ card, kind }) => {
+              if (
+                source === 'morning-stack' &&
+                (!(card.ratedAt instanceof Date) || !(+card.ratedAt < +until))
+              )
+                return [];
+              return [{ kind, verdict: card.verdict, chatId: message.conversationId }];
+            });
           }),
         );
         deliveries.push(...rated.flat());

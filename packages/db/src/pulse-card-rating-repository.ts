@@ -81,6 +81,7 @@ export function createPostgresPulseCardRatingRepository(db: Db): PulseCardRating
 
 export function postgresPulseCardRatings(db: Db): ReadPulseCardRatings {
   return async ({ agentId, since, until, limit, source }) => {
+    if (source === 'morning-stack') return [];
     const deliveries = await db
       .select({ rating: pulseCardRatings, moment: proactiveMoments, message: messages })
       .from(pulseCardRatings)
