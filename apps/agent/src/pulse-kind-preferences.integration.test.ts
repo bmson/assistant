@@ -14,6 +14,7 @@ import {
   type EmailContentProvenanceSnapshot,
   extractBillEmailEvidence,
   extractPracticeChangeMail,
+  momentReceiptId,
   notificationLeg,
   PULSE_SCHEDULE,
   type PulseRepository,
@@ -527,16 +528,24 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         return head ? { threadId, ...head } : null;
       });
       const notifyOwner = vi.fn(async () => notificationLeg('push', 'delivered'));
+      const firstDay = new Date('2026-11-19T22:30:00Z');
+      const schedule = new FirestoreScheduleRepository(f.store);
+      await schedule.ensure({
+        agentId,
+        name: PULSE_SCHEDULE,
+        enabled: true,
+        cron: '*/5 * * * *',
+        nextRunAt: firstDay,
+        taskTemplate: { type: 'scheduled', job: 'pulse.check' },
+      });
       const run = async (now: Date, expected: string) => {
         reader.mockClear();
-        const { task } = await f.execution.tasks.createTask({
-          agentId,
-          type: 'scheduled',
-          trust: 'assistant',
-          trigger: { source: 'schedule', payload: { job: 'pulse.check' } },
-        });
         vi.useFakeTimers({ toFake: ['Date'], now });
+        let taskId: string;
         try {
+          const [fired] = await runScheduleBatch(schedule, timezone, { now });
+          if (!fired || fired.schedule !== PULSE_SCHEDULE) throw new Error('Missing Pulse firing');
+          taskId = fired.taskId;
           const result = await executeTask(
             {
               db: f.db,
@@ -546,7 +555,7 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
               emailThreadReader: reader,
               notifyOwner,
             },
-            task.id,
+            taskId,
           );
           expect(result.outcome).toBe('done');
           expect(result.detail).toContain(expected);
@@ -555,7 +564,7 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         }
         const reads = reader.mock.calls.map(([{ threadId }]) => threadId);
         expect(reads.length).toBeLessThanOrEqual(5);
-        return { taskId: task.id, notices: await f.readNotices(task.id), reads };
+        return { taskId, notices: await f.readNotices(taskId), reads };
       };
       const expectSaved = (runResult: Awaited<ReturnType<typeof run>>, key: string) => {
         expect(runResult.notices).toHaveLength(1);
@@ -569,12 +578,26 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         );
       };
 
-      const firstDay = new Date('2026-11-19T22:30:00Z');
       const first = await seedSources(firstDay, 19);
       const bill = await run(firstDay, 'bill-due');
       expect(bill.reads).toContain(first.practiceThread);
       expect(bill.reads).toContain(first.billThread);
       expectSaved(bill, first.billKey);
+      const firstRun = await readFirestorePulseActivity(f.store, agentId, new Date(+firstDay + 1));
+      expect(firstRun).toEqual([
+        {
+          version: 1,
+          recordedAt: firstDay,
+          candidates: expect.arrayContaining([
+            { kind: 'bill-due', key: momentReceiptId(agentId, first.billKey), hold: null },
+            {
+              kind: 'practice-change',
+              key: momentReceiptId(agentId, first.practiceKey),
+              hold: 'another-pulse-card',
+            },
+          ]),
+        },
+      ]);
       const practice = await run(new Date('2026-11-19T23:35:00Z'), 'practice-change');
       expectSaved(practice, first.practiceKey);
       const repeat = await run(new Date('2026-11-20T00:40:00Z'), 'kind-disabled');
