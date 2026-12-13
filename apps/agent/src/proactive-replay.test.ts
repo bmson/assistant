@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { appendFileSync, writeFileSync } from 'node:fs';
 import type { ClientHttp2Session } from 'node:http2';
 import { join } from 'node:path';
-import { getChatConversationView } from '@assistant/application/chat';
+import { getChatConversationView, pulseCardRating } from '@assistant/application/chat';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { runBriefing, runDueSchedules } from '@assistant/core';
 import { runScheduleBatch } from '@assistant/core/workflow/schedules';
@@ -29,6 +29,7 @@ import {
   createFirestoreExecutionPersistence,
   createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
+  FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
   firestoreBillNotice,
   firestoreDeliveryNotice,
@@ -2093,15 +2094,18 @@ describe('frozen proactive replay', () => {
 
           // Exercise a normal scheduled briefing with multiple delivery cards and an
           // independent conflict. The existing shipment-only cases above keep their no-ping path.
+          const mixedMail = [];
           for (const tag of ['21', '22']) {
-            await admitDeliveryMail(
-              {
-                ...deliveryMail.original,
-                date: '2026-12-15',
-                receivedAt: '2026-12-15T15:00:00.000Z',
-                body: `Store delivery SYN-DELIVERY-${tag} is scheduled for 2026-12-15.`,
-              },
-              `ordinary-briefing-delivery-${tag}`,
+            mixedMail.push(
+              await admitDeliveryMail(
+                {
+                  ...deliveryMail.original,
+                  date: '2026-12-15',
+                  receivedAt: '2026-12-15T15:00:00.000Z',
+                  body: `Store delivery SYN-DELIVERY-${tag} is scheduled for 2026-12-15.`,
+                },
+                `ordinary-briefing-delivery-${tag}`,
+              ),
             );
           }
           clock = new Date('2026-12-15T15:45:00.000Z');
@@ -2203,6 +2207,58 @@ describe('frozen proactive replay', () => {
             ]),
           );
 
+          const ratingRepository = store ? new FirestorePulseCardRatingRepository(store) : null;
+          const [firstDelivery, siblingDelivery] = mixedMail;
+          if (!firstDelivery || !siblingDelivery)
+            throw new Error('Missing ordinary shipment fixtures');
+          const firstTarget = {
+            agentId,
+            conversationId,
+            messageId,
+            cardId: `delivery-today:${firstDelivery.channelMessageId}`,
+          };
+          const siblingTarget = {
+            ...firstTarget,
+            cardId: `delivery-today:${siblingDelivery.channelMessageId}`,
+          };
+          const feedback = {
+            operationId: randomUUID(),
+            expectedRevision: 0,
+            verdict: 'not_useful',
+            reason: 'already_knew',
+          } as const;
+          if (store && ratingRepository) {
+            expect(saved.parts).toEqual(
+              expect.arrayContaining(
+                [firstTarget, siblingTarget].map(({ cardId }) =>
+                  expect.objectContaining({
+                    data: expect.objectContaining({ id: cardId, pulseRatingAvailable: true }),
+                  }),
+                ),
+              ),
+            );
+            expect(
+              await ratingRepository.rating({ ...firstTarget, agentId: randomUUID() }, feedback),
+            ).toBeNull();
+            const rated = await pulseCardRating(chat, ratingRepository, firstTarget, feedback);
+            expect(rated).toMatchObject({
+              receipt: { verdict: 'not_useful', revision: 1 },
+              feedback: { operationId: feedback.operationId, reason: feedback.reason },
+              conflict: false,
+            });
+            expect(await pulseCardRating(chat, ratingRepository, firstTarget)).toEqual(rated);
+            expect(await pulseCardRating(chat, ratingRepository, firstTarget, feedback)).toEqual(
+              rated,
+            );
+            expect(await pulseCardRating(chat, ratingRepository, siblingTarget)).toMatchObject({
+              receipt: { revision: 0, verdict: null },
+            });
+            await expect(firestoreDeliveryNotice(store, firstTarget)).resolves.toMatchObject({
+              status: 'active',
+              version: 0,
+            });
+          }
+
           clock = new Date(clock.getTime() + 60_000);
           for (let index = 0; index <= DEFAULT_CHAT_MESSAGE_LIMIT; index++) {
             await persistence.messages.append({
@@ -2240,6 +2296,15 @@ describe('frozen proactive replay', () => {
           ).toBeNull();
           expect(await chat.setMessageHidden(agentId, conversationId, messageId, true)).toBe(true);
           expect(await lookup()).toBeNull();
+          if (ratingRepository) {
+            expect(await pulseCardRating(chat, ratingRepository, firstTarget)).toBeNull();
+            expect(
+              await ratingRepository.rating(
+                { ...firstTarget, conversationId: wrongChat.id },
+                feedback,
+              ),
+            ).toBeNull();
+          }
           const briefingEvidence = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
           if (briefingEvidence) {
             writeFileSync(join(briefingEvidence, `${driver}-ordinary-briefing.apns`), payload);
@@ -2281,9 +2346,13 @@ describe('frozen proactive replay', () => {
           const overflowParts = await readMessageParts(overflow.outcome.messageId);
           expect(JSON.stringify(overflowParts)).toContain('Other deliveries today');
           expect(JSON.stringify(overflowParts)).toContain('SYN-DELIVERY-OVERFLOW');
-          expect(JSON.stringify(overflowParts)).not.toContain(
-            'delivery-today:' + overflowMail.channelMessageId,
+          const overflowCardId = `delivery-today:${overflowMail.channelMessageId}`;
+          expect(overflowParts).not.toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ data: expect.objectContaining({ id: overflowCardId }) }),
+            ]),
           );
+          expect(JSON.stringify(overflowParts)).toContain(overflowCardId);
           expect(shipmentPushes).toHaveLength(beforeOverflow + 1);
           const overflowBytes = shipmentPushes[beforeOverflow];
           if (!overflowBytes) throw new Error('Missing generated overflow push');
@@ -2310,6 +2379,38 @@ describe('frozen proactive replay', () => {
             },
           });
           expect(overflowOpen).toMatchObject({ notificationMessageId: overflow.outcome.messageId });
+          if (store && ratingRepository) {
+            expect(overflowParts).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({
+                  data: expect.objectContaining({
+                    kind: 'briefing',
+                    morningSourceRatingIds: expect.arrayContaining([overflowCardId]),
+                  }),
+                }),
+              ]),
+            );
+            const overflowTarget = {
+              agentId,
+              conversationId: overflowPush.conversationId,
+              messageId: overflow.outcome.messageId,
+              cardId: overflowCardId,
+            };
+            const choice = { ...feedback, operationId: randomUUID() };
+            const rated = await pulseCardRating(chat, ratingRepository, overflowTarget, choice);
+            expect(rated).toMatchObject({
+              receipt: { verdict: 'not_useful', revision: 1 },
+              feedback: { operationId: choice.operationId, reason: choice.reason },
+              conflict: false,
+            });
+            expect(await pulseCardRating(chat, ratingRepository, overflowTarget)).toEqual(rated);
+            expect(await firestoreDeliveryNotice(store, overflowTarget)).toBeNull();
+            await store.doc('emailIngest', overflowMail.id).update({ authenticated: false });
+            expect(
+              await pulseCardRating(chat, ratingRepository, overflowTarget, choice),
+            ).toBeNull();
+            expect(await readMessageParts(overflow.outcome.messageId)).toEqual(overflowParts);
+          }
           if (briefingEvidence) {
             writeFileSync(
               join(briefingEvidence, `${driver}-overflow-briefing.apns`),

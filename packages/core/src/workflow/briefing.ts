@@ -3136,9 +3136,10 @@ async function composeBriefing(
                 'Other deliveries today',
                 deliveries
                   .filter(({ momentKey }) => !stack.cards.some(({ data }) => data.id === momentKey))
-                  .map(({ shipmentReference, deliveryDate }) => ({
+                  .map(({ momentKey, shipmentReference, deliveryDate }) => ({
                     title: `Delivery ${shipmentReference} expected today`,
                     detail: `${deliveryDate} · Is someone home?`,
+                    publishedMomentKey: momentKey,
                   })),
               ),
             ].filter((section): section is BriefingSection => section !== undefined)
