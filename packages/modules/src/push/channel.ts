@@ -39,6 +39,7 @@ import {
   PULSE_MAIL_RESOLUTION_CATEGORY,
   pulseMailResolutionTarget,
   pushDeviceKey,
+  reminderOccurrenceOperation,
   sendNotificationOutboxLeg,
   WATCHDOG_OUTAGE_TEXT,
 } from '@assistant/persistence';
@@ -131,6 +132,7 @@ const COMMITMENT_CATEGORY = 'ASSISTANT_COMMITMENT';
 const SNOOZABLE_COMMITMENT_CATEGORY = 'ASSISTANT_COMMITMENT_SNOOZABLE';
 const PULSE_REVIEW_CATEGORY = 'ASSISTANT_PULSE_REVIEW';
 const SHIPMENT_CATEGORY = 'ASSISTANT_SHIPMENT';
+const REMINDER_OCCURRENCE_CATEGORY = 'ASSISTANT_REMINDER_OCCURRENCE';
 const WATCHDOG_BODY = 'Scheduled checks need attention. Open Assistant for details.';
 const ANSWER_READY_TTL_MS = 15 * 60_000;
 const ANSWER_READY_MAX_ATTEMPTS = 3;
@@ -579,6 +581,13 @@ export async function notifyOwnerByPush(
   ) {
     return notificationLeg('push', 'skipped', 'saved-message-destination-invalid');
   }
+  const reminderActions =
+    savedMessage?.kind === 'reminder' && savedMessage.reminderOccurrenceActions
+      ? {
+          reminderSnoozeOperationId: reminderOccurrenceOperation(savedMessage, 'snooze'),
+          reminderDoneOperationId: reminderOccurrenceOperation(savedMessage, 'done'),
+        }
+      : undefined;
   const conversationId = savedMessage?.conversationId ?? input.conversationId;
   const resolutionVersion = pulseMailTarget?.resolutionVersion;
   if (
@@ -623,9 +632,11 @@ export async function notifyOwnerByPush(
             ? COMMITMENT_CATEGORY
             : resolutionVersion !== undefined
               ? PULSE_MAIL_RESOLUTION_CATEGORY
-              : savedMessage?.kind === 'pulse-review'
-                ? PULSE_REVIEW_CATEGORY
-                : UPDATE_CATEGORY,
+              : reminderActions
+                ? REMINDER_OCCURRENCE_CATEGORY
+                : savedMessage?.kind === 'pulse-review'
+                  ? PULSE_REVIEW_CATEGORY
+                  : UPDATE_CATEGORY,
       data: {
         ...(savedCard
           ? { route: 'cards', agentId: agent.id, savedCardId: savedCard.cardId }
@@ -641,6 +652,7 @@ export async function notifyOwnerByPush(
               ? { route: 'activity', agentId: agent.id, activityTaskId: attentionTaskId }
               : privatePushRoute(agent.id, healthCanary)),
         ...shipmentData,
+        ...reminderActions,
         ...(!privateNotice && uuid(conversationId)
           ? { conversationId: conversationId as string }
           : {}),

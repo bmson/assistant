@@ -47,7 +47,7 @@ import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from 
  * Firestore document ID. Keep the uniqueness fence in a separate collection
  * so a schedule can retain its UUID document ID.
  */
-function scheduleNameKey(agentId: string, name: string): string {
+export function scheduleNameKey(agentId: string, name: string): string {
   return createHash('sha256')
     .update(JSON.stringify([agentId, name]))
     .digest('hex');

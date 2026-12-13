@@ -1076,6 +1076,40 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         }
     }
 
+    struct ReminderOccurrenceReceipt: Decodable, Sendable {
+        let decision: ReminderOccurrenceNotificationChoice.Decision
+        let operationId: String
+        let wakeAt: String?
+    }
+
+    func reminderOccurrenceDecision(
+        _ choice: ReminderOccurrenceNotificationChoice, apply: Bool
+    ) async throws -> ReminderOccurrenceReceipt? {
+        var query = [
+            URLQueryItem(name: "conversationId", value: choice.conversationID),
+            URLQueryItem(name: "messageId", value: choice.messageID),
+        ]
+        if !apply { query.append(URLQueryItem(name: "operationId", value: choice.operationID)) }
+        let url = configuration.baseURL.appending(path: "api/mobile/v1/chat/reminder-occurrence")
+            .appending(queryItems: query)
+        var request = makeRequest(url: url)
+        if apply {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = try JSONEncoder().encode([
+                "decision": choice.decision.rawValue, "operationId": choice.operationID,
+            ])
+        }
+        do {
+            let receipt = try await perform(request, as: ReminderOccurrenceReceipt.self)
+            guard receipt.operationId == choice.operationID, receipt.decision == choice.decision,
+                  (receipt.wakeAt != nil) == (choice.decision == .snooze) else { throw APIError.invalidResponse }
+            return receipt
+        } catch APIError.server(status: 404, message: _) {
+            return nil
+        }
+    }
+
     func deliveryNotice(conversationId: String, messageId: String, cardId: String,
                         choice: DeliveryNoticeChoice?) async throws -> DeliveryNoticeState? {
         let endpoint = configuration.baseURL.appending(path: "api/mobile/v1/chat/delivery-notice")

@@ -2928,6 +2928,34 @@ final class APIModelsTests: XCTestCase {
         XCTAssertTrue(previousDay.contains("Nov 25"))
     }
 
+    func testReminderSnoozeFeedbackUsesOwnerTimeAndDistinguishesRepeatedHours() {
+        let operationId = "6d67dbd6-b4ca-4bfb-9106-bd5900c5f887"
+        let first = APIClient.ReminderOccurrenceReceipt(
+            decision: .snooze, operationId: operationId, wakeAt: "2026-11-01T08:30:00.000Z"
+        )
+        let second = APIClient.ReminderOccurrenceReceipt(
+            decision: .snooze, operationId: operationId, wakeAt: "2026-11-01T09:30:00.000Z"
+        )
+        let zone = "America/Los_Angeles"
+        let locale = Locale(identifier: "en_US")
+        let firstFeedback = AppModel.reminderOccurrenceFeedback(first, ownerTimeZoneID: zone, locale: locale)
+        let secondFeedback = AppModel.reminderOccurrenceFeedback(second, ownerTimeZoneID: zone, locale: locale)
+        XCTAssertTrue(firstFeedback.contains("1:30"))
+        XCTAssertTrue(firstFeedback.hasSuffix("GMT-7."))
+        XCTAssertTrue(secondFeedback.contains("1:30"))
+        XCTAssertTrue(secondFeedback.hasSuffix("GMT-8."))
+        XCTAssertEqual(AppModel.reminderOccurrenceFeedback(first, ownerTimeZoneID: nil), "Reminder snoozed.")
+        XCTAssertEqual(AppModel.reminderOccurrenceFeedback(first, ownerTimeZoneID: "Invalid/Zone"), "Reminder snoozed.")
+
+        for wakeAt in [nil, "2026-11-01T01:30:00"] {
+            let unconfirmed = APIClient.ReminderOccurrenceReceipt(decision: .snooze, operationId: operationId, wakeAt: wakeAt)
+            XCTAssertEqual(AppModel.reminderOccurrenceFeedback(unconfirmed, ownerTimeZoneID: zone),
+                           "The reminder change couldn’t be confirmed.")
+        }
+        let done = APIClient.ReminderOccurrenceReceipt(decision: .done, operationId: operationId, wakeAt: nil)
+        XCTAssertEqual(AppModel.reminderOccurrenceFeedback(done, ownerTimeZoneID: zone), "Reminder marked done.")
+    }
+
     func testGeneratedCardValuesReadOnlyWhatTheServerAdmits() {
         XCTAssertEqual(GeneratedCardValue.number("1,190 USD"), 1190)
         XCTAssertEqual(GeneratedCardValue.number("$38.50"), 38.5)

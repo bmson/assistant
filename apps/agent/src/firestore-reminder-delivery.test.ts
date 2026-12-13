@@ -12,7 +12,7 @@ import {
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
 import { remindersModule } from '@assistant/modules';
-import { notificationLeg } from '@assistant/persistence';
+import { notificationLeg, reminderOccurrenceOperation } from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstallationStore } from '../../../packages/firestore/src/store.js';
@@ -207,7 +207,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       const { savedMessageTarget: target } = notifyOwner.mock.calls[0]?.[0] ?? {};
       if (!target) throw new Error('Missing exact reminder target');
       expect(JSON.parse(payload)).toMatchObject({
-        aps: { category: 'ASSISTANT_UPDATE' },
+        aps: { category: 'ASSISTANT_REMINDER_OCCURRENCE' },
+        reminderSnoozeOperationId: reminderOccurrenceOperation(target, 'snooze'),
+        reminderDoneOperationId: reminderOccurrenceOperation(target, 'done'),
         route: 'chat',
         agentId: target.agentId,
         conversationId: target.conversationId,
@@ -244,6 +246,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           agentId,
           conversationId: CHAT_ID,
           messageId: delivered[0]?.id,
+          reminderOccurrenceActions: true,
         },
       });
       expect((await store.doc('tasks', taskId).get()).get('status')).toBe('done');
