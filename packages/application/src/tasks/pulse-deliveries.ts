@@ -19,6 +19,7 @@ const labels = {
   'morning-calendar-birthday': 'Calendar birthdays',
   'morning-school-pickup': 'Morning school pickup changes',
   'morning-school-care': 'Morning school care plans',
+  'break-coverage': 'School break coverage',
   'evening-calendar': 'Evening calendar changes',
   'evening-calendar-conflict': 'Evening calendar conflicts',
   'evening-care': 'Evening care reminders',

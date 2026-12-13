@@ -14,6 +14,9 @@ import {
   pulseNoticeMessageId,
   type ReadSavedPulseDeliveryClaims,
   type Records,
+  schoolBreakCoverageKeys,
+  schoolBreakCoverageKind,
+  schoolCareDeliveryReceiptName,
   shipmentDeliveryKind,
   shipmentNoticeKeys,
 } from '@assistant/persistence';
@@ -32,7 +35,7 @@ import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 // Briefing cards have no separate message reference on historical claims.
 const shipmentMessageReadLimit = 2_000;
 
-async function savedShipmentAndRankedMorningClaims(
+async function savedBriefingDeliveryClaims(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
@@ -52,6 +55,7 @@ async function savedShipmentAndRankedMorningClaims(
 
   const keysByChat = new Map<string, Set<string>>();
   const ranked: { message: RankedMorningMessage; stack: RankedMorningStack }[] = [];
+  const schoolBreaks: { message: Records['messages']; gapKeys: string[] }[] = [];
   for (const document of notices.docs) {
     const row = decodeRecord<Records['messages']>(document.data());
     if (
@@ -66,6 +70,8 @@ async function savedShipmentAndRankedMorningClaims(
     const stack = rankedMorningStack(row);
     if (stack && (stack.cards.length || stack.invitationKeys.length))
       ranked.push({ message: row, stack });
+    const gapKeys = schoolBreakCoverageKeys(row.parts);
+    if (gapKeys.length) schoolBreaks.push({ message: row, gapKeys });
     const keys = shipmentNoticeKeys(row.parts);
     if (keys.length) {
       const chatKeys = keysByChat.get(row.conversationId) ?? new Set<string>();
@@ -78,8 +84,9 @@ async function savedShipmentAndRankedMorningClaims(
   const chatIds = new Set([
     ...keysByChat.keys(),
     ...ranked.map(({ message }) => message.conversationId),
+    ...schoolBreaks.map(({ message }) => message.conversationId),
   ]);
-  if (!chatIds.size) return { shipments: keys, rankedClaims: [] };
+  if (!chatIds.size) return { shipments: keys, rankedClaims: [], schoolBreakClaims: [] };
   const chats = await tx.getAll(...[...chatIds].map((id) => store.doc('conversations', id)));
   const owned = new Set<string>();
   for (const chat of chats) {
@@ -105,7 +112,34 @@ async function savedShipmentAndRankedMorningClaims(
         ),
     )
   ).flat();
-  return { shipments: keys, rankedClaims };
+  const gaps = schoolBreaks
+    .filter(({ message }) => owned.has(message.conversationId) && message.createdAt instanceof Date)
+    .flatMap(({ message, gapKeys }) => gapKeys.map((key) => ({ message, key })));
+  if (gaps.length > pulseDeliveryReadLimit)
+    throw new Error('School-break delivery read exceeded its bound');
+  const receiptNames = new Set(gaps.map(({ key }) => schoolCareDeliveryReceiptName(agentId, key)));
+  const receipts = receiptNames.size
+    ? await tx.getAll(...[...receiptNames].map((name) => store.doc('maintenanceCursors', name)))
+    : [];
+  const byId = new Map(receipts.map((receipt) => [receipt.id, receipt]));
+  const schoolBreakClaims = gaps.flatMap(({ message, key }) => {
+    const name = schoolCareDeliveryReceiptName(agentId, key);
+    const snapshot = byId.get(documentKey(name));
+    const receipt = decodeRecord<Records['maintenanceCursors'] | undefined>(snapshot?.data());
+    return receipt?.name === name &&
+      receipt.cursor === message.id &&
+      receipt.updatedAt instanceof Date &&
+      receipt.updatedAt.getTime() === message.createdAt.getTime()
+      ? [
+          {
+            momentKey: `${schoolBreakCoverageKind}:${key}`,
+            kind: schoolBreakCoverageKind,
+            hasSavedNotice: true,
+          },
+        ]
+      : [];
+  });
+  return { shipments: keys, rankedClaims, schoolBreakClaims };
 }
 
 export async function savedOwnedChatNotice(
@@ -241,7 +275,7 @@ export function firestoreSavedPulseDeliveryClaims(
         if (moments.size > pulseDeliveryReadLimit)
           throw new Error('Pulse delivery read exceeded its bound');
 
-        const { shipments, rankedClaims } = await savedShipmentAndRankedMorningClaims(
+        const { shipments, rankedClaims, schoolBreakClaims } = await savedBriefingDeliveryClaims(
           tx,
           store,
           agentId,
@@ -371,6 +405,7 @@ export function firestoreSavedPulseDeliveryClaims(
           ...claims,
           ...closure,
           ...rankedClaims,
+          ...schoolBreakClaims,
           ...curiosity.map(({ momentKey, kind }) => ({ momentKey, kind, hasSavedNotice: true })),
         ];
       },

@@ -54,6 +54,8 @@ import {
   isWeeklyReviewSchedule,
   ownerLocalDay,
   type Records,
+  schoolBreakCoverageKind,
+  schoolCareDeliveryReceiptName,
   WEEKLY_RENEWAL_LEAD_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
   weeklyRenewalGrantKey,
@@ -137,11 +139,6 @@ type Decision = { week: string; messageId: string | null; delivered: string[] };
 
 function findingKey(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
-}
-
-// Keep Stack delivery receipts out of the pulse pacing ledger.
-function careReceiptName(agentId: string, key: string) {
-  return `school-care-delivery:${agentId}:${key}`;
 }
 
 function readDecision(value: unknown): Decision | null {
@@ -801,7 +798,7 @@ async function runWeeklyReview(
       lead
         ? items.map(({ key, title, detail, closure }) => ({
             ...card,
-            id: `${closure ? 'school-closure' : 'break-coverage'}:${key}`,
+            id: `${closure ? 'school-closure' : schoolBreakCoverageKind}:${key}`,
             sections: [
               { type: 'attention', title: 'School break coverage', items: [{ title, detail }] },
             ],
@@ -938,12 +935,14 @@ async function runWeeklyReview(
         ]);
         for (const childId of staleCaregivers) staleCare.add(childId);
         const refs = receiptKeys.map((key) =>
-          store.doc('maintenanceCursors', careReceiptName(agentId, key)),
+          store.doc('maintenanceCursors', schoolCareDeliveryReceiptName(agentId, key)),
         );
         const receipts = refs.length ? await tx.getAll(...refs) : [];
         const receivedNames = new Set(receipts.map((row) => row.get('name')));
         const received = new Set(
-          receiptKeys.filter((key) => receivedNames.has(careReceiptName(agentId, key))),
+          receiptKeys.filter((key) =>
+            receivedNames.has(schoolCareDeliveryReceiptName(agentId, key)),
+          ),
         );
         const boundSchool = [];
         for (const item of schoolEvidence) {
@@ -1099,7 +1098,7 @@ async function runWeeklyReview(
             });
           }
           for (const key of draft.receiptKeys) {
-            const name = careReceiptName(agentId, key);
+            const name = schoolCareDeliveryReceiptName(agentId, key);
             tx.create(store.doc('maintenanceCursors', name), {
               name,
               cursor: next.messageId,
@@ -1187,13 +1186,15 @@ async function runWeeklyReview(
               .where(
                 inArray(
                   maintenanceCursors.name,
-                  receiptKeys.map((key) => careReceiptName(agentId, key)),
+                  receiptKeys.map((key) => schoolCareDeliveryReceiptName(agentId, key)),
                 ),
               )
           : [];
         const receivedNames = new Set(priorReceipts.map(({ name }) => name));
         const received = new Set(
-          receiptKeys.filter((key) => receivedNames.has(careReceiptName(agentId, key))),
+          receiptKeys.filter((key) =>
+            receivedNames.has(schoolCareDeliveryReceiptName(agentId, key)),
+          ),
         );
         const boundSchool = [];
         for (const item of schoolEvidence) {
@@ -1365,7 +1366,7 @@ async function runWeeklyReview(
         if (draft.receiptKeys.length && next.messageId) {
           await tx.insert(maintenanceCursors).values(
             draft.receiptKeys.map((key) => ({
-              name: careReceiptName(agentId, key),
+              name: schoolCareDeliveryReceiptName(agentId, key),
               cursor: next.messageId,
               updatedAt: at,
             })),

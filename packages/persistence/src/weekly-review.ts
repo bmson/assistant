@@ -22,6 +22,29 @@ export const WEEKLY_RENEWAL_LEAD_SCHEDULE = {
   cron: '0 18 * * 1-6',
 } as const;
 
+/** Keep school-care receipts out of the Pulse pacing ledger. */
+export function schoolCareDeliveryReceiptName(agentId: string, key: string) {
+  return `school-care-delivery:${agentId}:${key}`;
+}
+
+export const schoolBreakCoverageKind = 'break-coverage';
+
+/** The lead publisher uses a separate briefing card for each confirmed gap. */
+export function schoolBreakCoverageKeys(parts: unknown): string[] {
+  if (!Array.isArray(parts)) return [];
+  return [
+    ...new Set(
+      parts.flatMap((part) => {
+        const id = part?.data?.id;
+        if (part?.type !== 'data-card' || part.data?.kind !== 'briefing' || typeof id !== 'string')
+          return [];
+        const key = /^break-coverage:([a-f0-9]{64})$/u.exec(id)?.[1];
+        return key ? [key] : [];
+      }),
+    ),
+  ];
+}
+
 export function isCareLeadSchedule(row: Records['schedules']): boolean {
   return matchesReviewSchedule(row, CARE_LEAD_SCHEDULE);
 }
