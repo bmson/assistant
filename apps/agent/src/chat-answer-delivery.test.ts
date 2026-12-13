@@ -1,18 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { getChatConversationView } from '@assistant/application/chat';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
-import { executeTask, getAgent, TaskStateSchema } from '@assistant/core';
+import { executeTask, TaskStateSchema } from '@assistant/core';
 import { postOwnerNotice } from '@assistant/core/chat';
-import { conversations, messages, notificationOutbox, tasks } from '@assistant/db';
 import { FirestoreApplicationChatPersistence } from '@assistant/firestore';
 import { notificationDeliveryKey } from '@assistant/persistence';
 import { taskFixture } from '@assistant/persistence/testing';
 import { ApnsClient } from '@assistant/tools/modules/push';
 import { TwilioClient } from '@assistant/tools/modules/sms';
-import { and, eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
-import { buildDeps, composeFirestoreAgent } from './deps.js';
+import { composeFirestoreAgent } from './deps.js';
 import { executorDeps } from './executor-deps.js';
 
 afterEach(() => {
@@ -62,64 +60,15 @@ function fakePush() {
 }
 
 describe('secondary conversation answer delivery', () => {
-  it('replays a PostgreSQL final with push and SMS installed but never mirrors or sends SMS', async () => {
-    vi.stubEnv('PERSISTENCE_DRIVER', 'postgres');
-    vi.stubEnv('ASSISTANT_MODULES', 'push,sms');
-    vi.stubEnv('OWNER_PHONE', '+14155550100');
-    const push = fakePush();
-    vi.spyOn(TwilioClient.prototype, 'configured').mockReturnValue(true);
-    const sms = vi
-      .spyOn(TwilioClient.prototype, 'send')
-      .mockRejectedValue(new Error('Unexpected SMS'));
-    const deps = buildDeps();
-    const runtime = executorDeps(deps);
-    const { id: agentId } = await getAgent(deps.db);
-    const secondary = randomUUID();
-    const task = reply(agentId, secondary);
-    const token = randomUUID().replaceAll('-', '').repeat(2);
-    const devices = deps.persistence?.deviceTokens;
-    if (!devices) throw new Error('No device token repository');
-    await devices.register(agentId, { token, platform: 'ios', environment: 'sandbox' });
-    try {
-      await deps.db.insert(conversations).values({ id: secondary, agentId, channel: 'chat' });
-      await deps.db.insert(tasks).values(task);
-      expect(await executeTask(runtime, task.id)).toMatchObject({ outcome: 'done' });
-      expect(await executeTask(runtime, task.id)).toEqual({ outcome: 'not_claimable' });
-      expectPush(push, agentId, secondary);
-      expect(sms).not.toHaveBeenCalled();
-      expect(
-        await deps.db
-          .select({ conversationId: messages.conversationId, text: messages.text })
-          .from(messages)
-          .where(eq(messages.taskId, task.id)),
-      ).toEqual([{ conversationId: secondary, text: 'Private synthetic final answer.' }]);
-      const receipts = await deps.db
-        .select({ adapter: notificationOutbox.adapter, status: notificationOutbox.status })
-        .from(notificationOutbox)
-        .where(
-          and(
-            eq(notificationOutbox.agentId, agentId),
-            eq(
-              notificationOutbox.deliveryKey,
-              notificationDeliveryKey(
-                'outbox',
-                agentId,
-                notificationDeliveryKey('task-answer', task.id),
-              ),
-            ),
-          ),
-        );
-      expect(receipts).toEqual([{ adapter: 'push', status: 'delivered' }]);
-    } finally {
-      await devices.invalidate(token);
-    }
-  });
-
   it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
-    'keeps a Firestore final private on replay and reads a standalone notice from Notifications',
+    'keeps a final private on replay with push and SMS installed, never sends SMS, and reads a standalone notice from Notifications',
     async () => {
       vi.stubEnv('METADATA_SERVER_DETECTION', 'none');
       const push = fakePush();
+      vi.spyOn(TwilioClient.prototype, 'configured').mockReturnValue(true);
+      const sms = vi
+        .spyOn(TwilioClient.prototype, 'send')
+        .mockRejectedValue(new Error('Unexpected SMS'));
       const store = emulatorStore();
       const agentId = randomUUID();
       const secondary = randomUUID();
@@ -129,7 +78,8 @@ describe('secondary conversation answer delivery', () => {
         const deps = composeFirestoreAgent(
           loadConfig({
             PERSISTENCE_DRIVER: 'firestore',
-            ASSISTANT_MODULES: 'push',
+            ASSISTANT_MODULES: 'push,sms',
+            OWNER_PHONE: '+14155550100',
             ASSISTANT_WORKSPACE_ID: store.installationId,
             FIRESTORE_AGENT_ID: agentId,
             FIRESTORE_EMBEDDING_SPACE:
@@ -188,6 +138,7 @@ describe('secondary conversation answer delivery', () => {
           legs: expect.arrayContaining([{ channel: 'push', status: 'delivered' }]),
         });
         expectPush(push, agentId, secondary);
+        expect(sms).not.toHaveBeenCalled();
         const rows = await store.collection('messages').where('taskId', '==', task.id).get();
         expect(rows.docs.map((row) => [row.get('conversationId'), row.get('text')])).toEqual([
           [secondary, 'Private synthetic final answer.'],

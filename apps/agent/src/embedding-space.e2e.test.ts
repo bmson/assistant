@@ -1,11 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { ModelRouter } from '@assistant/core';
-import { agents, memories, modelCalls, modelRoles, models } from '@assistant/db';
 import type { InstallationStore } from '@assistant/firestore';
 import { type EmbeddingSpace, embeddingSpaceIdentityKey } from '@assistant/persistence';
 import type { ToolContext } from '@assistant/tools';
-import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Replace only the provider factory. Configuration, composition, routing,
@@ -56,8 +54,8 @@ vi.mock('@assistant/core', async (importOriginal) => ({
   }),
 }));
 
-const { buildDeps, composeFirestoreAgent } = await import('./deps.js');
-type Deps = ReturnType<typeof buildDeps>;
+const { composeFirestoreAgent } = await import('./deps.js');
+type Deps = ReturnType<typeof composeFirestoreAgent>;
 const modelId = 'synthetic/embedding';
 const revision = new Date('2026-10-07T12:00:00.000Z');
 const model = {
@@ -254,69 +252,3 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
     );
   },
 );
-
-describe('PostgreSQL composition keeps fixed width and exact catalog revision', () => {
-  let deps: Deps;
-  let ctx: ToolContext;
-  let priorRole: typeof modelRoles.$inferSelect | undefined;
-  beforeEach(async () => {
-    fake.dimensions = 1536;
-    fake.invalid = '';
-    fake.calls = [];
-    resetConfigForTest();
-    vi.stubEnv('PERSISTENCE_DRIVER', 'postgres');
-    vi.stubEnv('ASSISTANT_MODULES', 'minimal');
-    vi.stubEnv('OPENROUTER_API_KEY', '');
-    vi.stubEnv('FILES_DRIVER', 'local');
-    vi.stubEnv('QUEUE_DRIVER', 'local');
-    deps = buildDeps();
-    [priorRole] = await deps.db.select().from(modelRoles).where(eq(modelRoles.role, 'embed'));
-    await deps.db
-      .insert(models)
-      .values(model)
-      .onConflictDoUpdate({ target: models.id, set: model });
-    await deps.db
-      .insert(modelRoles)
-      .values(role)
-      .onConflictDoUpdate({ target: modelRoles.role, set: role });
-    const [owner] = await deps.db.select().from(agents).limit(1);
-    if (!owner) throw new Error('Missing allocated test owner');
-    ctx = await context(deps, owner.id);
-    expect(deps.router).toBeInstanceOf(ModelRouter);
-  });
-  afterEach(async () => {
-    if (priorRole)
-      await deps.db.update(modelRoles).set(priorRole).where(eq(modelRoles.role, 'embed'));
-    vi.unstubAllEnvs();
-    resetConfigForTest();
-  });
-
-  it('writes and recalls a 1536-wide catalog identity through the shipped composition', async () => {
-    const space = await deps.router.embeddingSpace();
-    expect(space).toEqual({
-      provider: 'openrouter',
-      model: modelId,
-      dimensions: 1536,
-      revision: revision.toISOString(),
-    });
-    const content = `Synthetic tundra observation ${randomUUID()}`;
-    expect(await save(deps, ctx, content)).toMatchObject({ saved: true });
-    const [row] = await deps.db.select().from(memories).where(eq(memories.content, content));
-    expect(row?.embedding).toHaveLength(1536);
-    expect(row?.embeddingSpaceKey).toBe(embeddingSpaceIdentityKey(space));
-    expect(
-      await execute(deps, 'memory.recall', { query: 'unrelated semantic query' }, ctx),
-    ).toMatchObject({ memories: expect.arrayContaining([expect.objectContaining({ content })]) });
-    expect(fake.calls).toHaveLength(2);
-    const calls = await deps.db.select().from(modelCalls).where(eq(modelCalls.model, modelId));
-    expect(calls).toHaveLength(2);
-    const changed = { ...space, revision: 'different-revision' };
-    await expect(
-      deps.router.embedWithIdentity(['refuse revision'], { expectedSpace: changed }),
-    ).rejects.toThrow('revision');
-    const before = fake.calls.length;
-    fake.dimensions = 768;
-    await expect(save(deps, ctx, 'Synthetic incompatible width')).rejects.toThrow('dimensions');
-    expect(fake.calls).toHaveLength(before);
-  });
-});
