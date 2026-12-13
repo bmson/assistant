@@ -183,3 +183,5 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
 
 H3 Activity verifies ranked Morning Briefing weather, commitment and invoice deliveries from the saved card and its occurrence evidence. On Firestore, ranked birthday reminders, school pickup changes and care plans count as delivered when their receipts name the exact saved briefing. RSVP reminders and new school-form notices use the exact saved occurrence, including RSVP and school forms in briefing sections and next-day school forms in Evening Look-ahead. A card without the required receipt remains record-only. The briefing retains its publication cost.
+
+Ranked Calendar birthdays count from the exact scheduled briefing when their saved Calendar source matches the card ID. Their model cost is shared with the briefing.

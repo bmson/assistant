@@ -1,6 +1,8 @@
 import {
   type BriefingCostPublication,
   briefingCostPublication,
+  DAILY_BRIEFING,
+  morningCalendarBirthdayKey,
   savedScheduledPublicationClaims,
   TOMORROW_CHECK_SCHEDULE,
 } from '@assistant/persistence';
@@ -41,6 +43,65 @@ it('counts one saved briefing and keeps shared cards outside the cost denominato
     briefing: { saved: 1, known: 1, reportedMicros: 17_000 },
     byKind: [{ label: 'Delivery expected today', saved: 1, shared: 1, unknown: 0 }],
   });
+});
+
+it('counts ranked Calendar birthdays only from the exact saved source', () => {
+  const owner = 'fixture-owner';
+  const task = {
+    id: 'task',
+    agentId: owner,
+    createdAt: new Date('2026-11-26T15:45:00Z'),
+    type: 'scheduled',
+    trust: 'assistant',
+    status: 'done',
+    externalEventId: 'schedule:fixture:2026-11-26T15:45:00.000Z',
+    parentTaskId: null,
+    trigger: {
+      source: 'schedule',
+      payload: { job: 'briefing.compose', schedule: DAILY_BRIEFING, scheduleId: 'fixture' },
+    },
+  };
+  const source = { calendarId: 'synthetic-calendar', eventId: 'birthday', start: '2026-11-26' };
+  const key = morningCalendarBirthdayKey(source);
+  const birthdayCard = (id: string, birthdaySource: typeof source) => ({
+    type: 'data-card',
+    data: { kind: 'proactive-alert', category: 'occasion', id, birthdaySource },
+  });
+  const mismatched = { ...source, eventId: 'different-birthday' };
+  const outsideStack = { ...source, eventId: 'supporting-birthday' };
+  const message = {
+    id: 'briefing:task',
+    taskId: task.id,
+    role: 'assistant',
+    origin: 'assistant',
+    hiddenAt: null,
+    channelMessageId: null,
+    parts: [
+      {
+        type: 'data-card',
+        data: {
+          kind: 'briefing',
+          id: 'briefing-task',
+          morningStackCount: 2,
+          timeZone: 'America/Los_Angeles',
+        },
+      },
+      birthdayCard(key, source),
+      birthdayCard(morningCalendarBirthdayKey(mismatched), source),
+      birthdayCard(morningCalendarBirthdayKey(outsideStack), outsideStack),
+    ],
+  };
+  const saved = briefingCostPublication(message, task, owner);
+  if (!saved) throw new Error('Missing morning publication');
+  const verified = { ...saved, events: [], attempts: [] };
+  expect(savedScheduledPublicationClaims([verified])).toEqual([
+    { kind: 'morning-briefing', momentKey: message.id, hasSavedNotice: true },
+    { kind: 'morning-calendar-birthday', momentKey: key, hasSavedNotice: true },
+  ]);
+  expect(proactivePublishingCostsView([], [verified])).toMatchObject({
+    byKind: [{ label: 'Calendar birthdays', saved: 1, shared: 1, unknown: 0 }],
+  });
+  expect(briefingCostPublication({ ...message, hiddenAt: new Date() }, task, owner)).toBeNull();
 });
 
 it('counts a renewal with task evidence once and retains other saved renewals with unknown cost', () => {
