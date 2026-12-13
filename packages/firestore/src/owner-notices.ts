@@ -116,6 +116,10 @@ import {
 } from './scheduled-card-ratings.js';
 import { readFirestoreSchoolDeadlines } from './school-deadline-briefing.js';
 import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
+import {
+  prepareSchoolLeadCardRatings,
+  type SchoolLeadRatingCandidate,
+} from './school-lead-ratings.js';
 import { readFirestoreInvitationReminder } from './signals.js';
 import {
   decodeRecord,
@@ -360,6 +364,10 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       extraParts: readonly unknown[];
       now: Date;
       weeklyRenewalRating?: WeeklyRenewalRatingPublication;
+      schoolLeadRating?: {
+        task: Records['tasks'];
+        candidates: readonly SchoolLeadRatingCandidate[];
+      };
     },
   ) {
     const ratings = input.weeklyRenewalRating
@@ -370,7 +378,16 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           input.now,
           input.weeklyRenewalRating,
         )
-      : null;
+      : input.schoolLeadRating
+        ? prepareSchoolLeadCardRatings(
+            this.agentId,
+            input.id,
+            input.schoolLeadRating.task,
+            input.extraParts,
+            input.now,
+            input.schoolLeadRating.candidates,
+          )
+        : null;
     if (ratings)
       tx.create(this.store.doc('pulseCardRatings', input.id), encodeRecord(ratings.binding));
     const message = messageRecord(

@@ -1221,6 +1221,7 @@ function BriefingCard({
     sections.filter(({ type }) => type === 'news').length === 1
       ? str(data.newsDigestRatingId)
       : undefined;
+  const schoolLeadId = str(data.id);
   return (
     <CardShell
       icon={Sun}
@@ -1278,6 +1279,18 @@ function BriefingCard({
           }
         })}
       </div>
+      {conversationId &&
+      messageId &&
+      data.pulseRatingAvailable === true &&
+      /^(school-closure|break-coverage):[a-f0-9]{64}$/.test(schoolLeadId) ? (
+        <PulseCardRating
+          key={JSON.stringify(['rating', conversationId, messageId, schoolLeadId])}
+          conversationId={conversationId}
+          messageId={messageId}
+          cardId={schoolLeadId}
+          reasoned
+        />
+      ) : null}
     </CardShell>
   );
 }

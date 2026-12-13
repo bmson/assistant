@@ -3336,10 +3336,20 @@ struct RichResponseCards: View {
             case let .generated(card):
                 generatedCard(card)
             case let .briefing(card):
-                BriefingCardView(card: card, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone, invitationRsvpMessageId: savedMessageId,
-                                 openApprovals: invitationRsvpOpenApprovals,
-                                 savedCommitmentActionCardIDs: savedCommitmentActionCardIDs)
-                    .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 22)
+                VStack(alignment: .leading, spacing: 10) {
+                    BriefingCardView(card: card, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone, invitationRsvpMessageId: savedMessageId,
+                                     openApprovals: invitationRsvpOpenApprovals,
+                                     savedCommitmentActionCardIDs: savedCommitmentActionCardIDs)
+                    if pulseRatingCardIDs.contains(card.id),
+                       card.id.range(of: #"^(school-closure|break-coverage):[a-f0-9]{64}$"#, options: .regularExpression) != nil,
+                       let messageId = savedMessageId, let model {
+                        SavedPulseRatingAction { choice in
+                            try await model.pulseCardRating(messageId: messageId, cardId: card.id, choice: choice)
+                        }
+                        .id(["rating", messageId, card.id])
+                    }
+                }
+                .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 22)
             case let .scoreboard(_, title, games, fetchedAt, pollSeconds, live):
                 ScoreboardCardView(title: title, initialGames: games, fetchedAt: fetchedAt,
                                    pollSeconds: pollSeconds, live: live,

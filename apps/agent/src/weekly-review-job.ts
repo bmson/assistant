@@ -805,6 +805,28 @@ async function runWeeklyReview(
           }))
         : [card]
     ).map((data) => ({ type: 'data-card', data }));
+    const schoolLeadCandidates =
+      lead && care
+        ? items.flatMap(({ key, childId, closure, careGap }) => {
+            if ((!closure && !careGap) || !childId) return [];
+            const school = care.schoolAuthorities?.find((source) => source.childId === childId);
+            const plan = !staleCare.has(childId)
+              ? care.carePlanFences?.find((source) => source.childId === childId)
+              : undefined;
+            const caregiver =
+              plan && care.caregiverFences?.find((source) => source.childId === childId);
+            if (!school || (careGap && !plan)) return [];
+            return [
+              {
+                cardId: `${closure ? 'school-closure' : schoolBreakCoverageKind}:${key}`,
+                school,
+                ...(plan ? { plan } : {}),
+                ...(caregiver ? { caregiver: caregiver.source } : {}),
+                expiresAt: care.expiresAt,
+              },
+            ];
+          })
+        : [];
     return {
       birthdays,
       renewals: currentRenewals,
@@ -836,6 +858,7 @@ async function runWeeklyReview(
         .filter(Boolean)
         .join('\n'),
       parts,
+      schoolLeadCandidates,
     };
   }
 
@@ -1092,6 +1115,9 @@ async function runWeeklyReview(
                     })),
                   },
                 }
+              : {}),
+            ...(draft.schoolLeadCandidates.length
+              ? { schoolLeadRating: { task, candidates: draft.schoolLeadCandidates } }
               : {}),
             now: at,
           });
