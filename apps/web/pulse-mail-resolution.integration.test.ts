@@ -12,7 +12,13 @@ import {
 import type { EmailSyncRepository, PulseMailResolutionTarget } from '@assistant/persistence';
 import { PULSE_MAIL_RESOLUTION_PART, type Records } from '@assistant/persistence';
 import { expect, it, vi } from 'vitest';
-import { runPulse } from '../../packages/core/src/proactive/pulse.js';
+import {
+  type PulseMoment,
+  persistNextPulseMoment,
+  postgresPulseRepository,
+  runPulse,
+} from '../../packages/core/src/proactive/pulse.js';
+import { readRatingPreferences } from '../../packages/core/src/proactive/rating-preferences.js';
 import { decodeRecord, encodeRecord } from '../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../packages/firestore/src/test-store.js';
 import { notifyOwnerByPush } from '../../packages/modules/src/push/channel.js';
@@ -417,6 +423,21 @@ for (const driver of ['postgres', 'firestore'] as const) {
           { channelMessageId, obligationVersion: 1, obligationStatus: 'open' },
         ]);
 
+        const actionTime = new Date(+now + 60_000);
+        const pulse = postgres ? postgresPulseRepository(postgres.db) : firestorePersistence?.pulse;
+        const feedbackRange = {
+          agentId,
+          since: new Date(+now - 24 * 60 * 60_000),
+          until: new Date(+actionTime + 1),
+          limit: 10,
+          source: 'pulse' as const,
+        };
+        if (!pulse?.readCardRatings) throw new Error('Missing saved Pulse feedback reader');
+        expect(await pulse.readCardRatings(feedbackRange)).toEqual([]);
+        if (action === 'snooze') {
+          vi.useFakeTimers({ toFake: ['Date'] });
+          vi.setSystemTime(actionTime);
+        }
         const cardDecision = (loseResponse = false) =>
           pulseMailCard(
             chat,
@@ -456,6 +477,83 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const competing = action === 'resolve' ? 'snooze-notification' : 'resolve-notification';
         expect((await decide({ decision: competing, ...target })).status).toBe(409);
         if (action === 'snooze') {
+          expect(receipt.snoozedUntil).toBe(new Date(+actionTime + 24 * 60 * 60_000).toISOString());
+          expect(await pulse.readCardRatings({ ...feedbackRange, until: actionTime })).toEqual([]);
+          expect(await pulse.readCardRatings(feedbackRange)).toEqual([
+            { kind: 'mail-action', verdict: null, snoozed: true },
+          ]);
+          expect(await pulse.readCardRatings({ ...feedbackRange, agentId: randomUUID() })).toEqual(
+            [],
+          );
+          expect(
+            await pulse.readCardRatings({ ...feedbackRange, source: 'morning-stack' }),
+          ).toEqual([]);
+          expect(await pulse.readCardRatings({ ...feedbackRange, source: undefined })).toEqual([
+            { kind: 'mail-action', verdict: null },
+          ]);
+          const next = new Date(+now + 2 * 60 * 60_000);
+          expect(
+            (await readRatingPreferences(pulse.readCardRatings, agentId, next, 'pulse')).get(
+              'mail-action',
+            ),
+          ).toBeCloseTo(1 - 0.2 / 3);
+          const mailKey = 'mail-action:synthetic-next';
+          const eventKey = 'event-lead:synthetic-next';
+          const mail: PulseMoment = {
+            key: mailKey,
+            kind: 'mail-action',
+            priority: 90,
+            urgency: 0.4,
+            text: 'Review the next fictional mail',
+            card: { kind: 'proactive-alert', id: mailKey, category: 'email', title: 'Next mail' },
+          };
+          const event: PulseMoment = {
+            key: eventKey,
+            kind: 'event-lead',
+            priority: 60,
+            sourceConfidence: 0.68,
+            text: 'Review the next fictional event',
+            card: { kind: 'proactive-alert', id: eventKey, category: 'event', title: 'Next event' },
+          };
+          // The mail scores 0.70 without feedback. Snooze lowers it below the event's 0.68.
+          const selected = await persistNextPulseMoment(pulse, {
+            agentId,
+            now: next,
+            timeZone: 'UTC',
+            observationFence: await pulse.observationFence(agentId),
+            candidates: [mail, event],
+            dailyCap: 6,
+            rankingDedupeV2: true,
+          });
+          expect(selected.moment?.key).toBe(eventKey);
+          if (!selected.notice) throw new Error('Missing ranked event notice');
+          const [rankedNotice] =
+            (await persistedChat.listMessagesByIds(agentId, selected.notice.conversationId, [
+              selected.notice.messageId,
+            ])) ?? [];
+          expect(rankedNotice?.parts).toContainEqual(
+            expect.objectContaining({
+              type: 'data-card',
+              data: expect.objectContaining({ id: eventKey, title: 'Next event' }),
+            }),
+          );
+          console.log(
+            'D1_PULSE_MAIL_SNOOZE_RANK',
+            JSON.stringify({
+              driver,
+              snoozedMessageId: messageId,
+              snoozeOperationId: receipt.operationId,
+              rankedMessageId: rankedNotice?.id,
+              rankedKey: eventKey,
+            }),
+          );
+          expect(
+            await persistedChat.setMessageHidden(agentId, conversationId, messageId, true),
+          ).toBe(true);
+          expect(await pulse.readCardRatings(feedbackRange)).toEqual([]);
+          expect(
+            await persistedChat.setMessageHidden(agentId, conversationId, messageId, false),
+          ).toBe(true);
           expect(await obligationReadback()).toMatchObject([
             { channelMessageId, obligationVersion: 2, obligationStatus: 'snoozed' },
           ]);
@@ -483,6 +581,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           { channelMessageId, obligationVersion: 3, obligationStatus: 'open' },
         ]);
       } finally {
+        vi.useRealTimers();
         if (postgres) await postgres.close();
         if (firestore) await disposeStore(firestore);
       }

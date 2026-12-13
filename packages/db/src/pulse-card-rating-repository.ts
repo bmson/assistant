@@ -4,6 +4,7 @@ import {
   type PulseCardRatingRepository,
   planPulseCardRatingWithReason,
   pulseMailSource,
+  pulseRankingFeedback,
   type ReadPulseCardRatings,
 } from '@assistant/persistence';
 import { and, eq, gte, lt } from 'drizzle-orm';
@@ -95,16 +96,21 @@ export function postgresPulseCardRatings(db: Db): ReadPulseCardRatings {
           eq(conversations.channel, 'chat'),
           gte(pulseCardRatings.deliveredAt, since),
           lt(pulseCardRatings.deliveredAt, until),
-          source === 'pulse' ? lt(pulseCardRatings.ratedAt, until) : undefined,
         ),
       )
       .limit(limit);
     if (deliveries.length >= limit) throw new Error('Pulse rating read exceeded its bound');
-    return deliveries.flatMap(({ rating, moment, message }) =>
-      message.createdAt.getTime() === rating.deliveredAt.getTime() &&
-      matchesPulseRatingDelivery(rating, moment, message)
-        ? [{ kind: moment.kind, verdict: rating.verdict }]
-        : [],
-    );
+    return deliveries.flatMap(({ rating, moment, message }) => {
+      if (
+        message.createdAt.getTime() !== rating.deliveredAt.getTime() ||
+        !matchesPulseRatingDelivery(rating, moment, message)
+      )
+        return [];
+      const feedback =
+        source === 'pulse'
+          ? pulseRankingFeedback(rating, moment.kind, message, until)
+          : { kind: moment.kind, verdict: rating.verdict };
+      return feedback ? [feedback] : [];
+    });
   };
 }

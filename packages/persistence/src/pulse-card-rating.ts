@@ -3,6 +3,7 @@ import { isMorningCalendarChangeKey } from './calendar-change-digest.js';
 import { morningGiftThanksKey, storedGiftThankYouReference } from './gift-thank-you.js';
 import { isMorningCalendarFindingKey, savedMorningStackParts } from './notifications.js';
 import type { PulseMailFeedbackReason, PulseMailFeedbackReceipt } from './pulse-mail-feedback.js';
+import { savedPulseMailSnoozedAt } from './pulse-mail-resolution.js';
 import type { Records } from './records.js';
 
 const ratingCardCategories = {
@@ -61,7 +62,35 @@ export type ReadPulseCardRatings = (input: {
   limit: number;
   /** Ranking uses explicit votes from its own surface, saved before the decision. */
   source?: 'pulse' | 'morning-stack';
-}) => Promise<{ kind: string; verdict: PulseCardVerdict | null }[]>;
+}) => Promise<PulseRankingFeedback[]>;
+
+type PulseRankingFeedback = {
+  kind: string;
+  verdict: PulseCardVerdict | null;
+  snoozed?: true;
+};
+
+/** Called for a visible, owner-bound saved Pulse delivery. Explicit ratings take precedence. */
+export function pulseRankingFeedback(
+  rating: PulseCardRating,
+  kind: string,
+  message: Records['messages'],
+  until: Date,
+): PulseRankingFeedback | null {
+  if (
+    rating.ratedAt instanceof Date &&
+    +rating.ratedAt >= +rating.deliveredAt &&
+    +rating.ratedAt < +until &&
+    isPulseCardVerdict(rating.verdict)
+  )
+    return { kind, verdict: rating.verdict };
+
+  const snoozedAt =
+    kind === 'mail-action' ? savedPulseMailSnoozedAt(message, rating.agentId) : undefined;
+  return snoozedAt !== undefined && snoozedAt >= +rating.deliveredAt && snoozedAt < +until
+    ? { kind, verdict: null, snoozed: true }
+    : null;
+}
 
 const rankedCards = {
   'morning-calendar': ['calendar', 'morning-calendar'],
