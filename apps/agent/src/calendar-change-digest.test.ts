@@ -28,7 +28,9 @@ import {
   CALENDAR_CHANGE_HISTORY_TOOL,
   CALENDAR_DIGEST_LOOKAHEAD_MS,
   CALENDAR_DIGEST_PULSE_SCHEDULE,
+  currentMorningCalendarChanges,
   type GoogleCalendarConnectionState,
+  upcomingMorningCalendarChanges,
 } from '@assistant/persistence';
 import { ToolDispatcher, ToolRegistry } from '@assistant/tools';
 import { GoogleClient } from '@assistant/tools/modules/google';
@@ -36,6 +38,7 @@ import { LocalWorkspaceStore } from '@assistant/tools/workspace';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { postgresPulseRepository } from '../../../packages/core/src/proactive/pulse.js';
+import { readFirestoreMorningCalendarChanges } from '../../../packages/firestore/src/morning-calendar-changes.js';
 import { encodeRecord, type InstallationStore } from '../../../packages/firestore/src/store.js';
 import {
   disposeStore,
@@ -681,6 +684,72 @@ describe('D2 through the normal schedule and code job', () => {
             expect((await read(id))?.state).toEqual({ baseline: [], changes: [] });
             expect(openNotifications).toHaveBeenCalledTimes(openedBeforeRejectedSources);
             expect(notifyOwner).not.toHaveBeenCalled();
+          }
+
+          const selected = await read(id);
+          if (!selected || !old.event) throw new Error('Missing restored calendar selection');
+          const checkedAt = Date.now();
+          const originalAt = checkedAt + 60 * minute;
+          const replacementAt = checkedAt + 3 * 24 * 60 * minute;
+          const original = {
+            ...old,
+            updatedAt: checkedAt,
+            event: {
+              ...old.event,
+              start: instant(originalAt),
+              end: instant(originalAt + 60 * minute),
+            },
+          };
+          const replacement = {
+            ...original,
+            updatedAt: checkedAt + 1,
+            revision: 'moved-out-of-today',
+            event: {
+              ...original.event,
+              start: instant(replacementAt),
+              end: instant(replacementAt + 60 * minute),
+            },
+          };
+          for (const observation of [original, replacement]) {
+            expect(
+              await commit(id, {
+                authority: selected.authority,
+                erasureFence: selected.erasureFence,
+                revokedCalendarIds: [],
+                observedAt: observation.updatedAt,
+                occurrences: [observation],
+              }),
+            ).toBe(true);
+          }
+
+          const committed = await read(id);
+          if (!committed) throw new Error('Missing committed moved event');
+          const originalTime = new Date(originalAt);
+          const nextMorning = new Date(originalAt + 1);
+          const [change] = currentMorningCalendarChanges(committed, originalTime);
+          expect(change?.key).toMatch(/^change-digest:/);
+          expect(upcomingMorningCalendarChanges(committed, originalTime)).toEqual([]);
+          expect(upcomingMorningCalendarChanges(committed, nextMorning)).toMatchObject([
+            { key: change?.key, startsAt: instant(replacementAt) },
+          ]);
+          if (store) {
+            const firestore = store;
+            const eligible = await firestore.db.runTransaction((tx) =>
+              readFirestoreMorningCalendarChanges(tx, firestore, id, nextMorning),
+            );
+            expect(eligible).toEqual([{ key: change?.key, startsAt: instant(replacementAt) }]);
+            await firestore
+              .collection('proactiveMoments')
+              .doc(randomUUID())
+              .set({
+                agentId: id,
+                momentKey: `calendar-moved:${school}:${old.providerEventId}:${instant(replacementAt)}`,
+              });
+            expect(
+              await firestore.db.runTransaction((tx) =>
+                readFirestoreMorningCalendarChanges(tx, firestore, id, nextMorning),
+              ),
+            ).toEqual([]);
           }
         } finally {
           resolver.mockReset();

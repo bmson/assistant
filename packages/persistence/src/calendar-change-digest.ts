@@ -246,11 +246,13 @@ export function currentMorningCalendarChanges(digest: CalendarDigestRead, at: Da
         ]),
       )
       .digest('hex')}`;
-    return [{ key, startsAt: new Date(Math.min(before, after)).toISOString(), change }];
+    const first = Math.min(before, after);
+    const next = first >= +at ? first : Math.max(before, after);
+    return [{ key, startsAt: new Date(next).toISOString(), change }];
   });
 }
 
-/** A change to either side of a near-term appointment belongs to the interrupt path. */
+/** A change with a still-upcoming near-term appointment belongs to the interrupt path. */
 export function morningCalendarChangeIsAdvance(change: MorningCalendarChange, at: Date) {
   return Date.parse(change.startsAt) > +at + CALENDAR_CHANGE_INTERRUPT_WINDOW_MS;
 }
