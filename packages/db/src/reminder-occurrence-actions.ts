@@ -1,4 +1,5 @@
 import {
+  firedReminderFollowUpSource,
   type ReminderOccurrenceActions,
   type ReminderOccurrenceChoice,
   type ReminderOccurrenceTarget,
@@ -6,6 +7,7 @@ import {
   reminderOccurrenceSource,
   reminderScheduleTemplate,
   retainedReminderOccurrenceReceipt,
+  SNOOZED_REMINDER_SCHEDULE_PREFIX,
   snoozedReminderSchedule,
   stageReminderOccurrenceDecision,
 } from '@assistant/persistence';
@@ -53,10 +55,42 @@ export function postgresReminderOccurrenceActions(
         .where(and(eq(schedules.id, scheduleId), eq(schedules.agentId, target.agentId)))
         .for('share');
       if (!schedule) return null;
+      const now = clock();
+      if (schedule.name.startsWith(SNOOZED_REMINDER_SCHEDULE_PREFIX)) {
+        if (choice.decision !== 'done') return null;
+        const template = reminderScheduleTemplate(schedule.taskTemplate);
+        const parentId = template.snoozedReminderMessageId;
+        const originalId = template.snoozedReminderSourceScheduleId;
+        if (typeof parentId !== 'string' || typeof originalId !== 'string') return null;
+        const [parent] = await tx
+          .select({ message: messages, task: tasks, schedule: schedules })
+          .from(messages)
+          .innerJoin(tasks, eq(tasks.id, messages.taskId))
+          .innerJoin(schedules, eq(schedules.id, originalId))
+          .where(and(eq(messages.id, parentId), eq(messages.conversationId, target.conversationId)))
+          .for('share', { of: [messages, schedules] });
+        if (!parent || parent.message.channelMessageId !== `scheduled-reminder:${parent.task.id}`)
+          return null;
+        const source = firedReminderFollowUpSource(
+          target,
+          row.message,
+          row.task,
+          schedule,
+          parent.message,
+          parent.task,
+          parent.schedule,
+        );
+        if (!source) return null;
+        const result = stageReminderOccurrenceDecision(source, target, choice, now, schedule.id);
+        if (!result?.parts) return result?.receipt ?? null;
+        await tx
+          .update(messages)
+          .set({ parts: result.parts })
+          .where(eq(messages.id, target.messageId));
+        return result.receipt;
+      }
       const source = reminderOccurrenceSource(target, row.message, row.task, schedule);
       if (!source) return null;
-
-      const now = clock();
       const childId = reminderFollowUpScheduleId(target);
       const result = stageReminderOccurrenceDecision(source, target, choice, now, childId);
       if (!result?.parts) return result?.receipt ?? null;

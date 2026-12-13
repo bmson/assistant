@@ -553,7 +553,7 @@ export async function runCodeJob(
         conversationId: string,
         messageId: string,
         text: string,
-        offerDecision: boolean,
+        offerDecision: boolean | 'done-only',
       ) => {
         const pinged = await pingOwner(deps.notifyOwner, {
           taskId: task.id,
@@ -564,7 +564,7 @@ export async function runCodeJob(
             agentId: task.agentId,
             conversationId,
             messageId,
-            ...(offerDecision ? { reminderOccurrenceActions: true } : {}),
+            ...(offerDecision ? { reminderOccurrenceActions: offerDecision } : {}),
           },
         });
         return { done: true, summary: `reminder: delivered${pinged ? ' and pinged' : ''}` };
@@ -594,11 +594,13 @@ export async function runCodeJob(
           outcome.conversationId,
           outcome.messageId,
           outcome.text ?? reminderText,
-          Boolean(
-            scheduleName?.startsWith('reminder:') &&
-              !scheduleName.startsWith(SNOOZED_REMINDER_SCHEDULE_PREFIX) &&
-              (payload?.reminderKind === 'once' || payload?.reminderKind === 'recurring'),
-          ),
+          outcome.snoozedFollowUp
+            ? 'done-only'
+            : Boolean(
+                scheduleName?.startsWith('reminder:') &&
+                  !scheduleName.startsWith(SNOOZED_REMINDER_SCHEDULE_PREFIX) &&
+                  (payload?.reminderKind === 'once' || payload?.reminderKind === 'recurring'),
+              ),
         );
       }
 
@@ -702,11 +704,12 @@ export async function runCodeJob(
           conversationId: saved.conversationId,
           messageId: saved.id,
           text,
-          offerDecision: Boolean(
-            schedule &&
-              !snoozed &&
-              (template.reminderKind === 'once' || template.reminderKind === 'recurring'),
-          ),
+          offerDecision: snoozed
+            ? ('done-only' as const)
+            : Boolean(
+                schedule &&
+                  (template.reminderKind === 'once' || template.reminderKind === 'recurring'),
+              ),
         };
       };
 
