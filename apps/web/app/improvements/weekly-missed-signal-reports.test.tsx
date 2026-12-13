@@ -1,4 +1,9 @@
-import { PULSE_COMMITMENT_HORIZON_HOURS, type WeeklyAuditReport } from '@assistant/persistence';
+import {
+  PULSE_COMMITMENT_HORIZON_HOURS,
+  recordWeeklyAuditMisses,
+  type WeeklyAuditReport,
+  weeklyAuditReport,
+} from '@assistant/persistence';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
 import { WeeklyMissedSignalReports } from './weekly-missed-signal-reports';
@@ -66,6 +71,73 @@ it('describes the same commitment lead window that Pulse audits', () => {
   expect(markup).toContain(
     `Commitment alerts in the ${PULSE_COMMITMENT_HORIZON_HOURS} hours before their deadlines.`,
   );
+});
+
+it('ranks all confirmed misses by stage and leaves older missing detail unattributed', () => {
+  const shipment = report('shipment', 'shipment', []);
+  shipment.eligible = 8;
+  recordWeeklyAuditMisses(shipment, [
+    miss('one', '2026-10-26T09:00:00Z', 'selection'),
+    miss('two', '2026-10-27T09:00:00Z', 'selection'),
+    miss('three', '2026-10-28T09:00:00Z', 'source-read'),
+    miss('four', '2026-10-29T09:00:00Z', 'source-read'),
+    miss('five', '2026-10-30T09:00:00Z', 'delivery'),
+    miss('six', '2026-10-31T09:00:00Z', 'delivery'),
+    miss('seven', '2026-11-01T09:00:00Z', 'delivery'),
+  ]);
+  const calendar = report('calendar', undefined, [
+    miss('older', '2026-11-01T09:00:00Z', 'scheduling'),
+  ]);
+  calendar.misses = 2;
+  calendar.eligible = 3;
+
+  const markup = renderToStaticMarkup(<WeeklyMissedSignalReports reports={[shipment, calendar]} />);
+
+  expect(
+    Array.from(markup.matchAll(/data-miss-stage="([^"]+)">[^<]+ · (\d+)/g), ([, stage, count]) => [
+      stage,
+      count,
+    ]),
+  ).toEqual([
+    ['delivery', '3'],
+    ['source-read', '2'],
+    ['selection', '2'],
+    ['scheduling', '1'],
+  ]);
+  expect(markup).toContain('9 confirmed misses across audited sources');
+  expect(markup).toContain('Earlier reports lack stage details for 1');
+  expect(
+    Array.from(markup.matchAll(/data-ranked-occurrence-key="([^"]+)"/g), ([, key]) => key),
+  ).toEqual(['one', 'two', 'three', 'four', 'five']);
+  const single = renderToStaticMarkup(<WeeklyMissedSignalReports reports={[shipment]} />);
+  expect(single).toContain('Saving the notice · 3');
+  expect(single).toContain('Showing 5 of 7');
+});
+
+it('decodes older reports and rejects stage counts that contradict saved misses', () => {
+  const input = {
+    ...report('aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa', undefined, [
+      miss('b'.repeat(64), '2026-11-01T09:00:00Z', 'scheduling'),
+    ]),
+    grantRevision: 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
+  };
+  expect(weeklyAuditReport({ weeklyMissedSignalAudit: input })).toEqual(input);
+  const breakdown = { scheduling: 1, 'source-read': 0, selection: 0, delivery: 0, timing: 0 };
+  const saved = { ...input, missesByStage: breakdown };
+  expect(weeklyAuditReport({ weeklyMissedSignalAudit: saved })).toEqual(saved);
+  expect(
+    weeklyAuditReport({
+      weeklyMissedSignalAudit: { ...input, missesByStage: { ...breakdown, selection: 1 } },
+    }),
+  ).toBeNull();
+  expect(
+    weeklyAuditReport({
+      weeklyMissedSignalAudit: {
+        ...input,
+        missesByStage: { ...breakdown, scheduling: 0, selection: 1 },
+      },
+    }),
+  ).toBeNull();
 });
 
 it('ranks school and renewal publication misses with the other families and keeps their totals', () => {

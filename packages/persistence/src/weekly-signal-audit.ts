@@ -175,31 +175,43 @@ export const weeklyAuditStage = z.enum([
 export type WeeklyAuditStage = z.infer<typeof weeklyAuditStage>;
 const count = z.number().int().nonnegative();
 const weekDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-const reportSchema = z.object({
-  family: z.enum(['commitment', 'shipment', 'school', 'renewal']).optional(),
-  scheduleId: z.string().uuid(),
-  grantRevision: z.string().uuid(),
-  scopeKey: opaque,
-  startDate: weekDate,
-  endDate: weekDate,
-  timeZone: z.string().min(1).max(100),
-  coverage: z.enum(['complete', 'partial', 'unavailable']),
-  eligible: count,
-  delivered: count,
-  quiet: count,
-  misses: count,
-  unresolved: count,
-  top: z
-    .array(
-      z.object({
-        key: opaque,
-        sourceRef: opaque,
-        deadline: instant,
-        stage: weeklyAuditStage,
-      }),
-    )
-    .max(5),
-});
+const reportSchema = z
+  .object({
+    family: z.enum(['commitment', 'shipment', 'school', 'renewal']).optional(),
+    scheduleId: z.string().uuid(),
+    grantRevision: z.string().uuid(),
+    scopeKey: opaque,
+    startDate: weekDate,
+    endDate: weekDate,
+    timeZone: z.string().min(1).max(100),
+    coverage: z.enum(['complete', 'partial', 'unavailable']),
+    eligible: count,
+    delivered: count,
+    quiet: count,
+    misses: count,
+    missesByStage: z.record(weeklyAuditStage, count).optional(),
+    unresolved: count,
+    top: z
+      .array(
+        z.object({
+          key: opaque,
+          sourceRef: opaque,
+          deadline: instant,
+          stage: weeklyAuditStage,
+        }),
+      )
+      .max(5),
+  })
+  .refine(({ misses, missesByStage, top }) => {
+    if (!missesByStage) return true;
+    const stages = weeklyAuditStage.options;
+    return (
+      stages.reduce((sum, stage) => sum + missesByStage[stage], 0) === misses &&
+      stages.every(
+        (stage) => top.filter((miss) => miss.stage === stage).length <= missesByStage[stage],
+      )
+    );
+  });
 
 export type WeeklyAuditReport = z.infer<typeof reportSchema>;
 
@@ -557,11 +569,47 @@ export function isWeeklySignalSchedule(name: string) {
   ].includes(name);
 }
 
+type WeeklyAuditMiss = WeeklyAuditReport['top'][number];
+
+function compareMisses(a: WeeklyAuditMiss, b: WeeklyAuditMiss) {
+  return Date.parse(a.deadline) - Date.parse(b.deadline) || a.key.localeCompare(b.key);
+}
+
+function emptyStageCounts(): Record<WeeklyAuditStage, number> {
+  return { scheduling: 0, 'source-read': 0, selection: 0, delivery: 0, timing: 0 };
+}
+
+export function recordWeeklyAuditMisses(report: WeeklyAuditReport, misses: WeeklyAuditMiss[]) {
+  const counts = emptyStageCounts();
+  for (const miss of misses) counts[miss.stage]++;
+  report.misses = misses.length;
+  report.missesByStage = counts;
+  report.top = misses.sort(compareMisses).slice(0, 5);
+}
+
+export function rankWeeklyAuditStages(reports: readonly WeeklyAuditReport[]) {
+  const counts = emptyStageCounts();
+  let unattributed = 0;
+  for (const report of reports) {
+    if (report.missesByStage) {
+      for (const stage of weeklyAuditStage.options) counts[stage] += report.missesByStage[stage];
+    } else {
+      for (const miss of report.top) counts[miss.stage]++;
+      unattributed += Math.max(0, report.misses - report.top.length);
+    }
+  }
+  const stages = weeklyAuditStage.options
+    .map((stage) => ({ stage, count: counts[stage] }))
+    .filter(({ count }) => count > 0)
+    .sort((a, b) => b.count - a.count);
+  return { stages, unattributed };
+}
+
 export function rankWeeklyAuditMisses(reports: readonly WeeklyAuditReport[]) {
   return reports
     .flatMap((report) =>
       report.top.map((miss) => ({ ...miss, family: report.family ?? ('calendar' as const) })),
     )
-    .sort((a, b) => Date.parse(a.deadline) - Date.parse(b.deadline) || a.key.localeCompare(b.key))
+    .sort(compareMisses)
     .slice(0, 5);
 }

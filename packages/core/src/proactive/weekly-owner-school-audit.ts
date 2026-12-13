@@ -1,5 +1,6 @@
 import {
   ownerLocalDay,
+  recordWeeklyAuditMisses,
   schoolDeadlineDay,
   type WeeklyAuditReport,
   type WeeklySignalEvidence,
@@ -91,8 +92,5 @@ export function reduceOwnerSchoolWeek(
       });
     } else report.unresolved++;
   }
-  report.misses = misses.length;
-  report.top = misses
-    .sort((a, b) => a.deadline.localeCompare(b.deadline) || a.key.localeCompare(b.key))
-    .slice(0, 5);
+  recordWeeklyAuditMisses(report, misses);
 }

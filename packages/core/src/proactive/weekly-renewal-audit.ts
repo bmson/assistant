@@ -3,7 +3,7 @@ import type {
   WeeklyRenewalAuditFact,
   WeeklySignalEvidence,
 } from '@assistant/persistence';
-import { weeklyAuditHash } from '@assistant/persistence';
+import { recordWeeklyAuditMisses, weeklyAuditHash } from '@assistant/persistence';
 import { calendarCivilTime } from '../workflow/calendar-read-window.js';
 import type { WeeklyAuditWindow } from './weekly-signal-audit.js';
 
@@ -98,8 +98,5 @@ export function reduceRenewalWeek(
       });
     } else report.unresolved++;
   }
-  report.misses = misses.length;
-  report.top = misses
-    .sort((a, b) => a.deadline.localeCompare(b.deadline) || a.key.localeCompare(b.key))
-    .slice(0, 5);
+  recordWeeklyAuditMisses(report, misses);
 }
