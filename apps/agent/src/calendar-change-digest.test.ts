@@ -15,6 +15,8 @@ import {
   type Db,
   googleCalendarConnections,
   googleHouseholdCalendarChoices,
+  messages,
+  proactiveMoments,
   schedules,
   updatePostgresDefaultPulseCadence,
 } from '@assistant/db';
@@ -30,6 +32,8 @@ import {
   CALENDAR_DIGEST_PULSE_SCHEDULE,
   currentMorningCalendarChanges,
   type GoogleCalendarConnectionState,
+  type PulseNoticeInput,
+  type Records,
   upcomingMorningCalendarChanges,
 } from '@assistant/persistence';
 import { ToolDispatcher, ToolRegistry } from '@assistant/tools';
@@ -39,7 +43,11 @@ import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { postgresPulseRepository } from '../../../packages/core/src/proactive/pulse.js';
 import { readFirestoreMorningCalendarChanges } from '../../../packages/firestore/src/morning-calendar-changes.js';
-import { encodeRecord, type InstallationStore } from '../../../packages/firestore/src/store.js';
+import {
+  decodeRecord,
+  encodeRecord,
+  type InstallationStore,
+} from '../../../packages/firestore/src/store.js';
 import {
   disposeStore,
   emulatorStore,
@@ -240,6 +248,8 @@ describe('D2 through the normal schedule and code job', () => {
           let rosterAuthority: 'owner' | 'foreign' | 'missing' = 'owner';
           let version = 1;
           let addSecondPage = true;
+          let interruptEvents: ReturnType<typeof practice>[] | undefined;
+          let interruptPartial = false;
           const availabilityAt = initial + 1;
           const practice = () => ({
             id: 'practice',
@@ -265,6 +275,17 @@ describe('D2 through the normal schedule and code job', () => {
                 accessRole: 'owner',
                 timeZone: 'UTC',
               });
+            }
+            if (interruptEvents) {
+              if (url.pathname.endsWith('/events')) {
+                if (url.searchParams.has('pageToken')) return new Response(null, { status: 503 });
+                return Response.json({
+                  items: interruptEvents,
+                  ...(interruptPartial ? { nextPageToken: 'partial' } : {}),
+                });
+              }
+              const item = interruptEvents.find(({ id }) => url.pathname.endsWith(`/events/${id}`));
+              return item ? Response.json(item) : new Response(null, { status: 404 });
             }
             if (url.pathname.endsWith('/events/practice')) return Response.json(practice());
             if (!url.pathname.endsWith('/events')) throw new Error('Unexpected provider request');
@@ -324,7 +345,13 @@ describe('D2 through the normal schedule and code job', () => {
           }
           const notifyOwner = vi.fn(async () => undefined);
           const openNotifications = vi.spyOn(persistence.notifications, 'getOrCreate');
-          const run = async (scheduledAt: number) => {
+          const run = async (
+            scheduledAt: number,
+            interruption?: {
+              detail: string;
+              beforeAdmission?: (input: PulseNoticeInput) => Promise<void>;
+            },
+          ) => {
             vi.setSystemTime(scheduledAt);
             const firings = await runDueSchedules(scheduleRepository, 'UTC', { now: new Date() });
             const fired = firings.find(({ schedule }) => schedule === definition.name);
@@ -332,6 +359,7 @@ describe('D2 through the normal schedule and code job', () => {
             const task = await persistence.tasks.getTask(fired.taskId);
             if (!task) throw new Error('Scheduled task missing');
             vi.setSystemTime(scheduledAt + 2 * minute);
+            const pulse = persistence.pulse ?? postgresPulseRepository(db);
             const result = await executeTask(
               {
                 db,
@@ -339,11 +367,28 @@ describe('D2 through the normal schedule and code job', () => {
                 dispatcher: undefined as unknown as ExecutorDeps['dispatcher'],
                 persistence: {
                   ...persistence,
-                  pulse: Object.assign(
-                    Object.create(persistence.pulse ?? postgresPulseRepository(db)),
-                    { ambientDailyCap: async () => 0 },
-                  ),
+                  pulse: Object.assign(Object.create(pulse), {
+                    ambientDailyCap: async () => (interruption ? 3 : 0),
+                    admitNotice: async (input: PulseNoticeInput) => {
+                      await interruption?.beforeAdmission?.(input);
+                      return pulse.admitNotice(input);
+                    },
+                  }),
                 },
+                ...(interruption
+                  ? {
+                      calendarReader: async ({
+                        timeMin,
+                        timeMax,
+                      }: {
+                        timeMin: Date;
+                        timeMax: Date;
+                      }) => {
+                        expect(+timeMax - +timeMin).toBe(6 * 60 * minute);
+                        return { events: [], complete: true };
+                      },
+                    }
+                  : {}),
                 notifyOwner,
                 observeCalendarDigest,
               },
@@ -352,8 +397,9 @@ describe('D2 through the normal schedule and code job', () => {
             );
             expect(result).toMatchObject({
               outcome: 'done',
-              detail: expect.stringContaining('daily-cap'),
+              detail: expect.stringContaining(interruption?.detail ?? 'daily-cap'),
             });
+            return task.id;
           };
 
           const chat = store
@@ -765,6 +811,121 @@ describe('D2 through the normal schedule and code job', () => {
               ),
             ).toEqual([]);
           }
+          // A later ordinary sequence uses the actual D2 scan, normal task
+          // issuance, and the existing interrupt transaction on both stores.
+          rosterAuthority = 'owner';
+          const start = initial + 20 * 24 * 60 * minute;
+          const atHour = (hours: number) => start + hours * 60 * minute;
+          const timed = (eventId: string, hours: number, revision: string, updatedAt: number) => ({
+            ...practice(),
+            id: eventId,
+            summary: 'Fictional private agenda details',
+            location: 'Fictional venue',
+            etag: revision,
+            updated: instant(updatedAt),
+            start: { dateTime: instant(atHour(hours)) },
+            end: { dateTime: instant(atHour(hours + 1)) },
+          });
+          const move = timed('positive-move', 12, 'one', start - minute);
+          const cancel = timed('positive-cancellation', 15, 'one', start - minute);
+          const absent = timed('absent-event', 18, 'one', start - minute);
+          const revoke = timed('revoked-move', 19, 'one', start - minute);
+          interruptEvents = [move, cancel, absent, revoke];
+          if (store)
+            await store.doc('schedules', schedule.id).update({ nextRunAt: new Date(start) });
+          else
+            await db
+              .update(schedules)
+              .set({ nextRunAt: new Date(start) })
+              .where(eq(schedules.id, schedule.id));
+
+          const receipts = async () =>
+            store
+              ? (
+                  await store.collection('proactiveMoments').where('agentId', '==', id).get()
+                ).docs.map((doc) => decodeRecord<Records['proactiveMoments']>(doc.data()))
+              : db.select().from(proactiveMoments).where(eq(proactiveMoments.agentId, id));
+          const messagesFor = async (taskId: string) =>
+            store
+              ? (await store.collection('messages').where('taskId', '==', taskId).get()).docs.map(
+                  (doc) => decodeRecord<Records['messages']>(doc.data()),
+                )
+              : db.select().from(messages).where(eq(messages.taskId, taskId));
+          const baselineTask = await run(start, { detail: 'no-candidates' });
+          expect(await messagesFor(baselineTask)).toEqual([]);
+          const before = (await receipts()).map(({ momentKey }) => momentKey);
+          const moved = timed(move.id, 16, 'two', start + 7 * minute);
+          interruptEvents = [moved, cancel, absent, revoke];
+          interruptPartial = true;
+          const partialTask = await run(start + 10 * minute, { detail: 'no-candidates' });
+          expect(await messagesFor(partialTask)).toEqual([]);
+          expect((await receipts()).map(({ momentKey }) => momentKey)).toEqual(before);
+
+          interruptPartial = false;
+          const movedTask = await run(start + 20 * minute, { detail: 'calendar-moved delivered' });
+          const [movedNotice] = await messagesFor(movedTask);
+          const moveKey = `calendar-moved:${school}:${move.id}:${moved.start.dateTime}`;
+          expect(await messagesFor(movedTask)).toHaveLength(1);
+          expect(movedNotice?.text).toContain('A selected Calendar event moved');
+          expect(JSON.stringify(movedNotice?.parts)).toContain(moveKey);
+          expect(JSON.stringify(movedNotice?.parts)).not.toContain(
+            'Fictional private agenda details',
+          );
+          expect((await receipts()).filter(({ momentKey }) => momentKey === moveKey)).toHaveLength(
+            1,
+          );
+          const replayTask = await run(start + 30 * minute, { detail: 'min-gap' });
+          expect(await messagesFor(replayTask)).toEqual([]);
+
+          interruptEvents = [moved, cancel, revoke];
+          const missingTask = await run(start + 90 * minute, { detail: 'no-candidates' });
+          expect(await messagesFor(missingTask)).toEqual([]);
+          expect((await receipts()).length).toBe(before.length + 1);
+
+          // An explicit tombstone on the still-selected source is different
+          // from the absent point read. Leave the absent event unchanged here.
+          const tombstone = {
+            ...cancel,
+            status: 'cancelled',
+            etag: 'cancelled',
+            updated: instant(start + 95 * minute),
+          };
+          interruptEvents = [moved, tombstone, absent, revoke];
+          const cancelledTask = await run(start + 100 * minute, {
+            detail: 'calendar-cancelled delivered',
+          });
+          const cancelledRows = await messagesFor(cancelledTask);
+          expect(cancelledRows).toHaveLength(1);
+          expect(cancelledRows[0]?.text).toContain('A selected Calendar event was cancelled');
+          const cancelledKey = `calendar-cancelled:${school}:${cancel.id}`;
+          expect(
+            (await receipts()).filter(({ momentKey }) => momentKey === cancelledKey),
+          ).toHaveLength(1);
+
+          interruptEvents = [
+            moved,
+            tombstone,
+            absent,
+            timed(revoke.id, 21, 'two', start + 165 * minute),
+          ];
+          let withdrawnAtAdmission = false;
+          const revokedTask = await run(start + 170 * minute, {
+            detail: 'stale-source',
+            beforeAdmission: async (input) => {
+              if (!input.calendarDigestInterrupt || withdrawnAtAdmission) return;
+              withdrawnAtAdmission = true;
+              const currentRevision = (await calendar.get(id))?.household?.revision;
+              expect(
+                await calendar.saveHousehold(id, sourceId, currentRevision ?? null, {
+                  revision: randomUUID(),
+                  choices: [{ id: school, purpose: 'ignore' }],
+                }),
+              ).toBe(true);
+            },
+          });
+          expect(withdrawnAtAdmission).toBe(true);
+          expect(await messagesFor(revokedTask)).toEqual([]);
+          expect((await receipts()).length).toBe(before.length + 2);
         } finally {
           resolver.mockReset();
           resetQueueNotifierForTest();

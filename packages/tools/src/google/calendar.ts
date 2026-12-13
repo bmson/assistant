@@ -561,6 +561,7 @@ export async function readCalendarDigestSource(
   authorized: boolean;
   complete: boolean;
   observations: CalendarDigestOccurrence[];
+  positiveObservations: CalendarDigestOccurrence[];
 }> {
   const { calendarId, signal } = input;
   const isAuthorized = async () => {
@@ -588,10 +589,17 @@ export async function readCalendarDigestSource(
     }
   };
   const calendar = await isAuthorized();
-  if (!calendar) return { authorized: false, complete: false, observations: [] };
+  if (!calendar)
+    return { authorized: false, complete: false, observations: [], positiveObservations: [] };
 
   const endpoint = `${CAL}/calendars/${encodeURIComponent(calendarId)}/events`;
   const observations: CalendarDigestOccurrence[] = [];
+  const positiveObservations: CalendarDigestOccurrence[] = [];
+  const observe = (row: CalendarDigestOccurrence, status: string | undefined) => {
+    observations.push(row);
+    if (!row.redacted && (status === 'confirmed' || status === 'cancelled'))
+      positiveObservations.push(row);
+  };
   const observedIds = new Set<string>();
   const knownOccurrences = new Map(
     input.previous
@@ -618,7 +626,7 @@ export async function readCalendarDigestSource(
     observedIds.add(raw.id);
     // A cancellation stub may omit recurrence metadata.
     const occurrenceId = knownOccurrences.get(raw.id) ?? row.occurrenceId;
-    observations.push({ ...row, occurrenceId });
+    observe({ ...row, occurrenceId }, raw.status);
   };
   for (let pageNumber = 0; pageNumber < MAX_EVENT_PAGES_PER_CALENDAR_PER_CALL; pageNumber++) {
     const page = await client.api<{
@@ -667,7 +675,7 @@ export async function readCalendarDigestSource(
           calendarId,
           calendar.timeZone,
         );
-        if (observed) observations.push({ ...observed, occurrenceId: row.occurrenceId });
+        if (observed) observe({ ...observed, occurrenceId: row.occurrenceId }, raw.status);
         else complete = false;
       } else complete = false;
     } catch {
@@ -675,8 +683,9 @@ export async function readCalendarDigestSource(
     }
   }
 
-  if (!(await isAuthorized())) return { authorized: false, complete: false, observations: [] };
-  return { authorized: true, complete, observations };
+  if (!(await isAuthorized()))
+    return { authorized: false, complete: false, observations: [], positiveObservations: [] };
+  return { authorized: true, complete, observations, positiveObservations };
 }
 
 function dateFor(raw: RawEvent['start'], value: string, timeZone?: string) {

@@ -17,6 +17,7 @@ import {
 } from '@assistant/db';
 import type {
   BriefingSchoolPickupReader,
+  CalendarDigestRead,
   DocumentExtractionRepository,
   EmailThreadHeadReader,
   ExecutionPersistence,
@@ -392,7 +393,7 @@ export async function runCodeJob(
     householdTravelReviewReader?: import('../proactive/household-travel-review.js').HouseholdTravelReviewReader;
     householdHandoffReader?: HouseholdHandoffReader;
     calendarEventReader?: CalendarEventReader;
-    observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;
+    observeCalendarDigest?: (ownerId: string, now: Date) => Promise<CalendarDigestRead | void>;
     emailThreadReader?: EmailThreadHeadReader;
     calendarCancellationEnabled?: boolean;
     /** Synthetic provider seam for event-completion reminders; production uses the built-in scores reader. */

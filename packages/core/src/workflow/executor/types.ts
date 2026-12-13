@@ -3,6 +3,7 @@ import type {
   ApplicationConfirmationNoticeFence,
   BriefingSchoolPickupReader,
   BudgetRetry,
+  CalendarDigestRead,
   DocumentExtractionRepository,
   EmailThreadHeadReader,
   ExecutionPersistence,
@@ -219,7 +220,7 @@ export interface ExecutorDeps {
   householdTravelReviewReader?: import('../../proactive/household-travel-review.js').HouseholdTravelReviewReader;
   householdHandoffReader?: HouseholdHandoffReader;
   calendarEventReader?: CalendarEventReader;
-  observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;
+  observeCalendarDigest?: (ownerId: string, now: Date) => Promise<CalendarDigestRead | void>;
   eveningCalendarReader?: EveningCalendarReader;
   eveningSchoolCalendarReader?: EveningSchoolCalendarReader;
   eveningSchoolWeekReader?: EveningSchoolWeekReader;

@@ -24,6 +24,9 @@ import {
   admittedBillEmailEvidence,
   billDueMomentKey,
   billNoticeDisplay,
+  type CalendarDigestInterruptWitness,
+  type CalendarDigestRead,
+  calendarDigestInterrupts,
   calendarRecoveryFact,
   calendarRecoveryHash,
   commitmentDueMomentKey,
@@ -261,6 +264,7 @@ export interface PulseMoment {
   securityIncident?: { id: string; revision: number };
   emailSource?: PulseEmailSourceFence;
   commitmentDeadline?: PulseCommitment;
+  calendarDigestInterrupt?: CalendarDigestInterruptWitness;
   commitmentOccurrence?: { commitmentId: string; dueAt: string; expectedUpdatedAt?: string };
 }
 
@@ -475,6 +479,9 @@ export async function persistNextPulseMoment(
       ...(moment.securityIncident ? { securityIncident: moment.securityIncident } : {}),
       ...(moment.emailSource ? { emailSource: moment.emailSource } : {}),
       ...(moment.commitmentDeadline ? { commitmentDeadline: moment.commitmentDeadline } : {}),
+      ...(moment.calendarDigestInterrupt
+        ? { calendarDigestInterrupt: moment.calendarDigestInterrupt }
+        : {}),
       ...(moment.kind === 'event-lead' && moment.eventLeadSource
         ? {
             fixedLeaveLead: {
@@ -1006,6 +1013,58 @@ export function calendarChangeMoments(
       },
     });
   });
+}
+
+/** Detail remains in the revocable Calendar changes view; this alert carries only the change kind. */
+function calendarDigestInterruptMoments(
+  digest: CalendarDigestRead,
+  now: Date,
+  calendarChanges: readonly CalendarChange[],
+): PulseMoment[] {
+  return calendarDigestInterrupts(digest, now).flatMap(
+    ({ change, kind, momentKey, startsAt, witness }) => {
+      const { calendarId, providerEventId } = change.occurrence;
+      // The narrow direct reader keeps its existing message and occurrence when both paths saw a change.
+      if (
+        calendarChanges.some(
+          (item) =>
+            item.kind !== 'unverified' &&
+            item.kind !== 'declined' &&
+            item.calendarId === calendarId &&
+            item.eventId === providerEventId,
+        )
+      )
+        return [];
+      const moved = kind === 'calendar-moved';
+      const summary = 'Review Calendar changes for the latest details.';
+      const title = moved
+        ? 'A selected Calendar event moved'
+        : 'A selected Calendar event was cancelled';
+      return [
+        {
+          kind,
+          key: momentKey,
+          text: `${title}. ${summary}`,
+          priority: moved ? MOVED_PRIORITY : CANCELLED_OR_LEAD_PRIORITY,
+          urgency: timeUrgency(
+            new Date(startsAt).toISOString(),
+            now,
+            MOMENT_HORIZON_HOURS.interrupt * 60,
+          ),
+          relevance: 1 - (startsAt - +now) / (24 * 3_600_000),
+          calendarDigestInterrupt: witness,
+          card: {
+            kind: 'proactive-alert',
+            id: momentKey,
+            category: 'event',
+            urgencyLabel: moved ? 'Moved' : 'Cancelled',
+            title,
+            summary,
+          },
+        },
+      ];
+    },
+  );
 }
 
 /**
@@ -1560,7 +1619,7 @@ export interface PulseDeps {
   calendarReader?: BriefingCalendarReader;
   thanksgivingPackSources?: ThanksgivingPackSources;
   calendarEventReader?: CalendarEventReader;
-  observeCalendarDigest?: (ownerId: string, now: Date) => Promise<void>;
+  observeCalendarDigest?: (ownerId: string, now: Date) => Promise<CalendarDigestRead | void>;
   emailThreadReader?: EmailThreadHeadReader;
   notifyOwner?: ProactiveNotifier;
   heartbeat?: () => Promise<void>;
@@ -1664,10 +1723,11 @@ export async function runPulse(
       heldBy: null,
     };
 
+    let observedDigest: CalendarDigestRead | void = undefined;
     if (!opts.awarenessScheduleId && deps.observeCalendarDigest) {
       await deps.heartbeat?.();
       try {
-        await deps.observeCalendarDigest(agent.id, now);
+        observedDigest = await deps.observeCalendarDigest(agent.id, now);
       } catch {
         console.error('pulse: calendar digest observation unavailable');
       }
@@ -1997,6 +2057,9 @@ export async function runPulse(
           )
         : selectedLeads),
       ...changedCalendarMoments,
+      ...(observedDigest
+        ? calendarDigestInterruptMoments(observedDigest, now, calendarChanges)
+        : []),
       ...mail.map((row) => ({
         ...mailMoment(row, agent.timezone, now),
         emailSource: {

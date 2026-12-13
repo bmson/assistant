@@ -57,18 +57,34 @@ export async function readLockedPostgresHouseholdCalendar(tx: Db, ownerId: strin
   return { base, household };
 }
 
+async function readDigest(tx: Pick<Db, 'select'>, ownerId: string) {
+  const [row] = await tx
+    .select()
+    .from(calendarChangeDigests)
+    .where(eq(calendarChangeDigests.agentId, ownerId));
+  return row;
+}
+
+/** Takes the same Calendar lock as selection edits and digest commits. */
+export async function readLockedPostgresCalendarDigest(
+  tx: Pick<Db, 'select' | 'execute'>,
+  ownerId: string,
+  erasureFence: string | null,
+) {
+  await tx.execute(serialize(ownerId));
+  const authority = calendarDigestAuthority(await readConnection(tx, ownerId));
+  if (!authority) return null;
+  const row = await readDigest(tx, ownerId);
+  if (!row || !sameCalendarDigestAuthority(row.authority, authority)) {
+    return { authority, erasureFence, state: { baseline: [], changes: [] } };
+  }
+  return { authority, erasureFence, state: row.state, observedAt: row.observedAt.getTime() };
+}
+
 export function createPostgresGoogleCalendarConnectionRepository(
   db: Db,
   digestEnabled = false,
 ): GoogleCalendarConnectionRepository {
-  const readDigest = async (tx: Pick<Db, 'select'>, ownerId: string) => {
-    const [row] = await tx
-      .select()
-      .from(calendarChangeDigests)
-      .where(eq(calendarChangeDigests.agentId, ownerId));
-    return row;
-  };
-
   const connectionRepository = createGoogleCalendarConnectionRepository({
     read: (ownerId) => readConnection(db, ownerId),
     readHousehold: (ownerId) =>
@@ -159,14 +175,7 @@ export function createPostgresGoogleCalendarConnectionRepository(
     readCalendarDigest: (ownerId) =>
       db.transaction(async (tx) => {
         const erasureFence = await lockPostgresPrivacyObservationFence(tx, ownerId);
-        await tx.execute(serialize(ownerId));
-        const authority = calendarDigestAuthority(await readConnection(tx, ownerId));
-        if (!authority) return null;
-        const row = await readDigest(tx, ownerId);
-        if (!row || !sameCalendarDigestAuthority(row.authority, authority)) {
-          return { authority, erasureFence, state: { baseline: [], changes: [] } };
-        }
-        return { authority, erasureFence, state: row.state, observedAt: row.observedAt.getTime() };
+        return readLockedPostgresCalendarDigest(tx, ownerId, erasureFence);
       }),
     commitCalendarDigest: (ownerId, input) =>
       db.transaction(async (tx) => {

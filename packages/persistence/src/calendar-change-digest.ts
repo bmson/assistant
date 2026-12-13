@@ -282,6 +282,62 @@ export function pastPulseCalendarChangeKeys(change: CalendarDigestChange): strin
   return [...new Set(starts.map((start) => `calendar-moved:${identity}:${start}`))];
 }
 
+export type CalendarDigestInterruptWitness = {
+  digestKey: string;
+  observedAt: number;
+};
+
+/** A confirmed move or cancellation can interrupt while either remaining slot matters. */
+export function calendarDigestInterrupts(digest: CalendarDigestRead, now: Date) {
+  const { observedAt } = digest;
+  if (observedAt === undefined || !Number.isFinite(observedAt)) return [];
+  // The scan can finish just after Pulse captures its start clock.
+  const at = new Date(Math.max(+now, observedAt));
+  return currentMorningCalendarChanges(digest, at)
+    .flatMap((item) => {
+      const { change } = item;
+      const startsAt = Date.parse(item.startsAt);
+      if (
+        startsAt < +at ||
+        startsAt > +at + CALENDAR_CHANGE_INTERRUPT_WINDOW_MS ||
+        change.occurrence.updatedAt > +at ||
+        +at - change.occurrence.updatedAt > 3_600_000
+      )
+        return [];
+      const keys = pastPulseCalendarChangeKeys(change);
+      const [momentKey] = keys;
+      if (!momentKey) return [];
+      return [
+        {
+          change,
+          startsAt,
+          kind: change.current ? ('calendar-moved' as const) : ('calendar-cancelled' as const),
+          momentKey,
+          keys,
+          witness: { digestKey: item.key, observedAt },
+        },
+      ];
+    })
+    .sort((a, b) => a.startsAt - b.startsAt || a.momentKey.localeCompare(b.momentKey))
+    .slice(0, MORNING_CALENDAR_CHANGE_LIMIT);
+}
+
+export function currentCalendarDigestInterrupt(
+  digest: CalendarDigestRead | null,
+  witness: CalendarDigestInterruptWitness,
+  moment: { kind: string; key: string },
+  now: Date,
+) {
+  return digest?.observedAt === witness.observedAt
+    ? calendarDigestInterrupts(digest, now).find(
+        (item) =>
+          item.witness.digestKey === witness.digestKey &&
+          item.kind === moment.kind &&
+          item.momentKey === moment.key,
+      )
+    : undefined;
+}
+
 const PREVIOUS_PULSE_CRON = '*/20 * * * *';
 
 export const CALENDAR_DIGEST_PULSE_SCHEDULE = {

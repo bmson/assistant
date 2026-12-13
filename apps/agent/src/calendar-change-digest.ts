@@ -2,6 +2,8 @@ import { calendarChangeDigestEnabled } from '@assistant/config/google-calendar';
 import {
   CALENDAR_DIGEST_LOOKAHEAD_MS,
   type CalendarDigestOccurrence,
+  type CalendarDigestRead,
+  sameCalendarDigestAuthority,
 } from '@assistant/persistence';
 import {
   personalCalendarAccountResolver,
@@ -24,7 +26,7 @@ export function calendarDigestObserver(deps: AgentDeps) {
   const read = repository.readCalendarDigest;
   const commit = repository.commitCalendarDigest;
   const resolve = personalCalendarAccountResolver(deps.config, persistence);
-  return async (ownerId: string, now: Date) => {
+  return async (ownerId: string, now: Date): Promise<CalendarDigestRead | void> => {
     const baseline = await read(ownerId);
     if (!baseline?.authority.calendarIds.length) return;
     const account = await resolve?.(ownerId);
@@ -33,6 +35,9 @@ export function calendarDigestObserver(deps: AgentDeps) {
     const timeMax = new Date(now.getTime() + CALENDAR_DIGEST_LOOKAHEAD_MS);
     const occurrences: CalendarDigestOccurrence[] = [];
     const revokedCalendarIds: string[] = [];
+    const revisionKey = (row: CalendarDigestOccurrence) =>
+      JSON.stringify([row.sourceId, row.calendarId, row.occurrenceId, row.revision, row.updatedAt]);
+    const verified = new Set<string>();
     let incomplete = 0;
     // A failing calendar does not prevent a verified change on another source.
     const scans = await Promise.allSettled(
@@ -58,18 +63,38 @@ export function calendarDigestObserver(deps: AgentDeps) {
       if (!result.authorized) revokedCalendarIds.push(calendarId);
       if (!result.complete) incomplete++;
       for (const occurrence of result.observations) occurrences.push(occurrence);
+      if (result.authorized && result.complete) {
+        for (const occurrence of result.positiveObservations) verified.add(revisionKey(occurrence));
+      }
     }
     await account.assertCalendarSettingsCurrent?.();
+    const observedAt = Date.now();
     const committed = await commit(ownerId, {
       authority: baseline.authority,
       erasureFence: baseline.erasureFence,
-      observedAt: Date.now(),
+      observedAt,
       occurrences,
       revokedCalendarIds,
     });
     if (incomplete)
       console.info('pulse: calendar digest partial coverage', { sources: incomplete });
-    if (committed && (await read(ownerId))?.state.changes.length)
-      await persistence.notifications.getOrCreate(ownerId);
+    const current = committed ? await read(ownerId) : null;
+    if (!current?.state.changes.length) return;
+    await persistence.notifications.getOrCreate(ownerId);
+    if (
+      current.observedAt !== observedAt ||
+      current.erasureFence !== baseline.erasureFence ||
+      !sameCalendarDigestAuthority(current.authority, baseline.authority)
+    )
+      return;
+    return {
+      ...current,
+      state: {
+        baseline: [],
+        changes: current.state.changes.filter(({ occurrence }) =>
+          verified.has(revisionKey(occurrence)),
+        ),
+      },
+    };
   };
 }
