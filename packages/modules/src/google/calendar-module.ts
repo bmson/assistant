@@ -29,8 +29,10 @@ export const calendarModule = defineModule<GoogleClient>({
       // profiles, independent of module composition order.
       return { exports: client };
     }
-    const readDigest = persistence.googleCalendarConnection?.readCalendarDigest;
-    if (calendarChangeDigestEnabled(config) && readDigest) {
+    const readDigest = calendarChangeDigestEnabled(config)
+      ? persistence?.googleCalendarConnection?.readCalendarDigest
+      : undefined;
+    if (readDigest) {
       registerCalendarChangeHistoryTool(registry, readDigest);
     }
     const personalAccount = personalCalendarAccountResolver(config, persistence);
