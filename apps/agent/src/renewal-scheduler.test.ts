@@ -1259,7 +1259,7 @@ describe('monthly and weekly renewals through the scheduler', () => {
             expect(nextDigest?.text).not.toContain(withheld);
           expect(await ledger()).toEqual(['renewal:digest:2026-01', 'renewal:digest:2026-02']);
 
-          const overflowMail = [];
+          const overflowMail: string[] = [];
           for (const suffix of ['ONE', 'TWO', 'THREE'])
             overflowMail.push(await admit(`SYN-WEEKLY-CARE-ONLY-${suffix}`, '2026-02-04'));
           expect(await scheduleRepo.setOwnerEnabled(agentId, weekly.id, true)).toBe(true);
