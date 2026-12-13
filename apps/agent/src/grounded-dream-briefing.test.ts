@@ -972,11 +972,15 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             }),
           );
           promiseDraft = false;
-          const stageAdvanceBill = async (day: number) => {
+          const issuerPaymentPage = {
+            host: 'alder-studio.example.test',
+            url: 'https://alder-studio.example.test/billing/pay',
+          };
+          const stageAdvanceBill = async (day: number, paymentUrl: string) => {
             const advanceDay = day - 3;
             setClock(`2027-01-${advanceDay}T14:00:00Z`);
             const invoice = await admit(
-              `Invoice ALDER-${day}: USD 24.00 is due on January ${day}, 2027.`,
+              `Invoice ALDER-${day}: USD 24.00 is due on January ${day}, 2027.\nPayment page for invoice ALDER-${day}: ${paymentUrl}`,
             );
             setClock(`2027-01-${advanceDay}T15:45:00Z`);
             await briefing();
@@ -1013,6 +1017,19 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 expect.objectContaining({ data: expect.objectContaining({ id: key }) }),
               ]),
             );
+            const parts = JSON.stringify(notices[0]?.parts);
+            if (driver === 'firestore' && paymentUrl === issuerPaymentPage.url) {
+              expect(notices[0]?.parts).toEqual(
+                expect.arrayContaining([
+                  expect.objectContaining({
+                    data: expect.objectContaining({ id: key, billPaymentPage: issuerPaymentPage }),
+                  }),
+                ]),
+              );
+            } else {
+              expect(parts).not.toContain('"billPaymentPage"');
+              expect(parts).not.toContain(paymentUrl);
+            }
             const ledger = await billLedger(key);
             expect(ledger).toEqual([
               expect.objectContaining({ kind: 'bill-due', deliveredAt: clock, pinged: false }),
@@ -1020,8 +1037,11 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             expect(await billLedger(dueDayKey)).toEqual([]);
             return { key, dueDayKey, taskId: task.id, notices, ledger };
           };
-          const unpaidAdvance = await stageAdvanceBill(27);
-          const paidAdvance = await stageAdvanceBill(28);
+          const unpaidAdvance = await stageAdvanceBill(27, issuerPaymentPage.url);
+          const paidAdvance = await stageAdvanceBill(
+            28,
+            'https://different-issuer.example.test/pay',
+          );
           setClock('2027-01-26T15:45:00Z');
           await briefing();
           expect(await billLedger(unpaidAdvance.dueDayKey)).toEqual([]);
@@ -1041,6 +1061,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               expect.objectContaining({
                 data: expect.objectContaining({
                   id: unpaidAdvance.dueDayKey,
+                  ...(driver === 'firestore' ? { billPaymentPage: issuerPaymentPage } : {}),
                   title: 'Invoice ALDER-27',
                   summary: `$24.00 due today · ${ISSUER}`,
                 }),

@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import {
+  billPaymentPageFromSource,
   type GroundedBillWindow,
   groundedBillDueDay,
   groundedBillDueDayKey,
@@ -30,9 +32,23 @@ export async function readFirestoreGroundedBill(
   if (typeof row.id !== 'string' || documentKey(row.id) !== doc.id || !row.providerThreadId)
     return null;
 
-  const text = await readFirestoreDeliveryText(store, agentId, row, tx);
-  const bill = text === null ? null : groundedBillFromSource(row, text, agentId, window);
-  if (!bill) return null;
+  const visibleText = await readFirestoreDeliveryText(store, agentId, row, tx, true);
+  const text = visibleText ?? (await readFirestoreDeliveryText(store, agentId, row, tx));
+  const candidate = text === null ? null : groundedBillFromSource(row, text, agentId, window);
+  if (!candidate) return null;
+  const paymentPage =
+    visibleText === null
+      ? null
+      : billPaymentPageFromSource(candidate.invoice, visibleText, row.emailContentProvenance);
+  const bill = paymentPage
+    ? {
+        ...candidate,
+        paymentPage,
+        revision: createHash('sha256')
+          .update(JSON.stringify([candidate.revision, paymentPage.url]))
+          .digest('hex'),
+      }
+    : candidate;
   const threadQuery = store
     .collection('emailIngest')
     .where('agentId', '==', agentId)

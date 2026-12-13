@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
+import { type BillPaymentPage, billPaymentPageSchema } from './bill-notice.js';
 import { emailIngestReadable } from './email-ingest-readiness.js';
+import { completeSenderLines } from './email-provenance-text.js';
 import type { Records } from './records.js';
 
 const USD = 'USD' as const;
@@ -98,6 +100,31 @@ export function extractBillEmailEvidence(input: {
   )
     return null;
   return billLine(match[0], agentId, issuer);
+}
+
+/** Use one complete sender declaration on the same authenticated host as the invoice. */
+export function billPaymentPageFromSource(
+  invoice: Extract<BillEmailEvidence, { kind: 'invoice' }>,
+  text: string,
+  provenance: Records['emailIngest']['emailContentProvenance'],
+): BillPaymentPage | null {
+  if (!provenance?.authenticated || provenance.mode !== 'direct' || provenance.hasExternalOrUnknown)
+    return null;
+  const lines = completeSenderLines(text, provenance);
+  const facts = lines.filter((line) =>
+    /^(?:Invoice |Payment received in full for invoice )/u.test(line),
+  );
+  if (facts.length !== 1 || facts[0] !== invoice.evidenceLine) return null;
+  const declarations = lines.filter((line) => /^Payment (?:page|link)\b/iu.test(line));
+  if (declarations.length !== 1 || !declarations[0]) return null;
+  const match = /^Payment (?:page|link)(?: for invoice ([A-Z0-9-]+))?: (https:\/\/\S+)$/u.exec(
+    declarations[0],
+  );
+  if (!match?.[2] || (match[1] && match[1] !== invoice.invoiceId)) return null;
+  const [, host, extra] = invoice.issuer.split('@');
+  if (!host || extra !== undefined) return null;
+  const page = billPaymentPageSchema.safeParse({ host: host.toLowerCase(), url: match[2] });
+  return page.success ? page.data : null;
 }
 
 export function admittedBillEmailEvidence(

@@ -80,7 +80,7 @@ E7’s Open items view shows commitments explicitly linked by the owner from Ope
 
 ## Status board
 
-E4 invoice Snooze is in review for Firestore web Chat. The [saved-card action](target-design.md) defers a current invoice notice without changing payment state.
+E4 invoice Snooze is in review for Firestore web Chat. The [saved-card action](target-design.md) defers a current invoice notice without changing payment state. Saved invoice cards can also open an explicitly declared payment page on the authenticated issuer's own HTTPS host.
 
 New ranked Morning Briefing cards, fired reminders and individual Evening Look-ahead alert cards on Firestore can each be rated. Not useful saves a private reason on the selected card. Activity counts eligible and rated cards by kind, including multiple cards in one briefing.
 
@@ -166,7 +166,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | Local-date RSVP and school ranking. [Wake](g2-derived-health.md)             |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics, monthly digest; weekly renewal lead in review              |
-| E4  | Card actions                                                           | 3     | M    | —          | in review (saved actions and reasons on rated Pulse cards)                   |
+| E4  | Card actions                                                           | 3     | M    | —          | in review (saved actions, feedback and issuer payment pages)                 |
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | iPhone quiet hours and daily alert limit, with routine Pulse kinds in review |
 | E6  | Internal notices out of the owner's chats                              | 3     | S    | A4         | in progress (Activity diagnostics and Calendar owner notices)                |
 | E7  | Per-person and per-day views                                           | 4     | M    | C6         | Person agenda, confirmed occasions and iPhone Today view                     |

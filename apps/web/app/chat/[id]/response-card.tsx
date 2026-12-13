@@ -1,5 +1,6 @@
 'use client';
 
+import { billPaymentPageCardId, billPaymentPageSchema } from '@assistant/persistence/bill-notice';
 import {
   type GENERATED_CARD_LIMITS,
   generatedBlockCapability,
@@ -1573,6 +1574,13 @@ function ProactiveAlertCard({
   messageId?: string;
 }) {
   const category = str(data.category);
+  const paymentPage =
+    conversationId &&
+    messageId &&
+    category === 'email' &&
+    billPaymentPageCardId.safeParse(data.id).success
+      ? billPaymentPageSchema.safeParse(data.billPaymentPage).data
+      : undefined;
   const Icon = category === 'email' ? Mail : category === 'commitment' ? Bell : Clock;
   const details = pairs(data.details);
   const startsAt = str(data.startsAt);
@@ -1624,6 +1632,11 @@ function ProactiveAlertCard({
       {messageId && str(data.id).startsWith('bill-due:')
         ? sourceMessageLink({ href: data.billSourceURL }, 'Open bill email')
         : null}
+      {paymentPage ? (
+        <div className="mt-3">
+          <CardLink href={paymentPage.url} label={`Open payment page at ${paymentPage.host}`} />
+        </div>
+      ) : null}
       {messageId && category === 'event' && str(data.id).startsWith('mail-action:')
         ? sourceMessageLink({ href: data.practiceSourceURL }, 'Open practice change email')
         : null}
