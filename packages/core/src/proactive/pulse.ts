@@ -1746,7 +1746,7 @@ export async function runPulse(
       heldBy: null,
     };
 
-    let observedDigest: CalendarDigestRead | void;
+    let observedDigest: CalendarDigestRead | void = undefined;
     if (!opts.awarenessScheduleId && deps.observeCalendarDigest) {
       await deps.heartbeat?.();
       try {
