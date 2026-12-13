@@ -52,10 +52,13 @@ import {
   DAILY_BRIEFING,
   giftThankYouPartType,
   momentReceiptId,
+  morningGiftIdeaKey,
+  morningGiftThanksKey,
   notificationLeg,
   parseBirthdayGiftReference,
   parseGiftThankYouReference,
   type Records,
+  savedMorningStackParts,
 } from '@assistant/persistence';
 import { registerSituationTools, ToolDispatcher, ToolRegistry } from '@assistant/tools';
 import { and, eq } from 'drizzle-orm';
@@ -598,6 +601,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         // PostgreSQL stamps createdAt with its own clock, outside this fixture's clock.
         if (!store)
           await db.update(memories).set({ createdAt: now }).where(eq(memories.id, arrivalNote));
+        vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
+        resetConfigForTest();
         const firstBird = await run(december);
         expect(firstBird.outcome?.kind, JSON.stringify(december.trigger)).toBe('delivered');
         const birds = await readback(december.id, {
@@ -613,33 +618,72 @@ for (const driver of ['postgres', 'firestore'] as const) {
           arrival: '2031-12-19',
         });
         expect(JSON.stringify(birds.message)).toContain('Thank Robin Fixture for the gift');
-        const schoolCard = birds.savedParts.find(({ type }) => type === 'data-card');
+        const ranked = savedMorningStackParts(birds.savedParts, december.id);
+        const thanksReference = parseGiftThankYouReference(thanks?.data);
+        if (!ranked || !thanksReference) throw new Error('Missing saved private ranked stack');
+        const ideaKey = morningGiftIdeaKey(birds.reference);
+        const thanksKey = morningGiftThanksKey(thanksReference);
         const schoolMomentKey = createHash('sha256')
           .update(JSON.stringify([ownerEmail, SCHOOL_SENDER, 'art order form', cutoff]))
           .digest('hex');
-        expect(schoolCard?.data).toMatchObject({
-          sections: expect.arrayContaining([
-            {
-              type: 'attention',
-              title: 'School deadlines',
-              items: [
-                {
-                  title: 'art order form',
-                  detail: 'Due December 22, 2031',
-                  date: cutoff,
-                  precision: 'date',
-                  publishedMomentKey: `school-form-deadline:${schoolMomentKey}`,
-                  source: {
-                    channelMessageId: `gmail:${SCHOOL_SOURCE}`,
-                    href: SCHOOL_LINK,
-                    messageId: schoolSourceId,
-                    providerMessageId: SCHOOL_SOURCE,
-                  },
-                },
-              ],
-            },
+        expect(ranked.cards).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ id: ideaKey, title: 'Birthday gift idea', summary: '' }),
+            expect.objectContaining({ id: thanksKey, title: 'Gift thank-you', summary: '' }),
+            expect.objectContaining({
+              id: `school-form-deadline:${schoolMomentKey}`,
+              title: 'art order form',
+              date: cutoff,
+              precision: 'date',
+              source: {
+                channelMessageId: `gmail:${SCHOOL_SOURCE}`,
+                href: SCHOOL_LINK,
+                messageId: schoolSourceId,
+                providerMessageId: SCHOOL_SOURCE,
+              },
+            }),
           ]),
-        });
+        );
+        expect(ranked.cards.length).toBeLessThanOrEqual(7);
+        const reopenedParts = JSON.stringify(birds.message);
+        expect(reopenedParts.match(/A pocket bird guide for Robin Fixture/g)).toHaveLength(1);
+        expect(reopenedParts.match(/Thank Robin Fixture for the gift/g)).toHaveLength(1);
+        expect(reopenedParts).not.toContain(thanksReference.contentHash);
+        expect(JSON.stringify(birds.savedParts)).not.toContain('Thank Robin Fixture');
+        if (store) {
+          for (const key of [ideaKey, thanksKey]) {
+            const receipt = await store
+              .doc('commitmentDigestMentions', momentReceiptId(ownerId, key))
+              .get();
+            expect(receipt.data()).toMatchObject({
+              agentId: ownerId,
+              momentKey: key,
+              messageId: birds.publication.messageId,
+            });
+          }
+        }
+        if (store) {
+          const claims = await firestoreSavedPulseDeliveryClaims(store)(
+            ownerId,
+            new Date(+now + 1),
+          );
+          expect(claims).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                kind: 'occasion-lead',
+                momentKey: ideaKey,
+                hasSavedNotice: true,
+              }),
+              expect.objectContaining({
+                kind: 'thank-you',
+                momentKey: thanksKey,
+                hasSavedNotice: true,
+              }),
+            ]),
+          );
+        }
+        vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'false');
+        resetConfigForTest();
         expect(JSON.stringify(birds.message)).toContain(SCHOOL_LINK);
         expect(JSON.stringify(birds.message)).not.toMatch(/December 27|School arts newsletter/);
         expect(await run(december)).toMatchObject({
@@ -675,12 +719,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
         };
         const withoutPlan = await reopenMixed();
         expect(withoutPlan).not.toContain('Plan this birthday gift');
+        expect(withoutPlan).not.toContain(ideaKey);
         expect(withoutPlan).toContain('Thank Robin Fixture for the gift');
         expect(await birdPlan.approve()).toMatchObject({ kind: 'executed', result: { ok: false } });
         expect(await packs()).toHaveLength(1);
         await editor.forgetMemory(arrivalNote);
         const withoutThanks = await reopenMixed();
         expect(withoutThanks).not.toContain('Thank Robin Fixture for the gift');
+        expect(withoutThanks).not.toContain(thanksKey);
         expect(withoutThanks).toContain(SCHOOL_LINK);
         await editor.forgetMemory(lateOptOut);
         const order = await person('Order Fixture', 1, 17);

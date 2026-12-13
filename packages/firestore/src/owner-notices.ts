@@ -56,6 +56,8 @@ import {
   morningBirthdayKey,
   morningCommitmentIsCurrent,
   morningCommitmentSourceIds,
+  morningGiftIdeaKey,
+  morningGiftThanksKey,
   nextCivilDay,
   type OwnerSchoolAuditFact,
   onCallBindingCurrent,
@@ -138,16 +140,18 @@ function additionalRankedReceiptKeys(input: OwnerNoticeDecisionFenceInput): stri
         : [],
     ),
   );
-  const birthdayKeys = new Set(
+  const occasionKeys = new Set(
     (input.birthdayReminders ?? [])
       .filter((source) => !birthdayStackLeadMomentKey(source))
       .map(morningBirthdayKey),
   );
+  if (input.birthdayGift) occasionKeys.add(morningGiftIdeaKey(input.birthdayGift));
+  if (input.giftThankYou) occasionKeys.add(morningGiftThanksKey(input.giftThankYou));
   return [
     ...new Set(
       stack.cards.flatMap(({ id, category }) =>
         (category === 'school' && schoolKeys.has(id)) ||
-        (category === 'occasion' && birthdayKeys.has(id))
+        (category === 'occasion' && occasionKeys.has(id))
           ? [id]
           : [],
       ),
@@ -636,8 +640,11 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             ),
           )
         : [];
-      const rankedReceipts = rankedReceiptKeys.flatMap((momentKey, index) =>
-        earlierRanked[index]?.exists ? [] : [{ momentKey }],
+      const priorRankedKeys = new Set(
+        rankedReceiptKeys.filter((_, index) => earlierRanked[index]?.exists),
+      );
+      const rankedReceipts = rankedReceiptKeys.flatMap((momentKey) =>
+        priorRankedKeys.has(momentKey) ? [] : [{ momentKey }],
       );
       // Point reads include absent receipts. A concurrent Pulse admission
       // writes these same documents, so the briefing cannot commit a stale read.
@@ -1371,10 +1378,13 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       }
       const inactiveGiftThankYou =
         thanks &&
-        (!verifiedThanks || !giftThankYouIsDue(thanks, publicationNow, verifiedThanks.timeZone));
+        (!verifiedThanks ||
+          priorRankedKeys.has(morningGiftThanksKey(thanks)) ||
+          !giftThankYouIsDue(thanks, publicationNow, verifiedThanks.timeZone));
       const inactiveBirthdayGift =
         gift &&
         (!verifiedGift ||
+          priorRankedKeys.has(morningGiftIdeaKey(gift)) ||
           !sameBirthdayGift(verifiedGift.reference, gift) ||
           giftLocalDay(publicationNow, verifiedGift.timeZone) !== gift.due);
       for (const source of schoolPickups) {

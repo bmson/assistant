@@ -66,6 +66,8 @@ import {
   inMomentHorizon,
   morningBirthdayKey,
   morningCalendarBirthdayKey,
+  morningGiftIdeaKey,
+  morningGiftThanksKey,
   type OwnerNoticeDecisionFenceResult,
   parseSignal,
   resolveBookingLocalDateTime,
@@ -1806,8 +1808,11 @@ async function composeBriefing(
       }
       const currentKeys = [...currentOccurrences.values(), ...discoveredDeliveries.keys()];
       if (groundedBill) currentKeys.push(groundedBill.momentKey);
-      if (rankingV2)
+      if (rankingV2) {
         currentKeys.push(...schoolDeadlines.map((item) => schoolDeadlineMomentKey(item)));
+        if (giftIdea) currentKeys.push(morningGiftIdeaKey(giftIdea));
+        if (giftThanks) currentKeys.push(morningGiftThanksKey(giftThanks));
+      }
       const futureKeys = [...futureOccurrences.values()];
       if (currentKeys.length || futureKeys.length) {
         // Known deliveries should not occupy ranking slots or reach the model.
@@ -1823,10 +1828,13 @@ async function composeBriefing(
           ({ id }) => !said.has(currentOccurrences.get(id) ?? futureOccurrences.get(id) ?? ''),
         );
         if (groundedBill && said.has(groundedBill.momentKey)) groundedBill = null;
-        if (rankingV2)
+        if (rankingV2) {
           schoolDeadlines = schoolDeadlines.filter(
             (item) => !said.has(schoolDeadlineMomentKey(item)),
           );
+          if (giftIdea && said.has(morningGiftIdeaKey(giftIdea))) giftIdea = null;
+          if (giftThanks && said.has(morningGiftThanksKey(giftThanks))) giftThanks = null;
+        }
         const priorDeliveries = deliveries.filter(({ momentKey }) => said.has(momentKey));
         if (priorDeliveries.length) {
           deliveries = deliveries.filter(({ momentKey }) => !said.has(momentKey));
@@ -2230,6 +2238,8 @@ async function composeBriefing(
             schoolCare: rankSchoolLogistics ? schoolCare : [],
             morningWeather: rankedWeather,
             birthdayReminders: rankingV2 ? reminders : [],
+            giftIdea: rankingV2 ? giftIdea : null,
+            giftThanks: rankingV2 ? giftThanks : null,
             calendarBirthdays: rankingV2 ? calendarBirthdays : [],
             invitations: rankingV2 ? invitationReminders : [],
             schoolDeadlines: rankingV2 ? schoolDeadlines : [],

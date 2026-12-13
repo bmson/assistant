@@ -1,12 +1,18 @@
 import {
+  birthdayGiftPartType,
   briefingMessageKey,
   commitmentDigestMomentKey,
   commitmentDueMomentKey,
+  giftThankYouPartType,
   INVITATION_REMINDER_LIMIT,
   momentReceiptId,
   morningBirthdayKey,
+  morningGiftIdeaKey,
+  morningGiftThanksKey,
   ownerLocalDay,
   type PulseDeliveryClaim,
+  parseBirthdayGiftReference,
+  parseGiftThankYouReference,
   type Records,
   savedMorningStackParts,
   scheduledBriefingIdentity,
@@ -180,6 +186,13 @@ export async function readRankedMorningDeliveryClaims(
     return [];
 
   const at = message.createdAt;
+  const giftMarkers = Array.isArray(message.parts) ? message.parts : [];
+  const ideas = giftMarkers.filter((part) => part?.type === birthdayGiftPartType);
+  const arrivals = giftMarkers.filter((part) => part?.type === giftThankYouPartType);
+  const giftIdea = ideas.length === 1 ? parseBirthdayGiftReference(ideas[0]?.data) : null;
+  const giftThanks = arrivals.length === 1 ? parseGiftThankYouReference(arrivals[0]?.data) : null;
+  const giftIdeaKey = giftIdea && morningGiftIdeaKey(giftIdea);
+  const giftThanksKey = giftThanks && morningGiftThanksKey(giftThanks);
   async function matchesSavedReceipt(momentKey: string) {
     const id = momentReceiptId(agentId, momentKey);
     const receipt = decodeRecord<Records['commitmentDigestMentions'] | undefined>(
@@ -205,6 +218,13 @@ export async function readRankedMorningDeliveryClaims(
       if (birthdayKind)
         return {
           kind: birthdayKind,
+          momentKey: key,
+          hasSavedNotice: await matchesSavedReceipt(key),
+        };
+
+      if (card.category === 'occasion' && (key === giftIdeaKey || key === giftThanksKey))
+        return {
+          kind: key === giftIdeaKey ? 'occasion-lead' : 'thank-you',
           momentKey: key,
           hasSavedNotice: await matchesSavedReceipt(key),
         };
