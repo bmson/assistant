@@ -369,7 +369,9 @@ export function firestoreGeneratedMailCardDismissals(
     );
 }
 
-function cardObserverOutcome(work: Records['emailObserverWork']) {
+function cardObserverOutcome(
+  work: Records['emailObserverWork'],
+): 'observerCap' | 'modelBudget' | 'unresolved' | null {
   if (work.status === 'skipped_budget') return 'observerCap';
   if (work.status === 'retryable_failed' && work.lastErrorCode === 'email_observer_budget_blocked')
     return 'modelBudget';
