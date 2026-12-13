@@ -124,16 +124,12 @@ export async function resolveMobileOwner(
 export async function resolveAuthenticatedInstallationOwner(): Promise<MobileOwnerResolution> {
   try {
     const config = loadConfig();
-    if (config.PERSISTENCE_DRIVER !== 'firestore') {
-      const { assertPostgresInstallationOwner, getDb } = await import('./lib/server');
-      const ownerId = await assertPostgresInstallationOwner(getDb());
-      return typeof ownerId === 'string' && ownerId.length > 0
-        ? { ok: true, ownerId }
-        : { ok: false, reason: 'unavailable' };
-    }
-
     const { validateAgentPersistenceConfig } = await import('@assistant/config');
-    if (validateAgentPersistenceConfig(config).length || !config.FIRESTORE_AGENT_ID)
+    if (
+      config.PERSISTENCE_DRIVER !== 'firestore' ||
+      validateAgentPersistenceConfig(config).length ||
+      !config.FIRESTORE_AGENT_ID
+    )
       return { ok: false, reason: 'unavailable' };
     return { ok: true, ownerId: config.FIRESTORE_AGENT_ID };
   } catch {

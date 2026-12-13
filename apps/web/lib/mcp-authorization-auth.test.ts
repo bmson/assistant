@@ -3,13 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({
   config: {
     OWNER_AUTH_MODE: 'google',
-    PERSISTENCE_DRIVER: 'postgres',
+    PERSISTENCE_DRIVER: 'firestore',
     GCP_PROJECT: 'fixture-project',
-    FIRESTORE_AGENT_ID: 'firestore-owner',
+    FIRESTORE_AGENT_ID: 'owner',
   },
   cookie: vi.fn(),
   token: vi.fn(),
-  owner: vi.fn(),
   device: vi.fn(),
   validate: vi.fn(),
 }));
@@ -19,10 +18,6 @@ vi.mock('@assistant/config', () => ({
 }));
 vi.mock('@/auth', () => ({ isAuthed: state.cookie }));
 vi.mock('@/lib/mobile-access-token', () => ({ getMobileAccessToken: state.token }));
-vi.mock('@/lib/server', () => ({
-  getDb: () => ({ kind: 'fixture-db' }),
-  assertPostgresInstallationOwner: state.owner,
-}));
 vi.mock('@/lib/owner-auth/runtime', () => ({
   ownerAuthService: () => ({ verifyDeviceToken: state.device }),
 }));
@@ -38,27 +33,26 @@ beforeEach(() => {
   vi.clearAllMocks();
   state.cookie.mockResolvedValue(null);
   state.token.mockResolvedValue('current-token');
-  state.owner.mockResolvedValue('owner');
   state.device.mockResolvedValue(null);
   state.validate.mockReturnValue([]);
   state.config.OWNER_AUTH_MODE = 'google';
-  state.config.PERSISTENCE_DRIVER = 'postgres';
+  state.config.FIRESTORE_AGENT_ID = 'owner';
 });
 afterEach(() => vi.unstubAllEnvs());
 
 describe('MCP diagnostic web/native read authentication', () => {
-  it('accepts the existing owner web session and then resolves configured ownership', async () => {
+  it('accepts the existing owner web session and then resolves the configured owner', async () => {
     state.cookie.mockResolvedValue({ user: { email: 'owner@example.com' } });
     expect(await authenticateMcpAuthorizationRead(request())).toEqual({
       kind: 'authenticated',
       ownerId: 'owner',
     });
     expect(state.token).not.toHaveBeenCalled();
-    expect(state.owner).toHaveBeenCalledOnce();
+    expect(state.validate).toHaveBeenCalledOnce();
   });
   it('rejects an absent/foreign web session before owner resolution', async () => {
     expect(await authenticateMcpAuthorizationRead(request())).toEqual({ kind: 'unauthenticated' });
-    expect(state.owner).not.toHaveBeenCalled();
+    expect(state.validate).not.toHaveBeenCalled();
   });
   it('keeps valid configured native bearer requests independent of cookies', async () => {
     expect(await authenticateMcpAuthorizationRead(request('Bearer current-token'))).toEqual({
@@ -75,7 +69,7 @@ describe('MCP diagnostic web/native read authentication', () => {
         kind: 'unauthenticated',
       });
       expect(state.cookie).not.toHaveBeenCalled();
-      expect(state.owner).not.toHaveBeenCalled();
+      expect(state.validate).not.toHaveBeenCalled();
     },
   );
   it('preserves warm-cache token rotation checks without accepting an old bearer via cookie', async () => {
@@ -108,14 +102,19 @@ describe('MCP diagnostic web/native read authentication', () => {
   });
   it('does not cache configured ownership across owner rotation or hide resolution failures as authorization', async () => {
     state.cookie.mockResolvedValue({ user: { email: 'owner@example.com' } });
-    state.owner.mockResolvedValueOnce('owner-before').mockResolvedValueOnce('owner-after');
+    state.config.FIRESTORE_AGENT_ID = 'owner-before';
     expect(await authenticateMcpAuthorizationRead(request())).toMatchObject({
       ownerId: 'owner-before',
     });
+    state.config.FIRESTORE_AGENT_ID = 'owner-after';
     expect(await authenticateMcpAuthorizationRead(request())).toMatchObject({
       ownerId: 'owner-after',
     });
-    state.owner.mockRejectedValue(Error('private storage details'));
+    state.validate.mockReturnValue(['FIRESTORE_AGENT_ID must be an explicit UUID']);
+    expect(await authenticateMcpAuthorizationRead(request())).toEqual({ kind: 'unavailable' });
+    state.validate.mockImplementation(() => {
+      throw Error('private storage details');
+    });
     expect(await authenticateMcpAuthorizationRead(request())).toEqual({ kind: 'unavailable' });
   });
   it('does not authorize a mutation through this read-only cookie boundary', async () => {

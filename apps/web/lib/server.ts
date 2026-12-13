@@ -121,7 +121,7 @@ import {
   householdCalendarAuthority,
   householdCalendarProtectionEnabled,
 } from '@assistant/config/google-calendar';
-import { encodeMessageCursor, getAgent } from '@assistant/core/chat';
+import { encodeMessageCursor } from '@assistant/core/chat';
 import {
   getGoogleCalendarAccessToken,
   googleCalendarOAuthConfig,
@@ -147,10 +147,7 @@ import {
   assertPostgresInstallationOwner,
   assertPostgresRestoreRehearsalReadOnly,
   createDb,
-  createPostgresModelConnectionRepository,
-  createPostgresModelRoutingRepository,
   createPostgresNewsProfileRepository,
-  createPostgresResearchAssignmentRepository,
   createPostgresScheduleRepository,
   type Db,
   type PostgresAgentResolutionStageObserver,
@@ -228,7 +225,6 @@ import {
   allowsManualMcpCredential,
   embeddingSpaceIdentityKey,
   matchesCommitmentDueOccurrence,
-  POSTGRES_EMBEDDING_DIMENSIONS,
   type PulseKindChanges,
   type QuietHoursWindow,
   type RecallSurfacingRepository,
@@ -286,7 +282,6 @@ import {
 
 const globalCache = globalThis as unknown as {
   __assistantDb?: Db;
-  __assistantRouter?: ModelRouter;
   __assistantWorkspace?: WorkspaceStore;
   __assistantFirestoreStore?: ReturnType<typeof createInstallationStore>;
 };
@@ -583,34 +578,14 @@ export function getCardRefresh() {
   return getFirestoreChatApplication().getCardRefresh();
 }
 
-export function getRouter(): ModelRouter {
-  const config = loadConfig();
-  if (!globalCache.__assistantRouter) {
-    const connections = createPostgresModelConnectionRepository(getDb());
-    globalCache.__assistantRouter = new ModelRouter(
-      createPostgresModelRoutingRepository(getDb(), {
-        providerSource: getEstimatedCostRuntimeProviderSource(),
-      }),
-      config.OPENROUTER_API_KEY,
-      config.LLM_AUDIT_CAPTURE,
-      createConnectedModelProviders(config, () => connections.list()),
-      undefined,
-      POSTGRES_EMBEDDING_DIMENSIONS,
-    );
-  }
-  return globalCache.__assistantRouter;
-}
-
 /** Resolve model services only when an owner editor command actually needs embeddings. */
 export function getFirestoreOwnerEditorEmbedding() {
   return getFirestoreChatApplication().ownerGraphEmbedding;
 }
 
-/** The configured, budget-guarded router for the active persistence driver. */
+/** The configured, budget-guarded router for calendar duplicate review. */
 export function getCalendarDuplicateRouter(): ModelRouter {
-  return loadConfig().PERSISTENCE_DRIVER === 'firestore'
-    ? getFirestoreChatApplication().calendarDuplicateRouter
-    : getRouter();
+  return getFirestoreChatApplication().calendarDuplicateRouter;
 }
 
 /** Install the optional parking port only for the explicitly enabled profile.
@@ -2482,11 +2457,6 @@ export function getMcpOAuthManagementService(): McpOAuthManagementService | null
     readConnection: (requestedOwner, connectionId) =>
       connections.getForTools(requestedOwner, connectionId),
   });
-}
-
-export async function getPostgresResearchAssignments() {
-  const db = getDb();
-  return createPostgresResearchAssignmentRepository(db, (await getAgent(db)).id);
 }
 
 /** The caller authenticates the owner before reading or changing trip permission. */

@@ -41,9 +41,17 @@ vi.mock('@/lib/mobile-access-token', () => ({ getMobileAccessToken: async () => 
 vi.mock('@/lib/server', () => ({
   getEmailObligationRepository: wiring.email,
   getChatApplication: () => ({ getChatConversation: wiring.chat }),
-  assertPostgresInstallationOwner: wiring.owner,
   savedOwnerAssistantMessageParts: wiring.saved,
   getDb: () => null,
+}));
+// Bearer checks stay real. Owner lookup has its own tests in mobile-auth.test.ts, so each
+// leg names its fixture owner here and can swap in a foreign one.
+vi.mock('@/mobile-auth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/mobile-auth')>()),
+  resolveAuthenticatedInstallationOwner: async () => ({
+    ok: true as const,
+    ownerId: (await wiring.owner()) as string,
+  }),
 }));
 
 const authorization = { authorization: `Bearer ${wiring.bearer}` };

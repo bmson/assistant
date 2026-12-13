@@ -11,7 +11,6 @@ const mocks = vi.hoisted(() => ({
   authed: vi.fn(),
   getDb: vi.fn(),
   getStore: vi.fn(),
-  getRouter: vi.fn(),
   getFirestoreOwnerEditorEmbedding: vi.fn(),
   validateFirestore: vi.fn(),
   parseEmbeddingSpace: vi.fn(),
@@ -36,7 +35,6 @@ vi.mock('@/auth', () => ({ isAuthed: mocks.authed }));
 vi.mock('@/lib/server', () => ({
   getDb: mocks.getDb,
   getFirestoreInstallationStore: mocks.getStore,
-  getRouter: mocks.getRouter,
   getFirestoreOwnerEditorEmbedding: mocks.getFirestoreOwnerEditorEmbedding,
 }));
 vi.mock('@assistant/firestore', () => ({
@@ -212,7 +210,6 @@ describe('owner editor runtime composition boundary', () => {
     expect(mocks.getStore).not.toHaveBeenCalled();
     expect(mocks.getDb).not.toHaveBeenCalled();
     expect(mocks.createFirestoreRepository).not.toHaveBeenCalled();
-    expect(mocks.getRouter).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -232,7 +229,6 @@ describe('owner editor runtime composition boundary', () => {
     expect(mocks.getDb).not.toHaveBeenCalled();
     expect(mocks.getStore).not.toHaveBeenCalled();
     expect(mocks.createFirestoreRepository).not.toHaveBeenCalled();
-    expect(mocks.getRouter).not.toHaveBeenCalled();
   });
 
   it('does not construct router, domain or embedding dependencies during GET receipt lookup', async () => {
@@ -250,7 +246,6 @@ describe('owner editor runtime composition boundary', () => {
     expect(response.status).toBe(202);
     expect(mocks.getStore).toHaveBeenCalledTimes(1);
     expect(mocks.createFirestoreRepository).toHaveBeenCalledTimes(1);
-    expect(mocks.getRouter).not.toHaveBeenCalled();
     expect(mocks.createFirestoreDomain).not.toHaveBeenCalled();
     expect(mocks.createFirestoreStorage).not.toHaveBeenCalled();
     expect(mocks.parseEmbeddingSpace).not.toHaveBeenCalled();
@@ -268,7 +263,6 @@ describe('owner editor runtime composition boundary', () => {
     expect(reply.authority, JSON.stringify(reply)).toBe('unresolved');
     expect(mocks.events).toEqual(['getStore', 'createRepository', 'reserve']);
     expect(mocks.createFirestoreDomain).not.toHaveBeenCalled();
-    expect(mocks.getRouter).not.toHaveBeenCalled();
     expect(mocks.prepare).not.toHaveBeenCalled();
     expect(mocks.commit).not.toHaveBeenCalled();
   });
@@ -336,7 +330,6 @@ describe('owner editor runtime composition boundary', () => {
     });
     expect(mocks.createFirestoreDomain).toHaveBeenCalledOnce();
     expect(mocks.getDb).not.toHaveBeenCalled();
-    expect(mocks.getRouter).not.toHaveBeenCalled();
     expect(mocks.getFirestoreOwnerEditorEmbedding).not.toHaveBeenCalled();
   });
 

@@ -32,7 +32,7 @@ vi.mock('@/lib/server', async (original) => {
     }),
     embed: async (texts: string[]) => texts.map(() => [1, ...Array<number>(1535).fill(0)]),
   };
-  return { ...real, getRouter: () => embedding, getFirestoreOwnerEditorEmbedding: () => embedding };
+  return { ...real, getFirestoreOwnerEditorEmbedding: () => embedding };
 });
 
 const context = (id: string) => ({ params: Promise.resolve({ id }) });
