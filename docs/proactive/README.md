@@ -163,7 +163,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8 / G2    | in review (overnight push retry checks, wake briefing, sleep options)        |
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (birthday pack and trip reschedule)                                |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | in review (shared invoice and owner-promise admission)                       |
-| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Local-date RSVP and school ranking. [Wake](g2-derived-health.md)             |
+| E1  | Morning stack on wake                                                  | 3     | M    | D1         | RSVP, school and private gift ranking. [Wake](g2-derived-health.md)          |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics, monthly digest; weekly renewal lead in review              |
 | E4  | Card actions                                                           | 3     | M    | —          | in review (saved actions, feedback and issuer payment pages)                 |

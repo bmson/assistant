@@ -32,6 +32,7 @@ const labels = {
   'commitment-closed': 'Tracked email work closed',
   'occasion-lead': 'Occasion reminders',
   'gift-ship-by': 'Gift shipping reminders',
+  'thank-you': 'Gift thank-you reminders',
   'situation-change': 'Plan needs review',
   'thanksgiving-pack': 'Thanksgiving plans',
   'trip-pack': 'Trip plans',

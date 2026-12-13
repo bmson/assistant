@@ -116,10 +116,16 @@ export function birthdayGiftOrderTarget(source: BirthdayReminder): BirthdayGiftT
   };
 }
 
-export const birthdayGiftReceipt = (agentId: string, target: BirthdayGiftTarget) =>
-  `birthday-gift${target.stage === 'order' ? '-order' : ''}:${agentId}:${createHash('sha256')
+const birthdayGiftDigest = (target: BirthdayGiftTarget) =>
+  createHash('sha256')
     .update(JSON.stringify([target.contactId, target.birthday.slice(0, 4)]))
-    .digest('hex')}`;
+    .digest('hex');
+
+export const birthdayGiftReceipt = (agentId: string, target: BirthdayGiftTarget) =>
+  `birthday-gift${target.stage === 'order' ? '-order' : ''}:${agentId}:${birthdayGiftDigest(target)}`;
+
+export const morningGiftIdeaKey = (target: BirthdayGiftTarget) =>
+  `morning-gift-idea:${birthdayGiftDigest(target)}`;
 
 export function selectBirthdayGift(
   target: BirthdayGiftTarget,

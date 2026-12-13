@@ -36,6 +36,8 @@ import {
   isSavedNotificationMessageId,
   isSavedNotificationMessageKind,
   matchesSavedNoticeText,
+  morningGiftIdeaKey,
+  morningGiftThanksKey,
   PULSE_MAIL_RESOLUTION_PART,
   parseBirthdayGiftReference,
   parseGiftThankYouReference,
@@ -597,10 +599,17 @@ async function projectPrivateGiftCards(
       } | null>;
       const ideas = existing.filter((part) => part?.type === birthdayGiftPartType);
       const arrivals = existing.filter((part) => part?.type === giftThankYouPartType);
-      if (!ideas.length && !arrivals.length) return row;
-      let parts = existing.filter(
-        (part) => part?.type !== birthdayGiftPartType && part?.type !== giftThankYouPartType,
-      );
+      const rankedGiftId = (part: (typeof existing)[number]) => {
+        const id = part?.data?.id;
+        return part?.type === 'data-card' &&
+          part.data?.kind === 'proactive-alert' &&
+          part.data.category === 'occasion' &&
+          typeof id === 'string' &&
+          /^morning-gift-(?:idea|thanks):[a-f0-9]{64}$/.test(id)
+          ? id
+          : null;
+      };
+      if (!ideas.length && !arrivals.length && !existing.some(rankedGiftId)) return row;
       const trusted = row.role === 'assistant' && row.origin === 'assistant';
       const ideaRef = trusted && ideas.length === 1 && parseBirthdayGiftReference(ideas[0]?.data);
       const arrivalRef =
@@ -614,37 +623,40 @@ async function projectPrivateGiftCards(
           : null,
       ]);
       const personName = (name: string) => truncateAtBoundary(name.replace(/\s+/gu, ' '), 100);
+      const ideaKey = ideaRef ? morningGiftIdeaKey(ideaRef) : null;
+      const thanksKey = arrivalRef ? morningGiftThanksKey(arrivalRef) : null;
+      const ideaItem = idea
+        ? {
+            title: `${idea.idea} for ${personName(idea.name)}`,
+            detail: 'Based on a preference you saved in People.',
+          }
+        : null;
+      const thanksItem = arrival
+        ? {
+            title: `Thank ${personName(arrival.name)} for the gift`,
+            detail:
+              arrivalRef && 'emailSignalId' in arrivalRef
+                ? 'Based on the arrival you confirmed by email.'
+                : 'Based on the arrival you saved in People.',
+          }
+        : null;
+      const placed = new Set<string>();
+      let parts = existing.flatMap((part) => {
+        if (!part || part.type === birthdayGiftPartType || part.type === giftThankYouPartType)
+          return [];
+        const key = rankedGiftId(part);
+        if (!key) return [part];
+        const copy = key === ideaKey ? ideaItem : key === thanksKey ? thanksItem : null;
+        if (!copy || placed.has(key)) return [];
+        placed.add(key);
+        return [{ ...part, data: { ...part.data, title: copy.title, summary: copy.detail } }];
+      });
       const sections = [
-        ...(idea
-          ? [
-              {
-                type: 'upcoming',
-                title: 'Birthday gift idea',
-                items: [
-                  {
-                    title: `${idea.idea} for ${personName(idea.name)}`,
-                    detail: 'Based on a preference you saved in People.',
-                  },
-                ],
-              },
-            ]
+        ...(ideaItem && !(ideaKey && placed.has(ideaKey))
+          ? [{ type: 'upcoming', title: 'Birthday gift idea', items: [ideaItem] }]
           : []),
-        ...(arrival
-          ? [
-              {
-                type: 'upcoming',
-                title: 'Gift thank-you',
-                items: [
-                  {
-                    title: `Thank ${personName(arrival.name)} for the gift`,
-                    detail:
-                      arrivalRef && 'emailSignalId' in arrivalRef
-                        ? 'Based on the arrival you confirmed by email.'
-                        : 'Based on the arrival you saved in People.',
-                  },
-                ],
-              },
-            ]
+        ...(thanksItem && !(thanksKey && placed.has(thanksKey))
+          ? [{ type: 'upcoming', title: 'Gift thank-you', items: [thanksItem] }]
           : []),
       ];
       if (sections.length) {

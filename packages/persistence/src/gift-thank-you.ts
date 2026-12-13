@@ -31,13 +31,18 @@ export function giftThankYouIsDue(reference: GiftThankYouReference, now: Date, t
   return age >= 0 && age <= 3 * dayMs;
 }
 
+const giftThanksDigest = (identity: readonly string[]) =>
+  createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+
 export function giftThankYouReceiptKeys(agentId: string, reference: GiftThankYouReference) {
   const sourceKey = 'memoryId' in reference ? reference.memoryId : reference.emailSignalId;
   return [[reference.contactId, reference.arrival], [sourceKey]].map(
-    (identity) =>
-      `gift-thanks:${agentId}:${createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`,
+    (identity) => `gift-thanks:${agentId}:${giftThanksDigest(identity)}`,
   );
 }
+
+export const morningGiftThanksKey = (reference: GiftThankYouReference) =>
+  `morning-gift-thanks:${giftThanksDigest([reference.contactId, reference.arrival])}`;
 
 export const giftThankYouPart = (reference: GiftThankYouReference) => ({
   type: giftThankYouPartType,

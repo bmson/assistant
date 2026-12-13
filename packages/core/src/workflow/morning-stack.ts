@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  type BirthdayGiftReference,
   type BirthdayReminder,
   type BriefingDelivery,
   type BriefingSchoolCarePublication,
@@ -10,6 +11,7 @@ import {
   civilMidnight,
   type EveningWeatherEvidence,
   eligibleRankedPromise,
+  type GiftThankYouReference,
   type GroundedBill,
   horizonUrgency,
   type InvitationReminder,
@@ -17,6 +19,8 @@ import {
   MAX_MORNING_STACK_CARDS,
   morningBirthdayKey,
   morningCalendarBirthdayKey,
+  morningGiftIdeaKey,
+  morningGiftThanksKey,
   morningPromiseRevision,
   ownerLocalDay,
   type Records,
@@ -254,6 +258,8 @@ export function selectMorningStack(input: {
   schoolCare: readonly SchoolCareFinding[];
   morningWeather: readonly RankedMorningWeather[];
   birthdayReminders: readonly BirthdayReminder[];
+  giftIdea?: BirthdayGiftReference | null;
+  giftThanks?: GiftThankYouReference | null;
   calendarBirthdays: readonly CalendarBirthdayItem[];
   invitations: readonly InvitationReminder[];
   schoolDeadlines: readonly SchoolDeadlineCandidate[];
@@ -521,6 +527,45 @@ export function selectMorningStack(input: {
       },
     };
   });
+  // Names and gift details are resolved only when the authenticated owner opens the saved chat.
+  const giftIdeas = input.giftIdea
+    ? [
+        moment(
+          morningGiftIdeaKey(input.giftIdea),
+          'occasion',
+          civilMidnight(input.giftIdea.due, timeZone),
+          'Birthday gift idea',
+          '',
+          'Review the gift idea.',
+          timeZone,
+          scoreEligibleMoment('occasion-lead', {
+            urgency: 0.5,
+            confidence: 1,
+            novelty: 1,
+            preference: 1,
+          }),
+        ),
+      ]
+    : [];
+  const giftThanks = input.giftThanks
+    ? [
+        moment(
+          morningGiftThanksKey(input.giftThanks),
+          'occasion',
+          civilMidnight(input.giftThanks.arrival, timeZone),
+          'Gift thank-you',
+          '',
+          'Send a thank-you when you’re ready.',
+          timeZone,
+          scoreEligibleMoment('thank-you', {
+            urgency: 0.5,
+            confidence: 1,
+            novelty: 1,
+            preference: 1,
+          }),
+        ),
+      ]
+    : [];
   // Date-only deadlines use the owner's civil boundary for ranking.
   // Keep the original date in the card because the source supplied no time.
   const invitations = input.invitations.map((item) => {
@@ -603,6 +648,8 @@ export function selectMorningStack(input: {
     ...weatherMoments,
     ...birthdays,
     ...calendarBirthdays,
+    ...giftIdeas,
+    ...giftThanks,
     ...invitations,
     ...schoolDeadlines,
   ].sort((a, b) => {
