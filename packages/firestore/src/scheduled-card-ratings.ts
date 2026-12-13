@@ -36,6 +36,7 @@ import {
   savedEveningWeatherRatingRows,
 } from './evening-weather-card-ratings.js';
 import { readFirestoreGiftThankYou } from './gift-thank-you.js';
+import { firestoreEveningTravelRatingCurrent } from './leave-trips.js';
 import { resolveFirestoreMorningCalendarChanges } from './morning-calendar-changes.js';
 import {
   liveMorningSourceRatingKeys,
@@ -64,6 +65,7 @@ type ScheduledRating = PulseCardRatingState & {
   morningSourceProof?: MorningSourceRatingProof;
   weeklyRenewalSource?: WeeklyRenewalRatingSource;
   eveningWeatherProof?: EveningWeatherRatingProof;
+  eveningTravelGrantId?: string;
   schoolLeadProof?: SchoolLeadRatingProof;
 };
 
@@ -92,8 +94,11 @@ export function prepareScheduledCardRatings(
   ordinaryProofs?: ReadonlyMap<string, OrdinaryCommitmentRatingProof>,
   sourceProofs?: ReadonlyMap<string, MorningSourceRatingProof>,
   eveningWeather?: EveningWeatherFence,
+  eveningTravel?: { cardId: string; grantId: string },
 ) {
-  const selected = scheduledRatingCards(source, parts, taskId);
+  const selected = scheduledRatingCards(source, parts, taskId).filter(
+    ({ cardId, kind }) => kind !== 'conference-heads-up' || cardId === eveningTravel?.cardId,
+  );
   const envelope =
     source === 'morning-stack' ? savedOrdinaryMorningCommitmentRatingRows(parts, taskId) : null;
   const ordinary = (envelope?.rows ?? []).flatMap(({ cardId, expectedUpdatedAt }) => {
@@ -133,15 +138,21 @@ export function prepareScheduledCardRatings(
     messageId,
     taskId,
     deliveredAt,
-    cards: [...selected.map(({ cardId }) => ({ cardId })), ...ordinary, ...sources, ...weather].map(
-      (card) => ({
-        ...card,
-        verdict: null,
-        revision: 0,
-        operationId: null,
-        ratedAt: null,
-      }),
-    ),
+    cards: [
+      ...selected.map(({ cardId }) => ({
+        cardId,
+        ...(eveningTravel?.cardId === cardId && { eveningTravelGrantId: eveningTravel.grantId }),
+      })),
+      ...ordinary,
+      ...sources,
+      ...weather,
+    ].map((card) => ({
+      ...card,
+      verdict: null,
+      revision: 0,
+      operationId: null,
+      ratedAt: null,
+    })),
   };
   return {
     binding,
@@ -494,6 +505,11 @@ export async function readScheduledCardRatings(
       )
     : null;
 
+  const travelIndex = selected.findIndex(({ kind }) => kind === 'conference-heads-up');
+  const travelGrant = binding.cards[travelIndex]?.eveningTravelGrantId;
+  const liveTravel =
+    typeof travelGrant === 'string' &&
+    (await firestoreEveningTravelRatingCurrent(store, tx, agentId, travelGrant));
   return selected.flatMap((entry, index) => {
     const { cardId, kind } = entry;
     const isOrdinaryCommitment = 'ordinary' in entry;
@@ -509,6 +525,7 @@ export async function readScheduledCardRatings(
       (binding.source === 'school-care-lead' && !liveSchoolLeads?.has(cardId)) ||
       (kind === 'change-digest' && !liveChanges.has(cardId)) ||
       (kind === 'conflict-proposal' && !savedConflicts.has(cardId)) ||
+      (kind === 'conference-heads-up' && (index !== travelIndex || !liveTravel)) ||
       (giftKeys.includes(cardId) && !liveGifts?.has(cardId)) ||
       (card.verdict !== null && !isPulseCardVerdict(card.verdict)) ||
       !Number.isSafeInteger(card.revision) ||

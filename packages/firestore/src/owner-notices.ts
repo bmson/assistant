@@ -94,6 +94,7 @@ import { conversationDocument } from './conversation-document.js';
 import { readFirestoreGiftThankYou } from './gift-thank-you.js';
 import { readFirestoreHouseholdCalendarInTransaction } from './google-calendar-connections.js';
 import { readFirestoreGroundedBillNomination } from './grounded-bill.js';
+import { firestoreEveningTravelRatingCurrent } from './leave-trips.js';
 import { messageRecord } from './messages.js';
 import { readFirestoreMorningCalendarChanges } from './morning-calendar-changes.js';
 import type { MorningSourceRatingProof } from './morning-source-ratings.js';
@@ -950,16 +951,28 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         weather.occurrences.length
           ? weather
           : undefined;
-      const weatherRatingTask =
-        combinedWeather && input.taskId
+      const travelRating = input.evening?.combined ? input.eveningTravelRating : undefined;
+      const eveningRatingTask =
+        (combinedWeather || travelRating) && input.taskId
           ? decodeRecord<Records['tasks'] | undefined>(
               (await tx.get(this.store.doc('tasks', input.taskId))).data(),
             )
           : undefined;
-      const weatherRatingTaskMatches =
-        weatherRatingTask?.id === input.taskId &&
-        weatherRatingTask?.agentId === this.agentId &&
-        hasEveningCommitmentCheck(weatherRatingTask);
+      const eveningRatingTaskMatches =
+        eveningRatingTask?.id === input.taskId &&
+        eveningRatingTask?.agentId === this.agentId &&
+        hasEveningCommitmentCheck(eveningRatingTask);
+      const liveTravelRating =
+        travelRating &&
+        eveningRatingTaskMatches &&
+        (await firestoreEveningTravelRatingCurrent(
+          this.store,
+          tx,
+          this.agentId,
+          travelRating.grantId,
+        ))
+          ? travelRating
+          : undefined;
       const weatherKeys =
         weather?.occurrences.map((id) => eveningWeatherMomentKey(weather.tomorrow, id)) ?? [];
       const weatherClaims = weatherKeys.map((key) => ({
@@ -1802,7 +1815,8 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
               publicationNow,
               ordinaryRatingTaskMatches ? ordinaryCommitmentRatings : undefined,
               ordinaryRatingTaskMatches ? morningSourceRatings : undefined,
-              weatherRatingTaskMatches ? combinedWeather : undefined,
+              eveningRatingTaskMatches ? combinedWeather : undefined,
+              liveTravelRating,
             )
           : null;
       const message = this.appendNoticeInTransaction(tx, destination, {

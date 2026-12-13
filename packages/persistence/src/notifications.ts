@@ -245,6 +245,7 @@ export interface OwnerNoticeDecisionFenceInput {
     scope: string;
   };
   evening?: import('./evening-look-ahead.js').EveningPublicationFence;
+  eveningTravelRating?: { cardId: string; grantId: string };
   eveningWeather?: import('./evening-look-ahead.js').EveningWeatherFence;
   morningWeather?: import('./evening-look-ahead.js').MorningWeatherFence;
   extraParts?: readonly unknown[];

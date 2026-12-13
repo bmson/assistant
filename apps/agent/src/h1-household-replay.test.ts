@@ -2,6 +2,7 @@ import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { recordOwnerForegroundWithRepository } from '@assistant/application';
+import { pulseCardRating } from '@assistant/application/chat';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { appleDirections, clearMapsTokenCache, mapKitCredentials } from '@assistant/core/maps';
 import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
@@ -18,7 +19,12 @@ import {
   readPostgresSavedBriefing,
   schedules,
 } from '@assistant/db';
-import { FirestoreScheduleRepository, readFirestoreSavedBriefing } from '@assistant/firestore';
+import {
+  FirestoreApplicationChatPersistence,
+  FirestorePulseCardRatingRepository,
+  FirestoreScheduleRepository,
+  readFirestoreSavedBriefing,
+} from '@assistant/firestore';
 import { calendarModule } from '@assistant/modules';
 import {
   briefingCursorName,
@@ -226,7 +232,11 @@ function syntheticCalendarApi(scenario: Scenario) {
   return { api, requests, writes };
 }
 
-async function exercise(driver: Driver, scenario: Scenario, firstOpen = false) {
+async function exercise(
+  driver: Driver,
+  scenario: Scenario,
+  { firstOpen = false, travelFeedback = false } = {},
+) {
   let now = date(-1, 19, 29);
   const postgres = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
   const db = postgres?.db;
@@ -809,6 +819,58 @@ async function exercise(driver: Driver, scenario: Scenario, firstOpen = false) {
       const parts = value.messages.flatMap((saved) =>
         Array.isArray(saved.parts) ? saved.parts.map((part: unknown) => ({ saved, part })) : [],
       );
+      if (travelFeedback) {
+        const repository = new FirestorePulseCardRatingRepository(fs());
+        const chat = new FirestoreApplicationChatPersistence(fs(), ownerId);
+        const trip = persistence.leaveTrips;
+        const exact = parts.find(({ part }) =>
+          /^conference-heads-up:[a-f0-9]{64}$/.test(
+            (part as { data?: { id?: string } }).data?.id ?? '',
+          ),
+        );
+        const exactData = (exact?.part as { data?: { id: string; pulseRatingAvailable?: boolean } })
+          ?.data;
+        if (!exact || !exactData || !trip) throw new Error('Missing exact travel feedback fixture');
+        expect(exactData.pulseRatingAvailable).toBe(true);
+        const target = {
+          agentId: ownerId,
+          conversationId: exact.saved.conversationId,
+          messageId: exact.saved.id,
+          cardId: exactData.id,
+        };
+        const option = {
+          expectedRevision: 0,
+          operationId: randomUUID(),
+          verdict: 'not_useful',
+          reason: 'already_knew',
+        } as const;
+        expect(await repository.rating({ ...target, agentId: randomUUID() }, option)).toBeNull();
+        expect(await repository.rating({ ...target, cardId: randomUUID() }, option)).toBeNull();
+        const applied = await pulseCardRating(chat, repository, target, option);
+        expect(applied).toMatchObject({
+          receipt: { revision: 1, verdict: 'not_useful' },
+          feedback: { operationId: option.operationId, reason: option.reason },
+          conflict: false,
+        });
+        expect(await pulseCardRating(chat, repository, target)).toEqual(applied);
+        expect(await pulseCardRating(chat, repository, target, option)).toEqual(applied);
+        const { record, generation } = await trip.read(ownerId);
+        if (!record) throw new Error('Missing confirmed trip');
+        expect(
+          await trip.change({
+            record: { ...record, status: 'revoked', nextWakeAt: null },
+            expectedRevision: record.revision,
+            generation,
+          }),
+        ).toBe(true);
+        expect(await pulseCardRating(chat, repository, target)).toBeNull();
+        expect(await pulseCardRating(chat, repository, target, option)).toBeNull();
+        expect(
+          await chat.listMessagesByIds(ownerId, target.conversationId, [target.messageId]),
+        ).toMatchObject([{ id: exact.saved.id, parts: exact.saved.parts }]);
+        expect(fixture.writes).toEqual([]);
+        return;
+      }
       for (const { saved, part } of parts) {
         const text = JSON.stringify(part);
         const titles = fixtures[scenario].map(({ source }) => source.summary);
@@ -951,10 +1013,16 @@ async function exercise(driver: Driver, scenario: Scenario, firstOpen = false) {
   }
 }
 
+it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+  'reopens private feedback on the exact authorized evening travel card',
+  () => exercise('firestore', 'S07', { travelFeedback: true }),
+  60_000,
+);
+
 for (const driver of ['postgres', 'firestore'] as const) {
   it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
     `reopens the approved camp-to-clinic estimate after a real early foreground on ${driver}`,
-    () => exercise(driver, 'S10', true),
+    () => exercise(driver, 'S10', { firstOpen: true }),
     60_000,
   );
   it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
