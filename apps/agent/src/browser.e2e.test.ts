@@ -1,32 +1,23 @@
+import { randomUUID } from 'node:crypto';
 import type { Config } from '@assistant/config';
 import type { BrowserPlan, InboundEvent, ModelRouter, StepCallOutcome } from '@assistant/core';
 import {
   completeTask,
   enqueueTask,
   executeTask,
-  getAgent,
   hashCallbackToken,
   recordBrowserJobResult,
   resolveApproval,
 } from '@assistant/core';
-import {
-  approvals,
-  costEvents,
-  costReservations,
-  createDb,
-  createPostgresExecutionPersistence,
-  type Db,
-  executionJobCallbackReceipts,
-  files,
-  tasks,
-  toolCalls,
-} from '@assistant/db';
+import type { Db } from '@assistant/db';
+import { createFirestoreExecutionPersistence } from '@assistant/firestore';
 import {
   browserModule,
   type ModulePlatformContext,
   type ModuleServices,
   noopOwnerNotifier,
 } from '@assistant/modules';
+import type { Records } from '@assistant/persistence';
 import {
   AmbiguousBrowserJobLaunchError,
   type BrowserJobLaunchInput,
@@ -35,16 +26,28 @@ import {
   ToolRegistry,
 } from '@assistant/tools';
 import type { ModelMessage } from 'ai';
-import { eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { decodeRecord, type InstallationStore } from '../../../packages/firestore/src/store.js';
+import {
+  disposeStore,
+  emulatorStore,
+  seedBudget,
+} from '../../../packages/firestore/src/test-store.js';
 
-const DATABASE_URL =
-  process.env.DATABASE_URL ?? 'postgres://assistant:assistant@localhost:5432/assistant';
+const enabled = /^(?:127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? '');
+let store: InstallationStore;
+let persistence: ReturnType<typeof createFirestoreExecutionPersistence>;
+const agentId = randomUUID();
 
-let db: Db;
-let dbUp = false;
-let agentId: string;
-const createdTaskIds: string[] = [];
+/** Any path still reaching for PostgreSQL fails the test immediately. */
+const unavailable = new Proxy(
+  {},
+  {
+    get: (_target, property) => {
+      throw new Error(`Unexpected PostgreSQL access: ${String(property)}`);
+    },
+  },
+) as Db;
 
 const readOnlyPlan: BrowserPlan = {
   goal: 'read the HN front page',
@@ -136,7 +139,46 @@ function makeDispatcher(launches: BrowserJobLaunchInput[]) {
     },
     callbackUrl: 'http://localhost:8787/webhooks/browser/callback',
   });
-  return new ToolDispatcher(db, registry);
+  return dispatcherFor(registry);
+}
+
+/** The real dispatcher over the Firestore tool, cost, approval and policy adapters. */
+function dispatcherFor(registry: ToolRegistry) {
+  return new ToolDispatcher(
+    unavailable,
+    registry,
+    persistence.toolExecution,
+    persistence.costs,
+    persistence.approvals,
+    persistence.approvalPolicies,
+  );
+}
+
+function deps(router: ModelRouter, dispatcher: ToolDispatcher) {
+  return { db: unavailable, persistence, router, dispatcher };
+}
+
+function enqueue(input: Parameters<typeof enqueueTask>[1]) {
+  return enqueueTask(persistence.tasks, input);
+}
+
+async function taskRow(taskId: string) {
+  return decodeRecord<Records['tasks']>((await store.doc('tasks', taskId).get()).data());
+}
+
+async function rowsFor<T>(collection: string, taskId: string): Promise<T[]> {
+  const snapshot = await store.collection(collection).where('taskId', '==', taskId).get();
+  return snapshot.docs.map((doc) => decodeRecord<T>(doc.data()));
+}
+
+const toolCallsFor = (taskId: string) => rowsFor<Records['toolCalls']>('toolCalls', taskId);
+const approvalsFor = (taskId: string) => rowsFor<Records['approvals']>('approvals', taskId);
+const filesFor = (taskId: string) => rowsFor<Records['files']>('files', taskId);
+const receiptsFor = (taskId: string) =>
+  rowsFor<{ tokenHash: string; idempotencyKey?: string }>('executionJobCallbackReceipts', taskId);
+
+async function due(taskId: string, fields: Record<string, unknown> = {}) {
+  await store.doc('tasks', taskId).update({ runAfter: new Date(Date.now() - 1000), ...fields });
 }
 
 async function invokeBrowserModuleCallback(
@@ -145,6 +187,8 @@ async function invokeBrowserModuleCallback(
   result: Record<string, unknown>,
 ) {
   const config = {
+    PERSISTENCE_DRIVER: 'firestore',
+    FIRESTORE_AGENT_ID: agentId,
     BROWSER_DRIVER: 'local',
     PUBLIC_URL: 'http://localhost:8787',
     PROFILE_ENC_KEY: 'synthetic-only',
@@ -156,7 +200,6 @@ async function invokeBrowserModuleCallback(
     ASSISTANT_WORKSPACE_ID: 'synthetic',
   } as unknown as Config;
   const registry = new ToolRegistry();
-  const persistence = createPostgresExecutionPersistence(db);
   const runtime = browserModule.create({
     config,
     registry,
@@ -170,7 +213,7 @@ async function invokeBrowserModuleCallback(
   if (!route) throw new Error('module callback route is not installed');
   const services = {
     config,
-    db,
+    db: unavailable,
     router: {} as ModelRouter,
     registry,
     dispatcher: {} as never,
@@ -191,55 +234,49 @@ function event(): InboundEvent {
 }
 
 beforeAll(async () => {
-  db = createDb(DATABASE_URL);
-  try {
-    agentId = (await getAgent(db)).id;
-    dbUp = true;
-  } catch {
-    console.warn('browser.e2e: database unreachable — skipping');
-  }
+  if (!enabled) return;
+  store = emulatorStore();
+  persistence = createFirestoreExecutionPersistence(store, agentId, {
+    provider: 'synthetic',
+    model: 'browser-e2e',
+    dimensions: 1536,
+    revision: '1',
+  });
+  const now = new Date();
+  await store
+    .doc('agents', agentId)
+    .set({ id: agentId, name: 'Synthetic owner', timezone: 'UTC', createdAt: now, updatedAt: now });
+  await seedBudget(store);
+  await store
+    .doc('rateTable', 'cloud_run_job_sec')
+    .set({ key: 'cloud_run_job_sec', unit: 'second', unitPriceUsd: '0.0001', updatedAt: now });
 });
 
 afterAll(async () => {
-  if (dbUp && createdTaskIds.length) {
-    await db
-      .update(toolCalls)
-      .set({ approvalId: null })
-      .where(inArray(toolCalls.taskId, createdTaskIds));
-    await db.delete(approvals).where(inArray(approvals.taskId, createdTaskIds));
-    // Phase 27 ledger rows reference tool_calls/tasks — clean them first
-    await db.delete(costEvents).where(inArray(costEvents.taskId, createdTaskIds));
-    await db.delete(costReservations).where(inArray(costReservations.taskId, createdTaskIds));
-    await db.delete(toolCalls).where(inArray(toolCalls.taskId, createdTaskIds));
-    await db.delete(files).where(inArray(files.taskId, createdTaskIds));
-    await db.delete(tasks).where(inArray(tasks.id, createdTaskIds));
-  }
-  await (db as unknown as { $client: { end: () => Promise<void> } }).$client?.end?.();
+  if (store) await disposeStore(store);
 });
 
-describe('browser job end-to-end (integration, scripted model)', () => {
-  it('read-only plan: launches, sleeps, wakes on callback, answers from the result', async (ctx) => {
-    if (!dbUp) return ctx.skip();
+describe.skipIf(!enabled)('browser job end-to-end (Firestore integration, scripted model)', () => {
+  it('read-only plan: launches, sleeps, wakes on callback, answers from the result', async () => {
     const launches: BrowserJobLaunchInput[] = [];
     const dispatcher = makeDispatcher(launches);
     const router = makeFakeRouter(readOnlyPlan);
 
-    const { task } = await enqueueTask(db, { event: event(), type: 'adhoc' });
-    createdTaskIds.push(task.id);
+    const { task } = await enqueue({ event: event(), type: 'adhoc' });
 
     // Run 1: autonomous launch → task sleeps awaiting the callback
-    const run1 = await executeTask({ db, router, dispatcher }, task.id);
+    const run1 = await executeTask(deps(router, dispatcher), task.id);
     expect(run1.outcome).toBe('sleeping');
     expect(launches).toHaveLength(1);
 
-    let [row] = await db.select().from(tasks).where(eq(tasks.id, task.id));
+    let row = await taskRow(task.id);
     expect(row?.status).toBe('sleeping');
     const pendingJob = (row?.state as { pendingJob?: { callbackTokenHash: string } } | undefined)
       ?.pendingJob;
     expect(pendingJob?.callbackTokenHash).toBe(hashCallbackToken(launches[0]?.callbackToken ?? ''));
 
     // Wrong token → 403, task untouched
-    const bad = await recordBrowserJobResult(db, {
+    const bad = await recordBrowserJobResult(persistence.executionJobs, {
       taskId: task.id,
       token: 'wrong-token',
       result: { ok: true },
@@ -261,29 +298,24 @@ describe('browser job end-to-end (integration, scripted model)', () => {
     ]);
     expect(cb).toEqual({ status: 200, json: { ok: true } });
     expect(concurrentRetry).toEqual(cb);
-    const [acceptedTask] = await db.select().from(tasks).where(eq(tasks.id, task.id));
+    const acceptedTask = await taskRow(task.id);
     expect(acceptedTask?.queueGeneration).toBe((row?.queueGeneration ?? 0) + 1);
-    const receipts = await db
-      .select()
-      .from(executionJobCallbackReceipts)
-      .where(eq(executionJobCallbackReceipts.taskId, task.id));
+    const receipts = await receiptsFor(task.id);
     expect(receipts).toHaveLength(1);
     expect(receipts[0]?.tokenHash).toBe(hashCallbackToken(token));
     expect(receipts[0]?.idempotencyKey).not.toContain(token);
-    const acceptedFiles = await db.select().from(files).where(eq(files.taskId, task.id));
+    const acceptedFiles = await filesFor(task.id);
     const duplicate = await invokeBrowserModuleCallback(task.id, token, jobResult);
     expect(duplicate).toEqual(cb);
-    const [afterDuplicate] = await db.select().from(tasks).where(eq(tasks.id, task.id));
+    const afterDuplicate = await taskRow(task.id);
     expect(afterDuplicate?.queueGeneration).toBe(acceptedTask?.queueGeneration);
-    expect(await db.select().from(files).where(eq(files.taskId, task.id))).toHaveLength(
-      acceptedFiles.length,
-    );
+    expect(await filesFor(task.id)).toHaveLength(acceptedFiles.length);
 
-    [row] = await db.select().from(tasks).where(eq(tasks.id, task.id));
+    row = await taskRow(task.id);
     expect(row?.status).toBe('pending');
 
     // The trace artifact was inventoried in files
-    const inventoried = await db.select().from(files).where(eq(files.taskId, task.id));
+    const inventoried = await filesFor(task.id);
     expect(inventoried.map((f) => f.workspacePath)).toContain('traces/test.zip');
 
     // A second callback with the same token must not overwrite the accepted result
@@ -292,19 +324,14 @@ describe('browser job end-to-end (integration, scripted model)', () => {
       error: 'changed payload',
     });
     expect(replay).toMatchObject({ status: 409 });
-    expect(
-      await db
-        .select()
-        .from(executionJobCallbackReceipts)
-        .where(eq(executionJobCallbackReceipts.taskId, task.id)),
-    ).toHaveLength(1);
+    expect(await receiptsFor(task.id)).toHaveLength(1);
 
     // Run 2: settles the job result from tool_calls and finishes
-    const run2 = await executeTask({ db, router, dispatcher }, task.id);
+    const run2 = await executeTask(deps(router, dispatcher), task.id);
     expect(run2.outcome).toBe('done');
     expect(launches).toHaveLength(1); // no relaunch
 
-    const calls = await db.select().from(toolCalls).where(eq(toolCalls.taskId, task.id));
+    const calls = await toolCallsFor(task.id);
     const browse = calls.find((c) => c.toolName === 'browser.execute');
     expect(browse?.status).toBe('succeeded');
     expect(browse?.result).toMatchObject(jobResult);
@@ -317,66 +344,65 @@ describe('browser job end-to-end (integration, scripted model)', () => {
     ).toMatchObject({ status: 409 });
   });
 
-  it('rejects a browser callback after terminal cancellation', async (ctx) => {
-    if (!dbUp) return ctx.skip();
+  it('rejects a browser callback after terminal cancellation', async () => {
     const launches: BrowserJobLaunchInput[] = [];
     const dispatcher = makeDispatcher(launches);
     const router = makeFakeRouter(readOnlyPlan);
 
-    const { task } = await enqueueTask(db, { event: event(), type: 'adhoc' });
-    createdTaskIds.push(task.id);
-    await executeTask({ db, router, dispatcher }, task.id);
-    await completeTask(db, task.id, { status: 'cancelled' });
+    const { task } = await enqueue({ event: event(), type: 'adhoc' });
+    await executeTask(deps(router, dispatcher), task.id);
+    await completeTask(persistence.tasks, task.id, { status: 'cancelled' });
 
-    const callback = await recordBrowserJobResult(db, {
+    const callback = await recordBrowserJobResult(persistence.executionJobs, {
       taskId: task.id,
       token: launches[0]?.callbackToken ?? '',
       result: { ok: true, outputs: [] },
     });
     expect(callback).toMatchObject({ ok: false, status: 409 });
-    const [after] = await db.select().from(tasks).where(eq(tasks.id, task.id));
+    const after = await taskRow(task.id);
     expect(after?.status).toBe('cancelled');
   });
 
-  it('interactive plan: parks for approval of the exact plan before any launch', async (ctx) => {
-    if (!dbUp) return ctx.skip();
+  it('interactive plan: parks for approval of the exact plan before any launch', async () => {
     const launches: BrowserJobLaunchInput[] = [];
     const dispatcher = makeDispatcher(launches);
     const router = makeFakeRouter(interactivePlan);
 
-    const { task } = await enqueueTask(db, { event: event(), type: 'adhoc' });
-    createdTaskIds.push(task.id);
+    const { task } = await enqueue({ event: event(), type: 'adhoc' });
 
     // Run 1: parks — nothing launched
-    const run1 = await executeTask({ db, router, dispatcher }, task.id);
+    const run1 = await executeTask(deps(router, dispatcher), task.id);
     expect(run1.outcome).toBe('parked');
     expect(launches).toHaveLength(0);
 
-    const [approval] = await db.select().from(approvals).where(eq(approvals.taskId, task.id));
+    const [approval] = await approvalsFor(task.id);
     expect(approval?.status).toBe('pending');
     expect(approval?.summary).toContain('search flights KEF-SFO');
     expect((approval?.payload as { plan?: BrowserPlan } | undefined)?.plan?.steps).toHaveLength(3);
 
     // Approve → run 2 launches the job and sleeps for the callback
-    await resolveApproval(db, { approvalId: approval?.id, decision: 'approved', via: 'web' });
-    const run2 = await executeTask({ db, router, dispatcher }, task.id);
+    await resolveApproval(persistence.approvals, {
+      approvalId: approval?.id ?? '',
+      decision: 'approved',
+      via: 'web',
+    });
+    const run2 = await executeTask(deps(router, dispatcher), task.id);
     expect(run2.outcome).toBe('sleeping');
     expect(launches).toHaveLength(1);
     // What executes is exactly what was approved
     expect(launches[0]?.plan).toEqual(interactivePlan);
 
     // Callback → run 3 completes
-    await recordBrowserJobResult(db, {
+    await recordBrowserJobResult(persistence.executionJobs, {
       taskId: task.id,
       token: launches[0]?.callbackToken ?? '',
       result: { ok: true, outputs: [{ action: 'extract', ok: true, text: 'fares' }] },
     });
-    const run3 = await executeTask({ db, router, dispatcher }, task.id);
+    const run3 = await executeTask(deps(router, dispatcher), task.id);
     expect(run3.outcome).toBe('done');
   });
 
-  it('approves a queued read-only browser job after taint and returns both results before the next model request', async (ctx) => {
-    if (!dbUp) return ctx.skip();
+  it('approves a queued read-only browser job after taint and returns both results before the next model request', async () => {
     const launches: BrowserJobLaunchInput[] = [];
     const dispatcher = makeDispatcher(launches);
     // A model that spams two browser.execute calls in a single step
@@ -422,17 +448,16 @@ describe('browser job end-to-end (integration, scripted model)', () => {
       },
     } as unknown as ModelRouter;
 
-    const { task } = await enqueueTask(db, {
+    const { task } = await enqueue({
       event: { ...event(), payload: { text: 'Please browse the HN front page twice.' } },
       type: 'adhoc',
     });
-    createdTaskIds.push(task.id);
 
-    const run1 = await executeTask({ db, router, dispatcher }, task.id);
+    const run1 = await executeTask(deps(router, dispatcher), task.id);
     expect(run1.outcome).toBe('sleeping');
     expect(launches).toHaveLength(1); // the second call stays queued until the first callback
 
-    const [row] = await db.select().from(tasks).where(eq(tasks.id, task.id));
+    const row = await taskRow(task.id);
     const state = row?.state as {
       pendingJob?: { callbackTokenHash: string; toolCallId: string };
       contextWindow: unknown[];
@@ -452,20 +477,20 @@ describe('browser job end-to-end (integration, scripted model)', () => {
     const firstResult = { ok: true, outputs: [{ action: 'extract', text: 'first result' }] };
     const firstCallback = await invokeBrowserModuleCallback(task.id, firstToken, firstResult);
     expect(firstCallback).toEqual({ status: 200, json: { ok: true } });
-    const run2 = await executeTask({ db, router, dispatcher }, task.id);
+    const run2 = await executeTask(deps(router, dispatcher), task.id);
     expect(run2.outcome).toBe('parked');
     expect(launches).toHaveLength(1);
-    const [approval] = await db.select().from(approvals).where(eq(approvals.taskId, task.id));
+    const [approval] = await approvalsFor(task.id);
     expect(approval?.status).toBe('pending');
     expect(approval?.summary).toContain('read the HN front page');
     expect((approval?.payload as { plan?: BrowserPlan } | undefined)?.plan).toEqual(readOnlyPlan);
 
-    await resolveApproval(db, {
-      approvalId: approval?.id,
+    await resolveApproval(persistence.approvals, {
+      approvalId: approval?.id ?? '',
       decision: 'approved',
       via: 'web',
     });
-    const run3 = await executeTask({ db, router, dispatcher }, task.id);
+    const run3 = await executeTask(deps(router, dispatcher), task.id);
     expect(run3.outcome).toBe('sleeping');
     expect(launches).toHaveLength(2);
     expect(launches[1]?.plan).toEqual(readOnlyPlan);
@@ -475,31 +500,25 @@ describe('browser job end-to-end (integration, scripted model)', () => {
     const secondCallback = await invokeBrowserModuleCallback(task.id, secondToken, secondResult);
     expect(secondCallback).toEqual({ status: 200, json: { ok: true } });
     expect(secondToken).not.toBe(firstToken);
-    const launchReceipts = await db
-      .select()
-      .from(executionJobCallbackReceipts)
-      .where(eq(executionJobCallbackReceipts.taskId, task.id));
+    const launchReceipts = await receiptsFor(task.id);
     expect(launchReceipts).toHaveLength(2);
     expect(new Set(launchReceipts.map((receipt) => receipt.idempotencyKey)).size).toBe(2);
     expect(new Set(launchReceipts.map((receipt) => receipt.tokenHash))).toEqual(
       new Set([hashCallbackToken(firstToken), hashCallbackToken(secondToken)]),
     );
-    const run4 = await executeTask({ db, router, dispatcher }, task.id);
+    const run4 = await executeTask(deps(router, dispatcher), task.id);
     expect(run4.outcome).toBe('done');
-    const [serialStateRow] = await db.select().from(tasks).where(eq(tasks.id, task.id));
+    const serialStateRow = await taskRow(task.id);
     const serialState = serialStateRow?.state as {
       pendingJob?: { toolCallId: string } | null;
       pendingToolBatch?: { calls: Array<{ toolCallId: string; status: string }> } | null;
       contextWindow: unknown[];
     };
-    const serializedCalls = await db
-      .select({
-        status: toolCalls.status,
-        toolName: toolCalls.toolName,
-        decision: toolCalls.decision,
-      })
-      .from(toolCalls)
-      .where(eq(toolCalls.taskId, task.id));
+    const serializedCalls = (await toolCallsFor(task.id)).map(({ status, toolName, decision }) => ({
+      status,
+      toolName,
+      decision,
+    }));
     expect(launches).toHaveLength(2);
     expect(serialState.pendingJob ?? null).toBeNull();
     expect(serialState.pendingToolBatch ?? null).toBeNull();
@@ -527,8 +546,7 @@ describe('browser job end-to-end (integration, scripted model)', () => {
     expect(modelResultIds[1]?.sort()).toEqual(['call_a', 'call_b']);
   });
 
-  it('accepts a fast callback while launch still owns the task lease', async (ctx) => {
-    if (!dbUp) return ctx.skip();
+  it('accepts a fast callback while launch still owns the task lease', async () => {
     const launches: BrowserJobLaunchInput[] = [];
     let callbackAccepted = false;
     const registry = registerBrowserTools(new ToolRegistry(), {
@@ -536,7 +554,7 @@ describe('browser job end-to-end (integration, scripted model)', () => {
       launcher: {
         launch: async (input) => {
           launches.push(input);
-          const callback = await recordBrowserJobResult(db, {
+          const callback = await recordBrowserJobResult(persistence.executionJobs, {
             taskId: input.taskId,
             token: input.callbackToken,
             result: { ok: true, outputs: [{ action: 'extract', text: 'fast result' }] },
@@ -547,24 +565,22 @@ describe('browser job end-to-end (integration, scripted model)', () => {
       },
       callbackUrl: 'http://localhost:8787/webhooks/browser/callback',
     });
-    const dispatcher = new ToolDispatcher(db, registry);
+    const dispatcher = dispatcherFor(registry);
     const router = makeFakeRouter(readOnlyPlan);
-    const { task } = await enqueueTask(db, { event: event(), type: 'adhoc' });
-    createdTaskIds.push(task.id);
+    const { task } = await enqueue({ event: event(), type: 'adhoc' });
 
-    const launchingRun = await executeTask({ db, router, dispatcher }, task.id);
+    const launchingRun = await executeTask(deps(router, dispatcher), task.id);
     expect(callbackAccepted).toBe(true);
     expect(launches).toHaveLength(1);
     // The callback atomically moved running → pending, fencing the launcher.
     expect(launchingRun.outcome).toBe('not_claimable');
 
-    const settledRun = await executeTask({ db, router, dispatcher }, task.id);
+    const settledRun = await executeTask(deps(router, dispatcher), task.id);
     expect(settledRun.outcome).toBe('done');
     expect(launches).toHaveLength(1);
   });
 
-  it('never relaunches after an ambiguous Cloud Run launch response', async (ctx) => {
-    if (!dbUp) return ctx.skip();
+  it('never relaunches after an ambiguous Cloud Run launch response', async () => {
     const launches: BrowserJobLaunchInput[] = [];
     const registry = registerBrowserTools(new ToolRegistry(), {
       plan: async () => readOnlyPlan,
@@ -576,21 +592,20 @@ describe('browser job end-to-end (integration, scripted model)', () => {
       },
       callbackUrl: 'http://localhost:8787/webhooks/browser/callback',
     });
-    const dispatcher = new ToolDispatcher(db, registry);
+    const dispatcher = dispatcherFor(registry);
     const router = makeFakeRouter(readOnlyPlan);
-    const { task } = await enqueueTask(db, { event: event(), type: 'adhoc' });
-    createdTaskIds.push(task.id);
+    const { task } = await enqueue({ event: event(), type: 'adhoc' });
 
-    const first = await executeTask({ db, router, dispatcher }, task.id);
+    const first = await executeTask(deps(router, dispatcher), task.id);
     expect(first.outcome).toBe('sleeping');
     expect(launches).toHaveLength(1);
 
-    const [sleeping] = await db.select().from(tasks).where(eq(tasks.id, task.id));
+    const sleeping = await taskRow(task.id);
     const pending = (sleeping?.state as { pendingJob?: { callbackTokenHash?: string } } | undefined)
       ?.pendingJob;
     const expectedHash = hashCallbackToken(launches[0]?.callbackToken ?? '');
     expect(pending?.callbackTokenHash).toBe(expectedHash);
-    const [call] = await db.select().from(toolCalls).where(eq(toolCalls.taskId, task.id));
+    const [call] = await toolCallsFor(task.id);
     // The stored sentinel carries only the hashed token, never the raw one.
     expect(call?.result).toMatchObject({
       pending: 'browser_job_pending',
@@ -599,40 +614,32 @@ describe('browser job end-to-end (integration, scripted model)', () => {
 
     // Simulate an early retry poke. The durable pending state is re-slept; the
     // launcher is never invoked a second time even though launch is uncertain.
-    await db
-      .update(tasks)
-      .set({ runAfter: sql`now() - interval '1 second'` })
-      .where(eq(tasks.id, task.id));
-    const retry = await executeTask({ db, router, dispatcher }, task.id);
+    await due(task.id);
+    const retry = await executeTask(deps(router, dispatcher), task.id);
     expect(retry.outcome).toBe('sleeping');
     expect(launches).toHaveLength(1);
   });
 
-  it('a job that never calls back settles as failed after the timeout', async (ctx) => {
-    if (!dbUp) return ctx.skip();
+  it('a job that never calls back settles as failed after the timeout', async () => {
     const launches: BrowserJobLaunchInput[] = [];
     const dispatcher = makeDispatcher(launches);
     const router = makeFakeRouter(readOnlyPlan);
 
-    const { task } = await enqueueTask(db, { event: event(), type: 'adhoc' });
-    createdTaskIds.push(task.id);
+    const { task } = await enqueue({ event: event(), type: 'adhoc' });
 
-    await executeTask({ db, router, dispatcher }, task.id);
+    await executeTask(deps(router, dispatcher), task.id);
 
     // Force the timeout into the past (as the sweeper would find it)
-    const [row] = await db.select().from(tasks).where(eq(tasks.id, task.id));
+    const row = await taskRow(task.id);
     const state = row?.state as { pendingJob?: { timeoutAt: string } };
     expect(state.pendingJob).toBeTruthy();
     if (state.pendingJob) state.pendingJob.timeoutAt = new Date(Date.now() - 1000).toISOString();
-    await db
-      .update(tasks)
-      .set({ state, runAfter: sql`now() - interval '1 second'` })
-      .where(eq(tasks.id, task.id));
+    await due(task.id, { state });
 
-    const run2 = await executeTask({ db, router, dispatcher }, task.id);
+    const run2 = await executeTask(deps(router, dispatcher), task.id);
     expect(run2.outcome).toBe('done');
 
-    const calls = await db.select().from(toolCalls).where(eq(toolCalls.taskId, task.id));
+    const calls = await toolCallsFor(task.id);
     const browse = calls.find((c) => c.toolName === 'browser.execute');
     expect(browse?.result).toMatchObject({ ok: false });
     expect(JSON.stringify(browse?.result)).toContain('timed out');
