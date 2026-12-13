@@ -154,6 +154,8 @@ export interface CalendarDigestRead {
   authority: CalendarDigestAuthority;
   erasureFence: string | null;
   state: CalendarDigestState;
+  /** Present only when an observation exists for this exact source and selection. */
+  observedAt?: number;
 }
 
 export interface CalendarDigestRepository {

@@ -3194,6 +3194,7 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       }
       if (
         readRequest.sourceReads ||
+        readRequest.calendarChangeHistory ||
         checked.blocked ||
         isUnattendedGoalSession(task) ||
         readAnswerAttempted

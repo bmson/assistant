@@ -1,4 +1,7 @@
-import { householdCalendarProtectionEnabled } from '@assistant/config/google-calendar';
+import {
+  calendarChangeDigestEnabled,
+  householdCalendarProtectionEnabled,
+} from '@assistant/config/google-calendar';
 import { appendSignature, loadVoiceContext, rewriteInVoice } from '@assistant/core';
 import type {
   ApplicationConfirmationRepository,
@@ -9,6 +12,7 @@ import {
   GoogleClient,
   registerAccountAwareCalendarTools,
   registerApplicationTools,
+  registerCalendarChangeHistoryTool,
   registerCalendarTools,
   registerDocsTools,
   registerDriveTools,
@@ -328,6 +332,10 @@ export const googleModule = defineModule<GoogleClient>({
       },
     };
 
+    const readDigest = persistence.googleCalendarConnection?.readCalendarDigest;
+    if (calendarChangeDigestEnabled(config) && readDigest) {
+      registerCalendarChangeHistoryTool(registry, readDigest);
+    }
     const personalAccount = personalCalendarAccountResolver(config, persistence);
     if (personalAccount) {
       registerAccountAwareCalendarTools(

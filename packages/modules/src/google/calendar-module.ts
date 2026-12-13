@@ -1,16 +1,20 @@
-import { householdCalendarProtectionEnabled } from '@assistant/config/google-calendar';
+import {
+  calendarChangeDigestEnabled,
+  householdCalendarProtectionEnabled,
+} from '@assistant/config/google-calendar';
 import { isModuleEnabled } from '@assistant/config/modules';
 import { readPhoneCalendars } from '@assistant/persistence';
 import {
   GoogleClient,
   registerAccountAwareCalendarTools,
+  registerCalendarChangeHistoryTool,
   registerCalendarReadTools,
 } from '@assistant/tools/modules/google';
 import { defineModule } from '../platform.js';
 import { personalCalendarAccountResolver } from './calendar-connection.js';
 import { calendarMeta } from './calendar-meta.js';
 
-/** Calendar reads use Google OAuth and HTTP only; they never touch SQL. */
+/** Current Calendar reads use Google OAuth; saved change history uses the persistence port. */
 export const calendarModule = defineModule<GoogleClient>({
   meta: calendarMeta,
   absent: () => new GoogleClient({ clientId: '', clientSecret: '', refreshToken: '' }),
@@ -24,6 +28,10 @@ export const calendarModule = defineModule<GoogleClient>({
       // The full Workspace module owns Calendar registration in combined
       // profiles, independent of module composition order.
       return { exports: client };
+    }
+    const readDigest = persistence.googleCalendarConnection?.readCalendarDigest;
+    if (calendarChangeDigestEnabled(config) && readDigest) {
+      registerCalendarChangeHistoryTool(registry, readDigest);
     }
     const personalAccount = personalCalendarAccountResolver(config, persistence);
     if (personalAccount) {

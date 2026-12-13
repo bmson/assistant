@@ -1,10 +1,15 @@
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { handleChatTurn } from '@assistant/application';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { calendarChangeDigestEnabled } from '@assistant/config/google-calendar';
-import { runDueSchedules } from '@assistant/core';
+import { type ModelRouter, runDueSchedules } from '@assistant/core';
+import { resetQueueNotifierForTest } from '@assistant/core/queue';
 import { type ExecutorDeps, executeTask } from '@assistant/core/workflow/executor';
 import {
   agents,
+  createPostgresApplicationChatPersistence,
   createPostgresExecutionPersistence,
   createPostgresScheduleRepository,
   type Db,
@@ -15,19 +20,28 @@ import {
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
+  FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
+import { calendarModule } from '@assistant/modules';
 import {
+  CALENDAR_CHANGE_HISTORY_TOOL,
   CALENDAR_DIGEST_LOOKAHEAD_MS,
   CALENDAR_DIGEST_PULSE_SCHEDULE,
   type GoogleCalendarConnectionState,
 } from '@assistant/persistence';
+import { ToolDispatcher, ToolRegistry } from '@assistant/tools';
 import { GoogleClient } from '@assistant/tools/modules/google';
+import { LocalWorkspaceStore } from '@assistant/tools/workspace';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { postgresPulseRepository } from '../../../packages/core/src/proactive/pulse.js';
 import { encodeRecord, type InstallationStore } from '../../../packages/firestore/src/store.js';
-import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import {
+  disposeStore,
+  emulatorStore,
+  seedBudget,
+} from '../../../packages/firestore/src/test-store.js';
 import { createIsolatedTestDatabase } from '../../../scripts/isolated-test-database.fixture.js';
 import { calendarDigestObserver } from './calendar-change-digest.js';
 import { withDigestBrowser } from './calendar-change-digest-browser.fixture.js';
@@ -52,6 +66,8 @@ describe('D2 through the normal schedule and code job', () => {
       `records a grouped boundary change under pacing and fences withdrawal on ${driver}`,
       async () => {
         vi.stubEnv('CALENDAR_CHANGE_DIGEST_PREVIEW_ENABLED', 'true');
+        vi.stubEnv('QUEUE_DRIVER', 'local');
+        resetQueueNotifierForTest();
         resetConfigForTest();
         vi.useFakeTimers({ toFake: ['Date'] });
         vi.setSystemTime(initial - minute);
@@ -138,6 +154,7 @@ describe('D2 through the normal schedule and code job', () => {
           } else {
             store = emulatorStore();
             await store.doc('agents', id).set(encodeRecord(owner));
+            await seedBudget(store);
             await store
               .doc('googleCalendarConnections', id)
               .set(encodeRecord({ agentId: id, state: connection }));
@@ -336,11 +353,113 @@ describe('D2 through the normal schedule and code job', () => {
             });
           };
 
+          const chat = store
+            ? new FirestoreApplicationChatPersistence(store, id)
+            : createPostgresApplicationChatPersistence(db);
+          const chatConfig: ReturnType<typeof loadConfig> = {
+            ...config,
+            PERSISTENCE_DRIVER: driver,
+            ASSISTANT_MODULES: ['calendar'],
+            QUEUE_DRIVER: 'local',
+            CHAT_RECALL_ENABLED: false,
+            GRAPH_RAG_ENABLED: false,
+          };
+          const unexpectedModel = vi.fn(async () => {
+            throw new Error('Calendar change chat should use its deterministic read and reply');
+          });
+          const router = {
+            route: async () => ({
+              ok: true,
+              modelId: 'synthetic/digest',
+              degraded: false,
+              promptCostPerMTok: 0,
+              completionCostPerMTok: 0,
+            }),
+            object: unexpectedModel,
+            step: unexpectedModel,
+            stream: unexpectedModel,
+          } as unknown as ModelRouter;
+          const readSchedules = async () =>
+            store
+              ? (await store.collection('schedules').get()).docs.map((doc) => [doc.id, doc.data()])
+              : db.select().from(schedules).orderBy(schedules.id);
+          const ask = async (inputConfig = chatConfig) => {
+            const registry = new ToolRegistry();
+            const workspaceRoot = join(tmpdir(), id);
+            calendarModule.create({
+              config: inputConfig,
+              db,
+              persistence,
+              registry,
+              router,
+              workspace: new LocalWorkspaceStore(workspaceRoot),
+              workspacePrefix: id,
+              workspaceRoot,
+              repoRoot: process.cwd(),
+            });
+            const dispatcher = new ToolDispatcher(
+              db,
+              registry,
+              persistence.toolExecution,
+              persistence.costs,
+              persistence.approvals,
+              persistence.approvalPolicies,
+            );
+            const scheduleSnapshot = await readSchedules();
+            const providerRequests = provider.mock.calls.length;
+            const accountLookups = resolver.mock.calls.length;
+            const digestSnapshot = await read(id);
+            const turn = await chat.createConversation(id);
+            const response = await handleChatTurn(
+              new Request('http://assistant.local/api/chat', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  conversationId: turn.id,
+                  clientOperationId: randomUUID(),
+                  messages: [
+                    {
+                      id: randomUUID(),
+                      role: 'user',
+                      parts: [{ type: 'text', text: 'What changed on my calendar?' }],
+                    },
+                  ],
+                }),
+              }),
+              { config: inputConfig, chat, db, persistence, router },
+            );
+            const wire = await response.text();
+            const taskId = response.headers.get('x-async-task');
+            if (!taskId)
+              throw new Error(`Calendar change chat was not queued: ${wire.slice(0, 300)}`);
+            await executeTask({ db, persistence, router, dispatcher }, taskId);
+            const saved = await chat.listMessages(id, turn.id, { limit: 10 });
+            const replies = saved?.messages.filter(
+              (entry) => entry.role === 'assistant' && entry.taskId === taskId,
+            );
+            expect(replies).toHaveLength(1);
+            expect(provider).toHaveBeenCalledTimes(providerRequests);
+            expect(resolver).toHaveBeenCalledTimes(accountLookups);
+            expect(await readSchedules()).toEqual(scheduleSnapshot);
+            expect(await read(id)).toEqual(digestSnapshot);
+            expect(unexpectedModel).not.toHaveBeenCalled();
+            const ledger = await persistence.executionEvidence.taskEvidence({
+              agentId: id,
+              taskId,
+            });
+            return { reply: replies?.[0]?.text, ledger, taskId, conversationId: turn.id };
+          };
+
+          const unchecked = await ask();
+          expect(unchecked.reply).toContain('saved change history is unavailable');
           await run(initial);
           const baseline = await read(id);
           expect(baseline?.state.changes).toEqual([]);
           expect(baseline?.state.baseline).toHaveLength(51);
           expect(openNotifications).not.toHaveBeenCalled();
+          const unchanged = await ask();
+          expect(unchanged.reply).toContain('recorded no changes to upcoming events');
+          expect(unchanged.reply).not.toContain('unavailable');
           version = 2;
           await run(initial + 10 * minute);
           const readback = await read(id);
@@ -349,14 +468,79 @@ describe('D2 through the normal schedule and code job', () => {
           if (!conversationId) throw new Error('Scheduled digest did not open Notifications');
           expect(readback?.state.changes).toHaveLength(1);
           expect(readback?.state.changes[0]).toMatchObject({
-            previous: { start: instant(boundary), location: 'South Field' },
-            current: { start: instant(boundary + 60 * minute), location: 'North Field' },
+            previous: { title: 'Practice', start: instant(boundary), location: 'South Field' },
+            current: {
+              title: 'Practice',
+              start: instant(boundary + 60 * minute),
+              location: 'North Field',
+            },
             detectedAt: initial + 12 * minute,
           });
           expect(
             (readback?.state.changes[0]?.detectedAt ?? Infinity) - availabilityAt,
           ).toBeLessThanOrEqual(20 * minute);
           expect(notifyOwner).not.toHaveBeenCalled();
+
+          const occurrence = readback?.state.changes[0]?.occurrence;
+          expect(occurrence?.occurrenceId).toBe(
+            baseline?.state.baseline.find((row) => row.providerEventId === 'practice')
+              ?.occurrenceId,
+          );
+          expect(occurrence?.providerEventId).toBe('practice');
+          const reply = await ask();
+          expect(reply.reply).toContain('**Practice**');
+          const utcClock = new Intl.DateTimeFormat('en-US', {
+            timeZone: 'UTC',
+            month: 'short',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+            timeZoneName: 'short',
+          });
+          const interval = (start: number, end: number) =>
+            `${utcClock.format(start)} to ${utcClock.format(end)}`;
+          expect(reply.reply).toContain(
+            `Before: ${interval(boundary, boundary + 60 * minute)} at South Field`,
+          );
+          expect(reply.reply).toContain(
+            `After: ${interval(boundary + 60 * minute, boundary + 120 * minute)} at North Field`,
+          );
+          const tool = reply.ledger.find((row) => row.toolName === CALENDAR_CHANGE_HISTORY_TOOL);
+          expect(tool?.result).toEqual({
+            status: 'observed',
+            observedAt: instant(initial + 12 * minute),
+            truncated: false,
+            changes: [
+              {
+                title: 'Practice',
+                previous: {
+                  start: instant(boundary),
+                  end: instant(boundary + 60 * minute),
+                  location: 'South Field',
+                },
+                current: {
+                  start: instant(boundary + 60 * minute),
+                  end: instant(boundary + 120 * minute),
+                  location: 'North Field',
+                },
+              },
+            ],
+          });
+          for (const id of [sourceId, school, work, selectionRevision, occurrence?.occurrenceId]) {
+            if (id) expect(reply.reply).not.toContain(id);
+          }
+          const disabled = await ask({
+            ...chatConfig,
+            CALENDAR_CHANGE_DIGEST_PREVIEW_ENABLED: false,
+          });
+          expect(disabled.reply).toContain('saved change history is unavailable');
+          expect(disabled.ledger.some((row) => row.toolName === CALENDAR_CHANGE_HISTORY_TOOL)).toBe(
+            false,
+          );
+          vi.setSystemTime(initial + 33 * minute);
+          const stale = await ask();
+          expect(stale.reply).toContain('saved change history is unavailable');
+          expect(stale.reply).not.toContain('South Field');
 
           version = 1;
           addSecondPage = false;
@@ -469,6 +653,9 @@ describe('D2 through the normal schedule and code job', () => {
               expect(await after.getByText(/South Field|North Field/).count()).toBe(0);
             });
           } else await withdraw();
+          const withdrawn = await ask();
+          expect(withdrawn.reply).toContain('saved change history is unavailable');
+          expect(withdrawn.reply).not.toMatch(/Practice|South Field|North Field/);
 
           const withdrawnSelection = (await calendar.get(id))?.household?.revision;
           expect(typeof withdrawnSelection).toBe('string');
@@ -497,6 +684,7 @@ describe('D2 through the normal schedule and code job', () => {
           }
         } finally {
           resolver.mockReset();
+          resetQueueNotifierForTest();
           vi.useRealTimers();
           vi.unstubAllEnvs();
           resetConfigForTest();
