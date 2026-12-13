@@ -1259,7 +1259,9 @@ describe('monthly and weekly renewals through the scheduler', () => {
             expect(nextDigest?.text).not.toContain(withheld);
           expect(await ledger()).toEqual(['renewal:digest:2026-01', 'renewal:digest:2026-02']);
 
-          const careOnlyMail = await admit('SYN-WEEKLY-CARE-ONLY', '2026-02-04');
+          const overflowMail: string[] = [];
+          for (const suffix of ['ONE', 'TWO', 'THREE'])
+            overflowMail.push(await admit(`SYN-WEEKLY-CARE-ONLY-${suffix}`, '2026-02-04'));
           expect(await scheduleRepo.setOwnerEnabled(agentId, weekly.id, true)).toBe(true);
           await runScheduleBatch(scheduleRepo, timeZone, { now });
           const careOnly = await weeklyTask('2026-02-02T02:00:00Z');
@@ -1267,30 +1269,72 @@ describe('monthly and weekly renewals through the scheduler', () => {
           const available = store
             ? await firestoreWeeklyRenewals(store, owner, grantKey, now)
             : await postgresWeeklyRenewals(db, owner, grantKey, now);
-          const renewal = available.items.find(
-            ({ fence }) => fence.providerMessageId === careOnlyMail,
+          const overflowCandidates = available.items.filter(({ fence }) =>
+            overflowMail.includes(fence.providerMessageId),
           );
-          if (!renewal) throw new Error('Missing eligible care-only renewal');
+          const [withdrawnOverflow, selectedOverflow, heldOverflow] = overflowCandidates;
+          if (!withdrawnOverflow || !selectedOverflow || !heldOverflow)
+            throw new Error('Missing eligible Sunday overflow renewals');
+          const protectedCare = crowdedReview('2026-02-02', 'care-only');
           expect(
-            await executeCrowdedReview(careOnly, crowdedReview('2026-02-02', 'care-only')),
+            await executeCrowdedReview(careOnly, protectedCare, () =>
+              withdraw(withdrawnOverflow.fence.providerMessageId),
+            ),
           ).toMatchObject({ outcome: 'done', detail: 'Weekly review saved' });
-          const [careOnlyNotice] = await readWeekly(careOnly.id);
-          expect(logisticsTitles(careOnlyNotice?.parts)).toEqual(
+          const savedOverflow = await readWeekly(careOnly.id);
+          expect(savedOverflow).toHaveLength(1);
+          const [careOnlyNotice] = savedOverflow;
+          if (!careOnlyNotice) throw new Error('Missing Sunday overflow notice');
+          expect(logisticsTitles(careOnlyNotice.parts)).toEqual(
             Array.from({ length: 7 }, () => 'Fixture child · Care coverage needed'),
           );
-          expect(renewalLinks(careOnlyNotice?.parts)).toEqual([]);
-          const careOnlyReceipt = weeklyRenewalReceiptName(agentId, renewal.key);
-          if (store)
-            expect((await store.doc('maintenanceCursors', careOnlyReceipt).get()).exists).toBe(
-              false,
+          expect(renewalLinks(careOnlyNotice.parts)).toEqual([selectedOverflow.source.href]);
+          expect(
+            await openChat().listMessagesByIds(agentId, careOnlyNotice.conversationId, [
+              careOnlyNotice.id,
+            ]),
+          ).toMatchObject([{ id: careOnlyNotice.id, taskId: careOnly.id }]);
+
+          const readReceipt = async (key: string) => {
+            const name = weeklyRenewalReceiptName(agentId, key);
+            return store
+              ? (await store.doc('maintenanceCursors', name).get()).data()
+              : (
+                  await db
+                    .select()
+                    .from(maintenanceCursors)
+                    .where(eq(maintenanceCursors.name, name))
+                )[0];
+          };
+          const overflowReceipt = await readReceipt(selectedOverflow.key);
+          expect(overflowReceipt).toMatchObject({ cursor: careOnlyNotice.id });
+          if (store) {
+            expect(savedWeeklyReviewEvidence(careOnlyNotice.parts, careOnly)?.renewalKeys).toEqual([
+              selectedOverflow.key,
+            ]);
+            const publications = await firestoreBriefingCostPublications(store)(
+              agentId,
+              new Date(+now + 1),
             );
-          else
-            expect(
-              await db
-                .select()
-                .from(maintenanceCursors)
-                .where(eq(maintenanceCursors.name, careOnlyReceipt)),
-            ).toEqual([]);
+            expect(publications.filter(({ taskId }) => taskId === careOnly.id)).toMatchObject([
+              {
+                kind: 'weekly-review',
+                taskId: careOnly.id,
+                messageId: careOnlyNotice.id,
+                cardKeys: [selectedOverflow.key],
+              },
+            ]);
+          }
+          const overflowCursor = await readDecision();
+          expect(JSON.parse(overflowCursor)).toMatchObject({ messageId: careOnlyNotice.id });
+          await runWeekly(careOnly, undefined, protectedCare);
+          now = new Date('2026-02-02T16:00:00Z');
+          await runWeekly(careOnly, undefined, protectedCare);
+          expect(await readWeekly(careOnly.id)).toEqual(savedOverflow);
+          expect(await readDecision()).toBe(overflowCursor);
+          expect(await readReceipt(selectedOverflow.key)).toEqual(overflowReceipt);
+          expect(await readReceipt(withdrawnOverflow.key)).toBeUndefined();
+          expect(await readReceipt(heldOverflow.key)).toBeUndefined();
           expect(await scheduleRepo.setOwnerEnabled(agentId, weekly.id, false)).toBe(true);
 
           const revokedMail = await admit('SYN-MAR-01', '2026-03-21');

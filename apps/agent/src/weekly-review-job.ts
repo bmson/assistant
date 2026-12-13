@@ -733,9 +733,10 @@ async function runWeeklyReview(
     if (!lead) items.splice(weeklyReviewItemLimit);
     const today = ownerLocalDay(timeZone, at);
     const dueRenewals = renewals.filter(({ day, key }) => day === today && !seen.has(key));
-    // The Sunday review is the only scheduled opportunity for this T−3 date.
-    // Reserve one slot for an exact renewal after source and receipt validation,
-    // keeping time-sensitive care and the order of the other logistics findings.
+    let renewalCapacity = Math.max(0, weeklyReviewItemLimit - items.length);
+    // Sunday is the only scheduled opportunity for this T−3 date. If no
+    // logistics row can yield its slot, keep all seven care rows and use one
+    // separate renewal row in the same review.
     if (
       today === scheduledReviewDay &&
       dueRenewals.length &&
@@ -743,11 +744,12 @@ async function runWeeklyReview(
     ) {
       const deferrable = items.findLastIndex(({ timeSensitiveCare }) => !timeSensitiveCare);
       if (deferrable >= 0) items.splice(deferrable, 1);
+      renewalCapacity = 1;
     }
     const covered = complete && bindings.calendar && !expiredSources && !stalePickup;
     const birthdays =
       covered || items.length ? shipping.filter(({ key }) => !seen.has(key)).slice(0, 6) : [];
-    const currentRenewals = dueRenewals.slice(0, Math.max(0, weeklyReviewItemLimit - items.length));
+    const currentRenewals = dueRenewals.slice(0, renewalCapacity);
     const holidayItem =
       bindings.holiday && holiday?.leadDay === ownerLocalDay(timeZone, at) ? holiday : null;
     const reviewTitle = reminder
@@ -865,7 +867,7 @@ async function runWeeklyReview(
       schoolExpiresAt: currentSchool.map(({ expiresAt }) => expiresAt),
       receiptKeys: items.filter(({ careGap, closure }) => careGap || closure).map(({ key }) => key),
       complete: covered && !partialRota,
-      itemCount: items.length + currentRenewals.length,
+      vehicleCapacity: Math.max(0, weeklyReviewItemLimit - items.length - currentRenewals.length),
       decision: {
         week: scope,
         messageId:
@@ -1067,13 +1069,7 @@ async function runWeeklyReview(
         );
         const service = !checkVehicle
           ? []
-          : await firestoreVehicleCards(
-              store,
-              tx,
-              agentId,
-              clock(),
-              weeklyReviewItemLimit - candidate.itemCount,
-            );
+          : await firestoreVehicleCards(store, tx, agentId, clock(), candidate.vehicleCapacity);
         const notices = new FirestoreOwnerNoticeRepository(store, agentId);
         const destination =
           candidate.decision.messageId || service.length
@@ -1113,7 +1109,7 @@ async function runWeeklyReview(
           renewals,
         );
         const { decision: next, text, parts } = draft;
-        const vehicle = service.slice(0, weeklyReviewItemLimit - draft.itemCount);
+        const vehicle = service.slice(0, draft.vehicleCapacity);
         if (vehicle.length && !next.messageId) next.messageId = randomUUID();
         if (!next.messageId && !draft.complete) return null;
         if (next.messageId) {
@@ -1365,12 +1361,7 @@ async function runWeeklyReview(
         );
         const service = !checkVehicle
           ? []
-          : await sqlVehicleCards(
-              tx,
-              agentId,
-              clock(),
-              weeklyReviewItemLimit - candidate.itemCount,
-            );
+          : await sqlVehicleCards(tx, agentId, clock(), candidate.vehicleCapacity);
         const [primary] =
           candidate.decision.messageId || service.length
             ? await tx
@@ -1401,7 +1392,7 @@ async function runWeeklyReview(
           renewals,
         );
         const { decision: next, text, parts } = draft;
-        const vehicle = service.slice(0, weeklyReviewItemLimit - draft.itemCount);
+        const vehicle = service.slice(0, draft.vehicleCapacity);
         if (vehicle.length && !next.messageId) next.messageId = randomUUID();
         if (!next.messageId && !draft.complete) return null;
         if (next.messageId) {
