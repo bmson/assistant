@@ -3,15 +3,61 @@ import {
   briefingCostPublication,
   briefingCostReadLimit,
   eveningNoModelDispatchEvidence,
+  eveningWeatherMomentKey,
   type ProactiveCostPublication,
   pulseDeliveryWindowStart,
   type ReadBriefingCostPublications,
   type Records,
+  savedEveningWeatherOccurrences,
   savedWeeklyReviewEvidence,
   weeklyRenewalReceiptName,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
-import { decodeRecord, documentKey, type InstallationStore } from './store.js';
+import {
+  decodeRecord,
+  documentKey,
+  type InstallationStore,
+  proactiveMomentDocumentId,
+} from './store.js';
+
+async function savedCombinedEveningWeatherKeys(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: Records['messages'],
+  taskId: string,
+  publicationKey: string,
+) {
+  // Only the installed combined publisher stores the canonical key as the message ID.
+  if (message.id !== publicationKey || !(message.createdAt instanceof Date)) return [];
+  const day = publicationKey.slice(`evening-look-ahead:combined:${agentId}:`.length);
+  const keys = savedEveningWeatherOccurrences(taskId, message)
+    .filter((occurrence) => /^[a-f0-9]{64}$/.test(occurrence))
+    .map((occurrence) => eveningWeatherMomentKey(day, occurrence));
+  if (keys.length > briefingCostReadLimit)
+    throw new Error('Evening weather receipt read exceeded its bound');
+  if (!keys.length) return [];
+
+  const refs = keys.map((key) =>
+    store.doc('proactiveMoments', proactiveMomentDocumentId(agentId, key)),
+  );
+  const snapshots = await tx.getAll(...refs);
+  return keys.filter((key, index) => {
+    const snapshot = snapshots[index];
+    const receipt = decodeRecord<Records['proactiveMoments'] | undefined>(snapshot?.data());
+    if (!snapshot?.exists || !receipt) return false;
+    const id = proactiveMomentDocumentId(agentId, key);
+    return (
+      snapshot.id === documentKey(id) &&
+      (receipt.id === snapshot.id || receipt.id === id) &&
+      receipt.agentId === agentId &&
+      receipt.kind === 'weather-impact' &&
+      receipt.momentKey === key &&
+      receipt.deliveredAt instanceof Date &&
+      +receipt.deliveredAt === +message.createdAt
+    );
+  });
+}
 
 export function firestoreBriefingCostPublications(
   store: InstallationStore,
@@ -107,12 +153,24 @@ export function firestoreBriefingCostPublications(
             }
             const publication = briefingCostPublication(message, task, agentId);
             if (!publication) return null;
+            const eveningWeatherKeys =
+              publication.kind === 'evening-look-ahead'
+                ? await savedCombinedEveningWeatherKeys(
+                    tx,
+                    store,
+                    agentId,
+                    message,
+                    task.id,
+                    publication.publicationKey,
+                  )
+                : [];
             const eveningEvidence =
               publication.kind === 'evening-look-ahead'
                 ? eveningNoModelDispatchEvidence(message.parts, task.id, task.externalEventId)
                 : 'missing';
             const costPublication = {
               ...publication,
+              cardKeys: [...publication.cardKeys, ...eveningWeatherKeys],
               noModelDispatch: publication.noModelDispatch || eveningEvidence === 'verified',
             };
             return eveningEvidence === 'conflicting'
