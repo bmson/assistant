@@ -5,7 +5,15 @@ import {
   commitmentReminderSnooze,
   commitmentSnoozeReceiptId,
   commitmentWasRescheduled,
+  decideSavedCommitmentCard,
+  morningCommitmentSourceIds,
+  morningCommitmentSourceIsVisible,
+  type Records,
   resolveCommitmentPatch,
+  type SavedCommitmentCardDecision,
+  type SavedCommitmentCardTarget,
+  savedCommitmentCardBinding,
+  savedCommitmentSnoozeDecision,
 } from '@assistant/persistence';
 import { type DocumentSnapshot, FieldValue, type Transaction } from '@google-cloud/firestore';
 import { FirestoreOwnerContextRepository } from './owner-context.js';
@@ -151,6 +159,89 @@ export class FirestoreCommitmentMutationRepository {
 
   resolve(id: string, resolution: string): Promise<boolean> {
     return this.mutate(id, (_row, now) => resolveCommitmentPatch(now, resolution));
+  }
+
+  savedCard(target: SavedCommitmentCardTarget, decision?: SavedCommitmentCardDecision) {
+    if (target.agentId !== this.configuredAgentId) return Promise.resolve(null);
+    return this.store.db.runTransaction(async (tx) => {
+      await this.ownerFence(tx);
+      const [chat, saved] = await tx.getAll(
+        this.store.doc('conversations', target.conversationId),
+        this.store.doc('messages', target.messageId),
+      );
+      if (
+        chat?.get('id') !== target.conversationId ||
+        chat.get('agentId') !== target.agentId ||
+        chat.get('channel') !== 'chat' ||
+        saved?.get('id') !== target.messageId ||
+        saved.get('conversationId') !== target.conversationId ||
+        saved.get('role') !== 'assistant' ||
+        saved.get('origin') !== 'assistant' ||
+        saved.get('hiddenAt') != null
+      )
+        return null;
+      const binding = savedCommitmentCardBinding(saved.get('parts'), target.cardId);
+      if (!binding) return null;
+      const ref = this.store.doc('commitments', binding.id);
+      const snooze = savedCommitmentSnoozeDecision(target.agentId, binding);
+      const id = commitmentSnoozeReceiptId(binding.id, snooze.operationId);
+      const receiptRef = this.store.doc('commitmentSnoozeReceipts', id);
+      const [current, prior] = await tx.getAll(ref, receiptRef);
+      if (!current || !prior) return null;
+      const row = validCommitment(current, target.agentId);
+      if (
+        !row ||
+        (prior.exists &&
+          (prior.get('id') !== id ||
+            prior.get('agentId') !== target.agentId ||
+            prior.get('commitmentId') !== binding.id ||
+            prior.get('operationId') !== snooze.operationId ||
+            prior.get('receipt') == null))
+      )
+        return null;
+      if (target.cardId.startsWith('morning-commitment:')) {
+        const source = decodeRecord<Records['commitments']>(current.data());
+        const sourceIds = morningCommitmentSourceIds(source);
+        if (!sourceIds.length || !source.conversationId) return null;
+        const [sourceChat, ...sourceMessages] = await tx.getAll(
+          this.store.doc('conversations', source.conversationId),
+          ...sourceIds.map((sourceId) => this.store.doc('messages', sourceId)),
+        );
+        if (
+          !morningCommitmentSourceIsVisible(
+            source,
+            target.agentId,
+            sourceChat?.exists
+              ? decodeRecord<Records['conversations']>(sourceChat.data())
+              : undefined,
+            sourceMessages
+              .filter(({ exists }) => exists)
+              .map((snapshot) => decodeRecord<Records['messages']>(snapshot.data())),
+          )
+        )
+          return null;
+      }
+      const result = decideSavedCommitmentCard(
+        { ...row, dueAt: row.dueAt ?? null },
+        binding,
+        prior.exists ? prior.get('receipt') : row.notificationSnoozeReceipts?.[snooze.operationId],
+        this.store.now(),
+        decision,
+      );
+      if (result?.snooze?.patch) {
+        tx.update(ref, result.snooze.patch);
+        tx.create(receiptRef, {
+          id,
+          agentId: target.agentId,
+          commitmentId: binding.id,
+          operationId: snooze.operationId,
+          receipt: result.snooze.receipt,
+        });
+      }
+      if (result?.done?.patch)
+        tx.update(ref, { ...result.done.patch, notificationResolveReceipt: result.done.receipt });
+      return result?.state ?? null;
+    });
   }
 
   resolveReminder(input: CommitmentReminderDecision, apply: boolean) {

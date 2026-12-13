@@ -271,7 +271,20 @@ export function morningCommitmentIsCurrent(input: {
     (current.snoozedUntil && current.snoozedUntil > now) ||
     current.dueAt?.getTime() !== expected.dueAt?.getTime() ||
     current.title !== expected.title ||
-    current.nextAction !== expected.nextAction ||
+    current.nextAction !== expected.nextAction
+  )
+    return false;
+  return morningCommitmentSourceIsVisible(current, agentId, conversation, messages);
+}
+
+export function morningCommitmentSourceIsVisible(
+  current: MorningCommitment,
+  agentId: string,
+  conversation: Records['conversations'] | undefined,
+  messages: readonly Records['messages'][],
+): boolean {
+  if (
+    current.agentId !== agentId ||
     conversation?.id !== current.conversationId ||
     conversation.agentId !== agentId ||
     conversation.channel !== 'chat' ||

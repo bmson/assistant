@@ -717,10 +717,12 @@ function BriefingList({
   section,
   conversationId,
   messageId,
+  timeZone,
 }: {
   section: Raw;
   conversationId?: string;
   messageId?: string;
+  timeZone: string;
 }) {
   return (
     <div>
@@ -733,7 +735,7 @@ function BriefingList({
               key={`${str(item.meta)}-${str(item.title)}`}
               className="flex items-baseline gap-2 text-sm"
             >
-              <span className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1">
                 <span className="text-strong">{str(item.title)}</span>
                 {str(item.detail) ? (
                   <span className="block text-xs text-muted [overflow-wrap:anywhere]">
@@ -742,7 +744,24 @@ function BriefingList({
                 ) : null}
                 {sourceMessageLink(item.source, sourceMailLabel(rec(item.source)?.label))}
                 {briefingInvitationAction(item, conversationId, messageId)}
-              </span>
+                {conversationId &&
+                messageId &&
+                section.type === 'attention' &&
+                str(section.title) === 'Commitments to follow through' &&
+                typeof rec(item.commitmentAction)?.cardId === 'string' ? (
+                  <CommitmentCardAction
+                    key={JSON.stringify([
+                      conversationId,
+                      messageId,
+                      rec(item.commitmentAction)?.cardId,
+                    ])}
+                    conversationId={conversationId}
+                    messageId={messageId}
+                    cardId={str(rec(item.commitmentAction)?.cardId)}
+                    timeZone={timeZone}
+                  />
+                ) : null}
+              </div>
               {str(item.meta) ? (
                 <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted">
                   {str(item.meta)}
@@ -1078,6 +1097,7 @@ function BriefingCard({
                   section={section}
                   conversationId={conversationId}
                   messageId={messageId}
+                  timeZone={timeZone}
                 />
               );
           }
@@ -1378,10 +1398,10 @@ function CalendarAgendaCard({ data, timeZone }: { data: Raw; timeZone: string })
                   <summary className={`w-fit cursor-pointer rounded-sm py-2 ${focusRing}`}>
                     Calendar source details
                   </summary>
-                  <BriefingList section={section} />
+                  <BriefingList section={section} timeZone={timeZone} />
                 </details>
               );
-            return <BriefingList key={key} section={section} />;
+            return <BriefingList key={key} section={section} timeZone={timeZone} />;
           })}
         </div>
       ) : null}
@@ -1391,7 +1411,7 @@ function CalendarAgendaCard({ data, timeZone }: { data: Raw; timeZone: string })
             Calendar coverage details
           </summary>
           {coverageSections.map((section) => (
-            <BriefingList key={str(section.title)} section={section} />
+            <BriefingList key={str(section.title)} section={section} timeZone={timeZone} />
           ))}
         </details>
       ) : null}

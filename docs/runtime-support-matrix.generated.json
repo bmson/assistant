@@ -5,7 +5,7 @@
     "packages/config/src/index.ts": "b11c59c79d5737d982666d36f84000e4eef67b8801e98b3ef32ef580beca7b6c",
     "apps/agent/src/deps.ts": "7381bc7411e4afc491057ab0c61ac1503698fc0be77686e27f73d920006f34ae",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "a0d911c66b877688b9d8778b8ff36156bcf48c3e31a2222270a412b332d45295",
+    "apps/web/lib/server.ts": "903f32e021b74a7907170efc990c047695444517e8a1e48233344a86c01d9233",
     "apps/web/proxy.ts": "6b3bac552867776b15aa85882f009341fc6943c9602312907e8f3de6f440748d",
     "packages/db/drizzle/meta/_journal.json": "89d02000bec1d8b1e15ca9bd16748af2291f2af90ef5820d63bce1d374aff434",
     "infra/gcp/release-contracts.json": "5726030513595468bda31652a04bcdfc6af46427eda1e29b2ba7fb29db1539d5"
@@ -207,7 +207,7 @@
     },
     "apps/web/app/api/mobile/v1/chat/commitment-card/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "0ff414b098cb22abb5b6cf0ed9606e2ba73d7527ffd69ffe591e074e7fc69641"
+      "sha256": "bee4b2271b934a8087b49adebce25141fceb6fd88ad2350bc87fdf1d4a453116"
     },
     "apps/web/app/api/mobile/v1/chat/delivery-notice/route.ts": {
       "methods": ["GET", "POST"],

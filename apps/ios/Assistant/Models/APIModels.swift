@@ -787,15 +787,32 @@ struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
 
     var savedCommitmentActionCardIDs: Set<String> {
         guard role == .assistant, isDurableLogRow else { return [] }
-        return Set(parts.compactMap { part -> String? in
-            guard part.type == "data-card", let card = part.data?.objectValue,
-                  card["kind"]?.string == "proactive-alert", card["category"]?.string == "commitment",
+        return Set(parts.flatMap { part -> [String] in
+            guard part.type == "data-card", let card = part.data?.objectValue else { return [] }
+            if card["kind"]?.string == "briefing", case let .array(sections)? = card["sections"] {
+                return sections.flatMap { value -> [String] in
+                    guard let section = value.objectValue, section["type"]?.string == "attention",
+                          section["title"]?.string == "Commitments to follow through",
+                          case let .array(items)? = section["items"] else { return [] }
+                    return items.compactMap { item in
+                        item.objectValue.flatMap(Self.savedMorningCommitmentActionID)
+                    }
+                }
+            }
+            guard card["kind"]?.string == "proactive-alert", card["category"]?.string == "commitment",
                   card["commitmentAction"]?.objectValue != nil,
                   let id = card["id"]?.string,
                   id.hasPrefix("morning-commitment:") || id.hasPrefix("evening-commitment:")
-                    || id.hasPrefix("commitment-due:") else { return nil }
-            return id
+                    || id.hasPrefix("commitment-due:") else { return [] }
+            return [id]
         })
+    }
+
+    static func savedMorningCommitmentActionID(_ row: [String: JSONValue]) -> String? {
+        guard let anchor = row["commitmentAction"]?.objectValue,
+              let id = anchor["cardId"]?.string,
+              id.hasPrefix("morning-commitment:") else { return nil }
+        return id
     }
 
     /// A row the server has stored, as opposed to the echo of a turn still in
@@ -3104,10 +3121,12 @@ struct SavedReminderOccurrenceReadback: Decodable, Sendable {
 }
 
 struct SavedCommitmentCardState: Decodable, Sendable {
-    enum Status: String, Decodable, Sendable { case active, done, snoozed }
+    enum Status: String, Decodable, Sendable { case active, done, snoozed, review }
     let status: Status
     let canSnooze: Bool?
+    let canDone: Bool?
     let receipt: CommitmentReminderReceipt?
+    let operationReceipt: CommitmentReminderReceipt?
 }
 
 struct CommitmentReminderReceipt: Decodable, Sendable {

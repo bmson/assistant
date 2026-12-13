@@ -1399,24 +1399,34 @@ export async function postOwnerNoticeWithDecisionFence(
     const commitmentMomentKeys: string[] = [];
     const commitmentDigestIds = new Set(input.commitmentDigestIds);
     const commitmentDigests: Array<{ id: string; dueAt: Date; momentKey: string }> = [];
-    for (const expected of input.morningCommitments ?? []) {
+    const morningCandidates = [
+      ...(input.morningCommitments ?? []).map((expected) => ({ expected, revision: null })),
+      ...(input.ordinaryMorningCommitments ?? []).map((expected) => ({
+        expected,
+        revision: expected.updatedAt,
+      })),
+    ];
+    for (const { expected, revision } of morningCandidates) {
       if (!expected.dueAt) {
         inactiveMorningCommitmentIds.push(expected.id);
         continue;
       }
       const momentKey = commitmentDueMomentKey(expected.id, expected.dueAt);
-      const [previous] = await tx
-        .select({ id: proactiveMoments.id })
-        .from(proactiveMoments)
-        .where(
-          and(
-            eq(proactiveMoments.agentId, input.agentId),
-            eq(proactiveMoments.momentKey, momentKey),
-          ),
-        );
-      const digestKey = commitmentDigestIds.has(expected.id)
-        ? commitmentDigestMomentKey(expected.id, expected.dueAt)
-        : null;
+      const [previous] = revision
+        ? []
+        : await tx
+            .select({ id: proactiveMoments.id })
+            .from(proactiveMoments)
+            .where(
+              and(
+                eq(proactiveMoments.agentId, input.agentId),
+                eq(proactiveMoments.momentKey, momentKey),
+              ),
+            );
+      const digestKey =
+        !revision && commitmentDigestIds.has(expected.id)
+          ? commitmentDigestMomentKey(expected.id, expected.dueAt)
+          : null;
       const [previousDigest] = digestKey
         ? await tx
             .select({ id: commitmentDigestMentions.id })
@@ -1459,6 +1469,7 @@ export async function postOwnerNoticeWithDecisionFence(
               .for('share')
           : [];
       if (
+        (revision && current?.updatedAt.getTime() !== revision.getTime()) ||
         !morningCommitmentIsCurrent({
           expected,
           current,
@@ -1471,7 +1482,7 @@ export async function postOwnerNoticeWithDecisionFence(
         inactiveMorningCommitmentIds.push(expected.id);
       } else if (digestKey) {
         commitmentDigests.push({ id: expected.id, dueAt: expected.dueAt, momentKey: digestKey });
-      } else {
+      } else if (!revision) {
         commitmentMomentKeys.push(momentKey);
       }
     }

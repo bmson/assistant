@@ -10,16 +10,17 @@ vi.mock('../news-feedback-actions', () => ({ newsStoryFeedbackAction: vi.fn() })
 vi.mock('../bill-notice-actions', () => ({ savedBillNoticeAction: vi.fn() }));
 
 it.each([
-  { action: 'Mark done', savedStatus: 'done', payload: {}, readbackLabel: 'Done' },
+  { action: 'Mark done', savedStatus: 'done', payload: {}, readbackLabel: 'Done', ordinary: false },
   {
     action: 'Snooze 1 hour',
     savedStatus: 'snoozed',
     payload: { action: 'snooze' },
     readbackLabel: 'Reminder snoozed until',
+    ordinary: true,
   },
 ])(
   'reopens the Morning commitment $savedStatus receipt without reposting',
-  async ({ action, savedStatus, payload, readbackLabel }) => {
+  async ({ action, savedStatus, payload, readbackLabel, ordinary }) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     let status = 'active';
     const conversationId = '00000000-0000-4000-8000-000000000001';
@@ -45,7 +46,7 @@ it.each([
       }
       return Response.json(
         status === 'snoozed'
-          ? { status, receipt: { snoozedUntil: '2037-05-02T21:00:00.000Z' } }
+          ? { status, canDone: true, receipt: { snoozedUntil: '2037-05-02T21:00:00.000Z' } }
           : { status, canSnooze: true },
       );
     });
@@ -61,14 +62,32 @@ it.each([
             messageId={messageId}
             timeZone="UTC"
             cards={[
-              {
-                kind: 'proactive-alert',
-                category: 'commitment',
-                title: 'Finish the fictional form',
-                id,
-                dueAt: binding.dueAt,
-                commitmentAction: binding,
-              },
+              ordinary
+                ? {
+                    kind: 'briefing',
+                    id: 'morning',
+                    date: '2037-05-03',
+                    sections: [
+                      {
+                        type: 'attention',
+                        title: 'Commitments to follow through',
+                        items: [
+                          {
+                            title: 'Finish the fictional form',
+                            commitmentAction: { ...binding, cardId: id },
+                          },
+                        ],
+                      },
+                    ],
+                  }
+                : {
+                    kind: 'proactive-alert',
+                    category: 'commitment',
+                    title: 'Finish the fictional form',
+                    id,
+                    dueAt: binding.dueAt,
+                    commitmentAction: binding,
+                  },
               {
                 kind: 'proactive-alert',
                 category: 'event',
@@ -91,7 +110,8 @@ it.each([
       expect(element.textContent).toContain('Other saved calendar notice');
       await mount('reopened');
       expect(element.textContent).toContain(readbackLabel);
-      expect(element.textContent).not.toContain('Mark done');
+      if (ordinary) expect(element.textContent).toContain('Mark done');
+      else expect(element.textContent).not.toContain('Mark done');
       expect(
         fetchFixture.mock.calls.filter(([, options]) => options?.method === 'POST'),
       ).toHaveLength(1);
