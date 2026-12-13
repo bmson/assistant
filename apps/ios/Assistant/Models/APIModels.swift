@@ -785,6 +785,19 @@ struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
         }
     }
 
+    var savedCommitmentActionCardIDs: Set<String> {
+        guard role == .assistant, isDurableLogRow else { return [] }
+        return Set(parts.compactMap { part -> String? in
+            guard part.type == "data-card", let card = part.data?.objectValue,
+                  card["kind"]?.string == "proactive-alert", card["category"]?.string == "commitment",
+                  card["commitmentAction"]?.objectValue != nil,
+                  let id = card["id"]?.string,
+                  id.hasPrefix("morning-commitment:") || id.hasPrefix("evening-commitment:")
+                    || id.hasPrefix("commitment-due:") else { return nil }
+            return id
+        })
+    }
+
     /// A row the server has stored, as opposed to the echo of a turn still in
     /// flight. Only these can be hidden from the log: the others have no id
     /// the server would recognise, and they settle into durable rows anyway.

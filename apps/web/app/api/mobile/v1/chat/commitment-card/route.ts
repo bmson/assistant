@@ -32,7 +32,7 @@ async function handle(request: Request) {
   if (
     !conversationPattern.test(conversationId) ||
     !messagePattern.test(messageId) ||
-    !/^(?:evening-commitment|commitment-due):[^\s/]{1,180}$/.test(cardId)
+    !/^(?:morning-commitment|evening-commitment|commitment-due):[^\s/]{1,180}$/.test(cardId)
   )
     return mobileJson({ error: 'Invalid saved commitment card' }, { status: 400 });
   const apply = request.method === 'POST';
@@ -68,10 +68,11 @@ async function handle(request: Request) {
   if (!binding.success || cards.length !== 1 || card.data.dueAt !== binding.data.dueAt)
     return unavailable();
   const { id, dueAt } = binding.data;
+  const due = new Date(dueAt);
   if (
-    cardId.startsWith('commitment-due:')
-      ? cardId !== commitmentDueMomentKey(id, new Date(dueAt))
-      : !cardId.startsWith(`evening-commitment:${id}:`)
+    cardId !== `morning-commitment:${id}:${due.getTime()}` &&
+    cardId !== commitmentDueMomentKey(id, due) &&
+    !cardId.startsWith(`evening-commitment:${id}:`)
   )
     return unavailable();
   const service = getCommitmentReminderService(agentId);
