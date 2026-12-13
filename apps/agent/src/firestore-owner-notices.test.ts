@@ -124,6 +124,7 @@ describe.skipIf(!localEmulator)(
           sourceKind: 'automated_source',
           observerKey: 'google.email-card',
           observerVersion: 1,
+          workClass: 'paid_ambiguous',
           claimToken: randomUUID(),
           claimGeneration: 1,
           privacyGeneration: null,
@@ -241,6 +242,13 @@ describe.skipIf(!localEmulator)(
           });
         expect(
           await current.publish(async (input) => {
+            expect(input.generatedMailCardNotice?.data).toEqual({ cardId: id, revisionId });
+            const committed = await cardStore.doc('generatedCards', id).get();
+            expect(committed.get('emailPublication')).toMatchObject({
+              firstRevisionId: revisionId,
+              observerWorkId: current.claim.id,
+              sourceId: current.source.sourceId,
+            });
             expect(await readActivity()).toMatchObject({ produced: 1, ...zero });
             return notifier.notifyOwner(input);
           }),
