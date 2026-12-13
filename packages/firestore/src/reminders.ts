@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
   type AppendMessageInput,
   currentSnoozedReminderText,
@@ -8,6 +8,7 @@ import {
   type ReminderDeliveryOutcome,
   type ReminderDeliveryRepository,
   type ReminderRepository,
+  reminderDeliveryReceiptKey,
   reminderScheduleIsActive,
   reminderScheduleTemplate,
   SNOOZED_REMINDER_SCHEDULE_PREFIX,
@@ -17,13 +18,10 @@ import {
 import { messageRecord } from './messages.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
+import { prepareScheduledCardRatings } from './scheduled-card-ratings.js';
 import { decodeRecord, encodeRecord, type InstallationStore } from './store.js';
 
-export function reminderDeliveryReceiptKey(reminderId: string, occurrenceId: string) {
-  return createHash('sha256')
-    .update(JSON.stringify([reminderId, occurrenceId]))
-    .digest('hex');
-}
+export { reminderDeliveryReceiptKey };
 
 /** Cancellation and durable delivery serialize on the same schedule document. */
 export class FirestoreReminderRepository implements ReminderRepository {
@@ -162,8 +160,25 @@ export class FirestoreReminderRepository implements ReminderRepository {
         if (!text || template.conversationId !== messageInput.conversationId) return null;
         messageInput = { ...messageInput, text, parts: savedReminderMessageParts(lease.id, text) };
       }
-      const message = messageRecord(messageInput, messageId, now);
+      const ratings =
+        conversation.get('channel') === 'chat'
+          ? prepareScheduledCardRatings(
+              'scheduled-reminder',
+              input.agentId,
+              messageId,
+              lease.id,
+              messageInput.parts ?? [],
+              now,
+            )
+          : null;
+      const message = messageRecord(
+        ratings ? { ...messageInput, parts: ratings.parts } : messageInput,
+        messageId,
+        now,
+      );
       tx.create(this.store.doc('messages', messageId), encodeRecord(message));
+      if (ratings)
+        tx.create(this.store.doc('pulseCardRatings', messageId), encodeRecord(ratings.binding));
       tx.create(this.store.doc('reminderDeliveries', key), {
         scheduleId: row.id,
         taskId: lease.id,

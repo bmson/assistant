@@ -82,7 +82,7 @@ E7’s Open items view shows commitments explicitly linked by the owner from Ope
 
 E4 invoice Snooze is in review for Firestore web Chat. The [saved-card action](target-design.md) defers a current invoice notice without changing payment state.
 
-New ranked Morning Briefing cards on Firestore can each be rated. Not useful saves a private reason on the selected card. Activity counts eligible and rated cards by kind, including multiple cards in one briefing.
+New ranked Morning Briefing cards, fired reminders and individual Evening Look-ahead alert cards on Firestore can each be rated. Not useful saves a private reason on the selected card. Activity counts eligible and rated cards by kind, including multiple cards in one briefing.
 
 Fired reminders in web and iPhone Chat offer one-hour Snooze and Mark done. The card reopens the same saved decision as the lock-screen action, shows the wake time in the owner’s time zone, and leaves the recurring schedule intact.
 

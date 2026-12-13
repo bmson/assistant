@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import { reminderOccurrences } from '@assistant/application/reminder-occurrences';
 import { claimTask, runDueSchedules } from '@assistant/core';
 import {
@@ -14,7 +15,9 @@ import {
 import { exportWorkspaceSnapshot } from '@assistant/db/workspace-migration';
 import {
   createFirestoreExecutionPersistence,
+  FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
+  firestorePulseCardRatings,
   firestoreReminderOccurrenceActions,
 } from '@assistant/firestore';
 import {
@@ -190,6 +193,64 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect(await actions.state(wrongCard)).toBeNull();
           expect(await actions.decide(wrongCard, done)).toBeNull();
           expect(await actions.state({ ...chatTarget, agentId: randomUUID() })).toBeNull();
+          const repository = new FirestorePulseCardRatingRepository(store);
+          const notUseful = {
+            verdict: 'not_useful',
+            expectedRevision: 0,
+            operationId: randomUUID(),
+            reason: 'not_relevant',
+          } as const;
+          const target = {
+            agentId: owner,
+            messageId: a.target.messageId,
+            conversationId: chat.id,
+            cardId: chatTarget.cardId,
+          };
+          expect((await readMessage(target.messageId))?.parts).toContainEqual(
+            expect.objectContaining({
+              data: expect.objectContaining({ id: target.cardId, pulseRatingAvailable: true }),
+            }),
+          );
+          await expect(repository.rating(target)).resolves.toMatchObject({
+            receipt: { verdict: null, revision: 0 },
+          });
+          const [rated, repeat] = await Promise.all([
+            repository.rating(target, notUseful),
+            repository.rating(target, notUseful),
+          ]);
+          expect(rated).toMatchObject({
+            receipt: { verdict: 'not_useful', revision: 1 },
+            conflict: false,
+            feedback: { reason: notUseful.reason, operationId: notUseful.operationId },
+          });
+          expect(repeat).toEqual(rated);
+          await expect(
+            repository.rating({ ...target, cardId: wrongCard.cardId }, notUseful),
+          ).resolves.toBeNull();
+          await expect(
+            repository.rating({ ...target, agentId: randomUUID() }, notUseful),
+          ).resolves.toBeNull();
+          const readRatings = firestorePulseCardRatings(store);
+          expect(await pulseCardRatingsView(readRatings, owner, new Date(+now + 1))).toContainEqual(
+            {
+              label: 'Scheduled reminders',
+              eligible: 1,
+              rated: 1,
+              useful: 0,
+            },
+          );
+
+          // A similarly shaped message or a binding copied to an unrelated ID has no delivery.
+          const decoy = randomUUID();
+          const saved = await readMessage(target.messageId);
+          await store.doc('messages', decoy).set(encodeRecord({ ...saved, id: decoy }));
+          const savedRating = await store.doc('pulseCardRatings', target.messageId).get();
+          await store
+            .doc('pulseCardRatings', decoy)
+            .set({ ...savedRating.data(), messageId: decoy });
+          await expect(repository.rating({ ...target, messageId: decoy })).resolves.toBeNull();
+          await store.doc('pulseCardRatings', decoy).delete();
+          await store.doc('messages', decoy).delete();
         }
         const [first, duplicate] = await Promise.all([
           actions.decide(a.target, snooze),
@@ -277,6 +338,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
             .set({ hiddenAt: now })
             .where(and(eq(messages.conversationId, chat.id), eq(messages.id, c.target.messageId)));
         else await firestore().doc('messages', c.target.messageId).update({ hiddenAt: now });
+        if (store)
+          await expect(
+            new FirestorePulseCardRatingRepository(store).rating({
+              agentId: owner,
+              messageId: c.target.messageId,
+              conversationId: chat.id,
+              cardId: `reminder-fired:${c.taskId}`,
+            }),
+          ).resolves.toBeNull();
         expect(await actions.read(c.target, cChoice.operationId)).toBeNull();
         expect(await actions.decide(c.target, choice(c.target, 'done'))).toBeNull();
         if (db)

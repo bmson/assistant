@@ -1,6 +1,8 @@
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { pulseCardRating } from '@assistant/application/chat';
+import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import { updateSavedPlace } from '@assistant/application/saved-places';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { executeTask, maybeFireWakeBrief, runDueSchedules } from '@assistant/core';
@@ -30,7 +32,9 @@ import {
   createFirestoreSavedPlacesRepository,
   FirestoreApplicationChatPersistence,
   FirestoreOwnerContextRepository,
+  FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
+  firestorePulseCardRatings,
   readFirestoreSavedBriefing,
   setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
@@ -2002,6 +2006,52 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect(eveningSaved?.text).toContain(qualifyingTitle);
         }
         expect(eveningSaved?.text).not.toContain(INVOICE_ID);
+
+        if (scenario === 'built-in replacement' && state.store && eveningSaved) {
+          const savedParts = eveningSaved.parts as {
+            data?: { id: string; pulseRatingAvailable?: boolean };
+          }[];
+          const school = savedParts.find(({ data }) =>
+            data?.id.startsWith('evening-school-deadline:'),
+          )?.data;
+          if (!school) throw new Error('Missing saved school deadline');
+          expect(school.pulseRatingAvailable).toBe(true);
+          const chats = {
+            chat: new FirestoreApplicationChatPersistence(state.store, agentId),
+            generatedCards: state.persistence.generatedCards,
+          };
+          const repository = new FirestorePulseCardRatingRepository(state.store);
+          const target = {
+            conversationId: eveningSaved.conversationId,
+            messageId: eveningSaved.messageId,
+            cardId: school.id,
+          };
+          const choice = {
+            verdict: 'useful',
+            operationId: randomUUID(),
+            expectedRevision: 0,
+          } as const;
+          const result = await pulseCardRating(chats, repository, target, choice);
+          expect(result).toMatchObject({
+            receipt: { verdict: 'useful', revision: 1 },
+            conflict: false,
+          });
+          expect(await pulseCardRating(chats, repository, target, choice)).toEqual(result);
+          expect(
+            await pulseCardRating(chats, repository, { ...target, cardId: 'evening-care:decoy' }),
+          ).toBeNull();
+          const counts = await pulseCardRatingsView(
+            firestorePulseCardRatings(state.store),
+            agentId,
+            new Date(Date.now() + 1),
+          );
+          expect(counts).toContainEqual({
+            label: 'School form deadlines',
+            eligible: 1,
+            rated: 1,
+            useful: 1,
+          });
+        }
 
         if (eveningChange) {
           if (!eveningSaved) throw new Error('Missing combined evening publication');

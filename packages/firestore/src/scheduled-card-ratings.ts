@@ -1,42 +1,46 @@
 import {
+  briefingCostPublication,
   briefingMessageKey,
   isPulseCardVerdict,
   isPulseMailFeedbackReason,
   type PulseCardRatingState,
   type PulseMailFeedbackReceipt,
   type Records,
-  rankedMorningRatingCards,
+  reminderDeliveryReceiptKey,
+  type ScheduledCardRatingSource,
   scheduledBriefingIdentity,
+  scheduledRatingCards,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
 import { decodeRecord, type InstallationStore } from './store.js';
 
-type RankedRating = PulseCardRatingState & {
+type ScheduledRating = PulseCardRatingState & {
   cardId: string;
   feedback?: PulseMailFeedbackReceipt;
 };
 
-export type RankedMorningRatings = {
-  source: 'morning-stack';
+export type ScheduledCardRatings = {
+  source: ScheduledCardRatingSource;
   agentId: string;
   messageId: string;
   taskId: string;
   deliveredAt: Date;
-  cards: RankedRating[];
+  cards: ScheduledRating[];
 };
 
-export function prepareRankedMorningRatings(
+export function prepareScheduledCardRatings(
+  source: ScheduledCardRatings['source'],
   agentId: string,
   messageId: string,
   taskId: string,
   parts: readonly unknown[],
   deliveredAt: Date,
 ) {
-  const selected = rankedMorningRatingCards(parts, taskId);
+  const selected = scheduledRatingCards(source, parts, taskId);
   if (!selected.length) return null;
   const indices = new Set(selected.map(({ index }) => index));
-  const binding: RankedMorningRatings = {
-    source: 'morning-stack',
+  const binding: ScheduledCardRatings = {
+    source,
     agentId,
     messageId,
     taskId,
@@ -59,18 +63,17 @@ export function prepareRankedMorningRatings(
   };
 }
 
-export async function readRankedMorningRatings(
+export async function readScheduledCardRatings(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
-  binding: RankedMorningRatings,
+  binding: ScheduledCardRatings,
   message: Records['messages'],
 ) {
   if (
     binding.agentId !== agentId ||
     binding.messageId !== message.id ||
     binding.taskId !== message.taskId ||
-    briefingMessageKey(binding.taskId) !== message.id ||
     !(binding.deliveredAt instanceof Date) ||
     !(message.createdAt instanceof Date) ||
     +binding.deliveredAt !== +message.createdAt ||
@@ -81,7 +84,7 @@ export async function readRankedMorningRatings(
   )
     return [];
 
-  const selected = rankedMorningRatingCards(message.parts, binding.taskId).filter(
+  const selected = scheduledRatingCards(binding.source, message.parts, binding.taskId).filter(
     ({ available }) => available,
   );
   if (binding.cards.length !== selected.length || !selected.length) return [];
@@ -91,10 +94,47 @@ export async function readRankedMorningRatings(
     task?.id !== binding.taskId ||
     task.agentId !== agentId ||
     task.type !== 'scheduled' ||
-    task.trust !== 'assistant' ||
-    !scheduledBriefingIdentity(task)
+    task.trust !== 'assistant'
   )
     return [];
+
+  if (binding.source === 'morning-stack') {
+    if (briefingMessageKey(binding.taskId) !== message.id || !scheduledBriefingIdentity(task))
+      return [];
+  } else if (binding.source === 'evening-look-ahead') {
+    const publication = briefingCostPublication(message, task, agentId);
+    if (publication?.kind !== 'evening-look-ahead' || publication.publicationKey !== message.id)
+      return [];
+  } else {
+    const payload = (
+      task.trigger as {
+        payload?: { scheduleId?: string; occurrenceId?: string; job?: string };
+      } | null
+    )?.payload;
+    if (
+      payload?.job !== 'reminder.notify' ||
+      !payload.scheduleId ||
+      !payload.occurrenceId ||
+      task.externalEventId !== payload.occurrenceId
+    )
+      return [];
+    const receipt = await tx.get(
+      store.doc(
+        'reminderDeliveries',
+        reminderDeliveryReceiptKey(payload.scheduleId, payload.occurrenceId),
+      ),
+    );
+    const createdAt = decodeRecord<{ createdAt?: Date } | undefined>(receipt.data())?.createdAt;
+    if (
+      receipt.get('scheduleId') !== payload.scheduleId ||
+      receipt.get('occurrenceId') !== payload.occurrenceId ||
+      receipt.get('taskId') !== task.id ||
+      receipt.get('messageId') !== message.id ||
+      !(createdAt instanceof Date) ||
+      +createdAt !== +binding.deliveredAt
+    )
+      return [];
+  }
 
   return selected.flatMap(({ cardId, kind }, index) => {
     const card = binding.cards[index];

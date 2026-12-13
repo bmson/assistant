@@ -1,7 +1,14 @@
+import { createHash } from 'node:crypto';
 import type { TaskLease } from './contracts.js';
 import type { Records } from './records.js';
 
 export const REMINDER_SCHEDULE_PREFIX = 'reminder:';
+
+export function reminderDeliveryReceiptKey(reminderId: string, occurrenceId: string) {
+  return createHash('sha256')
+    .update(JSON.stringify([reminderId, occurrenceId]))
+    .digest('hex');
+}
 
 /** Provider evidence that names one sports fixture without trusting model fields. */
 export interface ReminderEventDependency {

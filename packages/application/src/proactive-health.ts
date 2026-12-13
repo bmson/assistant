@@ -29,7 +29,7 @@ import {
   isPulseCardVerdict,
   isPulseRatingKind,
   pulseRatingKinds,
-  rankedMorningRatingKinds,
+  scheduledRatingKinds,
 } from '@assistant/persistence';
 import { proactiveKindLabel } from './tasks/pulse-deliveries.js';
 
@@ -276,14 +276,14 @@ export async function pulseCardRatingsView(
     });
     if (rows.length > PULSE_DELIVERY_READ_LIMIT) return null;
     const counts = new Map(
-      [...new Set([...pulseRatingKinds, ...rankedMorningRatingKinds])].map((kind) => [
+      [...new Set([...pulseRatingKinds, ...scheduledRatingKinds])].map((kind) => [
         kind,
         { eligible: 0, rated: 0, useful: 0 },
       ]),
     );
     for (const row of rows) {
       if (
-        (!isPulseRatingKind(row.kind) && !rankedMorningRatingKinds.has(row.kind)) ||
+        (!isPulseRatingKind(row.kind) && !scheduledRatingKinds.has(row.kind)) ||
         (row.verdict !== null && !isPulseCardVerdict(row.verdict))
       )
         return null;

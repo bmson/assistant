@@ -28,10 +28,16 @@ const conversationId = '00000000-0000-4000-8000-000000000001';
 
 type SavedRecord = { caseId: string; tick: string; kind: string; parts: unknown[] };
 
-it('sends the reason for only the selected card in a saved briefing', async () => {
-  const messageId = 'briefing:00000000-0000-4000-8000-000000000002';
-  const first = { conversationId, messageId, cardId: 'morning-calendar:first' };
-  const second = { ...first, cardId: 'morning-calendar:second' };
+it.each([
+  ['briefing:00000000-0000-4000-8000-000000000002', 'morning-calendar', 'calendar'],
+  [
+    'evening-look-ahead:combined:00000000-0000-4000-8000-000000000003:2026-11-20',
+    'evening-care',
+    'event',
+  ],
+])('sends the reason for only the selected card in %s', async (messageId, prefix, category) => {
+  const first = { conversationId, messageId, cardId: `${prefix}:first` };
+  const second = { ...first, cardId: `${prefix}:second` };
   const rate = vi.mocked(pulseCardRatingAction);
   rate.mockClear();
   rate.mockImplementation(async (_, choice) => ({
@@ -52,7 +58,7 @@ it('sends the reason for only the selected card in a saved briefing', async () =
       data: {
         id: cardId,
         kind: 'proactive-alert',
-        category: 'calendar',
+        category,
         title: cardId,
         pulseRatingAvailable: true,
       },
