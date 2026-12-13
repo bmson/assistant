@@ -3,6 +3,7 @@ import {
   type EmailAttachmentPreparedResult,
   emailAttachmentManifestDigest,
 } from './email-attachment-custody.js';
+import { generatedMailCardCompositionCost } from './generated-cards.js';
 
 const MAX_RESULT_BYTES = 100_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -83,6 +84,8 @@ export function isValidEmailObserverPreparedResult(observerKey: string, value: u
           UUID.test(row.revisionId) &&
           typeof row.sourceFingerprint === 'string' &&
           /^[a-f0-9]{64}$/.test(row.sourceFingerprint) &&
+          (row.emailCompositionCost === undefined ||
+            generatedMailCardCompositionCost.safeParse(row.emailCompositionCost).success) &&
           ['evidence', 'answer', 'message'].includes(String(row.grounding)) &&
           !!row.spec &&
           typeof row.spec === 'object' &&
@@ -155,6 +158,7 @@ export function emailObserverPreparedCardMatches(
     sourceFingerprint: string;
     sourceLabel: string;
     spec: unknown;
+    emailCompositionCost?: unknown;
   },
 ): boolean {
   if (
@@ -186,6 +190,8 @@ export function emailObserverPreparedCardMatches(
     row.id === identity.id &&
     row.revisionId === identity.revisionId &&
     row.sourceFingerprint === identity.sourceFingerprint &&
+    JSON.stringify(canonical(row.emailCompositionCost)) ===
+      JSON.stringify(canonical(identity.emailCompositionCost)) &&
     preparedSpec.sourceLabel === identity.sourceLabel &&
     JSON.stringify(canonical(expectedSpec)) === JSON.stringify(canonical(storedSpec))
   );

@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { proactivePublishingCostsView } from '@assistant/application/tasks';
+import { createOpenRouterModelProvider, ModelRouter } from '@assistant/core/model-router';
 import {
   createFirestoreExecutionPersistence,
   createInstallationStore,
   firestoreGeneratedMailCardActivity,
+  firestoreGeneratedMailCardCostPublications,
   firestoreGeneratedMailCardDismissals,
 } from '@assistant/firestore';
 import {
@@ -10,17 +13,25 @@ import {
   type EmailObserverSource,
   emailObserverSourceId,
   emailObserverWorkId,
+  generatedMailCardCompositionCost,
   generatedMailCardDeliveryKey,
   notificationDashboardMessageId,
   notificationLeg,
   notificationOutboxDeliveryKey,
+  savedScheduledPublicationClaims,
 } from '@assistant/persistence';
 import type { GoogleClient } from '@assistant/tools';
+import { MockLanguageModelV3 } from 'ai/test';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { firestoreEmailIngestId } from '../../../packages/firestore/src/email-ingest-id.js';
+import { seedBudget } from '../../../packages/firestore/src/test-store.js';
 import { drainEmailObservers } from '../../../packages/modules/src/email-observers.js';
 import { googleDurableEmailObservers } from '../../../packages/modules/src/google/durable-email-observers.js';
-import { applyPreparedEmailCard } from '../../../packages/modules/src/google/email-cards.js';
+import {
+  applyPreparedEmailCard,
+  prepareEmailCard,
+} from '../../../packages/modules/src/google/email-cards.js';
 import { type AgentDeps, agentServices } from './deps.js';
 
 const emulatorHost = process.env.FIRESTORE_EMULATOR_HOST ?? '';
@@ -97,17 +108,36 @@ describe.skipIf(!localEmulator)(
         actions: [],
         refreshable: false,
       };
-      async function work(fingerprint: string, status: 'prepared' | 'pending' = 'prepared') {
+      async function work(
+        fingerprint: string,
+        status: 'prepared' | 'pending' = 'prepared',
+        sourceKind: 'automated_source' | 'message' = 'automated_source',
+      ) {
         const channelMessageId = `gmail:${randomUUID()}`;
-        const sourceId = emailObserverSourceId(owner, channelMessageId);
+        const body =
+          'Reservation code: SYN123\nCheck-in: October 9\nCheck-out: October 12\nRoom: 12';
+        const message =
+          sourceKind === 'message'
+            ? await worker.messages.append({
+                conversationId: primaryId,
+                role: 'user',
+                origin: 'known_contact',
+                channelMessageId,
+                text: body,
+                parts: [{ type: 'text', text: body }],
+              })
+            : null;
+        if (sourceKind === 'message' && !message)
+          throw new Error('Missing admitted source message');
+        const sourceId = message?.id ?? emailObserverSourceId(owner, channelMessageId);
         const workId = emailObserverWorkId(owner, channelMessageId, 'google.email-card', 1);
         const source: EmailObserverSource = {
           agentId: owner,
           sourceId,
-          messageId: null,
+          messageId: message?.id ?? null,
           from: 'room@example.test',
           subject: 'Fixture reservation confirmation',
-          body: 'Reservation code: SYN123\nCheck-in: October 9\nCheck-out: October 12\nRoom: 12',
+          body,
           contentTrust: 'known',
           authenticated: true,
           origin: null,
@@ -121,7 +151,7 @@ describe.skipIf(!localEmulator)(
           agentId: owner,
           sourceKey: channelMessageId,
           channelMessageId,
-          sourceKind: 'automated_source',
+          sourceKind,
           observerKey: 'google.email-card',
           observerVersion: 1,
           workClass: 'paid_ambiguous',
@@ -139,7 +169,7 @@ describe.skipIf(!localEmulator)(
           sourceFingerprint: fingerprint,
           grounding: 'evidence',
         };
-        const bodyRef = cardStore.doc('emailObserverSources', sourceId);
+        const bodyRef = cardStore.doc(message ? 'messages' : 'emailObserverSources', sourceId);
         const workRef = cardStore.doc('emailObserverWork', workId);
         const ingestRef = cardStore.doc('emailIngest', firestoreEmailIngestId(channelMessageId));
         await Promise.all([
@@ -147,21 +177,22 @@ describe.skipIf(!localEmulator)(
             agentId: owner,
             channelMessageId,
             admittedSourceId: sourceId,
-            admittedSourceKind: 'automated_source',
+            admittedSourceKind: sourceKind,
             ingestMode: 'direct',
             authenticated: true,
             fromEmail: source.from,
             subject: source.subject,
             contentTrust: 'known',
           }),
-          bodyRef.set({
-            id: sourceId,
-            agentId: owner,
-            sourceKey: channelMessageId,
-            channelMessageId,
-            privacyGeneration: null,
-            body: source.body,
-          }),
+          !message &&
+            bodyRef.set({
+              id: sourceId,
+              agentId: owner,
+              sourceKey: channelMessageId,
+              channelMessageId,
+              privacyGeneration: null,
+              body: source.body,
+            }),
           workRef.set({
             ...claim,
             status,
@@ -385,6 +416,188 @@ describe.skipIf(!localEmulator)(
           ...zero,
           observer: { observerCap: 0, modelBudget: 0, unresolved: 0 },
         });
+
+        await seedBudget(cardStore);
+        let truncateNext = false;
+        const modelResponse = new MockLanguageModelV3({
+          doGenerate: async () => {
+            const reason = truncateNext ? 'length' : 'stop';
+            truncateNext = false;
+            return {
+              content: [{ type: 'text', text: JSON.stringify({ cardable: true, card: spec }) }],
+              finishReason: { unified: reason, raw: undefined },
+              usage: {
+                inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+                outputTokens: { total: 1, text: 1, reasoning: 0 },
+              },
+              warnings: [],
+            };
+          },
+        });
+        const router = new ModelRouter(worker.modelRouting, 'synthetic-key', 'off', {
+          ...createOpenRouterModelProvider('synthetic-key'),
+          normalizeUsage: () => ({ costUsd: 0.017, inputTokens: 1, outputTokens: 1 }),
+        });
+        vi.spyOn(router, 'route').mockImplementation(async (_role, options) => ({
+          ok: true,
+          model: modelResponse,
+          modelId: options?.forceFallback ? 'synthetic/fallback' : 'synthetic/primary',
+          degraded: options?.forceFallback === true,
+          thinking: false,
+          decision: { mode: 'primary' },
+          params: {},
+          promptCostPerMTok: 1,
+          completionCostPerMTok: 1,
+        }));
+        await expect(
+          router.object('rewrite', {
+            prompt: 'Synthetic unrelated provider charge.',
+            schema: z.object({ cardable: z.boolean() }),
+          }),
+        ).resolves.toMatchObject({ ok: true });
+        const [unrelated] = (await cardStore.collection('costReservations').get()).docs;
+        if (!unrelated) throw new Error('Missing independent taskless reservation');
+        expect(unrelated.data()).toMatchObject({ status: 'reconciled', taskId: null });
+        const readCosts = (agentId = owner) =>
+          firestoreGeneratedMailCardCostPublications(
+            cardStore,
+            agentId,
+            new Date(Date.now() + 1_000),
+          );
+        const totals = async () => proactivePublishingCostsView([], await readCosts()).emailCards;
+        const sources = [];
+        if (!worker.emailSync) throw new Error('Missing email observer repository');
+        const emailSync = worker.emailSync;
+        const claimAt = new Date();
+        const day = new Date(
+          Date.UTC(claimAt.getUTCFullYear(), claimAt.getUTCMonth(), claimAt.getUTCDate()),
+        );
+        async function claimCard(id: string) {
+          const result = await emailSync.claimEmailObserver({
+            agentId: owner,
+            id,
+            token: randomUUID(),
+            now: new Date(),
+            leaseMs: 60_000,
+            expectedPrivacyGeneration: null,
+            paidBudget: {
+              budgetKey: 'google.email-card',
+              observerKey: 'google.email-card',
+              windowStart: day,
+              windowEnd: new Date(+day + 86_400_000),
+              limit: 20,
+            },
+          });
+          if (result.kind !== 'claimed') throw new Error('Missing exact observer claim');
+          return result.claim;
+        }
+        for (const sourceKind of ['message', 'automated_source'] as const) {
+          const sourceWork = await work('1'.repeat(64), 'pending', sourceKind);
+          const claim = await claimCard(sourceWork.claim.id);
+          const source = await emailSync.loadEmailObserverSource(claim);
+          if (!source) throw new Error('Missing admitted email card source');
+          const before = modelResponse.doGenerateCalls.length;
+          truncateNext = true;
+          const outcome = await prepareEmailCard({ router }, source, claim);
+          if (outcome.kind !== 'prepared')
+            throw new Error(`Unexpected card preparation: ${outcome.kind}`);
+          expect(modelResponse.doGenerateCalls).toHaveLength(before + 2);
+          const result = z
+            .object({
+              id: z.string(),
+              revisionId: z.string(),
+              sourceFingerprint: z.string(),
+              emailCompositionCost: generatedMailCardCompositionCost,
+            })
+            .parse(outcome.result);
+          expect(result.emailCompositionCost.reservationIds).toHaveLength(2);
+          expect(result.emailCompositionCost.reservationIds).not.toContain(unrelated.get('id'));
+          expect(
+            await emailSync.prepareEmailObserver({
+              id: claim.id,
+              agentId: claim.agentId,
+              claimToken: claim.claimToken,
+              claimGeneration: claim.claimGeneration,
+              expectedPrivacyGeneration: claim.privacyGeneration,
+              now: new Date(),
+              result: outcome.result,
+            }),
+          ).toBe(true);
+          await sourceWork.workRef.update({ leaseExpiresAt: new Date(Date.now() - 1_000) });
+          const resumed = await claimCard(claim.id);
+          expect(resumed.status).toBe('prepared');
+          const notifyWithoutChat = vi.fn(async () =>
+            notificationLeg('push', 'held', 'quiet-hours'),
+          );
+          const publish = () =>
+            applyPreparedEmailCard(
+              {
+                router,
+                generatedCards: worker.generatedCards,
+                notifications: worker.notifications,
+                notifyOwner: notifyWithoutChat,
+              },
+              source,
+              resumed,
+              resumed.preparedResult,
+            );
+          expect(await publish()).toBe('complete');
+          expect(await publish()).toBe('complete');
+          expect(modelResponse.doGenerateCalls).toHaveLength(before + 2);
+          expect(await read()).toEqual(zero);
+          const revision = cardStore.doc('generatedCardRevisions', result.revisionId);
+          expect((await revision.get()).get('emailCompositionCost')).toEqual(
+            result.emailCompositionCost,
+          );
+
+          await worker.generatedCards.createOrRevise({
+            id: randomUUID(),
+            revisionId: randomUUID(),
+            agentId: owner,
+            sourceFingerprint: result.sourceFingerprint,
+            conversationId: primaryId,
+            sourceLabel: 'Email',
+            expiresAt: null,
+            spec: { ...spec, title: 'Edited synthetic card' },
+          });
+          expect((await revision.get()).get('emailCompositionCost')).toEqual(
+            result.emailCompositionCost,
+          );
+          sources.push({ sourceWork, result, revision });
+        }
+        expect(await readCosts(randomUUID())).toEqual([]);
+        expect(savedScheduledPublicationClaims(await readCosts())).toEqual([]);
+        expect(await totals()).toMatchObject({ saved: 2, known: 2, reportedMicros: 68_000 });
+        const [messageCost, automatedCost] = sources;
+        if (!messageCost || !automatedCost) throw new Error('Both source types are required');
+
+        const [firstAttempt] = automatedCost.result.emailCompositionCost.reservationIds;
+        if (!firstAttempt) throw new Error('Missing exact model attempt');
+        const unsettled = cardStore.doc('costReservations', firstAttempt);
+        await unsettled.update({ status: 'unknown' });
+        expect(await totals()).toMatchObject({
+          known: 1,
+          unknown: 1,
+          partialReportedMicros: 17_000,
+        });
+        await unsettled.update({ status: 'reconciled' });
+
+        await automatedCost.revision.update({
+          emailCompositionCost: {
+            ...automatedCost.result.emailCompositionCost,
+            reservationIds: [unrelated.get('id')],
+          },
+        });
+        expect(await totals()).toMatchObject({ known: 1, unknown: 1, reportedMicros: 34_000 });
+        await automatedCost.revision.update({ emailCompositionCost: null });
+        expect(await totals()).toMatchObject({ known: 1, unknown: 1, provenZero: 0 });
+        await automatedCost.revision.update({
+          emailCompositionCost: automatedCost.result.emailCompositionCost,
+        });
+        await messageCost.sourceWork.bodyRef.update({ hiddenAt: new Date() });
+        expect(await totals()).toMatchObject({ saved: 1, known: 1, reportedMicros: 34_000 });
+        await automatedCost.sourceWork.bodyRef.delete();
+        expect(await readCosts()).toEqual([]);
         console.log('H3_GENERATED_MAIL_CARD_DISMISSAL', id, revisionId, messageId);
       } finally {
         await cardStore.db.recursiveDelete(cardStore.root);

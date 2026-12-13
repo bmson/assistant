@@ -80,7 +80,7 @@ export function proactivePublishingCostsView(
   claims: readonly PulseDeliveryClaim[],
   publications: readonly ProactivePublishingCostEvidence[],
 ) {
-  if (publications.length > 4 * briefingCostReadLimit + pulseDeliveryReadLimit)
+  if (publications.length > 5 * briefingCostReadLimit + pulseDeliveryReadLimit)
     throw new Error('Proactive publication read exceeded its bound');
   const occurrences = verifiedProactiveCohort([
     ...claims,
@@ -91,7 +91,11 @@ export function proactivePublishingCostsView(
   const childParents = new Map<string, Set<string>>();
   for (const publication of publications) {
     const { publicationKey, messageId, taskId } = publication;
-    const binding = JSON.stringify([taskId, messageId]);
+    const binding = JSON.stringify([
+      taskId,
+      messageId,
+      publication.kind === 'generated-email-card' ? publication.cardId : null,
+    ]);
     const candidates = byOccurrence.get(publicationKey) ?? new Map();
     candidates.set(binding, publication);
     byOccurrence.set(publicationKey, candidates);
@@ -127,6 +131,7 @@ export function proactivePublishingCostsView(
   const weekdayRenewals = empty();
   const curiosity = empty();
   const applicationResults = empty();
+  const emailCards = empty();
   const catchUp = empty();
   const watchdog = empty();
   const totalsByKind = {
@@ -139,6 +144,7 @@ export function proactivePublishingCostsView(
     'weekly-renewal-lead': weekdayRenewals,
     curiosity,
     'application-confirmation-result': applicationResults,
+    'generated-email-card': emailCards,
     'sweep-recovery': catchUp,
     'watchdog-outage': watchdog,
   };
@@ -225,6 +231,7 @@ export function proactivePublishingCostsView(
     weekdayRenewals,
     curiosity,
     applicationResults,
+    emailCards,
     catchUp,
     watchdog,
     byKind: [...byKind.entries()]

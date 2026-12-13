@@ -52,6 +52,7 @@ export { FirestoreExecutionContextRepository } from './execution-context.js';
 export { FirestoreExecutionEvidenceRepository } from './execution-evidence.js';
 export { FirestoreExecutionJobRepository } from './execution-jobs.js';
 export { FirestoreGeneratedCardRepository } from './generated-cards.js';
+export { firestoreGeneratedMailCardCostPublications } from './generated-mail-card-cost-publications.js';
 export {
   firestoreGeneratedMailCardActivity,
   firestoreGeneratedMailCardDismissals,

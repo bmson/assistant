@@ -267,6 +267,7 @@ export interface Records {
     version: number;
     cardId: string;
     spec: unknown;
+    emailCompositionCost?: import('./generated-cards.js').GeneratedMailCardCompositionCost;
   };
   commitments: {
     id: string;

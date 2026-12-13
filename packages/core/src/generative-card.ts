@@ -1,5 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { GeneratedCardRepository } from '@assistant/persistence';
+import type {
+  GeneratedCardRepository,
+  GeneratedMailCardCompositionCost,
+} from '@assistant/persistence';
 import { CardFormSchema } from '@assistant/persistence/card-form';
 import { z } from 'zod';
 import { containsCardSecret, isSensitiveCardFact, publicCardText } from './card-privacy.js';
@@ -818,6 +821,7 @@ export async function generateEvidenceCardOutcome(input: {
   router: ModelRouter;
   /** The task paying for the call; absent for work no task owns (mail). */
   taskId?: string;
+  operationAccounting?: Parameters<ModelRouter['object']>[1]['operationAccounting'];
   sourceText: string;
   evidence: ActionEvidence[];
   sourceKey?: string;
@@ -970,6 +974,7 @@ export async function generateEvidenceCardOutcome(input: {
   try {
     const result = await input.router.object('rewrite', {
       ...(input.taskId ? { taskId: input.taskId } : {}),
+      ...(input.operationAccounting ? { operationAccounting: input.operationAccounting } : {}),
       schema: CandidateSchema,
       system: SYSTEM,
       prompt: `EVIDENCE\n${corpus}`,
@@ -1162,6 +1167,7 @@ export async function persistGeneratedCard(
     conversationId?: string | null;
     emailObserverEffectFence?: import('@assistant/persistence').EmailObserverEffectFence;
     emailCardSourceId?: string;
+    emailCompositionCost?: GeneratedMailCardCompositionCost;
     payload: GeneratedCardPayload;
     evidence?: ActionEvidence[];
     sourceText?: string;
@@ -1227,6 +1233,7 @@ export async function persistGeneratedCard(
       ? {
           emailObserverEffectFence: input.emailObserverEffectFence,
           emailCardSourceId: input.emailCardSourceId,
+          emailCompositionCost: input.emailCompositionCost,
         }
       : {}),
   });

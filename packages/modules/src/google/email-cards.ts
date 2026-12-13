@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   cardShapeSignals,
   type GeneratedCardPayload,
@@ -16,6 +17,9 @@ import type {
   NotificationsConversationRepository,
 } from '@assistant/persistence';
 import {
+  emailCardCompositionCostKey,
+  generatedMailCardCompositionAttemptLimit,
+  generatedMailCardCompositionCost,
   generatedMailCardDeliveryKey,
   generatedMailCardNoticePartType,
 } from '@assistant/persistence';
@@ -92,6 +96,7 @@ const PreparedEmailCardSchema = z.object({
   spec: GenerativeCardSpecV1Schema,
   sourceFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
   grounding: z.enum(['evidence', 'answer', 'message']),
+  emailCompositionCost: generatedMailCardCompositionCost.optional(),
 });
 
 export type EmailCardPreparation =
@@ -125,13 +130,33 @@ function cardEvidence(source: EmailObserverSource): ActionEvidence[] {
 export async function prepareEmailCard(
   deps: Pick<EmailCardDeps, 'router'>,
   source: EmailObserverSource,
+  claim?: Pick<EmailObserverClaim, 'id' | 'agentId' | 'privacyGeneration'>,
 ): Promise<EmailCardPreparation> {
   if (!mayBeCardWorthy(source.subject, source.body)) return { kind: 'no_op' };
+  const operationId = randomUUID();
+  const reservationIds: string[] = [];
   const composed = await generateEvidenceCardOutcome({
     router: deps.router,
     sourceText: `An email the owner received from ${source.from}: ${source.subject}`,
     evidence: cardEvidence(source),
     sourceKey: source.sourceId,
+    ...(claim?.agentId === source.agentId
+      ? {
+          operationAccounting: {
+            key: emailCardCompositionCostKey(
+              claim.agentId,
+              claim.id,
+              claim.privacyGeneration,
+              operationId,
+            ),
+            onDispatch: (id: string) => {
+              // Keep one overflow sentinel. An incomplete attempt list cannot prove cost.
+              if (reservationIds.length <= generatedMailCardCompositionAttemptLimit)
+                reservationIds.push(id);
+            },
+          },
+        }
+      : {}),
   });
   // Keep an ambiguous model/provider outcome explicit so the durable runner
   // can retain the paid-attempt fence instead of treating it as a no-op.
@@ -148,7 +173,15 @@ export async function prepareEmailCard(
           facts: spec.facts.map((fact) => ({ ...fact, source: 'Forwarded email (unverified)' })),
         }
       : spec;
-  return { kind: 'prepared', result: { ...composed.payload, spec: verifiedSpec } };
+  const cost = generatedMailCardCompositionCost.safeParse({ operationId, reservationIds });
+  return {
+    kind: 'prepared',
+    result: {
+      ...composed.payload,
+      spec: verifiedSpec,
+      ...(cost.success ? { emailCompositionCost: cost.data } : {}),
+    },
+  };
 }
 
 export async function applyPreparedEmailCard(
@@ -159,7 +192,7 @@ export async function applyPreparedEmailCard(
 ): Promise<'complete' | 'no_op' | 'unknown'> {
   const parsed = PreparedEmailCardSchema.safeParse(preparedResult);
   if (!parsed.success) return 'unknown';
-  const composed = parsed.data as GeneratedCardPayload;
+  const { emailCompositionCost, ...composed } = parsed.data;
   const spec = withoutSenderLinks(composed.spec as GenerativeCardSpecV1);
   if (!spec) return 'no_op';
   const evidence = cardEvidence(source);
@@ -179,6 +212,7 @@ export async function applyPreparedEmailCard(
     sourceText: `Email: ${source.subject}`.slice(0, 2000),
     emailObserverEffectFence: effectFence,
     emailCardSourceId: source.sourceId,
+    emailCompositionCost,
   });
   if (saved.id === composed.id) {
     const deliveryKey = generatedMailCardDeliveryKey(source.agentId, source.sourceId);

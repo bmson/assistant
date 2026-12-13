@@ -65,6 +65,11 @@ export function ProactivePublishingCosts({
           summary: 'application confirmation result',
           ...publishingCosts.applicationResults,
         },
+        {
+          label: 'Generated email cards',
+          summary: 'generated email card',
+          ...publishingCosts.emailCards,
+        },
       ].filter(({ saved }) => saved > 0)
     : [];
   return (
@@ -78,8 +83,8 @@ export function ProactivePublishingCosts({
       {publishingCosts ? (
         <>
           <p className="mt-1 text-sm text-muted">
-            Recorded model costs for saved Chat publications in the last 24 hours. When multiple
-            cards share an operation, its cost belongs to the whole publication. Card shares stay
+            Recorded model costs for saved publications in the last 24 hours. When multiple cards
+            share an operation, its cost belongs to the whole publication. Card shares stay
             unpriced. Pulse review amounts cover the whole execution.
           </p>
           {missingKinds.map((kind) => (

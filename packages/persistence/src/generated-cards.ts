@@ -74,6 +74,7 @@ export interface GeneratedCardPersistInput {
   emailObserverEffectFence?: EmailObserverEffectFence;
   /** Canonical source admitted by the durable mail observer. */
   emailCardSourceId?: string;
+  emailCompositionCost?: GeneratedMailCardCompositionCost;
 }
 
 export interface GeneratedCardPersistResult {
@@ -113,6 +114,19 @@ export interface GeneratedCardRepository {
 }
 
 const cardId = z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
+export const generatedMailCardCompositionAttemptLimit = 8;
+
+export const generatedMailCardCompositionCost = z
+  .object({
+    operationId: cardId,
+    reservationIds: z
+      .array(cardId)
+      .min(1)
+      .max(generatedMailCardCompositionAttemptLimit)
+      .refine((ids) => new Set(ids).size === ids.length),
+  })
+  .strict();
+export type GeneratedMailCardCompositionCost = z.infer<typeof generatedMailCardCompositionCost>;
 export const generatedMailCardPublication = z
   .object({
     observerWorkId: cardId,

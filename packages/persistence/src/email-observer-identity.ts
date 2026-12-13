@@ -33,6 +33,20 @@ export function emailObserverSourceId(agentId: string, sourceKey: string): strin
   return stableUuid('assistant:email-observer-source:v1', [agentId, sourceKey]);
 }
 
+export function emailCardCompositionCostKey(
+  agentId: string,
+  observerWorkId: string,
+  privacyGeneration: string | null,
+  operationId: string,
+): string {
+  return stableUuid('assistant:email-card-composition-cost:v1', [
+    agentId,
+    observerWorkId,
+    privacyGeneration ?? '',
+    operationId,
+  ]);
+}
+
 export function emailObserverBudgetId(
   agentId: string,
   observerKey: string,
