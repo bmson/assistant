@@ -2496,6 +2496,33 @@ final class APIModelsTests: XCTestCase {
         XCTAssertTrue(try parsed(["review": .string("weekly")]).ordinaryCommitmentRatingIDs.isEmpty)
     }
 
+    func testWeeklyRenewalRatingsRequireDistinctIssuedRows() throws {
+        let first = "renewal:weekly-t3:" + String(repeating: "a", count: 64)
+        let second = "renewal:weekly-t3:" + String(repeating: "b", count: 64)
+        func card(markers: [String], copies: Int = 1) throws -> MessageResponseCard.BriefingCard {
+            let section: JSONValue = .object([
+                "type": .string("upcoming"),
+                "title": .string("Renewing in three days"),
+                "items": .array(markers.enumerated().map { index, marker in
+                    .object([
+                        "title": .string("Example renewal \(index)"),
+                        "weeklyRenewalRatingId": .string(marker),
+                    ])
+                }),
+            ])
+            return try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
+                "id": .string("weekly-renewal:40d70cba-a79c-4d4c-ba1b-62fda185a8bd:2030-01-01"),
+                "review": .string("weekly"),
+                "lead": .string("The saved review"),
+                "sections": .array(Array(repeating: section, count: copies)),
+            ]))
+        }
+        XCTAssertEqual(try card(markers: [first, second]).weeklyRenewalRatingIDs, [first, second])
+        XCTAssertTrue(try card(markers: [first, first]).weeklyRenewalRatingIDs.isEmpty)
+        XCTAssertTrue(try card(markers: [first], copies: 2).weeklyRenewalRatingIDs.isEmpty)
+        XCTAssertTrue(try card(markers: [""]).weeklyRenewalRatingIDs.isEmpty)
+    }
+
     func testWeeklyReviewUsesBriefingPresentation() throws {
         let data: [String: JSONValue] = [
             "kind": .string("briefing"),

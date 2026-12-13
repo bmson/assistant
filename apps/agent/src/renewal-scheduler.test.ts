@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pulseCardRating } from '@assistant/application/chat';
+import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { executeTask, getAgent } from '@assistant/core';
@@ -28,9 +30,11 @@ import {
   createFirestoreWeeklySignalCollection,
   FirestoreApplicationChatPersistence,
   FirestoreModelRoutingRepository,
+  FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
   FirestoreWorkspaceImprovementRepository,
   firestoreBriefingCostPublications,
+  firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
   firestoreWeeklyRenewalSettings,
 } from '@assistant/firestore';
@@ -44,6 +48,7 @@ import {
   RENEWAL_DIGEST_SCHEDULE,
   type Records,
   savedScheduledPublicationClaims,
+  savedWeeklyReviewEvidence,
   WEATHER_IMPACT_EVENING_SCHEDULE,
   WEEKLY_RECONNECT_SCHEDULE,
   WEEKLY_RENEWAL_AUDIT,
@@ -684,15 +689,18 @@ describe('monthly and weekly renewals through the scheduler', () => {
           expect(await readDecision()).toBe(sundayCursor);
 
           const weekdayMail = await admit('SYN-WEEKDAY-T3', '2026-01-31');
+          const neighborMail = store ? await admit('SYN-WEEKDAY-NEIGHBOR', '2026-01-31') : null;
           const early = await weeklyTask('2026-01-28T02:00:00Z', supplementalName);
           expect(await executeWeekly(early)).toMatchObject({ outcome: 'done' });
           expect(await readWeekly(early.id)).toEqual([]);
           const exact = await weeklyTask('2026-01-29T02:00:00Z', supplementalName);
           expect(await executeWeekly(exact)).toMatchObject({ outcome: 'done' });
           const [weekday] = await readWeekly(exact.id);
-          expect(renewalLinks(weekday?.parts)).toEqual([
-            `https://mail.google.com/mail/u/0/#all/${weekdayMail}`,
-          ]);
+          expect(renewalLinks(weekday?.parts).sort()).toEqual(
+            [weekdayMail, ...(neighborMail ? [neighborMail] : [])]
+              .map((mail) => `https://mail.google.com/mail/u/0/#all/${mail}`)
+              .sort(),
+          );
           expect(await executeWeekly(exact)).toMatchObject({ outcome: 'not_claimable' });
           expect(await readWeekly(exact.id)).toEqual([weekday]);
           expect(await readDecision()).toBe(sundayCursor);
@@ -702,7 +710,7 @@ describe('monthly and weekly renewals through the scheduler', () => {
           const weeklyReceipts = receipts.filter(({ name }) =>
             name.startsWith(`weekly-renewal-delivery:${agentId}:`),
           );
-          expect(weeklyReceipts).toHaveLength(3);
+          expect(weeklyReceipts).toHaveLength(store ? 4 : 3);
           expect(weeklyReceipts).toEqual(
             expect.arrayContaining([
               expect.objectContaining({ cursor: sundayNotice?.id }),
@@ -718,9 +726,13 @@ describe('monthly and weekly renewals through the scheduler', () => {
             ] as const) {
               if (!notice) throw new Error('Missing saved weekly reminder');
               const prefix = `weekly-renewal-delivery:${agentId}:`;
-              const receipt = weeklyReceipts.find(({ cursor }) => cursor === notice.id);
-              if (!receipt) throw new Error('Missing saved weekly receipt');
-              const momentKey = receipt.name.slice(prefix.length);
+              const momentKeys = weeklyReceipts
+                .filter(({ cursor }) => cursor === notice.id)
+                .map(({ name }) => name.slice(prefix.length))
+                .sort();
+              expect(momentKeys).toHaveLength(task.id === exact.id ? 2 : 1);
+              const witness = savedWeeklyReviewEvidence(notice.parts, task);
+              expect(witness?.renewalKeys).toEqual(momentKeys);
               const publications = await firestoreBriefingCostPublications(store)(
                 agentId,
                 new Date(at),
@@ -730,19 +742,30 @@ describe('monthly and weekly renewals through the scheduler', () => {
                 kind,
                 messageId: notice.id,
                 noModelDispatch: true,
-                cardKeys: [momentKey],
+                cardKeys: momentKeys,
               });
               if (!exactPublication) throw new Error('Missing verified weekly publication');
               expect(savedScheduledPublicationClaims([exactPublication])).toEqual([
                 { kind, momentKey: exactPublication.publicationKey, hasSavedNotice: true },
-                { kind: 'weekly-renewal-reminder', momentKey, hasSavedNotice: true },
+                ...momentKeys.map((momentKey) => ({
+                  kind: 'weekly-renewal-reminder',
+                  momentKey,
+                  hasSavedNotice: true,
+                })),
               ]);
               const costs = proactivePublishingCostsView([], [exactPublication]);
               expect(costs.byKind).toEqual([
-                { label: 'Three-day renewal reminders', saved: 1, shared: 1, unknown: 0 },
+                {
+                  label: 'Three-day renewal reminders',
+                  saved: momentKeys.length,
+                  shared: momentKeys.length,
+                  unknown: 0,
+                },
               ]);
               if (task.id === exact.id) {
                 expect(costs.weekdayRenewals).toMatchObject({ saved: 1, known: 1, provenZero: 1 });
+                const [momentKey, siblingKey] = momentKeys;
+                if (!momentKey || !siblingKey) throw new Error('Missing weekly rating targets');
                 const ref = store.doc(
                   'maintenanceCursors',
                   weeklyRenewalReceiptName(agentId, momentKey),
@@ -755,12 +778,181 @@ describe('monthly and weekly renewals through the scheduler', () => {
                   );
                   expect(
                     mismatched.find(({ messageId }) => messageId === notice.id)?.cardKeys,
-                  ).toEqual([]);
+                  ).toEqual([siblingKey]);
                 } finally {
                   await ref.update({ cursor: notice.id });
                 }
               }
             }
+          }
+          if (store) {
+            if (!weekday || !sundayNotice || !recovery) throw new Error('Missing weekly notices');
+            const rating = new FirestorePulseCardRatingRepository(store);
+            const chat = new FirestoreApplicationChatPersistence(store, agentId);
+            const target = (notice: Records['messages'], cardId: string) => ({
+              agentId,
+              conversationId: notice.conversationId,
+              messageId: notice.id,
+              cardId,
+            });
+            const readback = { receipt: { revision: 0, verdict: null }, conflict: false };
+            for (const [task, notice] of [
+              [sunday, sundayNotice],
+              [monday, recovery],
+            ] as const) {
+              const cardId = savedWeeklyReviewEvidence(notice.parts, task)?.renewalKeys[0];
+              if (!cardId) throw new Error('Missing saved review rating key');
+              expect(await pulseCardRating(chat, rating, target(notice, cardId))).toEqual(readback);
+            }
+            const proof = savedWeeklyReviewEvidence(weekday.parts, exact);
+            const [key, siblingKey] = proof?.renewalKeys ?? [];
+            if (!key || !siblingKey) throw new Error('Missing distinct saved renewals');
+            const firstTarget = target(weekday, key);
+            const sibling = target(weekday, siblingKey);
+            expect(await pulseCardRating(chat, rating, firstTarget)).toEqual(readback);
+            expect(await pulseCardRating(chat, rating, sibling)).toEqual(readback);
+
+            // The exact delivery is still rateable after the T−3 selection day closes.
+            now = new Date('2026-01-29T08:01:00.000Z');
+            const choice = {
+              operationId: randomUUID(),
+              expectedRevision: 0,
+              verdict: 'not_useful',
+              reason: 'already_knew',
+            } as const;
+            expect(
+              await pulseCardRating(chat, rating, firstTarget, { ...choice, reason: undefined }),
+            ).toBeNull();
+            expect(
+              await rating.rating({ ...firstTarget, agentId: randomUUID() }, choice),
+            ).toBeNull();
+            expect(
+              await pulseCardRating(
+                chat,
+                rating,
+                { ...firstTarget, conversationId: randomUUID() },
+                choice,
+              ),
+            ).toBeNull();
+            const savedVote = await pulseCardRating(chat, rating, firstTarget, choice);
+            expect(savedVote).toMatchObject({
+              receipt: { revision: 1, verdict: 'not_useful' },
+              feedback: { operationId: choice.operationId, reason: choice.reason },
+              conflict: false,
+            });
+            expect(await pulseCardRating(chat, rating, firstTarget)).toEqual(savedVote);
+            expect(await pulseCardRating(chat, rating, firstTarget, choice)).toEqual(savedVote);
+            expect(
+              await pulseCardRating(chat, rating, firstTarget, {
+                ...choice,
+                operationId: randomUUID(),
+              }),
+            ).toMatchObject({
+              receipt: savedVote?.receipt,
+              feedback: savedVote?.feedback,
+              conflict: true,
+            });
+            expect(await pulseCardRating(chat, rating, sibling)).toEqual(readback);
+
+            const read = firestorePulseCardRatings(store);
+            const activity = await pulseCardRatingsView(read, agentId, new Date(+now + 1));
+            expect(activity).toContainEqual({
+              label: 'Three-day renewal reminders',
+              eligible: 2,
+              rated: 1,
+              useful: 0,
+            });
+            expect(JSON.stringify(activity)).not.toContain(choice.reason);
+            for (const source of ['morning-stack', 'pulse'] as const) {
+              expect(
+                (
+                  await read({
+                    agentId,
+                    since: new Date(+now - 864e5),
+                    until: new Date(+now + 1),
+                    limit: 100,
+                    source,
+                  })
+                ).some(({ kind }) => kind === 'weekly-renewal-reminder'),
+              ).toBe(false);
+            }
+            const receiptRef = store.doc(
+              'maintenanceCursors',
+              weeklyRenewalReceiptName(agentId, key),
+            );
+            await receiptRef.update({ cursor: recovery.id });
+            expect(await pulseCardRating(chat, rating, firstTarget, choice)).toBeNull();
+            expect(await pulseCardRating(chat, rating, sibling)).toEqual(readback);
+            await receiptRef.update({ cursor: weekday.id });
+
+            const ratingRef = store.doc('pulseCardRatings', weekday.id);
+            const savedRows = (await ratingRef.get()).get('cards');
+            const voted = (
+              savedRows as { cardId: string; weeklyRenewalSource?: { sourceId: string } }[]
+            ).find(({ cardId }) => cardId === key);
+            if (!voted?.weeklyRenewalSource) throw new Error('Missing private source proof');
+            const mailRef = store.doc('messages', voted.weeklyRenewalSource.sourceId);
+            await mailRef.update({ hiddenAt: now });
+            expect(await pulseCardRating(chat, rating, firstTarget, choice)).toBeNull();
+            expect(await pulseCardRating(chat, rating, sibling)).toEqual(readback);
+            await mailRef.update({ hiddenAt: null });
+
+            type RatingPart = {
+              type?: string;
+              data?: {
+                kind?: string;
+                sections?: { title?: string; items?: Record<string, unknown>[] }[];
+              };
+            };
+            const parts = weekday.parts as RatingPart[];
+            const messageRef = store.doc('messages', weekday.id);
+            const changedParts = (value?: string) =>
+              parts.map((part) =>
+                part.type === 'data-card' && part.data?.kind === 'briefing'
+                  ? {
+                      ...part,
+                      data: {
+                        ...part.data,
+                        sections: part.data.sections?.map((section) =>
+                          section.title === 'Renewing in three days'
+                            ? {
+                                ...section,
+                                items: section.items?.map(
+                                  ({ weeklyRenewalRatingId: _removed, ...item }) =>
+                                    value ? { ...item, weeklyRenewalRatingId: value } : item,
+                                ),
+                              }
+                            : section,
+                        ),
+                      },
+                    }
+                  : part,
+              );
+            for (const marker of [undefined, key]) {
+              await messageRef.update({ parts: changedParts(marker) });
+              expect(await pulseCardRating(chat, rating, firstTarget, choice)).toBeNull();
+            }
+            await messageRef.update({ parts });
+            expect(await pulseCardRating(chat, rating, firstTarget)).toEqual(savedVote);
+            const settings = firestoreWeeklyRenewalSettings(store, agentId);
+            expect(await settings.set(false)).toBe(true);
+            expect(await pulseCardRating(chat, rating, firstTarget, choice)).toBeNull();
+            expect(await settings.set(true)).toBe(true);
+            expect(await pulseCardRating(chat, rating, firstTarget)).toBeNull();
+            expect((await ratingRef.get()).get('cards')).toEqual(savedRows);
+            console.info(
+              'E4_WEEKLY_RENEWAL_RATING_READBACK',
+              JSON.stringify({
+                owner: agentId,
+                task: exact.id,
+                target: firstTarget,
+                sibling,
+                savedVote,
+                activity,
+              }),
+            );
+          } else {
+            expect(JSON.stringify(weekday?.parts)).not.toContain('weeklyRenewalRatingId');
           }
           expect(await readDigest()).toEqual(januaryDigest);
           expect(await scheduleRepo.setOwnerEnabled(agentId, weekly.id, false)).toBe(true);

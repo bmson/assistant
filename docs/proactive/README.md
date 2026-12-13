@@ -96,7 +96,7 @@ The D7 monthly renewal schedule starts disabled. After owner opt-in it runs at 0
 
 The monthly digest includes standalone price changes supported by a readable, authenticated renewal email that states both prices. It displays the stated effective date when available and links to the exact admitted source.
 
-On Firestore, the owner can separately turn on **Weekly renewal reminders** in Settings. Weekly Review can then save a reminder exactly three owner-local days before a confirmed renewal. Sunday uses the usual review at 18:00. Monday through Saturday have a renewal-only slot at 18:00. Monday recovery and Monday evening share the same receipt. The supplemental slot stays quiet when the grant or source is unavailable and never changes the Sunday review decision. The reminder links to the admitted Gmail message, and the monthly digest retains its separate opt-in.
+On Firestore, the owner can separately turn on **Weekly renewal reminders** in Settings. Weekly Review can then save a reminder exactly three owner-local days before a confirmed renewal. Sunday uses the usual review at 18:00. Monday through Saturday have a renewal-only slot at 18:00. Monday recovery and Monday evening share the same receipt. The supplemental slot stays quiet when the grant or source is unavailable and never changes the Sunday review decision. The reminder links to the admitted Gmail message, and the monthly digest retains its separate opt-in. New three-day reminders support private feedback on each saved renewal while the original grant and mail source are current. Activity counts the feedback under Three-day renewal reminders.
 
 Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 2–4 days, L 1–2 weeks.
 
@@ -168,7 +168,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked Calendar changes and conflicts. [Wake](g2-derived-health.md)          |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics, monthly digest; weekly renewal lead in review              |
-| E4  | Card actions                                                           | 3     | M    | —          | Saved actions and private feedback on ordinary Morning commitments.          |
+| E4  | Card actions                                                           | 3     | M    | —          | Saved actions and private feedback on Morning commitments and T−3 renewals.  |
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | iPhone quiet hours and daily alert limit, with routine Pulse kinds in review |
 | E6  | Internal notices out of the owner's chats                              | 3     | S    | A4         | in progress (Activity diagnostics and Calendar owner notices)                |
 | E7  | Per-person and per-day views                                           | 4     | M    | C6         | Person agenda, confirmed occasions and iPhone Today view                     |

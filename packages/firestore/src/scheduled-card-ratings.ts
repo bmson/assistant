@@ -32,11 +32,17 @@ import { readFirestoreGiftThankYou } from './gift-thank-you.js';
 import { resolveFirestoreMorningCalendarChanges } from './morning-calendar-changes.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
 import { decodeRecord, type InstallationStore } from './store.js';
+import {
+  liveWeeklyRenewalRatingKeys,
+  savedWeeklyRenewalRatingCards,
+  type WeeklyRenewalRatingSource,
+} from './weekly-renewal-ratings.js';
 
 type ScheduledRating = PulseCardRatingState & {
   cardId: string;
   feedback?: PulseMailFeedbackReceipt;
   ordinaryCommitmentRevision?: string;
+  weeklyRenewalSource?: WeeklyRenewalRatingSource;
 };
 
 export type ScheduledCardRatings = {
@@ -46,6 +52,7 @@ export type ScheduledCardRatings = {
   taskId: string;
   deliveredAt: Date;
   cards: ScheduledRating[];
+  weeklyRenewalGrant?: { scheduleId: string; revision: string };
 };
 
 export type OrdinaryCommitmentRatingProof = {
@@ -244,11 +251,6 @@ export async function readScheduledCardRatings(
   );
   const ordinary =
     binding.source === 'morning-stack' ? ordinaryRatingRows(message.parts, binding.taskId) : [];
-  const selected = [
-    ...primary,
-    ...ordinary.map((row) => ({ cardId: row.cardId, kind: 'commitment-due', row })),
-  ];
-  if (binding.cards.length !== selected.length || !selected.length) return [];
   const taskDoc = await tx.get(store.doc('tasks', binding.taskId));
   const task = decodeRecord<Records['tasks'] | undefined>(taskDoc.data());
   if (
@@ -259,6 +261,16 @@ export async function readScheduledCardRatings(
   )
     return [];
 
+  const weekly =
+    binding.source === 'weekly-renewal' ? savedWeeklyRenewalRatingCards(message.parts, task) : null;
+  const selected = [
+    ...primary,
+    ...ordinary.map(({ cardId }) => ({ cardId, kind: 'commitment-due', ordinary: true as const })),
+    ...(weekly?.cards ?? []),
+  ];
+  if (binding.cards.length !== selected.length || !selected.length) return [];
+  const liveWeekly = weekly ? await liveWeeklyRenewalRatingKeys(tx, store, binding, weekly) : null;
+
   if (binding.source === 'morning-stack') {
     if (briefingMessageKey(binding.taskId) !== message.id || !scheduledBriefingIdentity(task))
       return [];
@@ -266,7 +278,7 @@ export async function readScheduledCardRatings(
     const publication = briefingCostPublication(message, task, agentId);
     if (publication?.kind !== 'evening-look-ahead' || publication.publicationKey !== message.id)
       return [];
-  } else {
+  } else if (binding.source === 'scheduled-reminder') {
     const payload = (
       task.trigger as {
         payload?: { scheduleId?: string; occurrenceId?: string; job?: string };
@@ -361,12 +373,13 @@ export async function readScheduledCardRatings(
 
   return selected.flatMap((entry, index) => {
     const { cardId, kind } = entry;
-    const isOrdinaryCommitment = 'row' in entry;
+    const isOrdinaryCommitment = 'ordinary' in entry;
     const card = binding.cards[index];
     if (
       card?.cardId !== cardId ||
       (kind === newsDigestKind && !isCanonicalMorning) ||
       (isOrdinaryCommitment && !liveOrdinary?.has(cardId)) ||
+      (binding.source === 'weekly-renewal' && !liveWeekly?.has(cardId)) ||
       (kind === 'change-digest' && !liveChanges.has(cardId)) ||
       (kind === 'conflict-proposal' && !savedConflicts.has(cardId)) ||
       (giftKeys.includes(cardId) && !liveGifts?.has(cardId)) ||

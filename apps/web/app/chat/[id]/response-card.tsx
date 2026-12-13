@@ -723,12 +723,14 @@ function BriefingList({
   messageId,
   timeZone,
   commitmentRatingIds,
+  renewalRatingIds,
 }: {
   section: Raw;
   conversationId?: string;
   messageId?: string;
   timeZone: string;
   commitmentRatingIds?: ReadonlySet<string>;
+  renewalRatingIds?: ReadonlySet<string>;
 }) {
   return (
     <div>
@@ -740,9 +742,18 @@ function BriefingList({
             const cardId = isBriefingCommitmentSection(section)
               ? str(rec(item.commitmentAction)?.cardId)
               : undefined;
+            const rowRating = isBriefingRenewalSection(section)
+              ? str(item.weeklyRenewalRatingId)
+              : undefined;
+            const ratingId =
+              cardId && commitmentRatingIds?.has(cardId)
+                ? cardId
+                : rowRating && renewalRatingIds?.has(rowRating)
+                  ? rowRating
+                  : undefined;
             return (
               <li
-                key={cardId || `${str(item.meta)}-${str(item.title)}`}
+                key={cardId || ratingId || `${str(item.meta)}-${str(item.title)}`}
                 className="flex items-baseline gap-2 text-sm"
               >
                 <div className="min-w-0 flex-1">
@@ -755,24 +766,22 @@ function BriefingList({
                   {sourceMessageLink(item.source, sourceMailLabel(rec(item.source)?.label))}
                   {briefingInvitationAction(item, conversationId, messageId)}
                   {conversationId && messageId && cardId ? (
-                    <>
-                      <CommitmentCardAction
-                        key={JSON.stringify([conversationId, messageId, cardId])}
-                        conversationId={conversationId}
-                        messageId={messageId}
-                        cardId={cardId}
-                        timeZone={timeZone}
-                      />
-                      {commitmentRatingIds?.has(cardId) ? (
-                        <PulseCardRating
-                          key={JSON.stringify(['rating', conversationId, messageId, cardId])}
-                          conversationId={conversationId}
-                          messageId={messageId}
-                          cardId={cardId}
-                          reasoned
-                        />
-                      ) : null}
-                    </>
+                    <CommitmentCardAction
+                      key={JSON.stringify([conversationId, messageId, cardId])}
+                      conversationId={conversationId}
+                      messageId={messageId}
+                      cardId={cardId}
+                      timeZone={timeZone}
+                    />
+                  ) : null}
+                  {conversationId && messageId && ratingId ? (
+                    <PulseCardRating
+                      key={JSON.stringify(['rating', conversationId, messageId, ratingId])}
+                      conversationId={conversationId}
+                      messageId={messageId}
+                      cardId={ratingId}
+                      reasoned
+                    />
                   ) : null}
                 </div>
                 {str(item.meta) ? (
@@ -1072,6 +1081,32 @@ function briefingCommitmentRatingIds(data: Raw, sections: Raw[]): ReadonlySet<st
   return ids.length === candidates.length ? new Set(ids) : undefined;
 }
 
+function isBriefingRenewalSection(section: Raw) {
+  return section.type === 'upcoming' && section.title === 'Renewing in three days';
+}
+
+function briefingRenewalRatingIds(data: Raw, sections: Raw[]): ReadonlySet<string> | undefined {
+  const relevant = sections.filter(isBriefingRenewalSection);
+  if (
+    data.review !== 'weekly' ||
+    data.presentation != null ||
+    !/^weekly-(?:review-v1|renewal):[0-9a-f-]{36}:\d{4}-\d{2}-\d{2}$/.test(str(data.id)) ||
+    relevant.length !== 1
+  )
+    return;
+  const ids = recs(relevant[0]?.items).map((item) => str(item.weeklyRenewalRatingId));
+  const markers = sections.flatMap((section) =>
+    recs(section.items).filter((item) => item.weeklyRenewalRatingId != null),
+  );
+  return ids.length &&
+    ids.length <= 7 &&
+    markers.length === ids.length &&
+    new Set(ids).size === ids.length &&
+    ids.every((id) => /^renewal:weekly-t3:[a-f0-9]{64}$/.test(id))
+    ? new Set(ids)
+    : undefined;
+}
+
 function BriefingCard({
   data,
   timeZone,
@@ -1085,6 +1120,7 @@ function BriefingCard({
 }) {
   const sections = recs(data.sections).filter(validBriefingSection);
   const commitmentRatingIds = briefingCommitmentRatingIds(data, recs(data.sections));
+  const renewalRatingIds = briefingRenewalRatingIds(data, recs(data.sections));
   const newsRatingId =
     sections.filter(({ type }) => type === 'news').length === 1
       ? str(data.newsDigestRatingId)
@@ -1138,6 +1174,7 @@ function BriefingCard({
                   messageId={messageId}
                   timeZone={timeZone}
                   commitmentRatingIds={commitmentRatingIds}
+                  renewalRatingIds={renewalRatingIds}
                 />
               );
           }

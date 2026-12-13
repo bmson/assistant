@@ -717,6 +717,13 @@ struct BriefingCardView: View {
                     .id(["rating", messageId, cardId])
                 }
             }
+            if let messageId = invitationRsvpMessageId, let model,
+               let cardId = item.weeklyRenewalRatingID, card.weeklyRenewalRatingIDs.contains(cardId) {
+                SavedPulseRatingAction { choice in
+                    try await model.pulseCardRating(messageId: messageId, cardId: cardId, choice: choice)
+                }
+                .id(["renewal-rating", messageId, cardId])
+            }
         }
         let metadata = Text(item.meta)
             .font(.caption2.monospaced().weight(.semibold))

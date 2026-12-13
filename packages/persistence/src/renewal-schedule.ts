@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
 import { ownerLocalDay } from './nudge-policy.js';
 import type { Records } from './records.js';
 
@@ -50,4 +52,34 @@ export function renewalScheduleGrant(
     dueAt <= now &&
     month(dueAt) === month(now)
   );
+}
+
+export const renewalFact = z.object({
+  kind: z.literal('renewal'),
+  id: z.string().min(1).max(256),
+  agentId: z.string(),
+  issuer: z.string().trim().min(1).max(320),
+  subscriptionReference: z.string().trim().min(1).max(256),
+  renewalDate: z.iso.date().nullable(),
+  sourceRefs: z.tuple([z.object({ kind: z.literal('email'), id: z.string().min(1).max(256) })]),
+  at: z.iso.datetime({ precision: 3 }),
+  validFrom: z.iso.datetime({ precision: 3 }),
+  validTo: z.iso.datetime({ precision: 3 }).nullable(),
+  supersededBy: z.string().nullable(),
+  statementDate: z.iso.date().nullish(),
+  effectiveDate: z.iso.date().nullish(),
+  previousAmountMinor: z.number().int().nonnegative().nullish(),
+  newAmountMinor: z.number().int().nonnegative().nullish(),
+  amountChangeMinor: z.number().int().nullish(),
+  cadence: z.enum(['month', 'year']).nullish(),
+  currency: z
+    .string()
+    .regex(/^[A-Z]{3}$/)
+    .nullish(),
+});
+export type RenewalFact = z.infer<typeof renewalFact>;
+
+export function renewalFactRevision(fact: RenewalFact): string {
+  // Zod projected the compared fields in schema order. Database JSON field order is irrelevant.
+  return createHash('sha256').update(JSON.stringify(fact)).digest('hex');
 }

@@ -122,13 +122,16 @@ import {
   type InstallationStore,
   proactiveMomentDocumentId,
 } from './store.js';
-
 import { newSuggestionRecord, suggestionIdFor } from './suggestions.js';
 import {
   firestoreCaregiverCoverageCurrent,
   firestoreSchoolPickupCurrent,
   firestoreWeeklyCareCurrent,
 } from './weekly-care-plans.js';
+import {
+  prepareWeeklyRenewalCardRatings,
+  type WeeklyRenewalRatingPublication,
+} from './weekly-renewal-ratings.js';
 
 type Conversation = Records['conversations'];
 
@@ -354,15 +357,30 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       taskId?: string;
       extraParts: readonly unknown[];
       now: Date;
+      weeklyRenewalRating?: WeeklyRenewalRatingPublication;
     },
   ) {
+    const ratings = input.weeklyRenewalRating
+      ? prepareWeeklyRenewalCardRatings(
+          this.agentId,
+          input.id,
+          input.extraParts,
+          input.now,
+          input.weeklyRenewalRating,
+        )
+      : null;
+    if (ratings)
+      tx.create(this.store.doc('pulseCardRatings', input.id), encodeRecord(ratings.binding));
     const message = messageRecord(
       {
         conversationId: destination.row.id,
         ...(input.taskId ? { taskId: input.taskId } : {}),
         role: 'assistant',
         origin: 'assistant',
-        parts: [...(input.text ? [{ type: 'text', text: input.text }] : []), ...input.extraParts],
+        parts: [
+          ...(input.text ? [{ type: 'text', text: input.text }] : []),
+          ...(ratings?.parts ?? input.extraParts),
+        ],
         text: input.text,
       },
       input.id,

@@ -1,4 +1,5 @@
 import { ownerLocalDay } from './nudge-policy.js';
+import { type PulseRenewalFence, renewalMomentKey } from './pulse.js';
 import type { Records } from './records.js';
 
 export const WEEKLY_REVIEW_SCHEDULE = {
@@ -91,6 +92,14 @@ export function isWeeklyRenewalMomentKey(key: unknown): key is string {
   return typeof key === 'string' && /^renewal:weekly-t3:[a-f0-9]{64}$/.test(key);
 }
 
+export function weeklyRenewalMomentKey(
+  agentId: string,
+  source: Extract<PulseRenewalFence, { renewalDate: string }>,
+) {
+  return `renewal:weekly-t3:${renewalMomentKey(agentId, source).slice('renewal:'.length)}`;
+}
+
+export const weeklyRenewalRatingKind = 'weekly-renewal-reminder';
 export const weeklyRenewalSectionTitle = 'Renewing in three days';
 const weeklyReviewPublicationPart = 'data-weekly-review-publication';
 
@@ -184,6 +193,7 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
   return {
     kind: lead ? ('weekly-renewal-lead' as const) : ('weekly-review' as const),
     publicationKey,
+    scheduleId: payload.scheduleId,
     renewalKeys: keys,
   };
 }

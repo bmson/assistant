@@ -1596,6 +1596,7 @@ enum MessageResponseCard: Identifiable {
             var sourceLabel: String = "Open source message"
             var invitationRsvpSignalId: String? = nil
             var commitmentActionID: String? = nil
+            var weeklyRenewalRatingID: String? = nil
         }
         struct Overlap: Hashable {
             let title: String
@@ -1627,6 +1628,7 @@ enum MessageResponseCard: Identifiable {
         let householdCalendarLink: URL?
         let newsDigestRatingID: String?
         let ordinaryCommitmentRatingIDs: Set<String>
+        let weeklyRenewalRatingIDs: Set<String>
         let sections: [Section]
 
         func agendaTimeLabel(for item: AgendaItem, ownerTimeZoneID: String?, locale: Locale = .current) -> String {
@@ -1642,6 +1644,10 @@ enum MessageResponseCard: Identifiable {
             var hasNewsStories = false
             var commitmentSectionCount = 0
             var commitmentAnchors: [String] = []
+            var renewalSectionCount = 0
+            var renewalMarkerCount = 0
+            var renewalAnchors: [String] = []
+            var renewalItemCount = 0
             if case let .array(values)? = data["sections"] {
                 for value in values {
                     guard case let .object(section) = value else { continue }
@@ -1654,6 +1660,17 @@ enum MessageResponseCard: Identifiable {
                     if isCommitmentSection {
                         commitmentSectionCount += 1
                         commitmentAnchors.append(contentsOf: items.compactMap(ChatMessage.savedMorningCommitmentActionID))
+                    }
+                    let isRenewalSection = text(section, "type") == "upcoming" &&
+                        text(section, "title") == "Renewing in three days"
+                    let renewalIds = items.compactMap { $0["weeklyRenewalRatingId"]?.string }
+                    renewalMarkerCount += items.filter {
+                        $0["weeklyRenewalRatingId"] != nil && $0["weeklyRenewalRatingId"] != .null
+                    }.count
+                    if isRenewalSection {
+                        renewalSectionCount += 1
+                        renewalItemCount += items.count
+                        renewalAnchors.append(contentsOf: renewalIds)
                     }
                     switch text(section, "type") {
                     case "agenda":
@@ -1711,7 +1728,8 @@ enum MessageResponseCard: Identifiable {
                                 sourceURL: sourceURL,
                                 sourceLabel: sourceLabel,
                                 invitationRsvpSignalId: signalId?.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil ? signalId : nil,
-                                commitmentActionID: isCommitmentSection ? ChatMessage.savedMorningCommitmentActionID(item) : nil
+                                commitmentActionID: isCommitmentSection ? ChatMessage.savedMorningCommitmentActionID(item) : nil,
+                                weeklyRenewalRatingID: isRenewalSection ? item["weeklyRenewalRatingId"]?.string : nil
                             )
                         }
                             .filter { !$0.title.isEmpty }
@@ -1792,6 +1810,18 @@ enum MessageResponseCard: Identifiable {
                 } ? ids : []
             } else {
                 self.ordinaryCommitmentRatingIDs = []
+            }
+            let validRenewalIds = Set(renewalAnchors)
+            if self.isWeeklyReview, data["presentation"] == nil,
+               id.range(of: #"^weekly-(?:review-v1|renewal):[0-9a-f-]{36}:\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil,
+               renewalSectionCount == 1, renewalItemCount == renewalMarkerCount,
+               renewalItemCount == validRenewalIds.count, (1...7).contains(renewalItemCount),
+               validRenewalIds.allSatisfy({
+                   $0.range(of: #"^renewal:weekly-t3:[a-f0-9]{64}$"#, options: .regularExpression) != nil
+               }) {
+                self.weeklyRenewalRatingIDs = validRenewalIds
+            } else {
+                self.weeklyRenewalRatingIDs = []
             }
             self.sections = sections
         }
