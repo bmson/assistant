@@ -42,6 +42,7 @@ import {
   giftThankYouPart,
   giftThankYouReceiptKeys,
   groundedBillMorning,
+  hasEveningCommitmentCheck,
   householdHandoffAction,
   householdHandoffNoticePart,
   householdHandoffPublicationCurrent,
@@ -903,6 +904,25 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       }
       const weather = input.eveningWeather;
       const weatherEvidence = weather ?? input.morningWeather;
+      const combinedWeather =
+        weather &&
+        input.evening?.combined &&
+        input.evening.scheduleId === weather.scheduleId &&
+        input.evening.tomorrow === weather.tomorrow &&
+        input.evening.timeZone === weather.timeZone &&
+        weather.occurrences.length
+          ? weather
+          : undefined;
+      const weatherRatingTask =
+        combinedWeather && input.taskId
+          ? decodeRecord<Records['tasks'] | undefined>(
+              (await tx.get(this.store.doc('tasks', input.taskId))).data(),
+            )
+          : undefined;
+      const weatherRatingTaskMatches =
+        weatherRatingTask?.id === input.taskId &&
+        weatherRatingTask?.agentId === this.agentId &&
+        hasEveningCommitmentCheck(weatherRatingTask);
       const weatherKeys =
         weather?.occurrences.map((id) => eveningWeatherMomentKey(weather.tomorrow, id)) ?? [];
       const weatherClaims = weatherKeys.map((key) => ({
@@ -1733,6 +1753,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
               publicationNow,
               ordinaryRatingTaskMatches ? ordinaryCommitmentRatings : undefined,
               ordinaryRatingTaskMatches ? morningSourceRatings : undefined,
+              weatherRatingTaskMatches ? combinedWeather : undefined,
             )
           : null;
       const message = this.appendNoticeInTransaction(tx, destination, {
@@ -1842,6 +1863,11 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           } satisfies Records['proactiveMoments']),
         );
       }
+      const weatherRatingIds = new Set(
+        scheduledRatings?.binding.cards.flatMap(({ cardId, eveningWeatherProof }) =>
+          eveningWeatherProof ? [cardId] : [],
+        ),
+      );
       for (const { key: momentKey, ref } of weatherClaims) {
         tx.create(
           ref,
@@ -1851,6 +1877,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             kind: 'weather-impact',
             momentKey,
             summary: 'Evening weather impact',
+            ...(weatherRatingIds.has(momentKey) ? { messageId } : {}),
             pinged: false,
             deliveredAt: publicationNow,
           }),

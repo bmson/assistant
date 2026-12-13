@@ -731,6 +731,13 @@ struct BriefingCardView: View {
                 }
                 .id(["morning-source-rating", messageId, cardId])
             }
+            if let messageId = invitationRsvpMessageId, let model,
+               let cardId = card.eveningWeatherRatingID(for: item, messageID: messageId) {
+                SavedPulseRatingAction { choice in
+                    try await model.pulseCardRating(messageId: messageId, cardId: cardId, choice: choice)
+                }
+                .id(["evening-weather-rating", messageId, cardId])
+            }
         }
         let metadata = Text(item.meta)
             .font(.caption2.monospaced().weight(.semibold))

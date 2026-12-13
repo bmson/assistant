@@ -735,6 +735,7 @@ function BriefingList({
   commitmentRatingIds,
   renewalRatingIds,
   morningSourceRatingIds,
+  eveningWeatherRatingIds,
 }: {
   section: Raw;
   conversationId?: string;
@@ -743,6 +744,7 @@ function BriefingList({
   commitmentRatingIds?: ReadonlySet<string>;
   renewalRatingIds?: ReadonlySet<string>;
   morningSourceRatingIds?: ReadonlySet<string>;
+  eveningWeatherRatingIds?: ReadonlySet<string>;
 }) {
   return (
     <div>
@@ -750,7 +752,7 @@ function BriefingList({
       <ul className="flex flex-col gap-1.5">
         {recs(section.items)
           .filter(validBriefingItem)
-          .map((item) => {
+          .map((item, index) => {
             const cardId = isBriefingCommitmentSection(section)
               ? str(rec(item.commitmentAction)?.cardId)
               : undefined;
@@ -760,17 +762,21 @@ function BriefingList({
             const sourceKey = briefingSourceKey(section, item);
             const sourceRatingId =
               sourceKey && morningSourceRatingIds?.has(sourceKey) ? sourceKey : undefined;
+            const weatherOccurrence = briefingEveningWeatherOccurrence(section, item);
+            const weatherKey = briefingEveningWeatherKey(weatherOccurrence, messageId);
+            const weatherRatingId =
+              weatherKey && eveningWeatherRatingIds?.has(weatherKey) ? weatherKey : undefined;
             const ratingId =
               cardId && commitmentRatingIds?.has(cardId)
                 ? cardId
                 : rowRating && renewalRatingIds?.has(rowRating)
                   ? rowRating
-                  : sourceRatingId;
+                  : (sourceRatingId ?? weatherRatingId);
+            const rowKey = weatherOccurrence
+              ? `evening-weather:${weatherOccurrence}:${index}`
+              : cardId || ratingId || `${str(item.meta)}-${str(item.title)}`;
             return (
-              <li
-                key={cardId || ratingId || `${str(item.meta)}-${str(item.title)}`}
-                className="flex items-baseline gap-2 text-sm"
-              >
+              <li key={rowKey} className="flex items-baseline gap-2 text-sm">
                 <div className="min-w-0 flex-1">
                   <span className="text-strong">{str(item.title)}</span>
                   {str(item.detail) ? (
@@ -1144,6 +1150,53 @@ function briefingMorningSourceRatingIds(data: Raw, sections: Raw[]) {
     : undefined;
 }
 
+function briefingEveningWeatherOccurrence(section: Raw, item: Raw) {
+  const weather = rec(item.weatherImpact);
+  const occurrence = str(weather?.occurrence);
+  if (
+    section.type === 'attention' &&
+    section.title === 'Weather impact tomorrow' &&
+    weather?.phase === 'evening' &&
+    /^[a-f0-9]{64}$/.test(occurrence)
+  )
+    return occurrence;
+}
+
+function briefingEveningWeatherKey(occurrence?: string, messageId?: string) {
+  const day = /^evening-look-ahead:combined:[^:]+:(\d{4}-\d{2}-\d{2})$/.exec(messageId ?? '')?.[1];
+  if (day && occurrence) return `weather-impact:evening:${day}:${occurrence}`;
+}
+
+function briefingEveningWeatherRatingIds(data: Raw, sections: Raw[], messageId?: string) {
+  const ids = data.eveningWeatherRatingIds;
+  const weather = sections.filter(
+    ({ type, title }) => type === 'attention' && title === 'Weather impact tomorrow',
+  );
+  if (
+    data.review === 'weekly' ||
+    data.presentation != null ||
+    !/^briefing-[0-9a-f-]{36}$/.test(str(data.id)) ||
+    weather.length !== 1 ||
+    !Array.isArray(ids) ||
+    !ids.length ||
+    ids.length > 100 ||
+    new Set(ids).size !== ids.length
+  )
+    return;
+  const [section] = weather;
+  if (!section) return;
+  const keys = recs(section.items)
+    .filter(validBriefingItem)
+    .map((item) =>
+      briefingEveningWeatherKey(briefingEveningWeatherOccurrence(section, item), messageId),
+    );
+  return ids.every(
+    (id): id is string => typeof id === 'string' && keys.filter((key) => key === id).length === 1,
+  )
+    ? new Set(ids)
+    : undefined;
+}
+
 function BriefingCard({
   data,
   timeZone,
@@ -1159,6 +1212,11 @@ function BriefingCard({
   const commitmentRatingIds = briefingCommitmentRatingIds(data, recs(data.sections));
   const renewalRatingIds = briefingRenewalRatingIds(data, recs(data.sections));
   const morningSourceRatingIds = briefingMorningSourceRatingIds(data, recs(data.sections));
+  const eveningWeatherRatingIds = briefingEveningWeatherRatingIds(
+    data,
+    recs(data.sections),
+    messageId,
+  );
   const newsRatingId =
     sections.filter(({ type }) => type === 'news').length === 1
       ? str(data.newsDigestRatingId)
@@ -1214,6 +1272,7 @@ function BriefingCard({
                   commitmentRatingIds={commitmentRatingIds}
                   renewalRatingIds={renewalRatingIds}
                   morningSourceRatingIds={morningSourceRatingIds}
+                  eveningWeatherRatingIds={eveningWeatherRatingIds}
                 />
               );
           }
