@@ -8,6 +8,10 @@ import {
 import type { BillNoticeScope } from './bill-notice.js';
 import type { BriefingBookingOccurrence } from './briefing.js';
 import type { CalendarDigestInterruptWitness } from './calendar-change-digest.js';
+import {
+  calendarConflictInterruptKey,
+  type PulseCalendarConflictWitness,
+} from './calendar-conflict-pulse.js';
 import type { CalendarRecoveryObservation } from './calendar-recovery.js';
 import { commitmentIsActive } from './commitment-maintenance.js';
 import type { FixedLeaveLead, LeaveTripAdmission } from './leave-trip.js';
@@ -395,6 +399,7 @@ export interface PulseNoticeInput {
   emailSource?: PulseEmailSourceFence;
   commitmentDeadline?: PulseCommitment;
   calendarDigestInterrupt?: CalendarDigestInterruptWitness;
+  calendarConflictInterrupt?: PulseCalendarConflictWitness;
   leaveTripSource?: LeaveTripAdmission;
   fixedLeaveLead?: FixedLeaveLead & { allowWhileTripPending?: boolean };
   renewalDigest?: readonly RenewalDigestItem[];
@@ -436,6 +441,24 @@ export function pulseDailyCap(maximum: number, owner: number | null): number {
 }
 
 export function validatePulseNotice(input: PulseNoticeInput): void {
+  const conflict = input.calendarConflictInterrupt;
+  if (
+    (input.moment.kind === 'conflict-proposal') !== !!conflict ||
+    (conflict &&
+      (!/^morning-calendar-conflict:[a-f0-9]{64}$/u.test(conflict.pairKey) ||
+        input.moment.key !== calendarConflictInterruptKey(conflict.pairKey) ||
+        !conflict.selection.connectionId ||
+        !conflict.selection.revision ||
+        !conflict.calendarIds.length ||
+        conflict.calendarIds.length > 50 ||
+        new Set(conflict.calendarIds).size !== conflict.calendarIds.length ||
+        conflict.calendarIds.some((id) => !id || id.length > 512 || id.startsWith('iphone:')) ||
+        input.awarenessScheduleId ||
+        input.securityIncident ||
+        input.suggestion))
+  )
+    throw new Error('Invalid Pulse Calendar conflict occurrence');
+
   if (
     input.recoveryMailKeys &&
     (input.moment.kind !== 'sweep-recovery' ||

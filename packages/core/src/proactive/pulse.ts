@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { leaveTripsEnabled } from '@assistant/config';
 import {
   calendarEventSnapshots,
@@ -26,6 +27,8 @@ import {
   billNoticeDisplay,
   type CalendarDigestInterruptWitness,
   type CalendarDigestRead,
+  calendarConflictInterruptIsDue,
+  calendarConflictInterruptKey,
   calendarDigestInterrupts,
   calendarRecoveryFact,
   calendarRecoveryHash,
@@ -46,6 +49,7 @@ import {
   PULSE_BILL_DISCOVERY_LIMIT,
   PULSE_TRIP_BOOKING_SCAN_LIMIT,
   type PulseBookingSourceFence,
+  type PulseCalendarConflictWitness,
   type PulseCalendarSnapshot,
   type PulseCandidateObservation,
   type PulseCommitment,
@@ -96,6 +100,7 @@ import type {
   BriefingCalendarWindow,
   CalendarEventReader,
 } from '../workflow/briefing.js';
+import { findConflicts, morningCalendarConflictKey } from '../workflow/calendar-conflicts.js';
 import { canonicalEventIdentity } from '../workflow/calendar-occurrence-identity.js';
 import { calendarSourceInstant } from '../workflow/calendar-read-window.js';
 import {
@@ -193,7 +198,11 @@ const DECLINED_PRIORITY = 62;
 /** How far back a snapshot row may go untouched before it is pruned. */
 const SNAPSHOT_STALE_HOURS = 24;
 
-export type PulseMomentKind = RoutinePulseMomentKind | 'thanksgiving-pack' | 'trip-pack';
+export type PulseMomentKind =
+  | RoutinePulseMomentKind
+  | 'conflict-proposal'
+  | 'thanksgiving-pack'
+  | 'trip-pack';
 
 export function situationChangeMoment(pack: SituationPackView): PulseMoment | null {
   if (pack.archived || !pack.changes.length) return null;
@@ -265,6 +274,7 @@ export interface PulseMoment {
   emailSource?: PulseEmailSourceFence;
   commitmentDeadline?: PulseCommitment;
   calendarDigestInterrupt?: CalendarDigestInterruptWitness;
+  calendarConflictInterrupt?: PulseCalendarConflictWitness;
   commitmentOccurrence?: { commitmentId: string; dueAt: string; expectedUpdatedAt?: string };
 }
 
@@ -481,6 +491,9 @@ export async function persistNextPulseMoment(
       ...(moment.commitmentDeadline ? { commitmentDeadline: moment.commitmentDeadline } : {}),
       ...(moment.calendarDigestInterrupt
         ? { calendarDigestInterrupt: moment.calendarDigestInterrupt }
+        : {}),
+      ...(moment.calendarConflictInterrupt
+        ? { calendarConflictInterrupt: moment.calendarConflictInterrupt }
         : {}),
       ...(moment.kind === 'event-lead' && moment.eventLeadSource
         ? {
@@ -1622,6 +1635,61 @@ export function postgresPulseRepository(db: Db): PulseRepository {
   };
 }
 
+export type PulseConflictCalendarReader = (input: {
+  agentId: string;
+  timeMin: Date;
+  timeMax: Date;
+}) => Promise<BriefingCalendarWindow | null>;
+
+function calendarConflictInterrupts(
+  window: BriefingCalendarWindow | null,
+  timeZone: string,
+  now: Date,
+): PulseMoment[] {
+  const selection = window?.selection;
+  if (!window?.complete || !selection?.connectionId || !selection.revision) return [];
+  const source = { connectionId: selection.connectionId, revision: selection.revision };
+  const events = window.events.filter(
+    (event) => event.calendarId && !event.calendarId.startsWith('iphone:'),
+  );
+  return findConflicts(events, timeZone).flatMap((conflict) => {
+    const pairKey = morningCalendarConflictKey(conflict);
+    const { overlapStart: startsAt, overlapEnd: endsAt } = conflict;
+    if (!pairKey || !calendarConflictInterruptIsDue(startsAt, timeZone, now)) return [];
+    const calendarIds = [
+      ...new Set([...conflict.a, ...conflict.b].map((event) => event.calendarId!)),
+    ].sort();
+    const key = calendarConflictInterruptKey(pairKey);
+    const text = 'Two Calendar invitations you accepted overlap. Review them in Calendar.';
+    return [
+      {
+        kind: 'conflict-proposal',
+        key,
+        text,
+        priority: MOVED_PRIORITY,
+        urgency: horizonUrgency(new Date(startsAt), now, 'interrupt'),
+        calendarConflictInterrupt: {
+          pairKey,
+          startsAt,
+          endsAt,
+          timeZone,
+          selection: source,
+          calendarIds,
+        },
+        card: {
+          kind: 'proactive-alert',
+          id: key,
+          category: 'event',
+          title: 'Calendar conflict to review',
+          summary: text,
+          urgencyLabel: 'Today',
+          details: [{ label: 'Next step', value: 'Review the two invitations in Calendar.' }],
+        },
+      },
+    ];
+  });
+}
+
 export interface PulseAuditReadback {
   at: Date;
   held: boolean;
@@ -1642,6 +1710,7 @@ export interface PulseDeps {
   weeklyCommitmentObserver?: (attempt: PulseAuditReadback) => Promise<void>;
   db: Db;
   calendarReader?: BriefingCalendarReader;
+  pulseConflictCalendarReader?: PulseConflictCalendarReader;
   thanksgivingPackSources?: ThanksgivingPackSources;
   calendarEventReader?: CalendarEventReader;
   observeCalendarDigest?: (ownerId: string, now: Date) => Promise<CalendarDigestRead | void>;
@@ -1748,11 +1817,11 @@ export async function runPulse(
       heldBy: null,
     };
 
-    let observedDigest: CalendarDigestRead | void = undefined;
+    let observedDigest: CalendarDigestRead | undefined;
     if (!opts.awarenessScheduleId && deps.observeCalendarDigest) {
       await deps.heartbeat?.();
       try {
-        observedDigest = await deps.observeCalendarDigest(agent.id, now);
+        observedDigest = (await deps.observeCalendarDigest(agent.id, now)) ?? undefined;
       } catch {
         console.error('pulse: calendar digest observation unavailable');
       }
@@ -1849,7 +1918,27 @@ export async function runPulse(
             verifiedSubjectConflicts: allowOverlaps && rankingDedupeV2 && window.complete,
           })
         : [];
-    const calendar = await readCalendar();
+    const readConflictCalendar = async () => {
+      try {
+        return (
+          (await deps.pulseConflictCalendarReader?.({
+            timeMin: now,
+            timeMax: momentHorizonEnd(now, 'interrupt'),
+            agentId: agent.id,
+          })) ?? null
+        );
+      } catch {
+        console.error('pulse: selected conflict Calendar unavailable');
+        return null;
+      }
+    };
+    const [calendar, conflictCalendar] = await Promise.all([
+      readCalendar(),
+      rankingDedupeV2 && !opts.awarenessScheduleId && preferenceBeforeDecision === 'on'
+        ? readConflictCalendar()
+        : null,
+    ]);
+    const observedConflicts = calendarConflictInterrupts(conflictCalendar, agent.timezone, now);
     const salient = scoreCalendar(calendar);
 
     // Change detection runs ONLY inside the branch where the read is known to
@@ -2076,7 +2165,22 @@ export async function runPulse(
         true,
       );
     }
+    let currentConflicts: PulseMoment[] = [];
+    if (observedConflicts.length) {
+      await deps.heartbeat?.();
+      const reconfirmed = calendarConflictInterrupts(
+        await readConflictCalendar(),
+        agent.timezone,
+        now,
+      );
+      currentConflicts = observedConflicts.filter(({ calendarConflictInterrupt }) =>
+        reconfirmed.some((current) =>
+          isDeepStrictEqual(current.calendarConflictInterrupt, calendarConflictInterrupt),
+        ),
+      );
+    }
     const candidates: PulseMoment[] = [
+      ...currentConflicts,
       ...packMoments,
       ...tripPacks,
       ...(thanksgivingPack ? [thanksgivingPack] : []),
@@ -2271,6 +2375,14 @@ export async function runPulse(
               conversationId,
               messageId: notice.messageId,
               ...(canSnoozeInvoice ? { invoiceSnoozeCardId: moment.key } : {}),
+              ...(moment.calendarConflictInterrupt
+                ? {
+                    calendarConflict: {
+                      cardId: moment.key,
+                      cutoffAt: Date.parse(moment.calendarConflictInterrupt.startsAt),
+                    },
+                  }
+                : {}),
             },
           }
         : {}),

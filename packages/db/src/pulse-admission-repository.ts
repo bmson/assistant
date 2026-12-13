@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
   awarenessTaskSchedule,
+  calendarConflictInterruptIsDue,
   commitmentDueMomentKey,
   commitmentInterruptIsCurrent,
   currentAwarenessSchedule,
   currentCalendarDigestInterrupt,
+  currentPulseCalendarConflict,
   emailIngestReadable,
   isLeaveTripOccurrence,
   isPulseKindDisabled,
@@ -32,7 +34,10 @@ import {
 import { and, count, eq, gte, inArray, isNull, like, lt, sql } from 'drizzle-orm';
 import { readPostgresEmailBillStatus } from './bill-email-evidence.js';
 import type { Db } from './client.js';
-import { readLockedPostgresCalendarDigest } from './google-calendar-connection-repository.js';
+import {
+  readLockedPostgresCalendarDigest,
+  readLockedPostgresHouseholdCalendar,
+} from './google-calendar-connection-repository.js';
 import { postgresLeaveTripAuthority, readPostgresLeaveTrip } from './leave-trips.js';
 import { postgresPrivacyObservationFence } from './privacy-erasure-repository.js';
 import {
@@ -56,6 +61,8 @@ import {
 
 type Transaction = Parameters<Parameters<Db['transaction']>[0]>[0];
 
+const calendarConflictExpired = new Error('Pulse Calendar conflict expired before append');
+
 /**
  * Admission is its own transaction boundary: no durable claim may exist
  * without the owner-visible message it represents. The owner row also
@@ -69,7 +76,7 @@ export function createPostgresPulseAdmissionRepository(
     observationFence: (agentId) => postgresPrivacyObservationFence(db, agentId),
     async admitNotice(input) {
       validatePulseNotice(input);
-      return db.transaction(async (tx) => {
+      const admission = db.transaction(async (tx) => {
         const [owner] = await tx
           .select({ id: agents.id, timeZone: agents.timezone })
           .from(agents)
@@ -85,7 +92,12 @@ export function createPostgresPulseAdmissionRepository(
           throw new Error('Privacy erasure changed during pulse observation');
         if (input.taskId) {
           const [task] = await tx
-            .select({ id: tasks.id, type: tasks.type, trust: tasks.trust, trigger: tasks.trigger })
+            .select({
+              id: tasks.id,
+              type: tasks.type,
+              trust: tasks.trust,
+              trigger: tasks.trigger,
+            })
             .from(tasks)
             .where(and(eq(tasks.id, input.taskId), eq(tasks.agentId, input.agentId)));
           if (!task) throw new Error('Pulse task belongs to another owner');
@@ -115,6 +127,17 @@ export function createPostgresPulseAdmissionRepository(
             )
           : undefined;
         if (input.calendarDigestInterrupt && !calendar) return { status: 'stale-source' as const };
+        if (
+          input.calendarConflictInterrupt &&
+          !currentPulseCalendarConflict(
+            (await readLockedPostgresHouseholdCalendar(tx as unknown as Db, input.agentId)).base,
+            input.calendarConflictInterrupt,
+            input.agentId,
+            owner.timeZone,
+            input.now,
+          )
+        )
+          return { status: 'stale-source' as const };
         const [previous] = await tx
           .select({ id: proactiveMoments.id })
           .from(proactiveMoments)
@@ -493,6 +516,18 @@ export function createPostgresPulseAdmissionRepository(
           }
         }
         if (!destination) throw new Error('Failed to create pulse destination');
+        const conflict = input.calendarConflictInterrupt;
+        if (
+          conflict &&
+          !calendarConflictInterruptIsDue(
+            conflict.startsAt,
+            conflict.timeZone,
+            new Date(Math.max(+input.now, Date.now())),
+          )
+        )
+          // Roll back a new Notifications conversation if the cutoff passed
+          // while its creation or an existing destination lock was pending.
+          throw calendarConflictExpired;
         const parts: unknown[] = [
           { type: 'text', text: notice.text },
           ...notice.extraParts,
@@ -576,6 +611,10 @@ export function createPostgresPulseAdmissionRepository(
           suggestionCreated,
           ...(resolutionPart ? { mailResolutionVersion: resolutionPart.data.expectedVersion } : {}),
         };
+      });
+      return admission.catch((error: unknown) => {
+        if (error === calendarConflictExpired) return { status: 'stale-source' as const };
+        throw error;
       });
     },
   };

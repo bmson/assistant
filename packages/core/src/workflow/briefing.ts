@@ -48,7 +48,6 @@ import {
   birthdayStackLeadMomentKey,
   briefingDeliveryFromSource,
   briefingModelNotDispatched,
-  type CalendarOccurrenceIdentity,
   type CalendarOwnerParticipation,
   type CalendarPurpose,
   commitmentDigestMomentKey,
@@ -142,15 +141,11 @@ import {
   weatherSection,
 } from './briefing-card.js';
 import { readMorningCareCoverage } from './briefing-care-coverage.js';
+import { type CalendarConflict, findConflicts } from './calendar-conflicts.js';
 import { calendarDisplayProjection } from './calendar-disclosure.js';
 import {
-  type CalendarRelationship,
-  calendarGroupRelationship,
   calendarOverlapAttendanceNote,
-  classifyCalendarOverlap,
   isCalendarAdvisoryRelationship,
-  possibleCalendarIdentityDisagreement,
-  presentationOccurrenceGroups,
   verifiedOwnerParticipation,
 } from './calendar-relationship.js';
 import { postgresDream } from './dream.js';
@@ -223,7 +218,6 @@ const MAX_GOAL_DELTAS = 6;
 const MAX_WATCH_HITS = 6;
 const MAX_SECURITY_INCIDENTS = 6;
 const MAX_OPEN_SUGGESTIONS = 5;
-const MAX_CONFLICTS = 4;
 const MAX_SALIENT = 5;
 /** How far ahead the calendar read reaches from run time: today and tomorrow. */
 const CALENDAR_WINDOW_HOURS = 36;
@@ -581,26 +575,11 @@ export interface BriefingResult {
   morningStackActivity?: MorningStackCandidateCounts;
 }
 
-export interface CalendarConflict {
-  a: BriefingCalendarEvent[];
-  b: BriefingCalendarEvent[];
-  overlapStart: string;
-  overlapEnd: string;
-  attendance?: 'confirmed' | 'unresolved';
-  relationship?: CalendarRelationship;
-  classification?:
-    | 'personal_commitment_conflict'
-    | 'commitments_policy_overlap'
-    | 'attendance_unconfirmed';
-  sourceIdentityDisagreement?: boolean;
-}
-export type CalendarConflictResults = CalendarConflict[] & {
-  /** All timed overlap pairs after presentation grouping, including possible copies. */
-  totalCount: number;
-  /** Distinct overlap pairs kept as actionable conflicts after copy filtering. */
-  conflictCount: number;
-  detailsOmitted: boolean;
-};
+export {
+  type CalendarConflict,
+  type CalendarConflictResults,
+  findConflicts,
+} from './calendar-conflicts.js';
 
 function findHouseholdSetupConflict(agenda: unknown, timeZone: string) {
   const events = householdAgendaEvents(agenda);
@@ -749,111 +728,6 @@ function calendarConflictAttendanceNote(conflict: CalendarConflict): string {
     calendarConflictSideLabel(conflict.b),
     conflict.classification,
   );
-}
-
-interface TimedCalendarEvent extends BriefingCalendarEvent {
-  startMs: number;
-  endMs: number;
-}
-
-interface CalendarOccurrenceGroup {
-  events: TimedCalendarEvent[];
-  startMs: number;
-  endMs: number;
-}
-
-/**
- * Overlapping timed events, computed deterministically — a conflict is a fact
- * the owner would want named, and the composer may only ever relay the pairs
- * found here. All-day rows carry no overlap meaning and are excluded.
- */
-export function findConflicts(
-  events: ReadonlyArray<BriefingCalendarEvent>,
-  timeZone = 'UTC',
-): CalendarConflictResults {
-  const timed = events
-    .map((event) => ({ ...event, startMs: Date.parse(event.start), endMs: Date.parse(event.end) }))
-    .filter(
-      (event) =>
-        !event.allDay &&
-        event.status !== 'cancelled' &&
-        event.blocksTime !== false &&
-        verifiedOwnerParticipation(event) !== 'declined' &&
-        !Number.isNaN(event.startMs) &&
-        !Number.isNaN(event.endMs) &&
-        event.endMs > event.startMs,
-    )
-    .sort((a, b) => a.startMs - b.startMs);
-  const groups: CalendarOccurrenceGroup[] = (
-    presentationOccurrenceGroups(timed, timeZone) as TimedCalendarEvent[][]
-  )
-    .map((group) => ({
-      events: group,
-      startMs: Math.min(...group.map((event) => event.startMs)),
-      endMs: Math.max(...group.map((event) => event.endMs)),
-    }))
-    .sort((a, b) => a.startMs - b.startMs);
-  const conflicts: CalendarConflict[] = [];
-  const duplicateListings: CalendarConflict[] = [];
-  let totalCount = 0;
-  let conflictCount = 0;
-  for (let i = 0; i < groups.length; i++) {
-    const earlier = groups[i];
-    if (!earlier) continue;
-    for (let j = i + 1; j < groups.length; j++) {
-      const later = groups[j];
-      if (!later || later.startMs >= earlier.endMs) break;
-      totalCount += 1;
-      const relationship = calendarGroupRelationship(earlier.events, later.events, timeZone);
-      const isDuplicateListing = isCalendarAdvisoryRelationship(relationship);
-      if (!isDuplicateListing) conflictCount += 1;
-      if (
-        isDuplicateListing
-          ? duplicateListings.length >= MAX_CONFLICTS
-          : conflicts.length >= MAX_CONFLICTS
-      )
-        continue;
-      const sourceIdentityDisagreement = earlier.events.some((left) =>
-        later.events.some((right) =>
-          possibleCalendarIdentityDisagreement(left as CalendarOccurrenceIdentity, right),
-        ),
-      );
-      const aggregate = (group: TimedCalendarEvent[]) => ({
-        blocksTime: group.every((event) => event.blocksTime === true),
-        status: group.some((event) => event.status === 'cancelled') ? 'cancelled' : 'confirmed',
-        calendarPurpose: group.every((event) => event.calendarPurpose === 'commitments')
-          ? 'commitments'
-          : 'unspecified',
-        sourceVariants: group,
-      });
-      const classification =
-        sourceIdentityDisagreement || isDuplicateListing
-          ? 'attendance_unconfirmed'
-          : classifyCalendarOverlap(aggregate(earlier.events), aggregate(later.events));
-      const detail: CalendarConflict = {
-        a: earlier.events,
-        b: later.events,
-        relationship,
-        attendance: classification === 'personal_commitment_conflict' ? 'confirmed' : 'unresolved',
-        classification,
-        ...(sourceIdentityDisagreement ? { sourceIdentityDisagreement: true } : {}),
-        overlapStart: new Date(Math.max(earlier.startMs, later.startMs)).toISOString(),
-        overlapEnd: new Date(Math.min(earlier.endMs, later.endMs)).toISOString(),
-      };
-      if (isDuplicateListing) duplicateListings.push(detail);
-      else conflicts.push(detail);
-    }
-  }
-  const details = [...conflicts, ...duplicateListings].slice(
-    0,
-    MAX_CONFLICTS,
-  ) as CalendarConflictResults;
-  Object.defineProperties(details, {
-    totalCount: { value: totalCount, enumerable: false },
-    conflictCount: { value: conflictCount, enumerable: false },
-    detailsOmitted: { value: totalCount > details.length, enumerable: false },
-  });
-  return details;
 }
 
 function localDateTime(value: string, timeZone: string): string {

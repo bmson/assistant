@@ -22,6 +22,7 @@ export * from './builtin-tools.js';
 export * from './c2-mail-notice.js';
 export * from './calendar-change-digest.js';
 export * from './calendar-change-history.js';
+export * from './calendar-conflict-pulse.js';
 export * from './calendar-event-match.js';
 export * from './calendar-household-day.js';
 export {

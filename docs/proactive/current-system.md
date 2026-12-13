@@ -90,7 +90,7 @@ General web discovery still uses the dispatcher. After a task reads untrusted in
   - So a child's appointment with no location scores 0, and a school conference with a location scores 2. Neither can ever produce a lead alert.
   - An evening block that runs late and long scores 4.
   - Observed on Nov 18: two overlapping family appointments in the afternoon, and every pulse run reported `quiet (no-candidates)` (D1, D3).
-- Overlaps are not a moment kind; only the briefing mentions them.
+- With ranked Pulse enabled, two upcoming invitations the owner accepted can earn one Calendar conflict alert on their local day, within six hours. Both must remain verified on currently selected personal Google detail calendars. Upcoming events controls the notice and normal ambient policy controls the phone alert. The generic notice opens its exact saved message. Push retries stop at overlap start, and APNs is asked to deliver immediately without storing the payload. Morning’s advance and day-of findings have independent receipts.
 
 ### 4.2 Daily briefing (`packages/core/src/workflow/briefing.ts`)
 

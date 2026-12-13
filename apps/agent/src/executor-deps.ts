@@ -526,6 +526,14 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
     },
     observeCalendarDigest: calendarDigestObserver(deps),
     calendarReader: weeklyCalendarReader,
+    pulseConflictCalendarReader:
+      deps.config.PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED &&
+      !deps.config.RESTORE_REHEARSAL &&
+      !deps.config.ASSISTANT_RELEASE_WRITES_PAUSED &&
+      deps.persistence?.googleCalendarConnection &&
+      deps.config.ASSISTANT_MODULES?.some((module) => module === 'calendar' || module === 'google')
+        ? selectedHouseholdAgendaReader(deps.config, deps.persistence, 'conflict')
+        : undefined,
     schoolPickupReader: savedSchool?.readMorningDismissals,
     emailThreadReader: async (input) => {
       const client = deps.modules.requireExports(googleModule);
