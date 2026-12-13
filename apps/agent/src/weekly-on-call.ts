@@ -130,6 +130,7 @@ export function weeklyOnCallFindings(
         identity: ['on-call', shift.occurrenceId, shift.duty, shift.start, shift.end],
         title: shift.duty === 'primary' ? 'Primary on-call duty' : 'Secondary on-call duty',
         detail: [`${range(interval.start, interval.end)}.`, ...impacts].join(' '),
+        hasCareImpact: impacts.length > 0,
       },
     ];
   });

@@ -109,6 +109,7 @@ type ReviewScheduleTrigger = {
   payload?: { schedule?: string; scheduleId?: string; occurrenceId?: string };
 };
 const savedReviewSummary = 'Weekly review saved';
+const weeklyReviewItemLimit = 7;
 type CalendarSelection = { connectionId: string | null; revision: string | null };
 export type WeeklyCalendarReader = (
   window: Parameters<BriefingCalendarReader>[0],
@@ -134,6 +135,7 @@ type Finding = {
   closure?: true;
   coveredClosure?: true;
   rotaBound?: true;
+  timeSensitiveCare?: true;
 };
 type Decision = { week: string; messageId: string | null; delivered: string[] };
 
@@ -448,6 +450,7 @@ async function runWeeklyReview(
   const schoolChildren = new Set(care?.schoolAuthorities?.map(({ childId }) => childId));
   const unknownCoverage = ' Care coverage is unverified.';
   const { monday, lastDay, scope } = window;
+  const scheduledReviewDay = fullReview ? ownerLocalDay(timeZone, window.dueAt) : null;
 
   // The final provider read precedes the transaction, which fences local authority and evidence age.
   const school = !fullReview
@@ -534,6 +537,7 @@ async function runWeeklyReview(
                     ]),
                     childId: day.childId,
                     title: identify('Care coverage needed'),
+                    timeSensitiveCare: true as const,
                     ...(day.school === 'closed' ? { careGap: true as const } : {}),
                     detail: `${stamp(gap.start)} – ${stamp(gap.end)}. Confirm who can cover this time.`,
                   }))
@@ -552,6 +556,9 @@ async function runWeeklyReview(
               childId: day.childId,
               title: covered.title,
               detail: covered.detail,
+              ...(day.extendedCare?.primaryDutyNeedsConfirmation && {
+                timeSensitiveCare: true as const,
+              }),
             });
           }
           if (day.extendedCare?.onCallUsed) for (const finding of gaps) finding.rotaBound = true;
@@ -567,6 +574,7 @@ async function runWeeklyReview(
               childId: day.childId,
               title: identify('Early pickup'),
               detail: `${stamp(day.pickupAt)}.${detail}`,
+              timeSensitiveCare: true,
             });
           }
           if (
@@ -583,6 +591,7 @@ async function runWeeklyReview(
               title: identify('School closed'),
               detail: `${date}.${coverage}`,
               closure: true,
+              ...(day.coverage !== 'covered' && { timeSensitiveCare: true as const }),
               ...(day.extendedCare?.onCallUsed && { rotaBound: true as const }),
               ...(day.coverage === 'covered' ? { coveredClosure: true as const } : {}),
             });
@@ -673,7 +682,11 @@ async function runWeeklyReview(
               )
             : [],
           at,
-        ).map(({ identity, ...finding }) => ({ ...finding, key: findingKey(identity) }))
+        ).map(({ identity, hasCareImpact, ...finding }) => ({
+          ...finding,
+          key: findingKey(identity),
+          ...(hasCareImpact && { timeSensitiveCare: true as const }),
+        }))
       : [];
     const currentSchool = boundSchool.filter(
       ({ expiresAt, occurrences }) =>
@@ -704,6 +717,7 @@ async function runWeeklyReview(
           ]),
           title: `Early dismissal all week, pickups at ${localTime}`,
           detail: item.childLabel.replace(/\s+/g, ' ').trim().slice(0, 80),
+          timeSensitiveCare: true,
         },
       ];
     });
@@ -716,13 +730,24 @@ async function runWeeklyReview(
     const items = [...new Map(fresh.map((finding) => [finding.key, finding])).values()].filter(
       ({ key }) => !seen.has(key) && !received.has(key),
     );
-    if (!lead) items.splice(7);
+    if (!lead) items.splice(weeklyReviewItemLimit);
+    const today = ownerLocalDay(timeZone, at);
+    const dueRenewals = renewals.filter(({ day, key }) => day === today && !seen.has(key));
+    // The Sunday review is the only scheduled opportunity for this T−3 date.
+    // Reserve one slot for an exact renewal after source and receipt validation,
+    // keeping time-sensitive care and the order of the other logistics findings.
+    if (
+      today === scheduledReviewDay &&
+      dueRenewals.length &&
+      items.length === weeklyReviewItemLimit
+    ) {
+      const deferrable = items.findLastIndex(({ timeSensitiveCare }) => !timeSensitiveCare);
+      if (deferrable >= 0) items.splice(deferrable, 1);
+    }
     const covered = complete && bindings.calendar && !expiredSources && !stalePickup;
     const birthdays =
       covered || items.length ? shipping.filter(({ key }) => !seen.has(key)).slice(0, 6) : [];
-    const currentRenewals = renewals
-      .filter(({ day, key }) => day === ownerLocalDay(timeZone, at) && !seen.has(key))
-      .slice(0, Math.max(0, 7 - items.length));
+    const currentRenewals = dueRenewals.slice(0, Math.max(0, weeklyReviewItemLimit - items.length));
     const holidayItem =
       bindings.holiday && holiday?.leadDay === ownerLocalDay(timeZone, at) ? holiday : null;
     const reviewTitle = reminder
@@ -1042,7 +1067,13 @@ async function runWeeklyReview(
         );
         const service = !checkVehicle
           ? []
-          : await firestoreVehicleCards(store, tx, agentId, clock(), 7 - candidate.itemCount);
+          : await firestoreVehicleCards(
+              store,
+              tx,
+              agentId,
+              clock(),
+              weeklyReviewItemLimit - candidate.itemCount,
+            );
         const notices = new FirestoreOwnerNoticeRepository(store, agentId);
         const destination =
           candidate.decision.messageId || service.length
@@ -1082,7 +1113,7 @@ async function runWeeklyReview(
           renewals,
         );
         const { decision: next, text, parts } = draft;
-        const vehicle = service.slice(0, 7 - draft.itemCount);
+        const vehicle = service.slice(0, weeklyReviewItemLimit - draft.itemCount);
         if (vehicle.length && !next.messageId) next.messageId = randomUUID();
         if (!next.messageId && !draft.complete) return null;
         if (next.messageId) {
@@ -1334,7 +1365,12 @@ async function runWeeklyReview(
         );
         const service = !checkVehicle
           ? []
-          : await sqlVehicleCards(tx, agentId, clock(), 7 - candidate.itemCount);
+          : await sqlVehicleCards(
+              tx,
+              agentId,
+              clock(),
+              weeklyReviewItemLimit - candidate.itemCount,
+            );
         const [primary] =
           candidate.decision.messageId || service.length
             ? await tx
@@ -1365,7 +1401,7 @@ async function runWeeklyReview(
           renewals,
         );
         const { decision: next, text, parts } = draft;
-        const vehicle = service.slice(0, 7 - draft.itemCount);
+        const vehicle = service.slice(0, weeklyReviewItemLimit - draft.itemCount);
         if (vehicle.length && !next.messageId) next.messageId = randomUUID();
         if (!next.messageId && !draft.complete) return null;
         if (next.messageId) {
