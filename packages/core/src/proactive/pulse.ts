@@ -889,6 +889,18 @@ function eventLeadFacts(event: BriefingCalendarEvent): unknown[] {
  * rather than being swallowed by the `proactive_moments` fence — the same
  * discipline `eventLeadMoments` already follows for a moved start time.
  */
+function calendarChangeUrgency(change: CalendarChange, now: Date): number {
+  const urgencyAt = (start: string | undefined) => {
+    if (!start || calendarSourceInstant(start) === undefined) return 0;
+    return timeUrgency(start, now, MOMENT_HORIZON_HOURS.interrupt * 60);
+  };
+  // A move can disrupt the plan at the old time even after the new time gets farther away.
+  return Math.max(
+    urgencyAt(change.start),
+    urgencyAt(change.kind === 'moved' ? change.previousStart : undefined),
+  );
+}
+
 export function calendarChangeMoments(
   changes: readonly CalendarChange[],
   timeZone: string,
@@ -902,9 +914,7 @@ export function calendarChangeMoments(
     const eventLabel = summary ? `"${summary}"` : 'An event';
     const declinedEventLabel = summary ? `"${summary}"` : 'an event';
     const cardTitle = summary || 'Calendar event';
-    const urgency = now
-      ? timeUrgency(change.start, now, MOMENT_HORIZON_HOURS.interrupt * 60)
-      : undefined;
+    const urgency = now ? calendarChangeUrgency(change, now) : undefined;
     const withUrgency = <T extends PulseMoment>(moment: T): T =>
       urgency === undefined ? moment : { ...moment, urgency };
     if (change.kind === 'unverified') {

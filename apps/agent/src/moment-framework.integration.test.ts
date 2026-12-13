@@ -34,9 +34,11 @@ import {
 import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { codeJobName, runCodeJob } from '../../../packages/core/src/memory/jobs.js';
+import { toSnapshotRow } from '../../../packages/core/src/proactive/calendar-diff.js';
 import {
   type PulseAuditReadback,
   type PulseDeps,
+  postgresPulseRepository,
   runPulse,
 } from '../../../packages/core/src/proactive/pulse.js';
 import { runBriefing } from '../../../packages/core/src/workflow/briefing.js';
@@ -430,6 +432,56 @@ describe('D1 moment framework', () => {
             const actualLead = await noticesFor(calendarTask.id);
             expect(actualLead.map(({ id }) => id)).toEqual([savedLead?.id]);
           }
+          setClock(+now + 24 * HOUR);
+          const calendarStore = persistence.pulse ?? postgresPulseRepository(db);
+          await settings.patchPulseKindPreferences(agentId, { 'event-lead': false });
+          const earlierOld = lead('Fictional rescheduled checkout', 5);
+          const laterOld = lead('Fictional afternoon revision', 240);
+          const moved = [lead(earlierOld.eventId, 300), lead(laterOld.eventId, 120)];
+          await calendarStore.syncCalendarSnapshot(agentId, {
+            cancelled: [],
+            seen: [earlierOld, laterOld].flatMap((event) => {
+              const snapshot = toSnapshotRow(event);
+              return snapshot ? [snapshot] : [];
+            }),
+            staleBefore: now,
+            now,
+          });
+          const readMoves: NonNullable<PulseDeps['calendarReader']> = async ({ timeMin }) => ({
+            complete: true,
+            events: moved.filter(({ start }) => Date.parse(start) >= +timeMin),
+          });
+          const runMoves = async () => {
+            const task = await scheduledTask('pulse');
+            return {
+              task,
+              result: await runPulse(
+                { db, persistence, calendarReader: readMoves },
+                { agentId, now, taskId: task.id },
+              ),
+            };
+          };
+          const firstMove = await runMoves();
+          expect(firstMove.result.delivered).toBe('calendar-moved');
+          const firstKey = `calendar-moved:fixture-calendar:${earlierOld.eventId}:${moved[0]?.start}`;
+          const secondKey = `calendar-moved:fixture-calendar:${laterOld.eventId}:${moved[1]?.start}`;
+          const [savedMove] = await noticesFor(firstMove.task.id);
+          expect(JSON.stringify(savedMove?.parts)).toContain(firstKey);
+          expect(await calendarStore.momentKeys(agentId, 'calendar-moved')).toEqual([firstKey]);
+          setClock(+now + 65 * 60_000);
+          const secondMove = await runMoves();
+          expect(secondMove.result.delivered).toBe('calendar-moved');
+          expect(JSON.stringify((await noticesFor(secondMove.task.id))[0]?.parts)).toContain(
+            secondKey,
+          );
+          setClock(+now + 65 * 60_000);
+          const replay = await runMoves();
+          expect(replay.result.delivered).toBeNull();
+          expect(await noticesFor(replay.task.id)).toEqual([]);
+          expect((await calendarStore.momentKeys(agentId, 'calendar-moved')).sort()).toEqual(
+            [firstKey, secondKey].sort(),
+          );
+
           expect(
             codeJobName({
               ...reviewTask,
