@@ -63,7 +63,11 @@ export function RouteCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const seconds = num(data.durationSeconds);
   const meters = num(data.distanceMeters);
   const mode = str(data.mode) || 'driving';
-  const clocks = savedCardRangeLabels(str(data.departAt), str(data.arriveAt), timeZone);
+  const departAt = str(data.departAt);
+  const arriveAt = str(data.arriveAt);
+  const clocks = savedCardRangeLabels(departAt, arriveAt, timeZone, {
+    disambiguateRepeatedHour: true,
+  });
   const steps = Array.isArray(data.steps) ? data.steps.map(rec).filter((s): s is Raw => !!s) : [];
   const light = snapshotSrc(data, 'light');
   const dark = snapshotSrc(data, 'dark');
@@ -123,7 +127,11 @@ export function RouteCard({ data, timeZone }: { data: Raw; timeZone: string }) {
         <p className="mt-1 text-xs text-muted">
           {MODE_WORD[mode] ? `By ${MODE_WORD[mode]} from ` : 'From '}
           {origin.current === true ? 'where you are' : str(origin.label)}
-          {clocks ? ` · leave ${clocks.start}, arrive ${clocks.end}` : ''}
+          {clocks
+            ? ` · leave ${clocks.start}, arrive ${clocks.end}`
+            : departAt || arriveAt
+              ? ' · Time unavailable'
+              : ''}
           {data.hasTolls === true ? ' · tolls' : ''}
         </p>
       </div>

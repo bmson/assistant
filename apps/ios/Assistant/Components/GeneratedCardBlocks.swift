@@ -336,7 +336,7 @@ struct GeneratedCardBlockView: View {
         case "countdown": countdown
         case "table": table
         case "chart": chart
-        case "checklist": GeneratedChecklist(items: ids("factIds").compactMap { facts[$0] }, storageKey: "generated-checklist.\(cardId).\(block.id)")
+        case "checklist": GeneratedChecklist(items: ids("factIds").compactMap { facts[$0] }, storageKey: "generated-checklist.\(cardId).\(block.id)", ownerTimeZoneID: ownerTimeZoneID)
         case "map": GeneratedPlacesMap(places: ids("placeFactIds").compactMap { facts[$0] }.filter { !$0.sensitive })
         default: EmptyView()
         }
@@ -354,14 +354,18 @@ struct GeneratedCardBlockView: View {
     @ViewBuilder
     private func value(_ fact: MessageResponseCard.GeneratedFact, font: Font = .callout.weight(.medium)) -> some View {
         if fact.sensitive {
-            SensitiveCardValue(fact: fact)
+            SensitiveCardValue(fact: fact, displayValue: factLabel(fact.value))
         } else {
-            Text(GeneratedCardValue.displayInstant(fact.value, ownerTimeZoneID: ownerTimeZoneID) ?? fact.value)
+            Text(factLabel(fact.value))
                 .font(font)
                 .foregroundStyle(ink)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
+    }
+
+    private func factLabel(_ value: String) -> String {
+        GeneratedCardValue.factLabel(value, ownerTimeZoneID: ownerTimeZoneID)
     }
 
     private func caption(_ text: String) -> some View {
@@ -428,7 +432,7 @@ struct GeneratedCardBlockView: View {
                 }
             }
             if let status = fact("statusFact"), !status.sensitive {
-                CardStatusPill(text: status.value)
+                CardStatusPill(text: factLabel(status.value))
             }
         }
         .accessibilityElement(children: .combine)
@@ -496,7 +500,7 @@ struct GeneratedCardBlockView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(accent)
                 if let duration = fact("durationFact"), !duration.sensitive {
-                    Text(duration.value)
+                    Text(factLabel(duration.value))
                         .font(.caption2.weight(.medium).monospacedDigit())
                         .foregroundStyle(muted)
                         .lineLimit(1)
@@ -522,7 +526,7 @@ struct GeneratedCardBlockView: View {
         if let time {
             VStack(alignment: trailing ? .trailing : .leading, spacing: 1) {
                 if time.sensitive {
-                    SensitiveCardValue(fact: time)
+                    SensitiveCardValue(fact: time, displayValue: factLabel(time.value))
                 } else if let reading = GeneratedCardValue.clockAndDay(time.value, ownerTimeZoneID: ownerTimeZoneID) {
                     Text(reading.time)
                         .font(CardStyle.figure)
@@ -531,7 +535,7 @@ struct GeneratedCardBlockView: View {
                         .font(.caption)
                         .foregroundStyle(muted)
                 } else {
-                    Text(time.value)
+                    Text(factLabel(time.value))
                         .font(CardStyle.value)
                         .foregroundStyle(ink)
                         .multilineTextAlignment(trailing ? .trailing : .leading)
@@ -604,7 +608,7 @@ struct GeneratedCardBlockView: View {
                                 .frame(minHeight: 14)
                         }
                     }
-                    Text(item.sensitive ? CardText.presentationLabel(item.label) : item.value)
+                    Text(item.sensitive ? CardText.presentationLabel(item.label) : factLabel(item.value))
                         .font(index == reached ? .callout.weight(.semibold) : .callout)
                         .foregroundStyle(index <= reached ? ink : muted)
                         .padding(.bottom, index < items.count - 1 ? 12 : 0)
@@ -663,15 +667,18 @@ struct GeneratedCardBlockView: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    if !shownElsewhere.contains(target.id),
-                       let reading = GeneratedCardValue.clockAndDay(target.value, ownerTimeZoneID: ownerTimeZoneID) {
-                        VStack(alignment: .trailing, spacing: 1) {
-                            Text(reading.time)
-                                .font(CardStyle.value.monospacedDigit())
-                                .foregroundStyle(ink)
-                            Text(reading.day)
-                                .font(.caption)
-                                .foregroundStyle(muted)
+                    if !shownElsewhere.contains(target.id) {
+                        if let reading = GeneratedCardValue.clockAndDay(target.value, ownerTimeZoneID: ownerTimeZoneID) {
+                            VStack(alignment: .trailing, spacing: 1) {
+                                Text(reading.time)
+                                    .font(CardStyle.value.monospacedDigit())
+                                    .foregroundStyle(ink)
+                                Text(reading.day)
+                                    .font(.caption)
+                                    .foregroundStyle(muted)
+                            }
+                        } else {
+                            Text(factLabel(target.value)).font(.caption).foregroundStyle(muted)
                         }
                     }
                 }
@@ -826,6 +833,7 @@ struct GeneratedCardBlockView: View {
 private struct GeneratedChecklist: View {
     let items: [MessageResponseCard.GeneratedFact]
     let storageKey: String
+    var ownerTimeZoneID: String? = nil
     @State private var checked: Set<String> = []
     @Environment(\.colorScheme) private var colorScheme
 
@@ -841,7 +849,7 @@ private struct GeneratedChecklist: View {
                             .foregroundStyle(checked.contains(item.id)
                                 ? AssistantTheme.accent(for: colorScheme)
                                 : AssistantTheme.inkMuted(for: colorScheme))
-                        Text(item.sensitive ? CardText.presentationLabel(item.label) : item.value)
+                        Text(item.sensitive ? CardText.presentationLabel(item.label) : GeneratedCardValue.factLabel(item.value, ownerTimeZoneID: ownerTimeZoneID))
                             .font(.callout)
                             .foregroundStyle(checked.contains(item.id)
                                 ? AssistantTheme.inkMuted(for: colorScheme)
@@ -949,6 +957,7 @@ enum GeneratedCardValue {
     private static let figure = try! Regex(#"^[^\d-]{0,3}(-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|-?\d+(?:\.\d+)?)\s*[^\d]{0,6}$"#)
     private static let offset = try! Regex(#"([+-])([01]\d|2[0-3]):?([0-5]\d)\z"#)
     private static let localDateTime = #"^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?\z"#
+    private static let clockFact = try! Regex(#"^(?:\d{4}-\d{2}-\d{2}[Tt ]\d{2}:|\d{1,2}(?::\d{2}(?::\d{2})?)?\s*(?:[ap]m\s*)?(?:UTC|GMT)(?:[+-][\d:]+)?$)"#, as: AnyRegexOutput.self).ignoresCase()
     private static let calendarDay: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.timeZone = .gmt
@@ -1008,9 +1017,14 @@ enum GeneratedCardValue {
         return (date, zone)
     }
 
-    static func sourceDisplayInstant(_ value: String) -> String? {
-        guard let (date, zone) = instant(value) else { return nil }
-        return date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: zone))
+    static func factLabel(
+        _ value: String, ownerTimeZoneID: String?, locale: Locale = .autoupdatingCurrent
+    ) -> String {
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.firstMatch(of: clockFact) != nil else {
+            return value
+        }
+        return displayInstant(text, ownerTimeZoneID: ownerTimeZoneID, locale: locale) ?? "Time unavailable"
     }
 
     static func displayInstant(
@@ -1029,12 +1043,22 @@ enum GeneratedCardValue {
     static func clockAndDay(
         _ value: String, ownerTimeZoneID: String?, locale: Locale = .autoupdatingCurrent
     ) -> (time: String, day: String)? {
-        guard let (date, sourceZone) = instant(value) else { return nil }
-        let zone = ownerTimeZoneID.flatMap(TimeZone.init(identifier:)) ?? sourceZone
+        guard let date = instant(value)?.date,
+              let zone = ownerTimeZoneID.flatMap(TimeZone.init(identifier:)) else { return nil }
         let time = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: zone)
             .timeZone(.localizedGMT(.short))
         let day = Date.FormatStyle(locale: locale, timeZone: zone).month(.abbreviated).day().weekday(.abbreviated)
         return (date.formatted(time), date.formatted(day))
+    }
+
+    static func isRepeatedClock(_ date: Date, in timeZone: TimeZone) -> Bool {
+        let offset = timeZone.secondsFromGMT(for: date)
+        return [-86_400.0, 86_400.0].contains { day in
+            let alternate = timeZone.secondsFromGMT(for: date.addingTimeInterval(day))
+            return alternate != offset && timeZone.secondsFromGMT(
+                for: date.addingTimeInterval(Double(offset - alternate))
+            ) == alternate
+        }
     }
 
     static func coordinate(_ value: String) -> CLLocationCoordinate2D? {

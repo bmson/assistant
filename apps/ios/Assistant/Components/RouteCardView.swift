@@ -248,7 +248,9 @@ struct RouteInfo: Hashable {
             style = style.weekday(.abbreviated).month(.abbreviated).day().year()
         }
         // The two wall clocks may run backward during a fall-back transition.
-        if timeZone.secondsFromGMT(for: departAt) != timeZone.secondsFromGMT(for: arriveAt) {
+        if timeZone.secondsFromGMT(for: departAt) != timeZone.secondsFromGMT(for: arriveAt) ||
+            GeneratedCardValue.isRepeatedClock(departAt, in: timeZone) ||
+            GeneratedCardValue.isRepeatedClock(arriveAt, in: timeZone) {
             style = style.timeZone(.specificName(.short))
         }
         return "leave \(departAt.formatted(style)), arrive \(arriveAt.formatted(style))"

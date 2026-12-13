@@ -35,6 +35,19 @@ extension APIModelsTests {
         XCTAssertEqual(try XCTUnwrap(route.arriveAt).timeIntervalSince(XCTUnwrap(route.departAt)), 1800)
     }
 
+    func testRouteClocksLabelEndpointsWithinOneRepeatedHour() throws {
+        let locale = Locale(identifier: "en_US")
+        for (start, end, offset) in [
+            ("2026-11-01T08:10:00Z", "2026-11-01T08:40:00Z", "PDT"),
+            ("2026-11-01T09:10:00Z", "2026-11-01T09:40:00Z", "PST"),
+        ] {
+            let route = try timedRoute(depart: start, arrive: end)
+            XCTAssertEqual(route.timeLabel(ownerTimeZoneID: "America/Los_Angeles", locale: locale)?
+                .replacingOccurrences(of: "\u{202F}", with: " "),
+                           "leave 1:10 AM \(offset), arrive 1:40 AM \(offset)")
+        }
+    }
+
     func testRouteClocksAvoidGuessingMissingOrInvalidAuthority() throws {
         let depart = "2026-11-26T07:45:00Z", arrive = "2026-11-26T08:15:00Z"
         let route = try timedRoute(depart: depart, arrive: arrive)
@@ -2901,10 +2914,15 @@ final class APIModelsTests: XCTestCase {
                        GeneratedCardValue.instant("2026-11-01T09:30:00Z")?.date)
         XCTAssertNil(GeneratedCardValue.displayInstant(first, ownerTimeZoneID: nil))
         XCTAssertNil(GeneratedCardValue.displayInstant(first, ownerTimeZoneID: "Not/A_TimeZone"))
-        let sourceClock = try XCTUnwrap(GeneratedCardValue.clockAndDay(before, ownerTimeZoneID: nil, locale: locale))
-        XCTAssertTrue(sourceClock.day.contains("Nov 26"))
-        XCTAssertTrue(sourceClock.time.hasPrefix("7:45"))
-        XCTAssertTrue(sourceClock.time.hasSuffix("GMT") || sourceClock.time.hasSuffix("GMT+0"))
+        XCTAssertNil(GeneratedCardValue.clockAndDay(before, ownerTimeZoneID: nil, locale: locale))
+        XCTAssertNil(GeneratedCardValue.clockAndDay(before, ownerTimeZoneID: "Not/A_TimeZone", locale: locale))
+        XCTAssertEqual(GeneratedCardValue.factLabel(before, ownerTimeZoneID: nil), "Time unavailable")
+        XCTAssertEqual(GeneratedCardValue.factLabel("07:45 UTC", ownerTimeZoneID: zone), "Time unavailable")
+        XCTAssertEqual(GeneratedCardValue.factLabel("2026-11-26T07:45:00", ownerTimeZoneID: zone), "Time unavailable")
+        XCTAssertEqual(GeneratedCardValue.factLabel("2026-11-26", ownerTimeZoneID: zone), "2026-11-26")
+        XCTAssertEqual(GeneratedCardValue.factLabel("Gate A7", ownerTimeZoneID: nil), "Gate A7")
+        XCTAssertEqual(GeneratedCardValue.factLabel(before, ownerTimeZoneID: zone, locale: locale),
+                       GeneratedCardValue.displayInstant(before, ownerTimeZoneID: zone, locale: locale))
         for invalid in ["2026-11-26", "2026-11-26T07:45:00", "2026-11-26T07:45:00+25:00", "2026-02-30T00:00Z"] {
             XCTAssertNil(GeneratedCardValue.instant(invalid))
         }
@@ -3031,10 +3049,14 @@ final class APIModelsTests: XCTestCase {
             return XCTFail("Expected a generated card")
         }
         XCTAssertEqual(generated.actions.first?.startFact, "when")
-        let shared = GeneratedCardValue.shareText(generated)
+        let shared = GeneratedCardValue.shareText(generated, ownerTimeZoneID: "Asia/Tokyo", locale: Locale(identifier: "en_US"))
+        XCTAssertTrue(shared.contains("Oct 3, 2026"))
+        XCTAssertTrue(shared.contains("11:30"))
+        let unknownZone = GeneratedCardValue.shareText(generated, ownerTimeZoneID: nil)
+        XCTAssertTrue(unknownZone.contains("Showtime: Time unavailable"))
         XCTAssertTrue(shared.hasPrefix("Movie ticket\nMovie: Dune"))
         XCTAssertFalse(shared.contains("MV-4829"))
-        XCTAssertFalse(shared.contains("2026-10-02T19:30"), "times are shared on their own clock, not as ISO")
+        XCTAssertFalse(shared.contains("2026-10-02T19:30"), "shared clocks use the owner zone")
     }
 
     func testGeneratedCardCarriesTheStepsBehindIt() {

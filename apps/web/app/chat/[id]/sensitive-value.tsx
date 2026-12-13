@@ -25,12 +25,14 @@ function actionLabel(revealed: boolean, label: string): string {
 
 export function SensitiveValue({
   value,
+  displayValue = value,
   label,
   revealed,
   onToggle,
   className = '',
 }: {
   value: string;
+  displayValue?: string;
   /** The fact's own label ("Booking reference") — the button is named for it. */
   label: string;
   revealed: boolean;
@@ -51,11 +53,11 @@ export function SensitiveValue({
         title={action}
         className={`-mx-1 rounded px-1 text-left font-mono break-all motion-safe:transition-colors hover:bg-sunken/70 ${focusRing} ${className}`}
       >
-        <span aria-hidden="true">{revealed ? value : '*'.repeat(value.length)}</span>
+        <span aria-hidden="true">{revealed ? displayValue : '*'.repeat(value.length)}</span>
       </button>
       {revealed ? (
         <span id={valueId} className="sr-only" role="status">
-          {value}
+          {displayValue}
         </span>
       ) : null}
     </>
