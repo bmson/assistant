@@ -8,6 +8,7 @@ import {
   sameCommitmentSnooze,
 } from './commitment-snooze.js';
 import { morningGiftThanksKey, storedGiftThankYouReference } from './gift-thank-you.js';
+import { newsDigestKind, savedMorningNewsSection } from './news-briefing.js';
 import { isMorningCalendarFindingKey, savedMorningStackParts } from './notifications.js';
 import { commitmentDueMomentKey } from './pulse.js';
 import type { PulseMailFeedbackReason, PulseMailFeedbackReceipt } from './pulse-mail-feedback.js';
@@ -223,6 +224,7 @@ const eveningCards = {
 
 export const scheduledRatingKinds: ReadonlySet<string> = new Set([
   ...rankedMorningRatingKinds,
+  newsDigestKind,
   ...Object.values(eveningCards).map(([, kind]) => kind),
   'scheduled-reminder',
 ]);
@@ -247,7 +249,11 @@ export function scheduledRatingCards(
   parts: unknown,
   taskId: string,
 ) {
-  if (source === 'morning-stack') return rankedMorningRatingCards(parts, taskId);
+  if (source === 'morning-stack') {
+    const ranked = rankedMorningRatingCards(parts, taskId);
+    const news = savedMorningNewsSection(parts, taskId);
+    return news ? [...ranked, { ...news, kind: newsDigestKind }] : ranked;
+  }
   if (!Array.isArray(parts)) return [];
   const counts = new Map<string, number>();
   for (const part of parts) {

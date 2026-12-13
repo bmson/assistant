@@ -6,7 +6,7 @@ import {
 } from './briefing.js';
 import type { CostEvidence } from './cost-evidence.js';
 import { hasEveningCommitmentCheck } from './evening-look-ahead.js';
-import { savedNewsStories } from './news-briefing.js';
+import { newsDigestKind, newsDigestMomentKey, savedMorningNewsSection } from './news-briefing.js';
 import { isWatchdogOutageDeliveryKey, WATCHDOG_OUTAGE_TEXT } from './notification-delivery.js';
 import { savedMorningStackParts } from './notifications.js';
 import { morningCalendarBirthdayKey, morningCalendarBirthdayKind } from './occasion-reminders.js';
@@ -170,12 +170,6 @@ type BriefingTask = Pick<
   | 'externalEventId'
   | 'parentTaskId'
 >;
-const newsDigestKind = 'news-digest';
-
-function newsDigestMomentKey(taskId: string) {
-  return `${newsDigestKind}:${taskId}`;
-}
-
 type BriefingMessage = Pick<
   Records['messages'],
   'id' | 'role' | 'origin' | 'parts' | 'taskId' | 'hiddenAt' | 'channelMessageId'
@@ -248,22 +242,14 @@ export function briefingCostPublication(
     );
     const canonicalPublication =
       message.id === morningKey || message.channelMessageId === morningKey;
-    const stories =
-      canonicalPublication &&
-      isScheduledMorningStackActivityTask(task) &&
-      ranked &&
-      Array.isArray(ranked.sections) &&
-      ranked.sections.filter((section) => section?.type === 'news').length === 1
-        ? savedNewsStories([message.parts[ranked.firstCardIndex - 1]])
-        : [];
+    const news =
+      canonicalPublication && isScheduledMorningStackActivityTask(task)
+        ? savedMorningNewsSection(message.parts, task.id)
+        : null;
     const cardKeys = base.cardKeys.filter(
       (key) => !key.startsWith(`${morningCalendarBirthdayKind}:`) || birthdays.has(key),
     );
-    if (
-      stories.length > 0 &&
-      stories.every(({ title, reason }) => title.trim() && reason.value.trim())
-    )
-      cardKeys.push(newsDigestMomentKey(task.id));
+    if (news) cardKeys.push(news.cardId);
     return {
       ...base,
       cardKeys,
