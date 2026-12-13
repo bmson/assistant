@@ -1,22 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import {
-  createPostgresSettingsPersistence,
-  createSettingsFacade,
-} from '@assistant/application/settings';
+import { createSettingsFacade } from '@assistant/application/settings';
 import { resetConfigForTest } from '@assistant/config';
 import { type ExecutorDeps, executeTask } from '@assistant/core';
-import {
-  agents,
-  assertPostgresInstallationOwner,
-  commitments,
-  conversations,
-  createPostgresExecutionPersistence,
-  type Db,
-  emailIngest,
-  messages,
-  notificationPrefs,
-  proactivePings,
-} from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
   createFirestoreSettingsPersistence,
@@ -28,15 +13,13 @@ import {
   extractPracticeChangeMail,
   notificationLeg,
   type PulseRepository,
+  type Records,
 } from '@assistant/persistence';
-import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { toSnapshotRow } from '../../../packages/core/src/proactive/calendar-diff.js';
-import { postgresPulseRepository } from '../../../packages/core/src/proactive/pulse.js';
 import { encodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { policyGatedOutOfBand } from './deps.js';
-import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 const timezone = 'America/Los_Angeles';
 const sleepDefaults = {
@@ -49,40 +32,7 @@ const quiet = { quietStartMin: 22 * 60, quietEndMin: 7 * 60 };
 const futureKind = 'synthetic-future-kind';
 const space = { provider: 'synthetic', model: 'e5-kinds', dimensions: 1536, revision: '1' };
 
-async function fixture(driver: 'postgres' | 'firestore') {
-  if (driver === 'postgres') {
-    const { db, close } = await createIsolatedTestDatabase();
-    const agentId = await assertPostgresInstallationOwner(db);
-    await db.update(agents).set({ timezone }).where(eq(agents.id, agentId));
-    return {
-      db,
-      agentId,
-      close,
-      settings: createPostgresSettingsPersistence(db),
-      execution: createPostgresExecutionPersistence(db),
-      pulse: postgresPulseRepository(db),
-      seedFutureKind: () =>
-        db.insert(notificationPrefs).values({ agentId, disabledPulseKinds: [futureKind] }),
-      async seedCommitment(now: Date) {
-        const [conversation] = await db
-          .insert(conversations)
-          .values({ agentId, channel: 'chat' })
-          .returning();
-        if (!conversation) throw new Error('Synthetic conversation missing');
-        await db
-          .insert(commitments)
-          .values({ ...commitmentAt(now), agentId, conversationId: conversation.id });
-      },
-      seedMail: (row: typeof emailIngest.$inferInsert) => db.insert(emailIngest).values(row),
-      readNotices: (taskId: string) =>
-        db
-          .select({ id: messages.id, text: messages.text, parts: messages.parts })
-          .from(messages)
-          .where(eq(messages.taskId, taskId)),
-      readPings: () => db.select().from(proactivePings).where(eq(proactivePings.agentId, agentId)),
-    };
-  }
-
+async function fixture() {
   const store = emulatorStore();
   const agentId = randomUUID();
   const time = new Date();
@@ -106,7 +56,7 @@ async function fixture(driver: 'postgres' | 'firestore') {
           throw new Error('Unexpected SQL read');
         },
       },
-    ) as Db,
+    ) as ExecutorDeps['db'],
     agentId,
     close: () => disposeStore(store),
     settings: createFirestoreSettingsPersistence(store, agentId),
@@ -126,8 +76,7 @@ async function fixture(driver: 'postgres' | 'firestore') {
         .doc('commitments', row.id)
         .set({ ...row, agentId, conversationId: randomUUID() });
     },
-    seedMail: (row: typeof emailIngest.$inferInsert) => {
-      if (!row.id) throw new Error('Synthetic email ID missing');
+    seedMail: (row: Partial<Records['emailIngest']> & { id: string }) => {
       return store.doc('emailIngest', row.id).set(encodeRecord(row));
     },
     async readNotices(taskId: string) {
@@ -166,488 +115,481 @@ function commitmentAt(now: Date) {
   };
 }
 
-for (const driver of ['postgres', 'firestore'] as const) {
-  it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
-    `${driver} applies live kind choices at scheduled admission and preserves earlier notices and policy receipts`,
-    { timeout: 150_000 },
-    async () => {
-      const f = await fixture(driver);
-      try {
-        const { agentId, pulse } = f;
-        const facade = createSettingsFacade(f.settings);
-        const settings = f.settings.settings;
-        const readKinds = async () => (await facade.getPulseKindSettings(agentId)).kinds;
-        const cancellation = async () =>
-          (await readKinds()).find(({ id }) => id === 'calendar-cancelled')?.enabled;
-        expect(await readKinds()).toHaveLength(11);
-        expect(await readKinds()).toContainEqual({
-          id: 'commitment-closed',
-          title: 'Completed email follow-ups',
-          enabled: true,
-        });
-        expect((await readKinds()).every(({ enabled }) => enabled)).toBe(true);
-        await f.seedFutureKind();
-        await Promise.all([
-          facade.updateDailyAlertLimit(agentId, 5),
-          facade.updateQuietHours(agentId, quiet),
-          facade.updatePulseKindSettings(agentId, { 'mail-action': false }),
-          facade.updatePulseKindSettings(agentId, { 'calendar-moved': false }),
-        ]);
-        expect(await settings.getNotificationPrefs(agentId)).toEqual({
-          ...quiet,
-          ...sleepDefaults,
-          ambientDailyCap: 5,
-        });
-        expect((await settings.getDisabledPulseKinds(agentId)).sort()).toEqual([
-          'calendar-moved',
-          'mail-action',
-          futureKind,
-        ]);
-        expect(await cancellation()).toBe(true);
-
-        const policy = f.execution.nudgePolicy;
-        if (!policy) throw new Error('Synthetic phone policy missing');
-        const transport = vi.fn(async () => notificationLeg('push', 'delivered'));
-        const notifyOwner = vi.fn(
-          policyGatedOutOfBand(
-            policy,
-            async () => {
-              const owner = await settings.getOwner();
-              if (!owner) throw new Error('Synthetic owner missing');
-              return owner;
-            },
-            { notifyOwner: transport, notifyApprovals: async () => undefined },
-          ).notifyOwner,
-        );
-        const observedAdmissions: Array<{ kind: string; outcome: string; momentId?: string }> = [];
-        const evidence = [];
-        for (const stage of [
-          {
-            name: 'on',
-            time: '2026-08-26T16:00:00Z',
-            expected: 'calendar-cancelled',
-            reason: null,
-          },
-          {
-            name: 'in-flight-off',
-            time: '2026-08-27T16:00:00Z',
-            expected: 'commitment-due',
-            reason: null,
-          },
-          { name: 'still-off', time: '2026-08-28T16:00:00Z', expected: null, reason: null },
-          {
-            name: 'on-again-quiet',
-            time: '2026-08-29T08:00:00Z',
-            expected: 'calendar-cancelled',
-            reason: 'quiet-hours',
-          },
-          {
-            name: 'on-again-cap',
-            time: '2026-08-30T16:00:00Z',
-            expected: 'calendar-cancelled',
-            reason: 'daily-cap',
-          },
-        ]) {
-          const now = new Date(stage.time);
-          const event = {
-            calendarId: 'synthetic-calendar',
-            eventId: stage.name,
-            calendar: 'Synthetic Calendar',
-            summary: `Synthetic meeting: ${stage.name}`,
-            allDay: false,
-            start: new Date(now.getTime() + 2 * 3600_000).toISOString(),
-            end: new Date(now.getTime() + 3 * 3600_000).toISOString(),
-            status: 'confirmed',
-          };
-          const row = toSnapshotRow(event);
-          if (!row) throw new Error('Synthetic calendar row missing');
-          await pulse.syncCalendarSnapshot(agentId, {
-            seen: [row],
-            cancelled: [],
-            now,
-            staleBefore: now,
-          });
-          if (stage.name === 'in-flight-off') await f.seedCommitment(now);
-          if (stage.name === 'on-again-quiet')
-            await facade.updatePulseKindSettings(agentId, { 'calendar-cancelled': true });
-
-          const deps: ExecutorDeps = {
-            db: f.db,
-            persistence: {
-              ...f.execution,
-              pulse: new Proxy<PulseRepository>(pulse, {
-                get(target, key) {
-                  if (key !== 'admitNotice') {
-                    const member: unknown = Reflect.get(target, key);
-                    return typeof member === 'function' ? member.bind(target) : member;
-                  }
-                  return async (input: Parameters<PulseRepository['admitNotice']>[0]) => {
-                    if (
-                      stage.name === 'in-flight-off' &&
-                      input.moment.kind === 'calendar-cancelled'
-                    ) {
-                      expect(await cancellation()).toBe(true);
-                      await facade.updatePulseKindSettings(agentId, {
-                        'calendar-cancelled': false,
-                      });
-                    }
-                    const result = await target.admitNotice(input);
-                    observedAdmissions.push({
-                      kind: input.moment.kind,
-                      outcome: result.status,
-                      ...(result.status === 'persisted' ? { momentId: result.momentId } : {}),
-                    });
-                    return result;
-                  };
-                },
-              }),
-            },
-            router: {} as ExecutorDeps['router'],
-            dispatcher: {} as ExecutorDeps['dispatcher'],
-            notifyOwner,
-            calendarReader: async () => ({
-              complete: true,
-              events: [{ ...event, status: 'cancelled' }],
-            }),
-          };
-          const { task } = await f.execution.tasks.createTask({
-            agentId,
-            type: 'scheduled',
-            trust: 'assistant',
-            trigger: { source: 'schedule', payload: { job: 'pulse.check' } },
-          });
-          vi.useFakeTimers({ toFake: ['Date'], now });
-          try {
-            if (stage.reason === 'daily-cap') {
-              await facade.updateDailyAlertLimit(agentId, 1);
-              // Consume the owner's local-day phone allowance independently of Pulse admission.
-              await notifyOwner({
-                urgency: 'ambient',
-                text: 'Synthetic independently allowed alert',
-                deliveryKey: 'e5-cap-seed',
-              });
-            }
-            const result = await executeTask(deps, task.id);
-            expect(result.outcome).toBe('done');
-            expect(result.detail).toContain(stage.expected ?? 'kind-disabled');
-          } finally {
-            vi.useRealTimers();
-          }
-          const notices = await f.readNotices(task.id);
-          expect(notices).toHaveLength(stage.expected ? 1 : 0);
-          const pings = await f.readPings();
-          const admitted = observedAdmissions.at(-1);
-          const call = notifyOwner.mock.calls.findIndex(
-            ([input]) => input.pulseMomentId && input.pulseMomentId === admitted?.momentId,
-          );
-          const ping = pings.find(
-            (receipt) => receipt.pulseMomentId && receipt.pulseMomentId === admitted?.momentId,
-          );
-          if (stage.expected) {
-            expect(admitted).toMatchObject({ kind: stage.expected, outcome: 'persisted' });
-            expect(call).toBeGreaterThanOrEqual(0);
-            expect(await notifyOwner.mock.results[call]?.value).toEqual(
-              stage.reason
-                ? notificationLeg('out-of-band', 'held', stage.reason)
-                : notificationLeg('push', 'delivered'),
-            );
-            if (stage.reason)
-              expect(ping).toMatchObject({ reason: stage.reason, delivered: false });
-            else
-              expect(pings.find((row) => row.createdAt.getTime() === now.getTime())).toMatchObject({
-                reason: null,
-                delivered: true,
-              });
-          } else {
-            expect(admitted).toEqual({ kind: 'calendar-cancelled', outcome: 'kind-disabled' });
-            expect(call).toBe(-1);
-            expect(pings.some(({ createdAt }) => createdAt.getTime() === now.getTime())).toBe(
-              false,
-            );
-          }
-          const snapshot = await pulse.calendarSnapshot(agentId);
-          expect(snapshot.find(({ eventId }) => eventId === event.eventId)).toBeUndefined();
-          expect(await cancellation()).toBe(!['in-flight-off', 'still-off'].includes(stage.name));
-          evidence.push({
-            stage: stage.name,
-            taskId: task.id,
-            notices,
-            ping,
-            delivery: await notifyOwner.mock.results[call]?.value,
-          });
-        }
-        expect(observedAdmissions.map(({ kind, outcome }) => [kind, outcome])).toEqual([
-          ['calendar-cancelled', 'persisted'],
-          ['calendar-cancelled', 'kind-disabled'],
-          ['commitment-due', 'persisted'],
-          ['calendar-cancelled', 'kind-disabled'],
-          ['calendar-cancelled', 'persisted'],
-          ['calendar-cancelled', 'persisted'],
-        ]);
-        expect(await pulse.momentKeys(agentId, 'calendar-cancelled')).toHaveLength(3);
-        expect((await f.readPings()).filter(({ pulseMomentId }) => pulseMomentId)).toHaveLength(2);
-        expect(await settings.countHeldPings(agentId, new Date('2026-08-29T07:59:00Z'))).toEqual({
-          quietHours: 1,
-          dailyCap: 1,
-        });
-        expect(await settings.getNotificationPrefs(agentId)).toEqual({
-          ...quiet,
-          ...sleepDefaults,
-          ambientDailyCap: 1,
-        });
-        expect((await settings.getDisabledPulseKinds(agentId)).sort()).toEqual([
-          'calendar-moved',
-          'mail-action',
-          futureKind,
-        ]);
-        expect(transport).toHaveBeenCalledTimes(3);
-        console.info(
-          'E5 Pulse kind receipt evidence ' +
-            JSON.stringify({ driver, agentId, evidence, observedAdmissions }),
-        );
-      } finally {
-        await f.close();
-      }
-    },
-  );
-}
-
-for (const driver of ['postgres', 'firestore'] as const) {
-  it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
-    `lets enabled mail kinds compete within the scheduled provider budget on ${driver}`,
-    { timeout: 150_000 },
-    async () => {
-      const f = await fixture(driver);
+it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+  'applies live kind choices at scheduled admission and preserves earlier notices and policy receipts on Firestore',
+  { timeout: 150_000 },
+  async () => {
+    const f = await fixture();
+    try {
       const { agentId, pulse } = f;
       const facade = createSettingsFacade(f.settings);
-      vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
-      resetConfigForTest();
-      try {
-        await facade.updatePulseKindSettings(agentId, { 'mail-action': false });
-        const heads = new Map<string, { latestMessageId: string; latestReceivedAt: Date }>();
-        const seedSources = async (now: Date, day: number) => {
-          const receivedAt = new Date(now.getTime() - 4 * 3600_000);
-          const seed = async (name: string, importance: number, body = '') => {
-            const id = randomUUID();
-            const providerThreadId = `thread-${name}-${day}`;
-            const fromEmail = `${name}@example.test`;
-            const provenance: EmailContentProvenanceSnapshot = {
-              version: 1,
-              mode: 'direct',
-              authenticated: true,
-              sourceLength: body.length,
-              storedLength: body.length,
-              sourceHash: id,
-              bodyHash: id,
-              messageHash: id,
-              prefixLength: 0,
-              hasExternalOrUnknown: false,
-              spans: [{ start: 0, end: body.length, author: 'sender' }],
-              parts: [],
-            };
-            const practice = extractPracticeChangeMail(body, provenance, receivedAt, timezone);
-            const billEvidence = extractBillEmailEvidence({
-              agentId,
-              issuer: fromEmail,
-              body,
-              provenance,
-            });
-            const channelMessageId = `gmail:${id}`;
-            await f.seedMail({
-              id,
-              agentId,
-              channelMessageId,
-              providerThreadId,
-              providerMessageId: id,
-              providerReceivedAt: receivedAt,
-              fromEmail,
-              subject: name,
-              contentTrust: 'known',
-              authenticated: true,
-              ingestMode: 'direct',
-              hasExternalOrUnknown: false,
-              admittedSourceId: id,
-              admittedSourceKind: 'message',
-              pipelineStage: 'message_persisted',
-              scoreStatus: 'prepared',
-              messagePersisted: true,
-              actionable: true,
-              importance,
-              dates: practice ? [practice] : [],
-              billEvidence,
-              obligationStatus: 'unknown',
-              obligationVersion: 0,
-              createdAt: receivedAt,
-              updatedAt: receivedAt,
-            });
-            heads.set(providerThreadId, { latestMessageId: id, latestReceivedAt: receivedAt });
-            return { channelMessageId, providerThreadId, practice, billEvidence };
-          };
-          for (let index = 0; index < 5; index++) await seed(`routine-${index}`, 5);
-          const practice = await seed(
-            'practice',
-            4,
-            'Thursday, November ' +
-              day +
-              ' practice has moved from 4:30 PM at South Field to 5:30 PM at North Field.',
-          );
-          const bill = await seed(
-            'invoice',
-            4,
-            `Invoice ALDER-${day}: USD 24.00 is due on November ${day}, 2026.`,
-          );
-          if (!practice.practice || bill.billEvidence?.kind !== 'invoice')
-            throw new Error('Synthetic practice and bill facts must qualify');
-          return {
-            practiceKey: `mail-action:${practice.channelMessageId}`,
-            practiceThread: practice.providerThreadId,
-            billKey: billDueMomentKey(bill.billEvidence.identity),
-            billThread: bill.providerThreadId,
-          };
-        };
+      const settings = f.settings.settings;
+      const readKinds = async () => (await facade.getPulseKindSettings(agentId)).kinds;
+      const cancellation = async () =>
+        (await readKinds()).find(({ id }) => id === 'calendar-cancelled')?.enabled;
+      expect(await readKinds()).toHaveLength(11);
+      expect(await readKinds()).toContainEqual({
+        id: 'commitment-closed',
+        title: 'Completed email follow-ups',
+        enabled: true,
+      });
+      expect((await readKinds()).every(({ enabled }) => enabled)).toBe(true);
+      await f.seedFutureKind();
+      await Promise.all([
+        facade.updateDailyAlertLimit(agentId, 5),
+        facade.updateQuietHours(agentId, quiet),
+        facade.updatePulseKindSettings(agentId, { 'mail-action': false }),
+        facade.updatePulseKindSettings(agentId, { 'calendar-moved': false }),
+      ]);
+      expect(await settings.getNotificationPrefs(agentId)).toEqual({
+        ...quiet,
+        ...sleepDefaults,
+        ambientDailyCap: 5,
+      });
+      expect((await settings.getDisabledPulseKinds(agentId)).sort()).toEqual([
+        'calendar-moved',
+        'mail-action',
+        futureKind,
+      ]);
+      expect(await cancellation()).toBe(true);
 
-        const admissions: Array<{ kind: string; key: string; status: string }> = [];
-        let optOutKey: string | undefined;
-        let failProvisionalRead = false;
-        const rankingReads: number[] = [];
-        const pulseWithProbe = new Proxy<PulseRepository>(pulse, {
-          get(target, key) {
-            if (key === 'rankingState' && failProvisionalRead) {
-              return async (owner: string, keys: string[]) => {
-                rankingReads.push(keys.length);
-                if (!keys.length && rankingReads.length === 1)
-                  throw new Error('Synthetic provisional preference read failed');
-                return target.rankingState?.(owner, keys);
-              };
-            }
-            if (key === 'admitNotice') {
-              return async (input: Parameters<PulseRepository['admitNotice']>[0]) => {
-                if (input.moment.key === optOutKey) {
-                  await facade.updatePulseKindSettings(agentId, { 'bill-due': false });
-                }
-                const result = await target.admitNotice(input);
-                admissions.push({
-                  kind: input.moment.kind,
-                  key: input.moment.key,
-                  status: result.status,
-                });
-                return result;
-              };
-            }
-            const member: unknown = Reflect.get(target, key);
-            return typeof member === 'function' ? member.bind(target) : member;
+      const policy = f.execution.nudgePolicy;
+      if (!policy) throw new Error('Synthetic phone policy missing');
+      const transport = vi.fn(async () => notificationLeg('push', 'delivered'));
+      const notifyOwner = vi.fn(
+        policyGatedOutOfBand(
+          policy,
+          async () => {
+            const owner = await settings.getOwner();
+            if (!owner) throw new Error('Synthetic owner missing');
+            return owner;
           },
+          { notifyOwner: transport, notifyApprovals: async () => undefined },
+        ).notifyOwner,
+      );
+      const observedAdmissions: Array<{ kind: string; outcome: string; momentId?: string }> = [];
+      const evidence = [];
+      for (const stage of [
+        {
+          name: 'on',
+          time: '2026-08-26T16:00:00Z',
+          expected: 'calendar-cancelled',
+          reason: null,
+        },
+        {
+          name: 'in-flight-off',
+          time: '2026-08-27T16:00:00Z',
+          expected: 'commitment-due',
+          reason: null,
+        },
+        { name: 'still-off', time: '2026-08-28T16:00:00Z', expected: null, reason: null },
+        {
+          name: 'on-again-quiet',
+          time: '2026-08-29T08:00:00Z',
+          expected: 'calendar-cancelled',
+          reason: 'quiet-hours',
+        },
+        {
+          name: 'on-again-cap',
+          time: '2026-08-30T16:00:00Z',
+          expected: 'calendar-cancelled',
+          reason: 'daily-cap',
+        },
+      ]) {
+        const now = new Date(stage.time);
+        const event = {
+          calendarId: 'synthetic-calendar',
+          eventId: stage.name,
+          calendar: 'Synthetic Calendar',
+          summary: `Synthetic meeting: ${stage.name}`,
+          allDay: false,
+          start: new Date(now.getTime() + 2 * 3600_000).toISOString(),
+          end: new Date(now.getTime() + 3 * 3600_000).toISOString(),
+          status: 'confirmed',
+        };
+        const row = toSnapshotRow(event);
+        if (!row) throw new Error('Synthetic calendar row missing');
+        await pulse.syncCalendarSnapshot(agentId, {
+          seen: [row],
+          cancelled: [],
+          now,
+          staleBefore: now,
         });
-        const reader = vi.fn(async ({ threadId }: { threadId: string }) => {
-          const head = heads.get(threadId);
-          return head ? { threadId, ...head } : null;
-        });
-        const notifyOwner = vi.fn(async () => notificationLeg('push', 'delivered'));
-        const run = async (now: Date, expected: string) => {
-          reader.mockClear();
-          const { task } = await f.execution.tasks.createTask({
-            agentId,
-            type: 'scheduled',
-            trust: 'assistant',
-            trigger: { source: 'schedule', payload: { job: 'pulse.check' } },
-          });
-          vi.useFakeTimers({ toFake: ['Date'], now });
-          try {
-            const result = await executeTask(
-              {
-                db: f.db,
-                persistence: { ...f.execution, pulse: pulseWithProbe },
-                router: {} as ExecutorDeps['router'],
-                dispatcher: {} as ExecutorDeps['dispatcher'],
-                emailThreadReader: reader,
-                notifyOwner,
+        if (stage.name === 'in-flight-off') await f.seedCommitment(now);
+        if (stage.name === 'on-again-quiet')
+          await facade.updatePulseKindSettings(agentId, { 'calendar-cancelled': true });
+
+        const deps: ExecutorDeps = {
+          db: f.db,
+          persistence: {
+            ...f.execution,
+            pulse: new Proxy<PulseRepository>(pulse, {
+              get(target, key) {
+                if (key !== 'admitNotice') {
+                  const member: unknown = Reflect.get(target, key);
+                  return typeof member === 'function' ? member.bind(target) : member;
+                }
+                return async (input: Parameters<PulseRepository['admitNotice']>[0]) => {
+                  if (
+                    stage.name === 'in-flight-off' &&
+                    input.moment.kind === 'calendar-cancelled'
+                  ) {
+                    expect(await cancellation()).toBe(true);
+                    await facade.updatePulseKindSettings(agentId, {
+                      'calendar-cancelled': false,
+                    });
+                  }
+                  const result = await target.admitNotice(input);
+                  observedAdmissions.push({
+                    kind: input.moment.kind,
+                    outcome: result.status,
+                    ...(result.status === 'persisted' ? { momentId: result.momentId } : {}),
+                  });
+                  return result;
+                };
               },
-              task.id,
-            );
-            expect(result.outcome).toBe('done');
-            expect(result.detail).toContain(expected);
-          } finally {
-            vi.useRealTimers();
-          }
-          const reads = reader.mock.calls.map(([{ threadId }]) => threadId);
-          expect(reads.length).toBeLessThanOrEqual(5);
-          return { taskId: task.id, notices: await f.readNotices(task.id), reads };
-        };
-        const expectSaved = (runResult: Awaited<ReturnType<typeof run>>, key: string) => {
-          expect(runResult.notices).toHaveLength(1);
-          expect(runResult.notices[0]?.parts).toEqual(
-            expect.arrayContaining([
-              expect.objectContaining({
-                type: 'data-card',
-                data: expect.objectContaining({ id: key }),
-              }),
-            ]),
-          );
-        };
-
-        const firstDay = new Date('2026-11-19T22:30:00Z');
-        const first = await seedSources(firstDay, 19);
-        const bill = await run(firstDay, 'bill-due');
-        expect(bill.reads).toContain(first.practiceThread);
-        expect(bill.reads).toContain(first.billThread);
-        expectSaved(bill, first.billKey);
-        const practice = await run(new Date('2026-11-19T23:35:00Z'), 'practice-change');
-        expectSaved(practice, first.practiceKey);
-        const repeat = await run(new Date('2026-11-20T00:40:00Z'), 'kind-disabled');
-        expect(repeat.notices).toEqual([]);
-        expect(await f.readNotices(bill.taskId)).toEqual(bill.notices);
-        expect(await f.readNotices(practice.taskId)).toEqual(practice.notices);
-
-        const laterDay = new Date('2026-11-26T22:30:00Z');
-        const later = await seedSources(laterDay, 26);
-        optOutKey = later.billKey;
-        const afterOptOut = await run(laterDay, 'practice-change');
-        expect(afterOptOut.reads).toContain(later.billThread);
-        expect(afterOptOut.reads).toContain(later.practiceThread);
-        expectSaved(afterOptOut, later.practiceKey);
-        expect(admissions).toEqual([
-          { kind: 'bill-due', key: first.billKey, status: 'persisted' },
-          { kind: 'practice-change', key: first.practiceKey, status: 'persisted' },
-          { kind: 'bill-due', key: later.billKey, status: 'kind-disabled' },
-          { kind: 'practice-change', key: later.practiceKey, status: 'persisted' },
-        ]);
-        expect(await pulse.momentKeys(agentId, 'bill-due')).toEqual([first.billKey]);
-        expect((await pulse.momentKeys(agentId, 'practice-change')).sort()).toEqual(
-          [first.practiceKey, later.practiceKey].sort(),
-        );
-        expect(await pulse.momentKeys(agentId, 'mail-action')).toEqual([]);
-
-        vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'false');
-        resetConfigForTest();
-        failProvisionalRead = true;
-        const recoveryAt = new Date('2026-11-26T23:35:00Z');
-        await f.seedCommitment(recoveryAt);
-        const afterReadFailure = await run(recoveryAt, 'commitment-due');
-        expect(rankingReads).toEqual([0]);
-        expect(afterReadFailure.reads).toHaveLength(5);
-        const commitmentKeys = await pulse.momentKeys(agentId, 'commitment-due');
-        expect(commitmentKeys).toHaveLength(1);
-        expectSaved(afterReadFailure, commitmentKeys[0] as string);
-        expect(await pulse.momentKeys(agentId, 'bill-due')).toEqual([first.billKey]);
-        expect(await pulse.momentKeys(agentId, 'mail-action')).toEqual([]);
-        console.info(
-          'D1 Pulse mail budget receipts ' +
-            JSON.stringify({
-              driver,
-              bill,
-              practice,
-              repeat,
-              afterOptOut,
-              admissions,
-              afterReadFailure,
-              rankingReads,
             }),
+          },
+          router: {} as ExecutorDeps['router'],
+          dispatcher: {} as ExecutorDeps['dispatcher'],
+          notifyOwner,
+          calendarReader: async () => ({
+            complete: true,
+            events: [{ ...event, status: 'cancelled' }],
+          }),
+        };
+        const { task } = await f.execution.tasks.createTask({
+          agentId,
+          type: 'scheduled',
+          trust: 'assistant',
+          trigger: { source: 'schedule', payload: { job: 'pulse.check' } },
+        });
+        vi.useFakeTimers({ toFake: ['Date'], now });
+        try {
+          if (stage.reason === 'daily-cap') {
+            await facade.updateDailyAlertLimit(agentId, 1);
+            // Consume the owner's local-day phone allowance independently of Pulse admission.
+            await notifyOwner({
+              urgency: 'ambient',
+              text: 'Synthetic independently allowed alert',
+              deliveryKey: 'e5-cap-seed',
+            });
+          }
+          const result = await executeTask(deps, task.id);
+          expect(result.outcome).toBe('done');
+          expect(result.detail).toContain(stage.expected ?? 'kind-disabled');
+        } finally {
+          vi.useRealTimers();
+        }
+        const notices = await f.readNotices(task.id);
+        expect(notices).toHaveLength(stage.expected ? 1 : 0);
+        const pings = await f.readPings();
+        const admitted = observedAdmissions.at(-1);
+        const call = notifyOwner.mock.calls.findIndex(
+          ([input]) => input.pulseMomentId && input.pulseMomentId === admitted?.momentId,
         );
-      } finally {
-        vi.unstubAllEnvs();
-        resetConfigForTest();
-        await f.close();
+        const ping = pings.find(
+          (receipt) => receipt.pulseMomentId && receipt.pulseMomentId === admitted?.momentId,
+        );
+        if (stage.expected) {
+          expect(admitted).toMatchObject({ kind: stage.expected, outcome: 'persisted' });
+          expect(call).toBeGreaterThanOrEqual(0);
+          expect(await notifyOwner.mock.results[call]?.value).toEqual(
+            stage.reason
+              ? notificationLeg('out-of-band', 'held', stage.reason)
+              : notificationLeg('push', 'delivered'),
+          );
+          if (stage.reason) expect(ping).toMatchObject({ reason: stage.reason, delivered: false });
+          else
+            expect(pings.find((row) => row.createdAt.getTime() === now.getTime())).toMatchObject({
+              reason: null,
+              delivered: true,
+            });
+        } else {
+          expect(admitted).toEqual({ kind: 'calendar-cancelled', outcome: 'kind-disabled' });
+          expect(call).toBe(-1);
+          expect(pings.some(({ createdAt }) => createdAt.getTime() === now.getTime())).toBe(false);
+        }
+        const snapshot = await pulse.calendarSnapshot(agentId);
+        expect(snapshot.find(({ eventId }) => eventId === event.eventId)).toBeUndefined();
+        expect(await cancellation()).toBe(!['in-flight-off', 'still-off'].includes(stage.name));
+        evidence.push({
+          stage: stage.name,
+          taskId: task.id,
+          notices,
+          ping,
+          delivery: await notifyOwner.mock.results[call]?.value,
+        });
       }
-    },
-  );
-}
+      expect(observedAdmissions.map(({ kind, outcome }) => [kind, outcome])).toEqual([
+        ['calendar-cancelled', 'persisted'],
+        ['calendar-cancelled', 'kind-disabled'],
+        ['commitment-due', 'persisted'],
+        ['calendar-cancelled', 'kind-disabled'],
+        ['calendar-cancelled', 'persisted'],
+        ['calendar-cancelled', 'persisted'],
+      ]);
+      expect(await pulse.momentKeys(agentId, 'calendar-cancelled')).toHaveLength(3);
+      expect((await f.readPings()).filter(({ pulseMomentId }) => pulseMomentId)).toHaveLength(2);
+      expect(await settings.countHeldPings(agentId, new Date('2026-08-29T07:59:00Z'))).toEqual({
+        quietHours: 1,
+        dailyCap: 1,
+      });
+      expect(await settings.getNotificationPrefs(agentId)).toEqual({
+        ...quiet,
+        ...sleepDefaults,
+        ambientDailyCap: 1,
+      });
+      expect((await settings.getDisabledPulseKinds(agentId)).sort()).toEqual([
+        'calendar-moved',
+        'mail-action',
+        futureKind,
+      ]);
+      expect(transport).toHaveBeenCalledTimes(3);
+      console.info(
+        'E5 Pulse kind receipt evidence ' +
+          JSON.stringify({ driver: 'firestore', agentId, evidence, observedAdmissions }),
+      );
+    } finally {
+      await f.close();
+    }
+  },
+);
+
+it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+  'lets enabled mail kinds compete within the scheduled provider budget on Firestore',
+  { timeout: 150_000 },
+  async () => {
+    const f = await fixture();
+    const { agentId, pulse } = f;
+    const facade = createSettingsFacade(f.settings);
+    vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
+    resetConfigForTest();
+    try {
+      await facade.updatePulseKindSettings(agentId, { 'mail-action': false });
+      const heads = new Map<string, { latestMessageId: string; latestReceivedAt: Date }>();
+      const seedSources = async (now: Date, day: number) => {
+        const receivedAt = new Date(now.getTime() - 4 * 3600_000);
+        const seed = async (name: string, importance: number, body = '') => {
+          const id = randomUUID();
+          const providerThreadId = `thread-${name}-${day}`;
+          const fromEmail = `${name}@example.test`;
+          const provenance: EmailContentProvenanceSnapshot = {
+            version: 1,
+            mode: 'direct',
+            authenticated: true,
+            sourceLength: body.length,
+            storedLength: body.length,
+            sourceHash: id,
+            bodyHash: id,
+            messageHash: id,
+            prefixLength: 0,
+            hasExternalOrUnknown: false,
+            spans: [{ start: 0, end: body.length, author: 'sender' }],
+            parts: [],
+          };
+          const practice = extractPracticeChangeMail(body, provenance, receivedAt, timezone);
+          const billEvidence = extractBillEmailEvidence({
+            agentId,
+            issuer: fromEmail,
+            body,
+            provenance,
+          });
+          const channelMessageId = `gmail:${id}`;
+          await f.seedMail({
+            id,
+            agentId,
+            channelMessageId,
+            providerThreadId,
+            providerMessageId: id,
+            providerReceivedAt: receivedAt,
+            fromEmail,
+            subject: name,
+            contentTrust: 'known',
+            authenticated: true,
+            ingestMode: 'direct',
+            hasExternalOrUnknown: false,
+            admittedSourceId: id,
+            admittedSourceKind: 'message',
+            pipelineStage: 'message_persisted',
+            scoreStatus: 'prepared',
+            messagePersisted: true,
+            actionable: true,
+            importance,
+            dates: practice ? [practice] : [],
+            billEvidence,
+            obligationStatus: 'unknown',
+            obligationVersion: 0,
+            createdAt: receivedAt,
+            updatedAt: receivedAt,
+          });
+          heads.set(providerThreadId, { latestMessageId: id, latestReceivedAt: receivedAt });
+          return { channelMessageId, providerThreadId, practice, billEvidence };
+        };
+        for (let index = 0; index < 5; index++) await seed(`routine-${index}`, 5);
+        const practice = await seed(
+          'practice',
+          4,
+          'Thursday, November ' +
+            day +
+            ' practice has moved from 4:30 PM at South Field to 5:30 PM at North Field.',
+        );
+        const bill = await seed(
+          'invoice',
+          4,
+          `Invoice ALDER-${day}: USD 24.00 is due on November ${day}, 2026.`,
+        );
+        if (!practice.practice || bill.billEvidence?.kind !== 'invoice')
+          throw new Error('Synthetic practice and bill facts must qualify');
+        return {
+          practiceKey: `mail-action:${practice.channelMessageId}`,
+          practiceThread: practice.providerThreadId,
+          billKey: billDueMomentKey(bill.billEvidence.identity),
+          billThread: bill.providerThreadId,
+        };
+      };
+
+      const admissions: Array<{ kind: string; key: string; status: string }> = [];
+      let optOutKey: string | undefined;
+      let failProvisionalRead = false;
+      const rankingReads: number[] = [];
+      const pulseWithProbe = new Proxy<PulseRepository>(pulse, {
+        get(target, key) {
+          if (key === 'rankingState' && failProvisionalRead) {
+            return async (owner: string, keys: string[]) => {
+              rankingReads.push(keys.length);
+              if (!keys.length && rankingReads.length === 1)
+                throw new Error('Synthetic provisional preference read failed');
+              return target.rankingState?.(owner, keys);
+            };
+          }
+          if (key === 'admitNotice') {
+            return async (input: Parameters<PulseRepository['admitNotice']>[0]) => {
+              if (input.moment.key === optOutKey) {
+                await facade.updatePulseKindSettings(agentId, { 'bill-due': false });
+              }
+              const result = await target.admitNotice(input);
+              admissions.push({
+                kind: input.moment.kind,
+                key: input.moment.key,
+                status: result.status,
+              });
+              return result;
+            };
+          }
+          const member: unknown = Reflect.get(target, key);
+          return typeof member === 'function' ? member.bind(target) : member;
+        },
+      });
+      const reader = vi.fn(async ({ threadId }: { threadId: string }) => {
+        const head = heads.get(threadId);
+        return head ? { threadId, ...head } : null;
+      });
+      const notifyOwner = vi.fn(async () => notificationLeg('push', 'delivered'));
+      const run = async (now: Date, expected: string) => {
+        reader.mockClear();
+        const { task } = await f.execution.tasks.createTask({
+          agentId,
+          type: 'scheduled',
+          trust: 'assistant',
+          trigger: { source: 'schedule', payload: { job: 'pulse.check' } },
+        });
+        vi.useFakeTimers({ toFake: ['Date'], now });
+        try {
+          const result = await executeTask(
+            {
+              db: f.db,
+              persistence: { ...f.execution, pulse: pulseWithProbe },
+              router: {} as ExecutorDeps['router'],
+              dispatcher: {} as ExecutorDeps['dispatcher'],
+              emailThreadReader: reader,
+              notifyOwner,
+            },
+            task.id,
+          );
+          expect(result.outcome).toBe('done');
+          expect(result.detail).toContain(expected);
+        } finally {
+          vi.useRealTimers();
+        }
+        const reads = reader.mock.calls.map(([{ threadId }]) => threadId);
+        expect(reads.length).toBeLessThanOrEqual(5);
+        return { taskId: task.id, notices: await f.readNotices(task.id), reads };
+      };
+      const expectSaved = (runResult: Awaited<ReturnType<typeof run>>, key: string) => {
+        expect(runResult.notices).toHaveLength(1);
+        expect(runResult.notices[0]?.parts).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              type: 'data-card',
+              data: expect.objectContaining({ id: key }),
+            }),
+          ]),
+        );
+      };
+
+      const firstDay = new Date('2026-11-19T22:30:00Z');
+      const first = await seedSources(firstDay, 19);
+      const bill = await run(firstDay, 'bill-due');
+      expect(bill.reads).toContain(first.practiceThread);
+      expect(bill.reads).toContain(first.billThread);
+      expectSaved(bill, first.billKey);
+      const practice = await run(new Date('2026-11-19T23:35:00Z'), 'practice-change');
+      expectSaved(practice, first.practiceKey);
+      const repeat = await run(new Date('2026-11-20T00:40:00Z'), 'kind-disabled');
+      expect(repeat.notices).toEqual([]);
+      expect(await f.readNotices(bill.taskId)).toEqual(bill.notices);
+      expect(await f.readNotices(practice.taskId)).toEqual(practice.notices);
+
+      const laterDay = new Date('2026-11-26T22:30:00Z');
+      const later = await seedSources(laterDay, 26);
+      optOutKey = later.billKey;
+      const afterOptOut = await run(laterDay, 'practice-change');
+      expect(afterOptOut.reads).toContain(later.billThread);
+      expect(afterOptOut.reads).toContain(later.practiceThread);
+      expectSaved(afterOptOut, later.practiceKey);
+      expect(admissions).toEqual([
+        { kind: 'bill-due', key: first.billKey, status: 'persisted' },
+        { kind: 'practice-change', key: first.practiceKey, status: 'persisted' },
+        { kind: 'bill-due', key: later.billKey, status: 'kind-disabled' },
+        { kind: 'practice-change', key: later.practiceKey, status: 'persisted' },
+      ]);
+      expect(await pulse.momentKeys(agentId, 'bill-due')).toEqual([first.billKey]);
+      expect((await pulse.momentKeys(agentId, 'practice-change')).sort()).toEqual(
+        [first.practiceKey, later.practiceKey].sort(),
+      );
+      expect(await pulse.momentKeys(agentId, 'mail-action')).toEqual([]);
+
+      vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'false');
+      resetConfigForTest();
+      failProvisionalRead = true;
+      const recoveryAt = new Date('2026-11-26T23:35:00Z');
+      await f.seedCommitment(recoveryAt);
+      const afterReadFailure = await run(recoveryAt, 'commitment-due');
+      expect(rankingReads).toEqual([0]);
+      expect(afterReadFailure.reads).toHaveLength(5);
+      const commitmentKeys = await pulse.momentKeys(agentId, 'commitment-due');
+      expect(commitmentKeys).toHaveLength(1);
+      expectSaved(afterReadFailure, commitmentKeys[0] as string);
+      expect(await pulse.momentKeys(agentId, 'bill-due')).toEqual([first.billKey]);
+      expect(await pulse.momentKeys(agentId, 'mail-action')).toEqual([]);
+      console.info(
+        'D1 Pulse mail budget receipts ' +
+          JSON.stringify({
+            driver: 'firestore',
+            bill,
+            practice,
+            repeat,
+            afterOptOut,
+            admissions,
+            afterReadFailure,
+            rankingReads,
+          }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      resetConfigForTest();
+      await f.close();
+    }
+  },
+);
