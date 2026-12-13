@@ -1,9 +1,14 @@
 import { briefingMessageKey, savedBriefingMatches, scheduledBriefingIdentity } from './briefing.js';
 import type { CostEvidence } from './cost-evidence.js';
 import { hasEveningCommitmentCheck } from './evening-look-ahead.js';
+import { isWatchdogOutageDeliveryKey, WATCHDOG_OUTAGE_TEXT } from './notification-delivery.js';
 import { savedMorningStackParts } from './notifications.js';
 import { morningCalendarBirthdayKey, morningCalendarBirthdayKind } from './occasion-reminders.js';
-import type { PulseDeliveryClaim } from './pulse-deliveries.js';
+import {
+  hasPulseNoticeCard,
+  type PulseDeliveryClaim,
+  pulseNoticeMessageId,
+} from './pulse-deliveries.js';
 import type { Records } from './records.js';
 import { isWeeklyRenewalMomentKey } from './weekly-review.js';
 
@@ -75,6 +80,67 @@ export interface ProactiveCostPublication {
   costEvidenceUnavailable?: true;
   events: { id: string; reservationId: string | null; usd: string; evidence: CostEvidence }[];
   attempts: { id: string; status: string; attemptStartedAt: Date | null }[];
+}
+
+export const recoveryPublicationKinds = ['sweep-recovery', 'watchdog-outage'] as const;
+type RecoveryPublicationKind = (typeof recoveryPublicationKinds)[number];
+
+export function isRecoveryPublicationKind(kind: string): kind is RecoveryPublicationKind {
+  return kind === 'sweep-recovery' || kind === 'watchdog-outage';
+}
+
+export type RecoveryCostPublication = Omit<ProactiveCostPublication, 'kind' | 'taskId'> & {
+  kind: RecoveryPublicationKind;
+  taskId: null;
+};
+export type ProactivePublishingCostEvidence = ProactiveCostPublication | RecoveryCostPublication;
+
+const recoveryNoModelDispatchPart = 'data-recovery-no-model-dispatch';
+
+export function recoveryNoModelDispatchWitness(kind: RecoveryPublicationKind, momentKey: string) {
+  return { type: recoveryNoModelDispatchPart, data: { kind, momentKey } };
+}
+
+/** Used with a visible message in a verified owner chat, read with its ledger claim. */
+export function recoveryCostPublication(
+  agentId: string,
+  moment: Pick<Records['proactiveMoments'], 'agentId' | 'kind' | 'momentKey' | 'deliveredAt'>,
+  message: Pick<Records['messages'], 'id' | 'createdAt' | 'taskId' | 'parts' | 'text'>,
+): RecoveryCostPublication | null {
+  const { kind, momentKey } = moment;
+  if (
+    moment.agentId !== agentId ||
+    !isRecoveryPublicationKind(kind) ||
+    message.id !== pulseNoticeMessageId(agentId, momentKey) ||
+    message.taskId != null ||
+    +message.createdAt !== +moment.deliveredAt ||
+    !Array.isArray(message.parts)
+  )
+    return null;
+  if (
+    kind === 'sweep-recovery'
+      ? !/^sweep-recovery:\d{1,16}$/.test(momentKey) ||
+        !hasPulseNoticeCard(message.parts, momentKey)
+      : !isWatchdogOutageDeliveryKey(momentKey) ||
+        !Object.values(WATCHDOG_OUTAGE_TEXT).some((text) => text === message.text)
+  )
+    return null;
+  const witnesses = message.parts.filter((part) => part?.type === recoveryNoModelDispatchPart);
+  return {
+    kind,
+    publicationKey: momentKey,
+    messageId: message.id,
+    taskId: null,
+    cardKeys: [],
+    canonicalPublication: true,
+    taskDone: true,
+    noModelDispatch:
+      witnesses.length === 1 &&
+      witnesses[0]?.data?.kind === kind &&
+      witnesses[0]?.data?.momentKey === momentKey,
+    events: [],
+    attempts: [],
+  };
 }
 
 export type BriefingCostPublication = ProactiveCostPublication & {
@@ -198,7 +264,7 @@ const publicationOnlyCardKinds = {
 } as const;
 
 export function savedScheduledCardClaims(
-  publications: readonly ProactiveCostPublication[],
+  publications: readonly ProactivePublishingCostEvidence[],
 ): PulseDeliveryClaim[] {
   return publications.flatMap(({ kind, cardKeys, canonicalPublication }) => {
     if (!canonicalPublication) return [];
@@ -219,7 +285,7 @@ export function savedScheduledCardClaims(
 }
 
 export function savedScheduledPublicationClaims(
-  publications: readonly ProactiveCostPublication[],
+  publications: readonly ProactivePublishingCostEvidence[],
 ): PulseDeliveryClaim[] {
   return [
     ...publications.flatMap(({ kind, publicationKey, canonicalPublication }) =>

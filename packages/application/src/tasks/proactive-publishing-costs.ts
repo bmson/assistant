@@ -2,7 +2,7 @@ import {
   addMicros,
   briefingCostReadLimit,
   costBasis,
-  type ProactiveCostPublication,
+  type ProactivePublishingCostEvidence,
   type PulseDeliveryClaim,
   pulseDeliveryReadLimit,
   savedScheduledCardClaims,
@@ -10,7 +10,7 @@ import {
 } from '@assistant/persistence';
 import { proactiveKindLabel, verifiedProactiveCohort } from './pulse-deliveries.js';
 
-function publicationCost(publication: ProactiveCostPublication) {
+function publicationCost(publication: ProactivePublishingCostEvidence) {
   const { events, attempts } = publication;
   if (events.length > briefingCostReadLimit || attempts.length > briefingCostReadLimit)
     throw new Error('Briefing cost read exceeded its bound');
@@ -77,7 +77,7 @@ function publicationCost(publication: ProactiveCostPublication) {
 
 export function proactivePublishingCostsView(
   claims: readonly PulseDeliveryClaim[],
-  publications: readonly ProactiveCostPublication[],
+  publications: readonly ProactivePublishingCostEvidence[],
 ) {
   if (publications.length > 3 * briefingCostReadLimit + pulseDeliveryReadLimit)
     throw new Error('Proactive publication read exceeded its bound');
@@ -85,7 +85,7 @@ export function proactivePublishingCostsView(
     ...claims,
     ...savedScheduledCardClaims(publications),
   ]);
-  const byOccurrence = new Map<string, Map<string, ProactiveCostPublication>>();
+  const byOccurrence = new Map<string, Map<string, ProactivePublishingCostEvidence>>();
   const taskBindings = new Map<string, Set<string>>();
   const childParents = new Map<string, Set<string>>();
   for (const publication of publications) {
@@ -94,9 +94,11 @@ export function proactivePublishingCostsView(
     const candidates = byOccurrence.get(publicationKey) ?? new Map();
     candidates.set(binding, publication);
     byOccurrence.set(publicationKey, candidates);
-    const taskPublications = taskBindings.get(taskId) ?? new Set();
-    taskPublications.add(JSON.stringify([publicationKey, messageId]));
-    taskBindings.set(taskId, taskPublications);
+    if (taskId) {
+      const taskPublications = taskBindings.get(taskId) ?? new Set();
+      taskPublications.add(JSON.stringify([publicationKey, messageId]));
+      taskBindings.set(taskId, taskPublications);
+    }
     for (const cardKey of publication.cardKeys) {
       const parents = childParents.get(cardKey) ?? new Set();
       parents.add(publicationKey);
@@ -123,6 +125,8 @@ export function proactivePublishingCostsView(
   const weeklyReviews = empty();
   const weekdayRenewals = empty();
   const curiosity = empty();
+  const catchUp = empty();
+  const watchdog = empty();
   const totalsByKind = {
     'morning-briefing': briefing,
     'evening-look-ahead': evening,
@@ -132,6 +136,8 @@ export function proactivePublishingCostsView(
     'weekly-review': weeklyReviews,
     'weekly-renewal-lead': weekdayRenewals,
     curiosity,
+    'sweep-recovery': catchUp,
+    'watchdog-outage': watchdog,
   };
   const sharedKeys = new Set<string>();
   for (const candidates of byOccurrence.values()) {
@@ -142,7 +148,7 @@ export function proactivePublishingCostsView(
     if (
       !publication.canonicalPublication ||
       candidates.size !== 1 ||
-      taskBindings.get(publication.taskId)?.size !== 1
+      (publication.taskId !== null && taskBindings.get(publication.taskId)?.size !== 1)
     ) {
       totals.unknown++;
       continue;
@@ -180,7 +186,12 @@ export function proactivePublishingCostsView(
   }
 
   const byKind = new Map<string, { saved: number; shared: number; unknown: number }>();
-  const distinctPublicationKinds = new Set(['renewal', 'curiosity']);
+  const distinctPublicationKinds = new Set([
+    'renewal',
+    'curiosity',
+    'sweep-recovery',
+    'watchdog-outage',
+  ]);
   const distinctPublications = new Map<string, Set<string>>();
   for (const { kind, canonicalPublication, publicationKey } of publications) {
     if (!distinctPublicationKinds.has(kind)) continue;
@@ -209,6 +220,8 @@ export function proactivePublishingCostsView(
     weeklyReviews,
     weekdayRenewals,
     curiosity,
+    catchUp,
+    watchdog,
     byKind: [...byKind.entries()]
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([label, count]) => ({ label, ...count })),

@@ -46,6 +46,16 @@ export function ProactivePublishingCosts({
           ...publishingCosts.weekdayRenewals,
         },
         {
+          label: 'Outage catch-up',
+          summary: 'catch-up digest',
+          ...publishingCosts.catchUp,
+        },
+        {
+          label: 'Watchdog alerts',
+          summary: 'watchdog alert',
+          ...publishingCosts.watchdog,
+        },
+        {
           label: 'Curiosity questions',
           summary: 'curiosity question',
           ...publishingCosts.curiosity,

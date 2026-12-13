@@ -24,6 +24,7 @@ import {
   type PulseRepository,
   parseCalendarRecovery,
   type Records,
+  recoveryNoModelDispatchWitness,
   WATCHDOG_OUTAGE_TEXT,
 } from '@assistant/persistence';
 import { publicCardText } from '@assistant/persistence/card-privacy';
@@ -286,6 +287,7 @@ async function publishRecovery(
                 : 'Calendar coverage was incomplete during the gap.',
             },
           },
+          recoveryNoModelDispatchWitness('sweep-recovery', key),
         ],
       },
     });
@@ -475,7 +477,7 @@ export async function publishSweepOutage(
     observationFence,
     pacing: { gapSince: now, windowSince: now, dailyCap: 0 },
     moment: { kind: 'watchdog-outage', key, summary: text },
-    notice: { text, extraParts: [] },
+    notice: { text, extraParts: [recoveryNoModelDispatchWitness('watchdog-outage', key)] },
   });
   if (result.status === 'persisted' || result.status === 'already-said') {
     // Persisted notices can outlive a crash before the first push attempt.

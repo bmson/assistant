@@ -17,7 +17,7 @@ export async function readFirestoreProactivePublicationEvidence(
   const missingKinds: string[] = [];
   if (briefings.status === 'rejected') missingKinds.push('Briefings');
   if (reminders.status === 'rejected') missingKinds.push('Scheduled reminders');
-  if (pulse.status === 'rejected') missingKinds.push('Pulse and monthly renewals');
+  if (pulse.status === 'rejected') missingKinds.push('Pulse, recovery and monthly renewals');
   if (curiosity.status === 'rejected') missingKinds.push('Curiosity questions');
   return {
     missingKinds,

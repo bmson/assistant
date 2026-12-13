@@ -2,12 +2,14 @@ import {
   hasRenewalDigestNotice,
   isPulseRatingCard,
   isPulseRatingKind,
+  isRecoveryPublicationKind,
   type ProactiveCostPublication,
   type PulseDeliveryClaim,
   pulseDeliveryReadLimit,
   pulseDeliveryWindowStart,
   pulseNoticeMessageId,
   type Records,
+  recoveryCostPublication,
   renewalNoModelDispatchEvidence,
 } from '@assistant/persistence';
 import { readFirestorePublicationCosts } from './proactive-publishing-costs.js';
@@ -75,7 +77,7 @@ export async function firestorePulseCostPublications(
             doc.id !== documentKey(moment.id) ||
             (renewal
               ? !/^renewal:digest:[0-9]{4}-(?:0[1-9]|1[0-2])$/u.test(moment.momentKey)
-              : !isPulseRatingKind(moment.kind))
+              : !isPulseRatingKind(moment.kind) && !isRecoveryPublicationKind(moment.kind))
           )
             return null;
           const message = await savedOwnedChatNotice(
@@ -84,6 +86,8 @@ export async function firestorePulseCostPublications(
             pulseNoticeMessageId(agentId, moment.momentKey),
             agentId,
           );
+          if (message && isRecoveryPublicationKind(moment.kind))
+            return { recovery: recoveryCostPublication(agentId, moment, message) };
           if (
             !message ||
             +message.createdAt !== +moment.deliveredAt ||
@@ -99,7 +103,7 @@ export async function firestorePulseCostPublications(
       const tasks = new Map<string, Records['tasks']>();
       const taskIds = [
         ...new Set(
-          bindings.flatMap((binding) => (binding?.message.taskId ? [binding.message.taskId] : [])),
+          bindings.flatMap((binding) => (binding?.message?.taskId ? [binding.message.taskId] : [])),
         ),
       ];
       if (taskIds.length > 0) {
@@ -114,8 +118,16 @@ export async function firestorePulseCostPublications(
       const claims: PulseDeliveryClaim[] = [];
       const pulseExecutions = new Map<string, Publication>();
       const renewalPublications: Publication[] = [];
+      const recoveryPublications = [];
       for (const binding of bindings) {
         if (!binding) continue;
+        if (binding.recovery) {
+          const { kind, publicationKey } = binding.recovery;
+          claims.push({ kind, momentKey: publicationKey, hasSavedNotice: true });
+          recoveryPublications.push(binding.recovery);
+          continue;
+        }
+        if (!binding.message) continue;
         const { message, moment, renewal } = binding;
         const task = message.taskId ? tasks.get(message.taskId) : undefined;
         if (!renewal || !task || !scheduledExecution(task, agentId, renewal))
@@ -160,7 +172,7 @@ export async function firestorePulseCostPublications(
             : readFirestorePublicationCosts(tx, store, publication),
         ),
       );
-      return { claims, publications };
+      return { claims, publications: [...publications, ...recoveryPublications] };
     },
     { readOnly: true },
   );

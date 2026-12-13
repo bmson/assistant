@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getChatConversationView } from '@assistant/application/chat';
+import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import {
   assertPostgresInstallationOwner,
   calendarEventSnapshots,
@@ -10,6 +11,7 @@ import {
   emailBookingOccurrences,
   emailIngest,
   messages,
+  postgresRecoveryCostPublications,
   proactiveMoments,
   recordPostgresCalendarRecovery,
 } from '@assistant/db';
@@ -18,6 +20,7 @@ import {
   FirestoreNotificationOutboxRepository,
   FirestorePulseRepository,
 } from '@assistant/firestore';
+import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
 import type { OwnerNotifier } from '@assistant/modules';
 import {
   type ApplicationChatPersistence,
@@ -27,8 +30,10 @@ import {
   type NotificationOutboxRepository,
   type NudgePolicyRepository,
   type PulseRepository,
+  type RecoveryCostPublication,
   sendNotificationOutboxLeg,
 } from '@assistant/persistence';
+import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { FirestoreNudgePolicyRepository } from '../../../packages/firestore/src/nudge-policy.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
@@ -80,6 +85,8 @@ interface Fixture {
   acknowledge(recovery: SweepRecovery): Promise<void>;
   seed(): Promise<void>;
   admit: PulseRepository['admitNotice'];
+  recoveryCosts(owner: string, asOf: Date): Promise<RecoveryCostPublication[]>;
+  removeCostWitness(messageId: string): Promise<void>;
   seedCalendar(complete: boolean): Promise<void>;
   saved(): Promise<{ messages: Array<string | null>; parts: unknown[]; keys: string[] }>;
   close(): Promise<void>;
@@ -265,6 +272,20 @@ async function postgres(): Promise<Fixture> {
     publish: (recovery, notify) => publishPostgresSweepRecovery(db, recovery, end, notify),
     acknowledge: (recovery) => acknowledgePostgresSweepRecovery(db, recovery),
     admit: createPostgresPulseAdmissionRepository(db).admitNotice,
+    recoveryCosts: (owner, asOf) => postgresRecoveryCostPublications(db, owner, asOf),
+    async removeCostWitness(messageId) {
+      const [row] = await db
+        .select({ parts: messages.parts })
+        .from(messages)
+        .where(eq(messages.id, messageId));
+      if (!Array.isArray(row?.parts)) throw new Error('Missing recovery message');
+      await db
+        .update(messages)
+        .set({
+          parts: row.parts.filter((part) => part?.type !== 'data-recovery-no-model-dispatch'),
+        })
+        .where(eq(messages.id, messageId));
+    },
     async seed() {
       const { mail, bookings } = records(agentId);
       await db.insert(emailIngest).values(mail);
@@ -315,6 +336,19 @@ async function firestore(): Promise<Fixture> {
       publishFirestoreSweepRecovery(store, agentId, recovery, end, notify),
     acknowledge: (recovery) => acknowledgeFirestoreSweepRecovery(store, recovery),
     admit: (input) => new FirestorePulseRepository(store).admitNotice(input),
+    async recoveryCosts(owner, asOf) {
+      return (await firestorePulseCostPublications(store, owner, asOf)).publications.filter(
+        (publication): publication is RecoveryCostPublication => publication.taskId === null,
+      );
+    },
+    async removeCostWitness(messageId) {
+      const ref = store.doc('messages', messageId);
+      const parts: unknown = (await ref.get()).get('parts');
+      if (!Array.isArray(parts)) throw new Error('Missing recovery message');
+      await ref.update({
+        parts: parts.filter((part) => part?.type !== 'data-recovery-no-model-dispatch'),
+      });
+    },
     async seed() {
       const { mail, bookings } = records(agentId);
       const batch = store.db.batch();
@@ -618,14 +652,55 @@ for (const [driver, fixture] of [
           const watchdog = view?.messages.find(({ id }) => id !== target.messageId);
           if (!watchdog) throw new Error('Expected the neighboring saved watchdog alert');
           expect(await read({ ...target, messageId: watchdog.id })).toBeNull();
+          const costAsOf = new Date(+end + 1);
+          const publications = await f.recoveryCosts(owner.id, costAsOf);
+          expect(publications).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                kind: 'sweep-recovery',
+                messageId: target.messageId,
+                noModelDispatch: true,
+                taskId: null,
+              }),
+              expect.objectContaining({
+                kind: 'watchdog-outage',
+                messageId: watchdog.id,
+                noModelDispatch: true,
+                taskId: null,
+              }),
+            ]),
+          );
+          expect(await f.recoveryCosts(randomUUID(), costAsOf)).toEqual([]);
+          expect(proactivePublishingCostsView([], publications)).toMatchObject({
+            catchUp: { saved: 1, known: 1, provenZero: 1, unknown: 0 },
+            watchdog: { saved: 1, known: 1, provenZero: 1, unknown: 0 },
+          });
           expect(
             await f.chat.setMessageHidden(owner.id, target.conversationId, target.messageId, true),
           ).toBe(true);
           expect(await read()).toBeNull();
+          expect((await f.recoveryCosts(owner.id, costAsOf)).map(({ kind }) => kind)).toEqual([
+            'watchdog-outage',
+          ]);
           expect(
             await f.chat.setMessageHidden(owner.id, target.conversationId, target.messageId, false),
           ).toBe(true);
           expect((await read())?.notificationMessageId).toBe(target.messageId);
+          await f.removeCostWitness(target.messageId);
+          const older = proactivePublishingCostsView([], await f.recoveryCosts(owner.id, costAsOf));
+          expect(older).toMatchObject({
+            catchUp: { saved: 1, known: 0, unknown: 1, provenZero: 0 },
+            watchdog: { saved: 1, known: 1, unknown: 0, provenZero: 1 },
+          });
+          console.log(
+            'H3_RECOVERY_MODEL_COST',
+            JSON.stringify({
+              driver,
+              catchUpMessageId: target.messageId,
+              watchdogMessageId: watchdog.id,
+              olderCatchUpUnknown: older.catchUp.unknown,
+            }),
+          );
           await f.acknowledge(elapsed);
           expect(await f.record(new Date(later.getTime() + 60_000))).toBeUndefined();
 
