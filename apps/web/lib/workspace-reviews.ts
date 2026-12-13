@@ -82,6 +82,7 @@ export async function listWeeklyMissedSignalReports() {
       audit.listReports(firestore.agentId, undefined, 'commitment'),
       audit.listReports(firestore.agentId, undefined, 'shipment'),
       audit.listReports(firestore.agentId, undefined, 'school'),
+      audit.listReports(firestore.agentId, undefined, 'renewal'),
     ]);
     return reports.flat().sort((a, b) => b.startDate.localeCompare(a.startDate));
   }

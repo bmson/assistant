@@ -24,6 +24,7 @@ export async function firestoreWeeklyRenewals(
   now: Date,
   tx?: Transaction,
   expectedGrant?: string,
+  scanLimit?: number,
 ) {
   const grantRef = store.doc('maintenanceCursors', grantKey);
   const grant = weeklyRenewalGrantRevision(
@@ -34,7 +35,7 @@ export async function firestoreWeeklyRenewals(
       ? await readWeeklyRenewals(
           {
             mayReadMail: async () => true,
-            signals: { list: (query) => listFirestoreSignals(store, query, tx) },
+            signals: { list: (query) => listFirestoreSignals(store, query, tx, scanLimit) },
             source: (agentId, id) => readFirestoreRenewalSource(store, agentId, id, tx),
           },
           owner,

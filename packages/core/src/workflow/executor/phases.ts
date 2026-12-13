@@ -578,6 +578,7 @@ export async function runCodeJobPhase(
         importJobRepository: deps.importJobRepository,
         calendarReader: deps.calendarReader,
         thanksgivingPackSources: deps.thanksgivingPackSources,
+        weeklyRenewalRuntime: deps.weeklyRenewalRuntime,
         weeklySchoolRuntime: deps.weeklySchoolRuntime,
         weeklyShipmentRuntime: deps.weeklyShipmentRuntime,
         weeklyCommitmentRuntime: deps.weeklyCommitmentRuntime,
