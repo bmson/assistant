@@ -725,6 +725,13 @@ struct BriefingCardView: View {
                 .id(["renewal-rating", messageId, cardId])
             }
             if let messageId = invitationRsvpMessageId, let model,
+               let cardId = item.weeklySchoolRatingID, card.weeklySchoolRatingIDs.contains(cardId) {
+                SavedPulseRatingAction { choice in
+                    try await model.pulseCardRating(messageId: messageId, cardId: cardId, choice: choice)
+                }
+                .id(["weekly-school-rating", messageId, cardId])
+            }
+            if let messageId = invitationRsvpMessageId, let model,
                let cardId = item.morningSourceRatingID, card.morningSourceRatingIDs.contains(cardId) {
                 SavedPulseRatingAction { choice in
                     try await model.pulseCardRating(messageId: messageId, cardId: cardId, choice: choice)

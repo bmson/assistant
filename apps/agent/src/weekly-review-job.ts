@@ -806,8 +806,8 @@ async function runWeeklyReview(
         : [card]
     ).map((data) => ({ type: 'data-card', data }));
     const schoolLeadCandidates =
-      lead && care
-        ? items.flatMap(({ key, childId, closure, careGap }) => {
+      !renewalOnly && care
+        ? items.flatMap(({ key, childId, closure, careGap, rotaBound }, index) => {
             if ((!closure && !careGap) || !childId) return [];
             const school = care.schoolAuthorities?.find((source) => source.childId === childId);
             const plan = !staleCare.has(childId)
@@ -815,13 +815,19 @@ async function runWeeklyReview(
               : undefined;
             const caregiver =
               plan && care.caregiverFences?.find((source) => source.childId === childId);
-            if (!school || (careGap && !plan)) return [];
+            const onCall =
+              rotaBound && verifiedRota && rotaReceipt
+                ? { binding: rotaReceipt.binding, expiresAt: rotaReceipt.expiresAt }
+                : undefined;
+            if (!school || (careGap && (!plan || (rotaBound && !onCall)))) return [];
             return [
               {
+                index,
                 cardId: `${closure ? 'school-closure' : schoolBreakCoverageKind}:${key}`,
                 school,
                 ...(plan ? { plan } : {}),
                 ...(caregiver ? { caregiver: caregiver.source } : {}),
+                ...(onCall ? { onCall } : {}),
                 expiresAt: care.expiresAt,
               },
             ];
@@ -1117,7 +1123,13 @@ async function runWeeklyReview(
                 }
               : {}),
             ...(draft.schoolLeadCandidates.length
-              ? { schoolLeadRating: { task, candidates: draft.schoolLeadCandidates } }
+              ? {
+                  schoolLeadRating: {
+                    task,
+                    candidates: draft.schoolLeadCandidates,
+                    combined: !lead,
+                  },
+                }
               : {}),
             now: at,
           });

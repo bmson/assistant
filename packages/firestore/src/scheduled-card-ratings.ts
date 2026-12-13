@@ -44,7 +44,12 @@ import {
   savedMorningSourceRatingRows,
 } from './morning-source-ratings.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
-import { liveSchoolLeadRatingKeys, type SchoolLeadRatingProof } from './school-lead-ratings.js';
+import {
+  liveSchoolLeadRatingKeys,
+  liveSchoolRatingKeys,
+  type SchoolLeadRatingProof,
+  savedWeeklySchoolRatingRows,
+} from './school-lead-ratings.js';
 import { decodeRecord, type InstallationStore } from './store.js';
 import {
   liveWeeklyRenewalRatingKeys,
@@ -317,14 +322,20 @@ export async function readScheduledCardRatings(
   const sources =
     binding.source === 'morning-stack' ? savedMorningSourceRatingRows(message.parts, task.id) : [];
   const weekly =
-    binding.source === 'weekly-renewal' ? savedWeeklyRenewalRatingCards(message.parts, task) : null;
+    binding.source === 'weekly-renewal' ||
+    (binding.source === 'weekly-review' && binding.weeklyRenewalGrant)
+      ? savedWeeklyRenewalRatingCards(message.parts, task)
+      : null;
+  const weeklySchool =
+    binding.source === 'weekly-review' ? savedWeeklySchoolRatingRows(message.parts, task) : null;
   const weather =
     binding.source === 'evening-look-ahead' ? savedEveningWeatherRatingRows(message, agentId) : [];
   const selected = [
     ...primary,
     ...ordinary.map(({ cardId }) => ({ cardId, kind: 'commitment-due', ordinary: true as const })),
     ...sources.map(({ cardId, kind }) => ({ cardId, kind, ordinarySource: true as const })),
-    ...(weekly?.cards ?? []),
+    ...(weekly?.cards ?? []).map((entry) => ({ ...entry, weeklyRenewal: true as const })),
+    ...(weeklySchool?.rows ?? []).map((entry) => ({ ...entry, weeklySchool: true as const })),
     ...weather.map(({ cardId }) => ({
       cardId,
       kind: 'weather-impact',
@@ -337,6 +348,18 @@ export async function readScheduledCardRatings(
     binding.source === 'school-care-lead'
       ? await liveSchoolLeadRatingKeys(tx, store, agentId, task, message, binding, primary)
       : null;
+  const liveWeeklySchool = weeklySchool
+    ? await liveSchoolRatingKeys(
+        tx,
+        store,
+        agentId,
+        weeklySchool.scheduleId,
+        message,
+        binding,
+        weeklySchool.rows,
+        weekly?.cards.length ?? 0,
+      )
+    : null;
 
   if (binding.source === 'morning-stack') {
     if (briefingMessageKey(binding.taskId) !== message.id || !scheduledBriefingIdentity(task))
@@ -475,7 +498,8 @@ export async function readScheduledCardRatings(
       (isOrdinaryCommitment && !liveOrdinary?.has(cardId)) ||
       ('ordinarySource' in entry && !liveSources?.has(cardId)) ||
       ('eveningWeather' in entry && !liveWeather?.has(cardId)) ||
-      (binding.source === 'weekly-renewal' && !liveWeekly?.has(cardId)) ||
+      ('weeklyRenewal' in entry && !liveWeekly?.has(cardId)) ||
+      ('weeklySchool' in entry && !liveWeeklySchool?.has(cardId)) ||
       (binding.source === 'school-care-lead' && !liveSchoolLeads?.has(cardId)) ||
       (kind === 'change-digest' && !liveChanges.has(cardId)) ||
       (kind === 'conflict-proposal' && !savedConflicts.has(cardId)) ||

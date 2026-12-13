@@ -1597,6 +1597,7 @@ enum MessageResponseCard: Identifiable {
             var invitationRsvpSignalId: String? = nil
             var commitmentActionID: String? = nil
             var weeklyRenewalRatingID: String? = nil
+            var weeklySchoolRatingID: String? = nil
             var morningSourceRatingID: String? = nil
             var eveningWeatherOccurrence: String? = nil
         }
@@ -1631,6 +1632,7 @@ enum MessageResponseCard: Identifiable {
         let newsDigestRatingID: String?
         let ordinaryCommitmentRatingIDs: Set<String>
         let weeklyRenewalRatingIDs: Set<String>
+        let weeklySchoolRatingIDs: Set<String>
         let morningSourceRatingIDs: Set<String>
         let eveningWeatherRatingIDs: Set<String>
         let sections: [Section]
@@ -1683,6 +1685,10 @@ enum MessageResponseCard: Identifiable {
             var renewalMarkerCount = 0
             var renewalAnchors: [String] = []
             var renewalItemCount = 0
+            var weeklySchoolSectionCount = 0
+            var weeklySchoolMarkerCount = 0
+            var weeklySchoolItemCount = 0
+            var weeklySchoolAnchors: [String] = []
             if case let .array(values)? = data["sections"] {
                 for value in values {
                     guard case let .object(section) = value else { continue }
@@ -1713,6 +1719,16 @@ enum MessageResponseCard: Identifiable {
                         renewalSectionCount += 1
                         renewalItemCount += items.count
                         renewalAnchors.append(contentsOf: renewalIds)
+                    }
+                    let isWeeklySchoolSection = text(section, "type") == "attention" &&
+                        text(section, "title") == "Week-ahead logistics"
+                    weeklySchoolMarkerCount += items.filter {
+                        $0["weeklySchoolRatingId"] != nil && $0["weeklySchoolRatingId"] != .null
+                    }.count
+                    if isWeeklySchoolSection {
+                        weeklySchoolSectionCount += 1
+                        weeklySchoolItemCount += items.count
+                        weeklySchoolAnchors.append(contentsOf: items.compactMap { $0["weeklySchoolRatingId"]?.string })
                     }
                     switch text(section, "type") {
                     case "agenda":
@@ -1772,6 +1788,7 @@ enum MessageResponseCard: Identifiable {
                                 invitationRsvpSignalId: signalId?.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil ? signalId : nil,
                                 commitmentActionID: isCommitmentSection ? ChatMessage.savedMorningCommitmentActionID(item) : nil,
                                 weeklyRenewalRatingID: isRenewalSection ? item["weeklyRenewalRatingId"]?.string : nil,
+                                weeklySchoolRatingID: isWeeklySchoolSection ? item["weeklySchoolRatingId"]?.string : nil,
                                 morningSourceRatingID: morningSourceKey(section, item),
                                 eveningWeatherOccurrence: isEveningWeatherSection ? eveningWeatherOccurrence(item) : nil
                             )
@@ -1866,6 +1883,18 @@ enum MessageResponseCard: Identifiable {
                 self.weeklyRenewalRatingIDs = validRenewalIds
             } else {
                 self.weeklyRenewalRatingIDs = []
+            }
+            let schoolIDs = Set(weeklySchoolAnchors)
+            if self.isWeeklyReview, data["presentation"] == nil,
+               id.range(of: #"^weekly-review-v1:[0-9a-f-]{36}:\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil,
+               weeklySchoolSectionCount == 1, weeklySchoolItemCount <= 7,
+               weeklySchoolMarkerCount == schoolIDs.count,
+               schoolIDs.allSatisfy({
+                   $0.range(of: #"^(school-closure|break-coverage):[a-f0-9]{64}$"#, options: .regularExpression) != nil
+               }) {
+                self.weeklySchoolRatingIDs = schoolIDs
+            } else {
+                self.weeklySchoolRatingIDs = []
             }
             if !self.isWeeklyReview, data["presentation"] == nil, id.hasPrefix("briefing-"),
                UUID(uuidString: taskID) != nil,

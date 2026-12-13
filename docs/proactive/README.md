@@ -86,6 +86,8 @@ New ranked Morning Briefing cards, fired reminders and individual Evening Look-a
 
 New Firestore school break lead and reminder cards offer private feedback on the exact closure or confirmed coverage gap. Feedback follows the saved occurrence and remains available while the source permissions and any contributing care plan are current.
 
+The Weekly Review also supports private feedback on individual school closures and verified care gaps alongside any renewal ratings. Each control follows its saved row and current source evidence.
+
 Fired reminders in web and iPhone Chat offer one-hour Snooze and Mark done. The card reopens the same saved decision as the lock-screen action, shows the wake time in the owner’s time zone, and leaves the recurring schedule intact.
 
 Morning commitment cards and eligible commitments in the ordinary Morning list support Snooze and Mark done. A saved Snooze keeps its original wake on retry. The card offers review when it can no longer verify the current commitment revision. Newly saved ordinary Morning commitment rows on Firestore also offer private usefulness feedback while their original evidence remains visible, including after Snooze or Done. Those votes appear under Commitments due in Activity and are excluded from ranked preferences. Newly saved school form deadlines, RSVP reminders and confirmed advance birthday shipping and gift-order rows in the ordinary Morning list also support private feedback on the exact item. Gift-order feedback stays available while the original confirmed birthday and gift preference authorize the saved reminder.

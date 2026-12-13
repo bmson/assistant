@@ -734,6 +734,7 @@ function BriefingList({
   timeZone,
   commitmentRatingIds,
   renewalRatingIds,
+  weeklySchoolRatingIds,
   morningSourceRatingIds,
   eveningWeatherRatingIds,
 }: {
@@ -743,6 +744,7 @@ function BriefingList({
   timeZone: string;
   commitmentRatingIds?: ReadonlySet<string>;
   renewalRatingIds?: ReadonlySet<string>;
+  weeklySchoolRatingIds?: ReadonlySet<string>;
   morningSourceRatingIds?: ReadonlySet<string>;
   eveningWeatherRatingIds?: ReadonlySet<string>;
 }) {
@@ -759,6 +761,9 @@ function BriefingList({
             const rowRating = isBriefingRenewalSection(section)
               ? str(item.weeklyRenewalRatingId)
               : undefined;
+            const schoolRating = isWeeklySchoolSection(section)
+              ? str(item.weeklySchoolRatingId)
+              : undefined;
             const sourceKey = briefingSourceKey(section, item);
             const sourceRatingId =
               sourceKey && morningSourceRatingIds?.has(sourceKey) ? sourceKey : undefined;
@@ -771,7 +776,9 @@ function BriefingList({
                 ? cardId
                 : rowRating && renewalRatingIds?.has(rowRating)
                   ? rowRating
-                  : (sourceRatingId ?? weatherRatingId);
+                  : schoolRating && weeklySchoolRatingIds?.has(schoolRating)
+                    ? schoolRating
+                    : (sourceRatingId ?? weatherRatingId);
             const rowKey = weatherOccurrence
               ? `evening-weather:${weatherOccurrence}:${index}`
               : cardId || ratingId || `${str(item.meta)}-${str(item.title)}`;
@@ -1128,6 +1135,38 @@ function briefingRenewalRatingIds(data: Raw, sections: Raw[]): ReadonlySet<strin
     : undefined;
 }
 
+function isWeeklySchoolSection(section: Raw) {
+  return section.type === 'attention' && section.title === 'Week-ahead logistics';
+}
+
+function briefingWeeklySchoolRatingIds(
+  data: Raw,
+  sections: Raw[],
+): ReadonlySet<string> | undefined {
+  const relevant = sections.filter(isWeeklySchoolSection);
+  if (
+    data.review !== 'weekly' ||
+    data.presentation != null ||
+    !/^weekly-review-v1:[0-9a-f-]{36}:\d{4}-\d{2}-\d{2}$/.test(str(data.id)) ||
+    relevant.length !== 1
+  )
+    return;
+  const rows = recs(relevant[0]?.items);
+  const ids = rows
+    .filter((item) => item.weeklySchoolRatingId != null)
+    .map((item) => str(item.weeklySchoolRatingId));
+  const markers = sections.flatMap((section) =>
+    recs(section.items).filter((item) => item.weeklySchoolRatingId != null),
+  );
+  return rows.length <= 7 &&
+    ids.length > 0 &&
+    markers.length === ids.length &&
+    new Set(ids).size === ids.length &&
+    ids.every((id) => /^(school-closure|break-coverage):[a-f0-9]{64}$/.test(id))
+    ? new Set(ids)
+    : undefined;
+}
+
 function briefingMorningSourceRatingIds(data: Raw, sections: Raw[]) {
   const ids = data.morningSourceRatingIds;
   if (
@@ -1211,6 +1250,7 @@ function BriefingCard({
   const sections = recs(data.sections).filter(validBriefingSection);
   const commitmentRatingIds = briefingCommitmentRatingIds(data, recs(data.sections));
   const renewalRatingIds = briefingRenewalRatingIds(data, recs(data.sections));
+  const weeklySchoolRatingIds = briefingWeeklySchoolRatingIds(data, recs(data.sections));
   const morningSourceRatingIds = briefingMorningSourceRatingIds(data, recs(data.sections));
   const eveningWeatherRatingIds = briefingEveningWeatherRatingIds(
     data,
@@ -1272,6 +1312,7 @@ function BriefingCard({
                   timeZone={timeZone}
                   commitmentRatingIds={commitmentRatingIds}
                   renewalRatingIds={renewalRatingIds}
+                  weeklySchoolRatingIds={weeklySchoolRatingIds}
                   morningSourceRatingIds={morningSourceRatingIds}
                   eveningWeatherRatingIds={eveningWeatherRatingIds}
                 />

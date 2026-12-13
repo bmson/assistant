@@ -4,15 +4,20 @@ import {
   type ConfirmedCareFence,
   confirmedCareFence,
   isCareLeadSchedule,
+  isWeeklyReviewSchedule,
+  onCallBindingCurrent,
   type Records,
   type SchoolCareAuthority,
+  type SchoolCareOnCallFence,
+  savedWeeklyReviewEvidence,
   scheduledRatingCards,
   schoolCareDeliveryReceiptName,
-  schoolCareLeadRatingKind,
+  schoolCareRatingKind,
   type WeeklyCarePlanFence,
   weeklyCarePlanFence,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
+import { readFirestoreHouseholdCalendarInTransaction } from './google-calendar-connections.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
 import type { ScheduledCardRatings } from './scheduled-card-ratings.js';
 import { decodeRecord, type InstallationStore } from './store.js';
@@ -27,9 +32,23 @@ export type SchoolLeadRatingCandidate = {
   school: SchoolCareAuthority;
   plan?: WeeklyCarePlanFence;
   caregiver?: ConfirmedCareFence;
+  onCall?: SchoolCareOnCallFence;
   expiresAt: Date;
 };
 export type SchoolLeadRatingProof = SchoolLeadRatingCandidate & { contentRevision: string };
+export type WeeklySchoolRatingCandidate = SchoolLeadRatingCandidate & { index: number };
+
+type SchoolRow = { title?: unknown; detail?: unknown; weeklySchoolRatingId?: unknown };
+type SchoolPart = {
+  type?: unknown;
+  data?: {
+    id?: unknown;
+    kind?: unknown;
+    date?: unknown;
+    timeZone?: unknown;
+    sections?: { type?: unknown; title?: unknown; items?: SchoolRow[] }[];
+  };
+};
 
 function leadScheduleId(task: Records['tasks']) {
   const trigger = task.trigger as {
@@ -64,18 +83,21 @@ function leadScheduleId(task: Records['tasks']) {
     : null;
 }
 
+function schoolRowRevision(part: SchoolPart, item: SchoolRow | null | undefined) {
+  if (
+    !item ||
+    typeof item.title !== 'string' ||
+    !item.title.trim() ||
+    typeof item.detail !== 'string'
+  )
+    return null;
+  return createHash('sha256')
+    .update(JSON.stringify([part.data?.date, part.data?.timeZone, item.title, item.detail]))
+    .digest('hex');
+}
+
 function revisionFor(raw: unknown) {
-  const part = raw as {
-    data?: {
-      date?: unknown;
-      timeZone?: unknown;
-      sections?: {
-        type?: unknown;
-        title?: unknown;
-        items?: { title?: unknown; detail?: unknown }[];
-      }[];
-    };
-  } | null;
+  const part = raw as SchoolPart | null;
   const sections = part?.data?.sections;
   if (!Array.isArray(sections) || sections.length !== 1) return null;
   const [section] = sections;
@@ -87,17 +109,123 @@ function revisionFor(raw: unknown) {
     section.items.length !== 1
   )
     return null;
-  const [item] = section.items;
+  return part ? schoolRowRevision(part, section.items[0]) : null;
+}
+
+const weeklySchoolTitle = 'Week-ahead logistics';
+
+function weeklySchoolSection(parts: readonly unknown[], task: Records['tasks']) {
+  if (task.parentTaskId || task.conversationId) return null;
+  const evidence = savedWeeklyReviewEvidence(parts, task);
+  if (evidence?.kind !== 'weekly-review') return null;
+  const cards = parts as readonly (SchoolPart | null)[];
+  const partIndex = cards.findIndex(
+    (part) =>
+      part?.type === 'data-card' &&
+      part.data?.kind === 'briefing' &&
+      part.data.id === evidence.publicationKey,
+  );
+  const part = cards[partIndex];
+  const sections = part?.data?.sections;
+  if (!part || !Array.isArray(sections)) return null;
+  const matches = sections.flatMap((section, index) =>
+    section?.type === 'attention' && section.title === weeklySchoolTitle ? [index] : [],
+  );
+  const [sectionIndex] = matches;
+  if (matches.length !== 1 || sectionIndex == null) return null;
+  const rows = sections[sectionIndex]?.items;
+  return Array.isArray(rows) && rows.length <= 7
+    ? { evidence, part, partIndex, sections, sectionIndex, rows }
+    : null;
+}
+
+export function prepareWeeklySchoolCardRatings(
+  agentId: string,
+  messageId: string,
+  task: Records['tasks'],
+  parts: readonly unknown[],
+  deliveredAt: Date,
+  candidates: readonly WeeklySchoolRatingCandidate[],
+) {
+  if (task.agentId !== agentId || candidates.length > 7) return null;
+  const section = weeklySchoolSection(parts, task);
+  if (!section) return null;
+  const byIndex = new Map(candidates.map((candidate) => [candidate.index, candidate]));
   if (
-    !item ||
-    typeof item.title !== 'string' ||
-    !item.title.trim() ||
-    typeof item.detail !== 'string'
+    byIndex.size !== candidates.length ||
+    new Set(candidates.map(({ cardId }) => cardId)).size !== candidates.length
   )
     return null;
-  return createHash('sha256')
-    .update(JSON.stringify([part?.data?.date, part?.data?.timeZone, item.title, item.detail]))
-    .digest('hex');
+  const cards: ScheduledCardRatings['cards'] = [];
+  const items = section.rows.map((row, index) => {
+    const candidate = byIndex.get(index);
+    const contentRevision = schoolRowRevision(section.part, row);
+    if (
+      !candidate ||
+      !contentRevision ||
+      candidate.school.ownerId !== agentId ||
+      !(candidate.expiresAt > deliveredAt) ||
+      !schoolCareRatingKind(candidate.cardId)
+    )
+      return row;
+    const { cardId, school, plan, caregiver, onCall, expiresAt } = candidate;
+    cards.push({
+      cardId,
+      schoolLeadProof: { cardId, school, plan, caregiver, onCall, expiresAt, contentRevision },
+      verdict: null,
+      revision: 0,
+      operationId: null,
+      ratedAt: null,
+    });
+    return { ...row, weeklySchoolRatingId: cardId };
+  });
+  if (!cards.length) return null;
+  const binding: ScheduledCardRatings = {
+    source: 'weekly-review',
+    agentId,
+    messageId,
+    taskId: task.id,
+    deliveredAt,
+    cards,
+  };
+  const sections = section.sections.map((row, index) =>
+    index === section.sectionIndex ? { ...row, items } : row,
+  );
+  return {
+    binding,
+    parts: parts.map((part, index) =>
+      index === section.partIndex
+        ? { ...section.part, data: { ...section.part.data, sections } }
+        : part,
+    ),
+  };
+}
+
+export function savedWeeklySchoolRatingRows(parts: unknown, task: Records['tasks']) {
+  if (!Array.isArray(parts)) return null;
+  const section = weeklySchoolSection(parts, task);
+  if (!section) return null;
+  const candidates = section.rows.flatMap((row) =>
+    row?.weeklySchoolRatingId == null ? [] : [row],
+  );
+  const rows = candidates.flatMap((row) => {
+    const cardId = row.weeklySchoolRatingId;
+    if (typeof cardId !== 'string') return [];
+    const kind = schoolCareRatingKind(cardId);
+    const contentRevision = schoolRowRevision(section.part, row);
+    return kind && contentRevision ? [{ cardId, kind, contentRevision }] : [];
+  });
+  const markerCount = section.sections.reduce(
+    (n, section) =>
+      n +
+      (Array.isArray(section?.items)
+        ? section.items.filter((row) => row?.weeklySchoolRatingId != null).length
+        : 0),
+    0,
+  );
+  if (rows.length !== markerCount || new Set(rows.map(({ cardId }) => cardId)).size !== rows.length)
+    return null;
+  return { scheduleId: section.evidence.scheduleId, rows };
 }
 
 export function prepareSchoolLeadCardRatings(
@@ -150,18 +278,18 @@ export function prepareSchoolLeadCardRatings(
   };
 }
 
-export async function liveSchoolLeadRatingKeys(
+export async function liveSchoolRatingKeys(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
-  task: Records['tasks'],
+  scheduleId: string | null,
   message: Records['messages'],
   binding: ScheduledCardRatings,
-  selected: ReturnType<typeof scheduledRatingCards>,
+  selected: readonly { cardId: string; kind: string; contentRevision: string | null }[],
+  firstCard = 0,
 ) {
   const live = new Set<string>();
-  const scheduleId = leadScheduleId(task);
-  if (!scheduleId || selected.length > 32 || !Array.isArray(message.parts)) return live;
+  if (!scheduleId || !selected.length || selected.length > 32) return live;
   const [privacy, schedule] = await tx.getAll(
     store.doc('privacyErasureJobs', agentId),
     store.doc('schedules', scheduleId),
@@ -172,14 +300,18 @@ export async function liveSchoolLeadRatingKeys(
       (privacy.get('agentId') !== agentId || privacyErasureIsActive(privacy.get('status')))) ||
     row?.id !== scheduleId ||
     row.agentId !== agentId ||
-    !isCareLeadSchedule(row)
+    (binding.source === 'weekly-review' ? !isWeeklyReviewSchedule(row) : !isCareLeadSchedule(row))
   )
     return live;
-  const parts = message.parts;
   const now = store.now();
+  const onCallState = binding.cards
+    .slice(firstCard)
+    .some(({ schoolLeadProof }) => schoolLeadProof?.onCall)
+    ? (await readFirestoreHouseholdCalendarInTransaction(tx, store, agentId)).household
+    : null;
   const rows = await Promise.all(
-    selected.map(async ({ cardId, index, kind }, position) => {
-      const card = binding.cards[position];
+    selected.map(async ({ cardId, contentRevision, kind }, position) => {
+      const card = binding.cards[firstCard + position];
       const proof = card?.schoolLeadProof;
       const school = proof?.school;
       const plan = proof?.plan && weeklyCarePlanFence.safeParse(proof.plan);
@@ -195,7 +327,7 @@ export async function liveSchoolLeadRatingKeys(
         typeof school.schoolRevision !== 'string' ||
         !school.schoolRevision ||
         typeof proof.contentRevision !== 'string' ||
-        proof.contentRevision !== revisionFor(parts[index]) ||
+        proof.contentRevision !== contentRevision ||
         !(proof.expiresAt instanceof Date) ||
         !(proof.expiresAt > now) ||
         (kind === 'break-coverage' && !plan) ||
@@ -204,12 +336,16 @@ export async function liveSchoolLeadRatingKeys(
             plan.data.ownerId !== agentId ||
             plan.data.childId !== school.childId ||
             plan.data.schoolRevision !== school.schoolRevision)) ||
-        (caregiver && (!caregiver.success || caregiver.data.ownerId !== agentId))
+        (caregiver && (!caregiver.success || caregiver.data.ownerId !== agentId)) ||
+        (proof.onCall &&
+          (proof.onCall.binding?.ownerId !== agentId ||
+            !(Date.parse(proof.onCall.expiresAt) > +now) ||
+            !onCallBindingCurrent(onCallState, proof.onCall.binding)))
       )
         return null;
 
       const key = cardId.split(':')[1];
-      if (!key || !schoolCareLeadRatingKind(cardId)) return null;
+      if (!key || !schoolCareRatingKind(cardId)) return null;
       const name = schoolCareDeliveryReceiptName(agentId, key);
       const [receipt, schoolCurrent, caregiverCurrent] = await Promise.all([
         tx.get(store.doc('maintenanceCursors', name)),
@@ -233,4 +369,29 @@ export async function liveSchoolLeadRatingKeys(
   );
   for (const id of rows) if (id) live.add(id);
   return live;
+}
+
+export function liveSchoolLeadRatingKeys(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  task: Records['tasks'],
+  message: Records['messages'],
+  binding: ScheduledCardRatings,
+  selected: ReturnType<typeof scheduledRatingCards>,
+) {
+  const parts = message.parts;
+  return liveSchoolRatingKeys(
+    tx,
+    store,
+    agentId,
+    leadScheduleId(task),
+    message,
+    binding,
+    selected.map(({ cardId, index, kind }) => ({
+      cardId,
+      kind,
+      contentRevision: Array.isArray(parts) ? revisionFor(parts[index]) : null,
+    })),
+  );
 }
