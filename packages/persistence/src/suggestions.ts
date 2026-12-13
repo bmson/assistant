@@ -2,6 +2,18 @@ import type { Records } from './records.js';
 
 export type SuggestionRecord = Records['suggestions'];
 
+export const morningSuggestionKinds = [
+  'morning-booking-suggestion',
+  'morning-payment-suggestion',
+  'morning-cancellation-suggestion',
+] as const;
+export type MorningSuggestionKind = (typeof morningSuggestionKinds)[number];
+export const suggestionUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+
+export function isMorningSuggestionKind(kind: unknown): kind is MorningSuggestionKind {
+  return morningSuggestionKinds.some((candidate) => candidate === kind);
+}
+
 export interface BookingCancellationBinding {
   /** Exact provider event selected from the owner's primary calendar. */
   calendarEventId: string;

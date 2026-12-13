@@ -1,13 +1,24 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { type ExecutorDeps, executeTask, runBriefing } from '@assistant/core';
+import {
+  proactivePublishingCostsView,
+  savedPulseDeliveriesView,
+} from '@assistant/application/tasks';
+import { type ExecutorDeps, executeTask, runBriefing, runDueSchedules } from '@assistant/core';
 import type { Db } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
+  FirestoreScheduleRepository,
   FirestoreSuggestionDecisionRepository,
+  firestoreBriefingCostPublications,
   suggestionIdFor,
 } from '@assistant/firestore';
 import type { ExecutionPersistence } from '@assistant/persistence';
-import { emailBookingKey, emailBookingOccurrenceId } from '@assistant/persistence';
+import {
+  briefingMessageKey,
+  emailBookingKey,
+  emailBookingOccurrenceId,
+  savedScheduledPublicationClaims,
+} from '@assistant/persistence';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compactChatMessageParts } from '../../../packages/core/src/chat-card.js';
 import { encodeRecord, type InstallationStore } from '../../../packages/firestore/src/store.js';
@@ -824,4 +835,211 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
       .get();
     expect(secondSuggestion.size).toBe(1);
   });
+
+  it('reports exact ordinary booking, payment and cancellation suggestions from one scheduled briefing', async () => {
+    const at = new Date();
+    const sourceDay = new Date(+at + 5 * 24 * HOUR).toISOString().slice(0, 10);
+    const cancellationIdentity = 'synthetic-cancelled-booking';
+    const cancelledKey = emailBookingKey(agentId, cancellationIdentity);
+    const { bookingKey } = await seedBooking();
+    await put('emailBookingOccurrences', {
+      id: emailBookingOccurrenceId(agentId, cancelledKey),
+      agentId,
+      bookingKey: cancelledKey,
+      lifecycle: 'cancelled',
+      dates: [
+        {
+          iso: sourceDay,
+          what: 'Cancelled synthetic booking',
+          dateRole: 'event_start',
+          precision: 'date',
+          civilDate: sourceDay,
+          lifecycle: 'cancelled',
+          bookingIdentity: cancellationIdentity,
+        },
+      ],
+      sourceChannelMessageId: 'gmail:cancelled-booking',
+      sourceReceivedAt: hoursAgo(2),
+      sourceAuthenticated: true,
+      version: 1,
+      createdAt: hoursAgo(2),
+      updatedAt: hoursAgo(2),
+    });
+    for (const name of ['alpha', 'beta'])
+      await put('emailIngest', {
+        id: randomUUID(),
+        agentId,
+        authenticated: true,
+        channelMessageId: `gmail:payment-${name}`,
+        category: 'financial',
+        fromEmail: 'billing@example.test',
+        subject: 'Synthetic payment',
+        dates: [
+          {
+            iso: sourceDay,
+            what: `Synthetic payment ${name}`,
+            dateRole: 'payment_due',
+            precision: 'date',
+            civilDate: sourceDay,
+          },
+        ],
+        createdAt: hoursAgo(2),
+      });
+    const scheduleId = await put('schedules', {
+      id: randomUUID(),
+      agentId,
+      name: 'daily-briefing',
+      enabled: true,
+      cron: '0 8 * * *',
+      taskTemplate: { type: 'scheduled', job: 'briefing.compose' },
+      nextRunAt: at,
+      lastRunAt: null,
+      createdAt: hoursAgo(2),
+      updatedAt: hoursAgo(2),
+    });
+    const repository = new FirestoreScheduleRepository(store);
+    const fired = await runDueSchedules(repository, 'UTC', {
+      now: at,
+      isJobEnabled: (job) => job === 'briefing.compose',
+    });
+    const taskId = fired.find(({ schedule }) => schedule === 'daily-briefing')?.taskId;
+    if (!taskId) throw new Error('The ordinary Morning Briefing did not run');
+    const outcome = await executeTask(
+      {
+        ...deps,
+        dispatcher: {
+          toolDefs: () => [{ name: 'calendar.cancel_booking_event' }],
+        } as unknown as ExecutorDeps['dispatcher'],
+        calendarReader: async () => ({
+          complete: true,
+          events: [
+            {
+              summary: 'Cancelled synthetic booking',
+              description: `Booking reference ${cancellationIdentity}`,
+              start: sourceDay,
+              end: sourceDay,
+              calendar: 'Primary',
+              calendarId: 'primary',
+              allDay: true,
+              eventId: 'cancelled-booking-event',
+            },
+          ],
+        }),
+      },
+      taskId,
+    );
+    expect(outcome.outcome, outcome.detail).toBe('done');
+    const messageId = briefingMessageKey(taskId);
+    const message = store.doc('messages', messageId);
+    const saved = (await message.get()).data();
+    if (!Array.isArray(saved?.parts)) throw new Error('Missing exact saved Morning Briefing');
+    const parts = saved.parts as {
+      type?: string;
+      suggestionId?: string;
+      data?: Record<string, unknown>;
+    }[];
+    const ids = parts.flatMap(({ type, suggestionId }) =>
+      type === 'suggestion' && suggestionId ? [suggestionId] : [],
+    );
+    expect(ids).toHaveLength(4);
+    const references = await Promise.all(ids.map((id) => store.doc('suggestions', id).get()));
+    const kinds = [
+      'morning-booking-suggestion',
+      'morning-cancellation-suggestion',
+      'morning-payment-suggestion',
+      'morning-payment-suggestion',
+    ];
+    const byLabel = [
+      { label: 'Booking suggestions', delivered: 1, recordOnly: 0 },
+      { label: 'Booking cancellation suggestions', delivered: 1, recordOnly: 0 },
+      { label: 'Payment reminder suggestions', delivered: 2, recordOnly: 0 },
+    ];
+    expect(references.map((reference) => reference.get('morningPublication.kind')).sort()).toEqual(
+      kinds,
+    );
+    for (const reference of references)
+      expect(reference.get('morningPublication')).toEqual({
+        kind: expect.any(String),
+        version: 1,
+        messageId,
+      });
+
+    const asOf = new Date(Date.now() + 2_000);
+    const read = async () => {
+      const publications = await firestoreBriefingCostPublications(store)(agentId, asOf);
+      return {
+        deliveries: (
+          await savedPulseDeliveriesView(
+            async () => savedScheduledPublicationClaims(publications),
+            agentId,
+            asOf,
+          )
+        )?.byKind,
+        costs: proactivePublishingCostsView([], publications).byKind,
+      };
+    };
+    const report = await read();
+    for (const { label, delivered } of byLabel) {
+      expect(report.deliveries).toContainEqual({ label, delivered, recordOnly: 0 });
+      expect(report.costs).toContainEqual({
+        label,
+        saved: delivered,
+        shared: delivered,
+        unknown: 0,
+      });
+    }
+    const payment = references.find((ref) => ref.get('morningPublication.kind') === kinds[2]);
+    if (!payment) throw new Error('Missing exact payment suggestion');
+    const paymentRow = payment.data();
+    const paymentId = paymentRow?.id;
+    const paymentPart = parts.find((part) => part.suggestionId === paymentId);
+    if (typeof paymentId !== 'string' || !paymentRow || !paymentPart)
+      throw new Error('Missing attached payment part');
+    const expectOnePayment = async () => {
+      expect((await read()).deliveries).toContainEqual({
+        label: 'Payment reminder suggestions',
+        delivered: 1,
+        recordOnly: 0,
+      });
+    };
+    for (const mutation of [
+      { agentId: randomUUID() },
+      { status: 'superseded' },
+      { morningPublication: { ...paymentRow.morningPublication, messageId: 'another-message' } },
+    ]) {
+      await payment.ref.update(mutation);
+      try {
+        await expectOnePayment();
+      } finally {
+        await payment.ref.set(paymentRow);
+      }
+    }
+    const { morningPublication: _, ...legacy } = paymentRow;
+    await payment.ref.set(legacy);
+    await expectOnePayment();
+    await payment.ref.set(paymentRow);
+    await message.update({ parts: [...parts, paymentPart] });
+    await expectOnePayment();
+    await message.update({ parts, hiddenAt: at });
+    expect((await read()).deliveries).toEqual([]);
+
+    // The ordinary list is the evidence. It doesn't need the ranked Stack envelope.
+    const withoutStack = parts.map((part) => {
+      if (part.data?.kind !== 'briefing') return part;
+      const { morningStackCount: _, morningStackActivity: __, ...data } = part.data;
+      return { ...part, data };
+    });
+    await message.update({ parts: withoutStack, hiddenAt: null });
+    const decisions = new FirestoreSuggestionDecisionRepository(store, agentId);
+    expect(await decisions.decide(paymentId, 'dismissed')).toEqual({ ok: true });
+    expect(await read()).toEqual(report);
+    const suggestions = persistence.suggestions;
+    if (!suggestions) throw new Error('Missing Firestore suggestion repository');
+    expect(await suggestions.supersedeBooking(agentId, bookingKey, asOf)).toBe(1);
+    expect((await read()).deliveries).toEqual(
+      report.deliveries?.filter(({ label }) => label !== 'Booking suggestions'),
+    );
+    expect(await runDueSchedules(repository, 'UTC', { now: at })).toEqual([]);
+    expect((await store.doc('schedules', scheduleId).get()).get('lastRunAt')).toBeDefined();
+  }, 40_000);
 });

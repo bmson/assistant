@@ -16,6 +16,7 @@ import {
   pulseNoticeMessageId,
 } from './pulse-deliveries.js';
 import type { Records } from './records.js';
+import { isMorningSuggestionKind, suggestionUuid } from './suggestions.js';
 import {
   isWeeklyRenewalMomentKey,
   isWeeklyVehicleServiceKey,
@@ -330,6 +331,10 @@ export function savedScheduledCardClaims(
       const separator = momentKey.indexOf(':');
       if (separator < 0 || separator === momentKey.length - 1) return [];
       const cardKind = momentKey.slice(0, separator);
+      if (isMorningSuggestionKind(cardKind))
+        return kind === 'morning-briefing' && suggestionUuid.test(momentKey.slice(separator + 1))
+          ? [{ kind: cardKind, momentKey, hasSavedNotice: true }]
+          : [];
       if (cardKind === 'weather-impact')
         return kind === 'evening-look-ahead' && isEveningWeatherPublicationKey(momentKey)
           ? [{ kind: cardKind, momentKey, hasSavedNotice: true }]
