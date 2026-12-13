@@ -61,7 +61,7 @@ import {
   mailIntakeStallDetails,
   sqlMailHealthCounts,
 } from '../proactive/pipeline-health.js';
-import { pulseSummary, runPulse } from '../proactive/pulse.js';
+import { type PulseConflictCalendarReader, pulseSummary, runPulse } from '../proactive/pulse.js';
 import type { ThanksgivingPackSources } from '../proactive/thanksgiving-pack.js';
 import {
   collectWeeklyShipments,
@@ -376,6 +376,7 @@ export async function runCodeJob(
      */
     newsBriefingReader?: NewsBriefingReader;
     calendarReader?: BriefingCalendarReader;
+    pulseConflictCalendarReader?: PulseConflictCalendarReader;
     thanksgivingPackSources?: ThanksgivingPackSources;
     weeklyAuditEvidence?: WeeklyAuditEvidenceReader;
     weeklyRenewalRuntime?: WeeklySignalRuntime;

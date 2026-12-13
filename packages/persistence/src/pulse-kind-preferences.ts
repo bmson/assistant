@@ -42,7 +42,10 @@ export function isPulseKindDisabled(
   hasSecurityIncident: boolean,
   saved: unknown,
 ): boolean {
+  const preferenceKind = kind === 'conflict-proposal' ? 'event-lead' : kind;
   return (
-    isPulseMomentKind(kind) && !hasSecurityIncident && readDisabledPulseKinds(saved).includes(kind)
+    isPulseMomentKind(preferenceKind) &&
+    !hasSecurityIncident &&
+    readDisabledPulseKinds(saved).includes(preferenceKind)
   );
 }

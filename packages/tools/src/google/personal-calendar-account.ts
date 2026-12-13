@@ -25,12 +25,15 @@ export function personalCalendarAccountResolver(
     ExecutionPersistence,
     'googleCalendarConnection' | 'listHouseholdCalendarContacts'
   >,
+  options: { includeAttribution?: boolean } = {},
 ): ((agentId: string) => Promise<PersonalCalendarReadAccount | null>) | undefined {
   const oauth = googleCalendarOAuthConfig(config);
   const repository = persistence?.googleCalendarConnection;
   if (!repository) return undefined;
   const readSettings = (agentId: string) =>
-    config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED && repository.getHousehold
+    options.includeAttribution !== false &&
+    config.GOOGLE_HOUSEHOLD_ATTRIBUTION_ENABLED &&
+    repository.getHousehold
       ? repository.getHousehold(agentId)
       : repository.get(agentId);
   return async (agentId) => {
@@ -144,9 +147,13 @@ export function selectedHouseholdAgendaReader(
     ExecutionPersistence,
     'googleCalendarConnection' | 'listHouseholdCalendarContacts'
   >,
-  scope: 'household' | 'school' = 'household',
+  scope: 'household' | 'school' | 'conflict' = 'household',
 ) {
-  const resolve = personalCalendarAccountResolver(config, persistence);
+  const resolve = personalCalendarAccountResolver(config, persistence, {
+    // Conflict matching uses the signed-in owner's response. It neither
+    // reads attribution nor binds the independent attribution revision.
+    includeAttribution: scope !== 'conflict',
+  });
   return async ({
     agentId,
     timeMin,
@@ -158,26 +165,53 @@ export function selectedHouseholdAgendaReader(
   }) => {
     const personal = await resolve?.(agentId);
     if (!personal?.household || !personal.assertCalendarSettingsCurrent) return null;
+    if (
+      scope === 'conflict' &&
+      (!personal.connectionId ||
+        personal.email.toLowerCase() !== config.OWNER_EMAIL.trim().toLowerCase())
+    )
+      return null;
     const calendarIds = personal.household.settings.choices
       .filter(({ purpose }) =>
         scope === 'school'
           ? purpose === 'school'
           : ['household', 'school', 'activity', 'holidays'].includes(purpose),
       )
-      .map(({ id }) => id);
+      .map(({ id }) => id)
+      .filter((id) => scope !== 'conflict' || !id.startsWith('iphone:'));
     if (!calendarIds.length) return null;
     const agenda = await listEventsInWindow(
       personal.client,
-      { timeMin, timeMax, maxResults: 50, ...(scope === 'school' ? { calendarIds } : {}) },
+      { timeMin, timeMax, maxResults: 50, ...(scope !== 'household' ? { calendarIds } : {}) },
       {
         ownerEmail: personal.email,
         agentId,
-        household: personal.household,
+        household:
+          scope === 'conflict'
+            ? {
+                ...personal.household,
+                settings: {
+                  ...personal.household.settings,
+                  choices: personal.household.settings.choices.filter(({ id }) =>
+                    calendarIds.includes(id),
+                  ),
+                },
+                contacts: async () => [],
+              }
+            : personal.household,
         calendarIds,
-        verifiedOwnedOnly: householdCalendarProtectionEnabled(config),
+        verifiedOwnedOnly: scope === 'conflict' || householdCalendarProtectionEnabled(config),
       },
     );
     await personal.assertCalendarSettingsCurrent();
-    return agenda;
+    return scope === 'conflict' && personal.connectionId
+      ? {
+          ...agenda,
+          selection: {
+            connectionId: personal.connectionId,
+            revision: personal.household.settings.revision,
+          },
+        }
+      : agenda;
   };
 }

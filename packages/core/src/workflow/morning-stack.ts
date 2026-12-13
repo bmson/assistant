@@ -36,10 +36,12 @@ import {
 } from '@assistant/persistence';
 import { collapseWhitespace, ownerDateTime, truncateAtBoundary } from '../owner-text.js';
 import type { EventSalience } from '../proactive/calendar-salience.js';
-import type { BriefingCalendarEvent, CalendarConflict } from './briefing.js';
+import type { BriefingCalendarEvent } from './briefing.js';
 import { canonicalOccurrenceGroups, verifiedPersonalCommitment } from './calendar-relationship.js';
 import { hasVerifiedEventStart } from './outdoor-event-weather.js';
 import type { WeatherImpactItem } from './weather-impact.js';
+
+export { morningCalendarConflictKey } from './calendar-conflicts.js';
 
 export const MORNING_STACK_TARGET = 3;
 const text = (value: string) => truncateAtBoundary(collapseWhitespace(value), 180);
@@ -266,41 +268,6 @@ export interface RankedCalendarFinding {
   title: string;
   summary: string;
   nextStep: string;
-}
-
-export function morningCalendarConflictKey(conflict: CalendarConflict): string | null {
-  if (
-    conflict.sourceIdentityDisagreement ||
-    conflict.classification !== 'personal_commitment_conflict'
-  )
-    return null;
-  const identity = (events: readonly BriefingCalendarEvent[]) => {
-    if (
-      !events.length ||
-      events.some(
-        (event) =>
-          !event.calendarId ||
-          !event.eventId ||
-          event.status !== 'confirmed' ||
-          !hasVerifiedEventStart(event) ||
-          !/(?:Z|[+-]\d{2}:\d{2})$/u.test(event.end) ||
-          !Number.isFinite(Date.parse(event.end)),
-      )
-    )
-      return null;
-    return events
-      .map(({ calendarId, eventId, start, end }) =>
-        JSON.stringify([calendarId, eventId, Date.parse(start), Date.parse(end)]),
-      )
-      .sort();
-  };
-  const a = identity(conflict.a);
-  const b = identity(conflict.b);
-  if (!a || !b) return null;
-  const digest = createHash('sha256')
-    .update(JSON.stringify([JSON.stringify(a), JSON.stringify(b)].sort()))
-    .digest('hex');
-  return `morning-calendar-conflict:${digest}`;
 }
 
 export function selectMorningStack(input: {

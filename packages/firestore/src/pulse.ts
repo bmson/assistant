@@ -7,12 +7,14 @@ import {
   billDueMomentKey,
   billPaymentPageFromSource,
   type CalendarRecoveryObservation,
+  calendarConflictInterruptIsDue,
   calendarRecoveryCursor,
   commitmentDueMomentKey,
   commitmentInterruptIsCurrent,
   commitmentIsActive,
   currentAwarenessSchedule,
   currentCalendarDigestInterrupt,
+  currentPulseCalendarConflict,
   emailBookingOccurrenceId,
   emailIngestReadable,
   isLeaveTripOccurrence,
@@ -62,7 +64,10 @@ import type {
 import { readFirestoreEmailBillStatus } from './bill-email-evidence.js';
 import { firestoreBillNotice } from './bill-notice.js';
 import { readFirestoreDeliveryText } from './briefing.js';
-import { readFirestoreCalendarDigest } from './google-calendar-connections.js';
+import {
+  readFirestoreCalendarDigest,
+  readFirestoreHouseholdCalendarInTransaction,
+} from './google-calendar-connections.js';
 import { firestoreLeaveTripAuthority, readFirestoreLeaveTrip } from './leave-trips.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
@@ -682,6 +687,23 @@ export class FirestorePulseRepository implements PulseRepository {
           if (!prior.empty) return { status: 'already-said' };
         }
       }
+      if (input.calendarConflictInterrupt) {
+        const [calendar, owner] = await Promise.all([
+          readFirestoreHouseholdCalendarInTransaction(tx, this.store, input.agentId),
+          tx.get(this.store.doc('agents', input.agentId)),
+        ]);
+        if (
+          owner.get('id') !== input.agentId ||
+          !currentPulseCalendarConflict(
+            calendar.base,
+            input.calendarConflictInterrupt,
+            input.agentId,
+            owner.get('timezone'),
+            input.now,
+          )
+        )
+          return { status: 'stale-source' };
+      }
       if (input.recoveryMailKeys?.length) {
         const alreadyReported = await tx.get(
           this.store
@@ -1050,6 +1072,16 @@ export class FirestorePulseRepository implements PulseRepository {
             updatedAt: input.now,
           };
       }
+      const conflict = input.calendarConflictInterrupt;
+      if (
+        conflict &&
+        !calendarConflictInterruptIsDue(
+          conflict.startsAt,
+          conflict.timeZone,
+          new Date(Math.max(+input.now, +this.store.now())),
+        )
+      )
+        return { status: 'stale-source' };
       const row: Records['proactiveMoments'] = {
         id,
         agentId: input.agentId,
