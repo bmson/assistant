@@ -86,6 +86,33 @@ describe('persistNextPulseMoment', () => {
       expect(admitNotice).toHaveBeenCalledTimes(1);
     },
   );
+  it('keeps security alerts independent of recent ratings', async () => {
+    const admitNotice = vi.fn(async (input: Parameters<PulseRepository['admitNotice']>[0]) =>
+      persisted(input.moment.key),
+    );
+    const result = await persistNextPulseMoment(
+      {
+        admitNotice,
+        rankingState: async () => ({ disabledKinds: ['mail-action'], saidKeys: [] }),
+        readCardRatings: async () => [{ kind: 'mail-action', verdict: 'not_useful' }],
+      },
+      {
+        ...options,
+        rankingDedupeV2: true,
+        candidates: [
+          {
+            ...moment('incident', 10),
+            kind: 'mail-action',
+            securityIncident: { id: 'incident', revision: 1 },
+          },
+          { ...moment('event', 90), kind: 'event-lead', urgency: 0.4 },
+          { ...moment('commitment', 80), urgency: 0.4 },
+        ],
+      },
+    );
+    expect(result.moment?.key).toBe('incident');
+  });
+
   it('remains quiet when all candidates were already mentioned', async () => {
     const result = await persistNextPulseMoment(
       { admitNotice: vi.fn(async () => ({ status: 'already-said' as const })) },

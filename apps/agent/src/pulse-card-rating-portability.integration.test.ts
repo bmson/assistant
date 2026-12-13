@@ -16,12 +16,18 @@ import {
   FirestoreApplicationChatPersistence,
   FirestorePrivacyErasureRepository,
   FirestorePulseCardRatingRepository,
+  FirestorePulseRepository,
   firestorePulseCardRatings,
 } from '@assistant/firestore';
 import { importWorkspaceBundle } from '@assistant/firestore/workspace-migration';
 import { newsRuleKey, validateMigrationReferences } from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
 import { expect, it } from 'vitest';
+import {
+  type PulseMoment,
+  persistNextPulseMoment,
+  postgresPulseRepository,
+} from '../../../packages/core/src/proactive/pulse.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
@@ -252,3 +258,118 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
   },
   100_000,
 );
+
+for (const driver of ['postgres', 'firestore'] as const) {
+  it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+    `uses only visible saved Pulse feedback to rank notices on ${driver}`,
+    async () => {
+      const sql = driver === 'postgres' ? await createIsolatedTestDatabase() : undefined;
+      const store = driver === 'firestore' ? emulatorStore() : undefined;
+      try {
+        const agentId = sql ? await assertPostgresInstallationOwner(sql.db) : randomUUID();
+        if (store) await store.doc('agents', agentId).set({ id: agentId, timezone: 'UTC' });
+        const repository = sql
+          ? postgresPulseRepository(sql.db)
+          : store && new FirestorePulseRepository(store);
+        const ratings = sql
+          ? createPostgresPulseCardRatingRepository(sql.db)
+          : store && new FirestorePulseCardRatingRepository(store);
+        const chat = sql
+          ? createPostgresApplicationChatPersistence(sql.db)
+          : store && new FirestoreApplicationChatPersistence(store, agentId);
+        if (!repository || !ratings || !chat) throw new Error('Missing synthetic Pulse store');
+        const hour = 60 * 60_000;
+        const deliveredAt = new Date(Date.now() - 3 * hour);
+        const event = (key: string): PulseMoment => ({
+          kind: 'event-lead',
+          key,
+          priority: 90,
+          urgency: 0.4,
+          text: 'Review the synthetic event',
+          card: { kind: 'proactive-alert', id: key, category: 'event', title: 'Synthetic event' },
+        });
+        const promise = (key: string): PulseMoment => ({
+          kind: 'commitment-due',
+          key,
+          priority: 60,
+          urgency: 0.4,
+          text: 'Review the synthetic promise',
+          card: {
+            kind: 'proactive-alert',
+            id: key,
+            category: 'commitment',
+            title: 'Synthetic promise',
+          },
+        });
+        const options = {
+          agentId,
+          timeZone: 'UTC',
+          observationFence: await repository.observationFence(agentId),
+          dailyCap: 6,
+          rankingDedupeV2: true,
+        };
+        const choose = (now: Date, candidates: PulseMoment[]) =>
+          persistNextPulseMoment(repository, { ...options, now, candidates });
+        const sourceCard = event('event-lead:feedback-source');
+        const { notice } = await choose(deliveredAt, [sourceCard]);
+        if (!notice) throw new Error('Missing saved source card');
+        const target = {
+          agentId,
+          conversationId: notice.conversationId,
+          messageId: notice.messageId,
+          cardId: sourceCard.key,
+        };
+        expect(
+          await ratings.rating(target, {
+            verdict: 'not_useful',
+            reason: 'not_relevant',
+            expectedRevision: 0,
+            operationId: randomUUID(),
+          }),
+        ).toMatchObject({
+          receipt: { verdict: 'not_useful', revision: 1 },
+          conflict: false,
+        });
+        const now = new Date(Date.now() + 1_000);
+        const upcoming = event('event-lead:next-choice');
+        const deadline = promise('commitment-due:next-choice');
+        expect(await choose(now, [upcoming, deadline])).toMatchObject({
+          moment: { key: deadline.key },
+        });
+        expect(
+          await chat.setMessageHidden(agentId, notice.conversationId, notice.messageId, true),
+        ).toBe(true);
+        expect(
+          await choose(new Date(+now + 2 * hour), [
+            upcoming,
+            promise('commitment-due:hidden-vote'),
+          ]),
+        ).toMatchObject({ moment: { key: upcoming.key } });
+        expect(
+          await chat.setMessageHidden(agentId, notice.conversationId, notice.messageId, false),
+        ).toBe(true);
+        expect(
+          await ratings.rating(target, {
+            verdict: 'useful',
+            expectedRevision: 1,
+            operationId: randomUUID(),
+          }),
+        ).toMatchObject({
+          receipt: { verdict: 'useful', revision: 2 },
+          conflict: false,
+        });
+        const fresh = event('event-lead:recovered-choice');
+        expect(
+          await choose(new Date(+now + 4 * hour), [
+            fresh,
+            promise('commitment-due:recovered-choice'),
+          ]),
+        ).toMatchObject({ moment: { key: fresh.key } });
+      } finally {
+        if (store) await disposeStore(store);
+        if (sql) await sql.close();
+      }
+    },
+    90_000,
+  );
+}

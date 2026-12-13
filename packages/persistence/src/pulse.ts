@@ -12,6 +12,7 @@ import type { FixedLeaveLead, LeaveTripAdmission } from './leave-trip.js';
 import { inMomentHorizon, MOMENT_HORIZON_HOURS } from './moment-framework.js';
 import { ownerLocalDay } from './nudge-policy.js';
 import { type PracticeChangeMailFact, practiceChangeFromMail } from './practice-change-mail.js';
+import type { ReadPulseCardRatings } from './pulse-card-rating.js';
 import { isPulseKindDisabled } from './pulse-kind-preferences.js';
 import type { Records } from './records.js';
 import { RENEWAL_DIGEST_MESSAGE_PART } from './renewal-schedule.js';
@@ -563,6 +564,7 @@ export interface PulseRepository {
     keys: string[],
     digestKeys?: string[],
   ): Promise<{ disabledKinds: string[]; saidKeys: string[] }>;
+  readCardRatings?: ReadPulseCardRatings;
   /** Keys of every moment of this kind already delivered. */
   momentKeys(agentId: string, kind: string): Promise<string[]>;
   recordCalendarRecovery?(
