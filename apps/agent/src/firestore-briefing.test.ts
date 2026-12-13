@@ -1033,7 +1033,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     const decisions = new FirestoreSuggestionDecisionRepository(store, agentId);
     expect(await decisions.decide(paymentId, 'dismissed')).toEqual({ ok: true });
     expect(await read()).toEqual(report);
-    expect(await persistence.suggestions.supersedeBooking(agentId, bookingKey, asOf)).toBe(1);
+    const suggestions = persistence.suggestions;
+    if (!suggestions) throw new Error('Missing Firestore suggestion repository');
+    expect(await suggestions.supersedeBooking(agentId, bookingKey, asOf)).toBe(1);
     expect((await read()).deliveries).toEqual(
       report.deliveries?.filter(({ label }) => label !== 'Booking suggestions'),
     );
