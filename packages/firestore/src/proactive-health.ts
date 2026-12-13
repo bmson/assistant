@@ -301,7 +301,10 @@ export function firestorePulsePhoneHoldClaims(store: InstallationStore): ReadPul
             ? await firestoreCuriosityPublications(tx, store, agentId, since, until)
             : [];
         const byPolicy = new Map(
-          curiosity.map(({ policyId, ...moment }) => [documentKey(policyId), moment]),
+          curiosity.map(({ policyId, momentKey, kind }) => [
+            documentKey(policyId),
+            { momentKey, kind },
+          ]),
         );
         return rows.map(({ id, createdAt, reason, pulseMomentId, channel }) => ({
           id,
