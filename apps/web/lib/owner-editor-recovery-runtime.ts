@@ -32,13 +32,14 @@ const actual: OwnerEditorRecoveryRuntimeDependencies = {
     // This retains existing cached configuration semantics; it is not a global
     // pause observation or a new release coordination mechanism.
     const config = requireConfig();
+    if (config.PERSISTENCE_DRIVER !== 'firestore') throw new Error('Recovery storage unavailable');
     return {
       driver: config.PERSISTENCE_DRIVER,
       origin: config.AUTH_URL,
       secret: config.AUTH_SECRET,
       releaseWritesPaused: config.ASSISTANT_RELEASE_WRITES_PAUSED,
       restoreRehearsal: config.RESTORE_REHEARSAL,
-      postgresSourceWritesFenced: config.POSTGRES_SOURCE_WRITES_FENCED,
+      postgresSourceWritesFenced: false,
     };
   },
   async authenticate(_request) {
@@ -47,8 +48,7 @@ const actual: OwnerEditorRecoveryRuntimeDependencies = {
     return session ? { formSessionScope: session.formSessionScope ?? '' } : null;
   },
   async resolveOwner(driver) {
-    const server = await import('./server');
-    if (driver === 'postgres') return server.assertPostgresInstallationOwner(server.getDb());
+    if (driver !== 'firestore') throw new Error('Recovery owner unavailable');
     const { validateAgentPersistenceConfig } = await import('@assistant/config');
     const config = requireConfig();
     if (validateAgentPersistenceConfig(config).length)
@@ -56,11 +56,8 @@ const actual: OwnerEditorRecoveryRuntimeDependencies = {
     return config.FIRESTORE_AGENT_ID;
   },
   async storage(driver, options) {
+    if (driver !== 'firestore') throw new Error('Recovery storage unavailable');
     const server = await import('./server');
-    if (driver === 'postgres') {
-      const { createPostgresOwnerEditorRecoveryStorage } = await import('@assistant/db');
-      return createPostgresOwnerEditorRecoveryStorage(server.getDb(), options);
-    }
     const { createFirestoreOwnerEditorRecoveryStorage } = await import('@assistant/firestore');
     return createFirestoreOwnerEditorRecoveryStorage(
       server.getFirestoreInstallationStore(),
