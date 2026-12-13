@@ -371,7 +371,7 @@ export function firestoreGeneratedMailCardDismissals(
 
 function cardObserverOutcome(work: Records['emailObserverWork']) {
   if (work.status === 'skipped_budget') return 'observerCap';
-  if (work.status === 'retryable_failed' && work.lastErrorCode === 'observer_budget_blocked')
+  if (work.status === 'retryable_failed' && work.lastErrorCode === 'email_observer_budget_blocked')
     return 'modelBudget';
   if (['pending', 'claimed', 'prepared', 'retryable_failed', 'unknown'].includes(work.status))
     return 'unresolved';

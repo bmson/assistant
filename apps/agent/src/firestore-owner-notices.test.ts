@@ -365,7 +365,7 @@ describe.skipIf(!localEmulator)(
         expect(model).toHaveBeenCalledOnce();
         expect((await budgetHeld.workRef.get()).data()).toMatchObject({
           status: 'retryable_failed',
-          lastErrorCode: 'observer_budget_blocked',
+          lastErrorCode: 'email_observer_budget_blocked',
         });
         const pendingWork = await work('f'.repeat(64), 'pending');
         const ambiguous = await work('0'.repeat(64), 'pending');

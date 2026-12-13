@@ -215,7 +215,7 @@ export async function drainEmailObservers(
           await repository.failEmailObserver({
             ...transitionFor(claim, new Date()),
             outcome: 'budget_blocked',
-            errorCode: 'observer_budget_blocked',
+            errorCode: 'email_observer_budget_blocked',
           });
           result.skippedBudget++;
           continue;
