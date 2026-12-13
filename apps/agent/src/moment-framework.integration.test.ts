@@ -38,6 +38,7 @@ import { toSnapshotRow } from '../../../packages/core/src/proactive/calendar-dif
 import {
   type PulseAuditReadback,
   type PulseDeps,
+  postgresPulseRepository,
   runPulse,
 } from '../../../packages/core/src/proactive/pulse.js';
 import { runBriefing } from '../../../packages/core/src/workflow/briefing.js';
@@ -432,8 +433,8 @@ describe('D1 moment framework', () => {
             expect(actualLead.map(({ id }) => id)).toEqual([savedLead?.id]);
           }
           setClock(+now + 24 * HOUR);
-          const calendarStore = persistence.pulse;
-          if (!calendarStore) throw new Error('Missing Pulse calendar repository');
+          const calendarStore = persistence.pulse ?? postgresPulseRepository(db);
+          await settings.patchPulseKindPreferences(agentId, { 'event-lead': false });
           const earlierOld = lead('Fictional rescheduled checkout', 5);
           const laterOld = lead('Fictional afternoon revision', 240);
           const moved = [lead(earlierOld.eventId, 300), lead(laterOld.eventId, 120)];
@@ -446,9 +447,9 @@ describe('D1 moment framework', () => {
             staleBefore: now,
             now,
           });
-          const readMoves: NonNullable<PulseDeps['calendarReader']> = async () => ({
+          const readMoves: NonNullable<PulseDeps['calendarReader']> = async ({ timeMin }) => ({
             complete: true,
-            events: moved,
+            events: moved.filter(({ start }) => Date.parse(start) >= +timeMin),
           });
           const runMoves = async () => {
             const task = await scheduledTask('pulse');
@@ -473,6 +474,7 @@ describe('D1 moment framework', () => {
           expect(JSON.stringify((await noticesFor(secondMove.task.id))[0]?.parts)).toContain(
             secondKey,
           );
+          setClock(+now + 65 * 60_000);
           const replay = await runMoves();
           expect(replay.result.delivered).toBeNull();
           expect(await noticesFor(replay.task.id)).toEqual([]);
