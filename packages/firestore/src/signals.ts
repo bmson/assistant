@@ -246,14 +246,14 @@ export async function readFirestoreRenewalSource(
     : null;
 }
 
-export async function readFirestoreInvitationReminder(
+export async function readFirestoreInvitationReminderEvidence(
   tx: Transaction,
   store: InstallationStore,
   owner: { id: string; email: string; timezone: string },
   slot: InvitationReminderSlot,
   now: Date,
   signalId: string,
-): Promise<InvitationReminder | null> {
+) {
   const signal = readSignal(await tx.get(store.doc('signals', signalId)), owner.id);
   if (
     signal?.kind !== 'invitation' ||
@@ -293,6 +293,28 @@ export async function readFirestoreInvitationReminder(
       (await tx.get(store.doc('conversations', conversationId))).get('agentId')
     : canonical.get('agentId');
   if (sourceOwner !== owner.id) return null;
+  const text = canonical.get('text');
+  return { candidate, signal, source, text: typeof text === 'string' ? text : '' };
+}
+
+export async function readFirestoreInvitationReminder(
+  tx: Transaction,
+  store: InstallationStore,
+  owner: { id: string; email: string; timezone: string },
+  slot: InvitationReminderSlot,
+  now: Date,
+  signalId: string,
+): Promise<InvitationReminder | null> {
+  const evidence = await readFirestoreInvitationReminderEvidence(
+    tx,
+    store,
+    owner,
+    slot,
+    now,
+    signalId,
+  );
+  if (!evidence) return null;
+  const { candidate, signal, source, text } = evidence;
   const keys = [
     ...new Set([candidate.firstKey, ...candidate.eligible.map(({ momentKey }) => momentKey)]),
   ];
@@ -305,10 +327,7 @@ export async function readFirestoreInvitationReminder(
     snapshot.exists ? [decodeRecord<Records['commitmentDigestMentions']>(snapshot.data())] : [],
   );
   const selected = selectInvitationReminder(candidate, receipts, slot);
-  const text = canonical.get('text');
-  return selected
-    ? withInvitationResponseChannel(selected, signal, source, typeof text === 'string' ? text : '')
-    : null;
+  return selected ? withInvitationResponseChannel(selected, signal, source, text) : null;
 }
 
 export async function readFirestoreInvitationReminders(

@@ -1597,6 +1597,7 @@ enum MessageResponseCard: Identifiable {
             var invitationRsvpSignalId: String? = nil
             var commitmentActionID: String? = nil
             var weeklyRenewalRatingID: String? = nil
+            var morningSourceRatingID: String? = nil
         }
         struct Overlap: Hashable {
             let title: String
@@ -1629,6 +1630,7 @@ enum MessageResponseCard: Identifiable {
         let newsDigestRatingID: String?
         let ordinaryCommitmentRatingIDs: Set<String>
         let weeklyRenewalRatingIDs: Set<String>
+        let morningSourceRatingIDs: Set<String>
         let sections: [Section]
 
         func agendaTimeLabel(for item: AgendaItem, ownerTimeZoneID: String?, locale: Locale = .current) -> String {
@@ -1642,6 +1644,20 @@ enum MessageResponseCard: Identifiable {
             var sections: [Section] = []
             var newsSectionCount = 0
             var hasNewsStories = false
+            func morningSourceKey(_ section: [String: JSONValue], _ item: [String: JSONValue]) -> String? {
+                let key = text(item, "publishedMomentKey")
+                switch (text(section, "type"), text(section, "title")) {
+                case ("attention", "School deadlines"):
+                    return key.hasPrefix("school-form-deadline:") ? key : nil
+                case ("attention", "RSVP reminders"):
+                    return key.hasPrefix("rsvp-pending:") ? key : nil
+                case ("upcoming", "People and important dates"):
+                    return key.hasPrefix("gift-ship-by:advance:") ? key : nil
+                default:
+                    return nil
+                }
+            }
+            var morningSourceKeys: [String] = []
             var commitmentSectionCount = 0
             var commitmentAnchors: [String] = []
             var renewalSectionCount = 0
@@ -1655,6 +1671,7 @@ enum MessageResponseCard: Identifiable {
                         guard case let .array(rows)? = section["items"] else { return [] }
                         return rows.compactMap { if case let .object(row) = $0 { return row } else { return nil } }
                     }()
+                    morningSourceKeys.append(contentsOf: items.compactMap { morningSourceKey(section, $0) })
                     let isCommitmentSection = text(section, "type") == "attention" &&
                         text(section, "title") == "Commitments to follow through"
                     if isCommitmentSection {
@@ -1729,7 +1746,8 @@ enum MessageResponseCard: Identifiable {
                                 sourceLabel: sourceLabel,
                                 invitationRsvpSignalId: signalId?.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil ? signalId : nil,
                                 commitmentActionID: isCommitmentSection ? ChatMessage.savedMorningCommitmentActionID(item) : nil,
-                                weeklyRenewalRatingID: isRenewalSection ? item["weeklyRenewalRatingId"]?.string : nil
+                                weeklyRenewalRatingID: isRenewalSection ? item["weeklyRenewalRatingId"]?.string : nil,
+                                morningSourceRatingID: morningSourceKey(section, item)
                             )
                         }
                             .filter { !$0.title.isEmpty }
@@ -1822,6 +1840,16 @@ enum MessageResponseCard: Identifiable {
                 self.weeklyRenewalRatingIDs = validRenewalIds
             } else {
                 self.weeklyRenewalRatingIDs = []
+            }
+            if !self.isWeeklyReview, data["presentation"] == nil, id.hasPrefix("briefing-"),
+               UUID(uuidString: taskID) != nil,
+               case let .array(markers)? = data["morningSourceRatingIds"], (1...21).contains(markers.count) {
+                let ids = Set(markers.compactMap(\.string))
+                self.morningSourceRatingIDs = ids.count == markers.count && ids.allSatisfy { id in
+                    morningSourceKeys.filter { $0 == id }.count == 1
+                } ? ids : []
+            } else {
+                self.morningSourceRatingIDs = []
             }
             self.sections = sections
         }

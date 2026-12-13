@@ -43,6 +43,7 @@ import {
   FirestoreScheduleRepository,
   firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
+  setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
 import {
   admittedBillEmailEvidence,
@@ -71,6 +72,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { runPulse } from '../../../packages/core/src/proactive/pulse.js';
 import { readRatingPreferences } from '../../../packages/core/src/proactive/rating-preferences.js';
 import type { HouseholdHandoffReader } from '../../../packages/core/src/workflow/household-conflict.js';
+import { savedMorningSourceRatingRows } from '../../../packages/firestore/src/morning-source-ratings.js';
 import {
   decodeRecord,
   encodeRecord,
@@ -372,10 +374,9 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           }),
         } as unknown as ExecutorDeps;
         const fixtureMail = new Map<string, { body: string; time: Date }>();
-        const provider = async (path: string) => {
-          const id = /\/messages\/([^?]+)\??/.exec(path)?.[1];
-          const fixture = id && fixtureMail.get(id);
-          if (!id || !fixture) throw new Error('Unexpected fixture mail read');
+        const fixtureMessage = (id: string) => {
+          const fixture = fixtureMail.get(id);
+          if (!fixture) throw new Error('Unexpected fixture mail read');
           return {
             id,
             threadId: `thread-${id}`,
@@ -385,9 +386,12 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               headers: [
                 { name: 'From', value: `Alder Studio <${ISSUER}>` },
                 { name: 'Subject', value: 'Alder Studio statement' },
+                { name: 'To', value: owner.email },
+                { name: 'Message-ID', value: `<${id}@example.test>` },
                 {
                   name: 'Authentication-Results',
-                  value: 'mx.google.com; dmarc=pass header.from=alder-studio.example.test',
+                  value:
+                    'mx.google.com; dmarc=pass header.from=alder-studio.example.test; dkim=pass header.d=alder-studio.example.test',
                 },
               ],
               mimeType: 'text/plain',
@@ -395,12 +399,22 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             },
           };
         };
+        const provider = async (path: string) => {
+          if (path.endsWith('/profile')) return { emailAddress: owner.email };
+          const thread = /\/threads\/(thread-[^?]+)/.exec(path)?.[1];
+          if (thread)
+            return { id: thread, messages: [fixtureMessage(thread.slice('thread-'.length))] };
+          const id = /\/messages\/([^?]+)/.exec(path)?.[1];
+          if (!id) throw new Error('Unexpected fixture mail read');
+          return fixtureMessage(id);
+        };
         const mailDeps = {
           persistence,
           config: {
             ...loadConfig(),
             EMAIL_INGEST_MODE: 'direct',
             GMAIL_SYNC_ENABLED: 'true',
+            SCHOOL_FORM_ISSUERS: [ISSUER],
             ASSISTANT_MODULES: ['google'],
           },
           durableEmailObservers: [
@@ -417,9 +431,9 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           workspace: unavailable('attachment write'),
           operationalReady: async () => true,
         } as unknown as EmailSyncDeps;
-        const admit = async (body: string) => {
+        const admitDirectFixture = async (body: string, time = clock) => {
           const id = randomUUID();
-          fixtureMail.set(id, { body, time: clock });
+          fixtureMail.set(id, { body, time });
           expect(
             await processMessage(mailDeps, agentId, owner.email, new Map([[ISSUER, 'known']]), id),
           ).toBe('triaged');
@@ -438,13 +452,18 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 (await store.doc('emailIngest', pointer.id).get()).data(),
               )
             : (await db.select().from(emailIngest).where(eq(emailIngest.id, pointer.id)))[0];
+          if (!row) throw new Error('Missing canonical fixture mail');
+          return { pointer, row, messageId: pointer.admittedSourceId, providerMessageId: id };
+        };
+        const admit = async (body: string) => {
+          const { pointer, row, messageId, providerMessageId } = await admitDirectFixture(body);
           const fact = row && admittedBillEmailEvidence(row);
           if (!fact) throw new Error('Missing admitted invoice evidence');
           return {
             ...pointer,
-            admittedSourceId: pointer.admittedSourceId,
+            admittedSourceId: messageId,
             fact,
-            providerMessageId: id,
+            providerMessageId,
             time: clock,
           };
         };
@@ -2003,6 +2022,166 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               wake: wake.receipt,
             }),
           );
+          if (store) {
+            vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
+            vi.stubEnv('EMAIL_INGEST_MODE', 'direct');
+            vi.stubEnv('GMAIL_SYNC_ENABLED', 'true');
+            resetConfigForTest();
+            setClock('2027-02-05T15:45:00.000Z');
+            expect(await setFirestoreSchoolDeadlinePreference(store, agentId, true)).toBe(true);
+            const school = await admitDirectFixture(
+              'School arts newsletter.\nPlease submit the art order form by 2027-02-07.',
+            );
+            const rsvp = await admitDirectFixture(
+              [
+                'Event ID: SYN-LIBRARY-RSVP',
+                "You're invited to the library workshop on 2027-02-12.",
+                'Please RSVP by 2027-02-10.',
+                'We are still awaiting your RSVP.',
+              ].join('\n'),
+              new Date('2027-02-03T15:00:00.000Z'),
+            );
+            const birthday = await confirmedBirthday(22);
+            await store.doc('occasions', birthday.id).update({ shippingLeadDays: 4 });
+            // Seven directly source-backed, imminent promises compete through the ordinary ranker.
+            for (let i = 0; i < 7; i++) {
+              const prompt = {
+                ...source,
+                id: randomUUID(),
+                text: `I will close station ${i + 1} today.`,
+              };
+              await store
+                .doc('messages', prompt.id)
+                .set(encodeRecord({ ...prompt, hiddenAt: null, createdAt: clock }));
+              const id = randomUUID();
+              await store.doc('commitments', id).set(
+                encodeRecord({
+                  ...promise,
+                  id,
+                  title: `Close station ${i + 1}`,
+                  nextAction: 'Use its saved checklist',
+                  dueAt: new Date(+clock + (i + 1) * 60_000),
+                  sourceMessageId: prompt.id,
+                  sourceOccurrenceKey: `v1:${agentId}:${conversation.id}:promise:${prompt.id}`,
+                  contentHash: randomUUID(),
+                  confidence: '1.0000',
+                  updatedAt: clock,
+                  createdAt: clock,
+                  resolvedAt: null,
+                  snoozedUntil: null,
+                }),
+              );
+            }
+            const overflow = await briefing();
+            if (!overflow.receipt) throw new Error('Missing saturated Morning briefing');
+            const parts = await partsFor(overflow.receipt.messageId);
+            const rows = savedMorningSourceRatingRows(parts, overflow.task.id);
+            const stack = savedMorningStackParts(parts, overflow.task.id);
+            const setup = await store.collection('signals').where('agentId', '==', agentId).get();
+            console.info(
+              'E4_MORNING_SOURCE_FIXTURE',
+              JSON.stringify({
+                signalKinds: setup.docs.map((doc) => doc.get('kind')),
+                ranked: stack?.cards.map(({ id, title }) => ({ id, title })),
+                sections: stack?.sections,
+                activity: overflow.receipt.morningStackActivity,
+                ordinary: rows.map(({ kind, cardId }) => ({ kind, cardId })),
+              }),
+            );
+            expect(overflow.receipt.morningStackCount).toBe(7);
+            expect(rows.map(({ kind }) => kind).sort()).toEqual([
+              'gift-ship-by',
+              'rsvp-pending',
+              'school-form-deadline',
+            ]);
+            for (const { cardId } of rows) {
+              expect(savedMorningStackParts(parts, overflow.task.id)?.cards).not.toContainEqual(
+                expect.objectContaining({ id: cardId }),
+              );
+            }
+            const overflowTarget = (cardId: string) => ({
+              agentId,
+              conversationId: overflow.receipt!.conversationId,
+              messageId: overflow.receipt!.messageId,
+              cardId,
+            });
+            const repository = new FirestorePulseCardRatingRepository(store);
+            const choice = {
+              expectedRevision: 0,
+              verdict: 'not_useful',
+              reason: 'already_knew',
+              operationId: randomUUID(),
+            } as const;
+            const savedVotes = [];
+            for (const { cardId, kind } of rows) {
+              const target = overflowTarget(cardId);
+              expect(await pulseCardRating(chat, repository, target)).toMatchObject({
+                receipt: { revision: 0, verdict: null },
+              });
+              const operation = { ...choice, operationId: randomUUID() };
+              const voted = await pulseCardRating(chat, repository, target, operation);
+              expect(voted).toMatchObject({
+                receipt: { revision: 1, verdict: 'not_useful' },
+                feedback: { reason: choice.reason, operationId: operation.operationId },
+              });
+              expect(await pulseCardRating(chat, repository, target)).toEqual(voted);
+              expect(await pulseCardRating(chat, repository, target, operation)).toEqual(voted);
+              savedVotes.push({ kind, target, voted });
+            }
+            const read = firestorePulseCardRatings(store);
+            const until = new Date(+clock + 1);
+            const activity = await pulseCardRatingsView(read, agentId, until);
+            for (const label of [
+              'School form deadlines',
+              'RSVP reminders',
+              'Gift shipping reminders',
+            ])
+              expect(activity).toContainEqual({ label, eligible: 1, rated: 1, useful: 0 });
+            const binding = await store.doc('pulseCardRatings', overflow.receipt.messageId).get();
+            const deliveredAt = decodeRecord<{ deliveredAt?: Date }>(binding.data())?.deliveredAt;
+            if (!(deliveredAt instanceof Date)) throw new Error('Missing rating delivery time');
+            const learned = await read({
+              agentId,
+              since: deliveredAt,
+              until,
+              limit: 100,
+              source: 'morning-stack',
+            });
+            expect(learned).toEqual([]);
+            const schoolRow = rows.find(({ kind }) => kind === 'school-form-deadline');
+            const rsvpRow = rows.find(({ kind }) => kind === 'rsvp-pending');
+            const birthdayRow = rows.find(({ kind }) => kind === 'gift-ship-by');
+            if (!schoolRow || !rsvpRow || !birthdayRow)
+              throw new Error('Missing exact source targets');
+            await store.doc('messages', school.messageId).update({ hiddenAt: clock });
+            expect(
+              await pulseCardRating(chat, repository, overflowTarget(schoolRow.cardId)),
+            ).toBeNull();
+            expect(
+              await pulseCardRating(chat, repository, overflowTarget(rsvpRow.cardId)),
+            ).not.toBeNull();
+            await store.doc('messages', rsvp.messageId).update({ hiddenAt: clock });
+            expect(
+              await pulseCardRating(chat, repository, overflowTarget(rsvpRow.cardId)),
+            ).toBeNull();
+            expect(
+              await pulseCardRating(chat, repository, overflowTarget(birthdayRow.cardId)),
+            ).not.toBeNull();
+            await store.doc('occasions', birthday.id).update({ ownerConfirmed: false });
+            expect(
+              await pulseCardRating(chat, repository, overflowTarget(birthdayRow.cardId)),
+            ).toBeNull();
+            console.info(
+              'E4_MORNING_SOURCE_RATING_READBACK',
+              JSON.stringify({
+                taskId: overflow.task.id,
+                notice: overflow.receipt,
+                savedVotes,
+                activity,
+                rankedFeedback: learned,
+              }),
+            );
+          }
         } finally {
           vi.unstubAllEnvs();
           resetConfigForTest();

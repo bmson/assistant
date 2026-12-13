@@ -93,6 +93,7 @@ import { readFirestoreHouseholdCalendarInTransaction } from './google-calendar-c
 import { readFirestoreGroundedBillNomination } from './grounded-bill.js';
 import { messageRecord } from './messages.js';
 import { readFirestoreMorningCalendarChanges } from './morning-calendar-changes.js';
+import type { MorningSourceRatingProof } from './morning-source-ratings.js';
 import { readFirestoreNewsClaim } from './news-briefing.js';
 import { FirestoreOwnerAuthRepository } from './owner-auth.js';
 import {
@@ -746,6 +747,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           };
       }
 
+      const morningSourceRatings = new Map<string, MorningSourceRatingProof>();
       const reminders = input.birthdayReminders ?? [];
       const inactiveBirthdayReminderKeys: string[] = [];
       const birthdayLeadReceipts: Array<{ momentKey: string }> = [];
@@ -789,7 +791,15 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             this.store.doc('commitmentDigestMentions', momentReceiptId(this.agentId, momentKey)),
           );
           if (prior.exists) inactiveBirthdayReminderKeys.push(source.key);
-          else birthdayLeadReceipts.push({ momentKey });
+          else {
+            birthdayLeadReceipts.push({ momentKey });
+            if (source.stage === 'ship-ahead')
+              morningSourceRatings.set(momentKey, {
+                kind: 'gift-ship-by',
+                reminder: source,
+                timeZone,
+              });
+          }
         }
       }
 
@@ -1223,6 +1233,17 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       const schoolMoments = (school?.items ?? []).map((item) => {
         const momentKey = schoolDeadlineMomentKey(item, school?.slot);
         const id = proactiveMomentDocumentId(this.agentId, momentKey);
+        if (!school?.slot && school?.preference && eligible) {
+          const { ingestId, messageId, providerMessageId, revision, bodyHash } = item;
+          morningSourceRatings.set(momentKey, {
+            kind: 'school-form-deadline',
+            deadline: { ingestId, messageId, providerMessageId, revision, bodyHash },
+            cutoff: school.cutoffDate,
+            scheduleId: school.preference.scheduleId,
+            revision: school.preference.revision,
+            ...(school.since ? { since: school.since } : {}),
+          });
+        }
         return { item, momentKey, id, ref: this.store.doc('proactiveMoments', id) };
       });
       const already = schoolMoments.length
@@ -1306,16 +1327,6 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           );
         }
       }
-      const ordinaryRatingTask =
-        ordinaryCommitmentRatings.size && input.deduplicateBriefing && input.taskId
-          ? decodeRecord<Records['tasks'] | undefined>(
-              (await tx.get(this.store.doc('tasks', input.taskId))).data(),
-            )
-          : undefined;
-      const ordinaryRatingTaskMatches =
-        ordinaryRatingTask?.id === input.taskId &&
-        ordinaryRatingTask?.agentId === this.agentId &&
-        isScheduledMorningStackActivityTask(ordinaryRatingTask);
       const grounded = input.groundedBill;
       const groundedMoment = grounded
         ? this.store.doc(
@@ -1380,7 +1391,26 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             : null;
         if (JSON.stringify(current) !== JSON.stringify(item))
           inactiveInvitationReminderKeys.add(item.momentKey);
+        else if (invitations)
+          morningSourceRatings.set(item.momentKey, {
+            kind: 'rsvp-pending',
+            signalId: item.signalId,
+            slot: invitations.slot,
+          });
       }
+      const ordinaryRatingTask =
+        (ordinaryCommitmentRatings.size || morningSourceRatings.size) &&
+        input.deduplicateBriefing &&
+        input.taskId
+          ? decodeRecord<Records['tasks'] | undefined>(
+              (await tx.get(this.store.doc('tasks', input.taskId))).data(),
+            )
+          : undefined;
+      const ordinaryRatingTaskMatches =
+        ordinaryRatingTask?.id === input.taskId &&
+        ordinaryRatingTask?.agentId === this.agentId &&
+        isScheduledMorningStackActivityTask(ordinaryRatingTask);
+
       const gift = input.birthdayGift;
       const verifiedGift = gift
         ? await readFirestoreBirthdayGift(this.store, tx, this.agentId, gift, this.store.now())
@@ -1689,6 +1719,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
               noticeParts,
               publicationNow,
               ordinaryRatingTaskMatches ? ordinaryCommitmentRatings : undefined,
+              ordinaryRatingTaskMatches ? morningSourceRatings : undefined,
             )
           : null;
       const message = this.appendNoticeInTransaction(tx, destination, {

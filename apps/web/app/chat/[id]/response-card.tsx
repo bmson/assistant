@@ -717,6 +717,16 @@ function isBriefingCommitmentSection(section: Raw) {
   return section.type === 'attention' && section.title === 'Commitments to follow through';
 }
 
+function briefingSourceKey(section: Raw, item: Raw) {
+  const key = str(item.publishedMomentKey);
+  if (section.type === 'attention' && section.title === 'School deadlines')
+    return /^school-form-deadline:[a-f0-9]{64}$/.test(key) ? key : undefined;
+  if (section.type === 'attention' && section.title === 'RSVP reminders')
+    return /^rsvp-pending:(?:first|deadline):/.test(key) ? key : undefined;
+  if (section.type === 'upcoming' && section.title === 'People and important dates')
+    return /^gift-ship-by:advance:/.test(key) ? key : undefined;
+}
+
 function BriefingList({
   section,
   conversationId,
@@ -724,6 +734,7 @@ function BriefingList({
   timeZone,
   commitmentRatingIds,
   renewalRatingIds,
+  morningSourceRatingIds,
 }: {
   section: Raw;
   conversationId?: string;
@@ -731,6 +742,7 @@ function BriefingList({
   timeZone: string;
   commitmentRatingIds?: ReadonlySet<string>;
   renewalRatingIds?: ReadonlySet<string>;
+  morningSourceRatingIds?: ReadonlySet<string>;
 }) {
   return (
     <div>
@@ -745,12 +757,15 @@ function BriefingList({
             const rowRating = isBriefingRenewalSection(section)
               ? str(item.weeklyRenewalRatingId)
               : undefined;
+            const sourceKey = briefingSourceKey(section, item);
+            const sourceRatingId =
+              sourceKey && morningSourceRatingIds?.has(sourceKey) ? sourceKey : undefined;
             const ratingId =
               cardId && commitmentRatingIds?.has(cardId)
                 ? cardId
                 : rowRating && renewalRatingIds?.has(rowRating)
                   ? rowRating
-                  : undefined;
+                  : sourceRatingId;
             return (
               <li
                 key={cardId || ratingId || `${str(item.meta)}-${str(item.title)}`}
@@ -1107,6 +1122,28 @@ function briefingRenewalRatingIds(data: Raw, sections: Raw[]): ReadonlySet<strin
     : undefined;
 }
 
+function briefingMorningSourceRatingIds(data: Raw, sections: Raw[]) {
+  const ids = data.morningSourceRatingIds;
+  if (
+    data.review === 'weekly' ||
+    data.presentation != null ||
+    !/^briefing-[0-9a-f-]{36}$/.test(str(data.id)) ||
+    !Array.isArray(ids) ||
+    !ids.length ||
+    ids.length > 21 ||
+    new Set(ids).size !== ids.length
+  )
+    return;
+  const keys = sections.flatMap((section) =>
+    recs(section.items).map((item) => briefingSourceKey(section, item)),
+  );
+  return ids.every(
+    (id): id is string => typeof id === 'string' && keys.filter((key) => key === id).length === 1,
+  )
+    ? new Set(ids)
+    : undefined;
+}
+
 function BriefingCard({
   data,
   timeZone,
@@ -1121,6 +1158,7 @@ function BriefingCard({
   const sections = recs(data.sections).filter(validBriefingSection);
   const commitmentRatingIds = briefingCommitmentRatingIds(data, recs(data.sections));
   const renewalRatingIds = briefingRenewalRatingIds(data, recs(data.sections));
+  const morningSourceRatingIds = briefingMorningSourceRatingIds(data, recs(data.sections));
   const newsRatingId =
     sections.filter(({ type }) => type === 'news').length === 1
       ? str(data.newsDigestRatingId)
@@ -1175,6 +1213,7 @@ function BriefingCard({
                   timeZone={timeZone}
                   commitmentRatingIds={commitmentRatingIds}
                   renewalRatingIds={renewalRatingIds}
+                  morningSourceRatingIds={morningSourceRatingIds}
                 />
               );
           }

@@ -1,0 +1,250 @@
+import {
+  type BirthdayReminder,
+  birthdayReminderIsCurrent,
+  birthdayStackLeadMomentKey,
+  currentSchoolDeadlineCandidates,
+  type InvitationReminderSlot,
+  momentReceiptId,
+  type Records,
+  type SchoolDeadlineCandidate,
+  savedMorningStackParts,
+  schoolDeadlineMomentKey,
+} from '@assistant/persistence';
+import type { Transaction } from '@google-cloud/firestore';
+import { privacyErasureIsActive } from './privacy-erasure.js';
+import { readFirestoreSchoolDeadlines } from './school-deadline-briefing.js';
+import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
+import { readFirestoreInvitationReminderEvidence } from './signals.js';
+import { decodeRecord, type InstallationStore, proactiveMomentDocumentId } from './store.js';
+
+type SchoolProof = Pick<
+  SchoolDeadlineCandidate,
+  'ingestId' | 'messageId' | 'providerMessageId' | 'revision' | 'bodyHash'
+>;
+export type MorningSourceRatingProof =
+  | {
+      kind: 'school-form-deadline';
+      deadline: SchoolProof;
+      cutoff: string;
+      scheduleId: string;
+      revision: string;
+      since?: Date;
+    }
+  | { kind: 'rsvp-pending'; signalId: string; slot: InvitationReminderSlot }
+  | { kind: 'gift-ship-by'; reminder: BirthdayReminder; timeZone: string };
+
+type Row = { title?: unknown; publishedMomentKey?: unknown; source?: { href?: unknown } };
+const sectionsForRating = [
+  {
+    title: 'School deadlines',
+    type: 'attention',
+    kind: 'school-form-deadline',
+    key: /^school-form-deadline:/,
+  },
+  {
+    title: 'RSVP reminders',
+    type: 'attention',
+    kind: 'rsvp-pending',
+    key: /^rsvp-pending:(?:first|deadline):/,
+  },
+  {
+    title: 'People and important dates',
+    type: 'upcoming',
+    kind: 'gift-ship-by',
+    key: /^gift-ship-by:advance:/,
+  },
+] as const;
+
+export function morningSourceRatingEnvelope(parts: readonly unknown[], taskId: string) {
+  const stack = savedMorningStackParts(parts, taskId);
+  if (!stack || !Array.isArray(stack.sections)) return null;
+  const index = stack.firstCardIndex - 1;
+  const { data } = parts[index] as { data: Record<string, unknown> };
+  if (data.presentation != null || data.review === 'weekly') return null;
+  const sections = stack.sections as ({ type?: string; title?: string; items?: Row[] } | null)[];
+  const counts = new Map<string, number>();
+  const count = (key: unknown) => {
+    if (typeof key === 'string') counts.set(key, (counts.get(key) ?? 0) + 1);
+  };
+  for (const part of parts as ({ type?: unknown; data?: { id?: unknown } } | null)[]) {
+    if (part?.type === 'data-card') count(part.data?.id);
+  }
+  for (const section of sections) {
+    if (Array.isArray(section?.items))
+      for (const row of section.items) count(row?.publishedMomentKey);
+  }
+  const rows = sections.flatMap((section) => {
+    const expected = sectionsForRating.find(
+      ({ type, title }) => section?.type === type && section.title === title,
+    );
+    if (
+      !expected ||
+      !Array.isArray(section?.items) ||
+      section.items.length > 7 ||
+      sections.filter(
+        (candidate) => candidate?.type === expected.type && candidate.title === expected.title,
+      ).length !== 1
+    )
+      return [];
+    return section.items.flatMap((row) => {
+      const cardId = row?.publishedMomentKey;
+      return typeof cardId === 'string' &&
+        cardId.length <= 256 &&
+        expected.key.test(cardId) &&
+        counts.get(cardId) === 1 &&
+        typeof row.title === 'string' &&
+        row.title.trim()
+        ? [{ cardId, kind: expected.kind, row }]
+        : [];
+    });
+  });
+  return { index, rows, marker: data.morningSourceRatingIds };
+}
+
+export function savedMorningSourceRatingRows(parts: unknown, taskId: string) {
+  if (!Array.isArray(parts)) return [];
+  const envelope = morningSourceRatingEnvelope(parts, taskId);
+  const ids = envelope?.marker;
+  if (
+    !envelope ||
+    !Array.isArray(ids) ||
+    !ids.length ||
+    ids.length > 21 ||
+    new Set(ids).size !== ids.length
+  )
+    return [];
+  const rows = envelope.rows.filter(({ cardId }) => ids.includes(cardId));
+  return rows.length === ids.length ? rows : [];
+}
+
+type SavedRow = ReturnType<typeof savedMorningSourceRatingRows>[number];
+
+export async function liveMorningSourceRatingKeys(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: Records['messages'],
+  entries: readonly { row: SavedRow; proof?: MorningSourceRatingProof }[],
+) {
+  const live = new Set<string>();
+  if (!entries.length) return live;
+  const [ownerDoc, erasure] = await tx.getAll(
+    store.doc('agents', agentId),
+    store.doc('privacyErasureJobs', agentId),
+  );
+  const owner = decodeRecord<Records['agents'] | undefined>(ownerDoc?.data());
+  if (
+    owner?.id !== agentId ||
+    (erasure?.exists &&
+      (erasure.get('agentId') !== agentId || privacyErasureIsActive(erasure.get('status'))))
+  )
+    return live;
+  const matches = await Promise.all(
+    entries.map(async ({ row, proof }) => {
+      if (!proof || proof.kind !== row.kind) return null;
+      const { cardId } = row;
+      const school = proof.kind === 'school-form-deadline';
+      const id = school
+        ? proactiveMomentDocumentId(agentId, cardId)
+        : momentReceiptId(agentId, cardId);
+      const scan = await tx.get(
+        store.doc(school ? 'proactiveMoments' : 'commitmentDigestMentions', id),
+      );
+      const receipt = decodeRecord<Records['commitmentDigestMentions'] | undefined>(scan.data());
+      if (
+        receipt?.id !== id ||
+        receipt.agentId !== agentId ||
+        receipt.momentKey !== cardId ||
+        receipt.messageId !== message.id ||
+        !(receipt.deliveredAt instanceof Date) ||
+        +receipt.deliveredAt !== +message.createdAt ||
+        (school && scan.get('kind') !== 'school-form-deadline')
+      )
+        return null;
+      if (proof.kind === 'school-form-deadline') {
+        const preference = await readFirestoreSchoolDeadlinePreference(store, agentId, tx);
+        if (
+          !preference ||
+          preference.revision !== proof.revision ||
+          preference.scheduleId !== proof.scheduleId ||
+          !preference.scheduleEnabled
+        )
+          return null;
+        const evidence = await readFirestoreSchoolDeadlines(
+          store,
+          agentId,
+          proof.cutoff,
+          store.now(),
+          proof.since,
+          tx,
+        );
+        const current = currentSchoolDeadlineCandidates(evidence, store.now(), {
+          includeSnoozed: true,
+        }).find((item) => item.ingestId === proof.deadline.ingestId);
+        return current &&
+          current.messageId === proof.deadline.messageId &&
+          current.providerMessageId === proof.deadline.providerMessageId &&
+          current.bodyHash === proof.deadline.bodyHash &&
+          current.revision === proof.deadline.revision &&
+          schoolDeadlineMomentKey(current) === cardId &&
+          current.cutoff.formName === row.row.title &&
+          row.row.source?.href ===
+            `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(current.providerMessageId)}`
+          ? cardId
+          : null;
+      }
+      if (proof.kind === 'rsvp-pending') {
+        const evidence = await readFirestoreInvitationReminderEvidence(
+          tx,
+          store,
+          owner,
+          proof.slot,
+          message.createdAt,
+          proof.signalId,
+        );
+        const current = evidence?.candidate.eligible.find(({ momentKey }) => momentKey === cardId);
+        return current &&
+          current.title === row.row.title &&
+          row.row.source?.href ===
+            `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(current.providerMessageId)}`
+          ? cardId
+          : null;
+      }
+      const { reminder, timeZone } = proof;
+      if (
+        reminder.stage !== 'ship-ahead' ||
+        owner.timezone !== timeZone ||
+        birthdayStackLeadMomentKey(reminder) !== cardId
+      )
+        return null;
+      const [contact, occasions] = await Promise.all([
+        tx.get(store.doc('contacts', reminder.contactId)),
+        tx.get(
+          store
+            .collection('occasions')
+            .where('agentId', '==', agentId)
+            .where('contactId', '==', reminder.contactId)
+            .where('kind', '==', 'birthday')
+            .where('quarantined', '==', false)
+            .limit(2),
+        ),
+      ]);
+      const name = contact.get('name');
+      const contactOwner = contact.get('agentId');
+      return contact.get('id') === reminder.contactId &&
+        (contactOwner === undefined || contactOwner === agentId) &&
+        typeof name === 'string' &&
+        birthdayReminderIsCurrent(
+          reminder,
+          occasions.docs.map((doc) => decodeRecord<Records['occasions']>(doc.data())),
+          name,
+          message.createdAt,
+          timeZone,
+        )
+        ? cardId
+        : null;
+    }),
+  );
+  for (const cardId of matches) if (cardId) live.add(cardId);
+  return live;
+}
