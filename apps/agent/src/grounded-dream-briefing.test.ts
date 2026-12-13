@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { getChatConversationView } from '@assistant/application/chat';
 import { profileMemoryCommands } from '@assistant/application/profile';
-import { loadConfig } from '@assistant/config';
+import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { type ExecutorDeps, executeTask, runBriefing } from '@assistant/core';
 import { runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
@@ -32,6 +32,7 @@ import {
   embeddingSpaceKey,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
+  firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
   admittedBillEmailEvidence,
@@ -42,8 +43,10 @@ import {
   commitmentDueMomentKey,
   DAILY_BRIEFING,
   type HouseholdHandoffRecord,
+  momentReceiptId,
   notificationLeg,
   type Records,
+  savedMorningStackParts,
 } from '@assistant/persistence';
 import { and, eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
@@ -438,7 +441,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           if (expectedAnticipations !== undefined)
             expect(result.detail).toContain(`${expectedAnticipations} anticipation(s)`);
         };
-        const briefing = async () => {
+        const briefing = async (runtime: ExecutorDeps = executor) => {
           const occurrences = await runScheduleBatch(scheduler, owner.timezone, { now: clock });
           const tasks = await Promise.all(
             occurrences
@@ -447,7 +450,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           );
           const task = tasks.find((candidate) => candidate?.agentId === agentId);
           if (!task) throw new Error('Missing scheduled morning occurrence');
-          const result = await executeTask(executor, task.id);
+          const result = await executeTask(runtime, task.id);
           expect(result.outcome, result.detail).toBe('done');
           const receipt = store
             ? await persistence.ownerNotices?.readBriefingPublication?.(agentId, task.id)
@@ -1114,7 +1117,148 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               afterPayment: afterPayment.receipt,
             }),
           );
+          vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
+          resetConfigForTest();
+          setClock('2027-01-29T15:45:00Z');
+          const accepted = {
+            status: 'accepted' as const,
+            identityVerified: true,
+            basis: 'attendee-email' as const,
+          };
+          const conflictEvents = () =>
+            [
+              {
+                eventId: 'appointment-one',
+                summary: 'Private appointment fixture',
+                visibility: 'private',
+                start: new Date(+clock + 2 * 3_600_000).toISOString(),
+                end: new Date(+clock + 3 * 3_600_000).toISOString(),
+              },
+              {
+                eventId: 'appointment-two',
+                summary: 'Fictional orientation',
+                start: new Date(+clock + 2.5 * 3_600_000).toISOString(),
+                end: new Date(+clock + 3.5 * 3_600_000).toISOString(),
+              },
+            ].map((event) => ({
+              ...event,
+              allDay: false,
+              calendar: 'Owner calendar',
+              calendarId: 'conflict-calendar',
+              calendarPurpose: 'commitments' as const,
+              blocksTime: true,
+              ownerParticipation: accepted,
+              status: 'confirmed',
+            }));
+          const readConflicts = async () => ({ complete: true, events: conflictEvents() });
+          const conflictRuntime = {
+            ...executor,
+            calendarReader: readConflicts,
+            notifyOwner: undefined,
+            router: { object: vi.fn(async () => ({ ok: false })) },
+          } as unknown as ExecutorDeps;
+          const rankedConflict = await briefing(conflictRuntime);
+          if (!rankedConflict.receipt) throw new Error('Missing saved Calendar conflict briefing');
+          const partsFor = async (id: string) =>
+            (await noticeRows()).find((message) => message.id === id)?.parts;
+          const conflictParts = await partsFor(rankedConflict.receipt.messageId);
+          const rankedCards = savedMorningStackParts(conflictParts, rankedConflict.task.id)?.cards;
+          const finding = rankedCards?.find(({ id }) =>
+            id.startsWith('morning-calendar-conflict:'),
+          );
+          expect(finding).toMatchObject({
+            title: 'Busy (Calendar) overlaps Fictional orientation (Owner calendar)',
+            category: 'event',
+          });
+          if (!finding) throw new Error('Missing ranked Calendar conflict');
+          expect(JSON.stringify(conflictParts)).not.toContain('Private appointment fixture');
+          expect(JSON.stringify(conflictParts)).not.toContain('Accepted commitments overlap');
+          expect(
+            (
+              await runBriefing(conflictRuntime, {
+                agentId,
+                now: clock,
+                taskId: rankedConflict.task.id,
+                trigger: rankedConflict.task.trigger,
+              })
+            ).outcome,
+          ).toEqual({ kind: 'delivered', messageId: rankedConflict.receipt.messageId });
+          if (store) {
+            const ledger = await store
+              .doc('commitmentDigestMentions', momentReceiptId(agentId, finding.id))
+              .get();
+            expect(ledger.data()).toMatchObject({
+              agentId,
+              momentKey: finding.id,
+              messageId: rankedConflict.receipt.messageId,
+            });
+            const claims = await firestoreSavedPulseDeliveryClaims(store)(
+              agentId,
+              new Date(+clock + 1),
+            );
+            expect(claims).toContainEqual({
+              kind: 'conflict-proposal',
+              momentKey: finding.id,
+              hasSavedNotice: true,
+            });
+          }
+
+          setClock('2027-01-30T15:45:00Z');
+          let changingReads = 0;
+          const moved = await briefing({
+            ...conflictRuntime,
+            calendarReader: async () => ({
+              complete: true,
+              events: conflictEvents().slice(++changingReads > 1 ? 1 : 0),
+            }),
+          });
+          if (!moved.receipt) throw new Error('Missing independent Calendar item on source change');
+          const movedParts = await partsFor(moved.receipt.messageId);
+          expect(changingReads).toBeGreaterThanOrEqual(2);
+          expect(JSON.stringify(movedParts)).toContain('Fictional orientation');
+          expect(JSON.stringify(movedParts)).not.toContain('morning-calendar-conflict:');
+
+          setClock('2027-01-31T15:45:00Z');
+          const key = 'conflict-proposal:' + 'b'.repeat(64);
+          const travel = await briefing({
+            ...conflictRuntime,
+            householdTravelReviewReader: async () => ({
+              part: {
+                type: 'data-card',
+                data: {
+                  id: key,
+                  kind: 'proactive-alert',
+                  category: 'event',
+                  urgencyLabel: 'Check coverage',
+                  title: 'Household conflict proposal',
+                  summary: 'Confirm coverage before the fictional orientation.',
+                },
+              },
+              startsAt: new Date(+clock + 2.5 * 3_600_000).toISOString(),
+              sources: conflictEvents(),
+              stillCurrent: async () => true,
+            }),
+          });
+          if (!travel.receipt) throw new Error('Missing saved household proposal');
+          const travelParts = await partsFor(travel.receipt.messageId);
+          const travelCards = savedMorningStackParts(travelParts, travel.task.id)?.cards;
+          expect(travelCards?.map(({ id }) => id)).toContain(key);
+          expect(JSON.stringify(travelParts).split(key)).toHaveLength(2);
+          expect(JSON.stringify(travelParts)).not.toContain('morning-calendar-conflict:');
+          console.log(
+            'E1_RANKED_CALENDAR_CONFLICTS',
+            JSON.stringify({
+              driver,
+              conflict: rankedConflict.receipt,
+              finding: finding.id,
+              moved: moved.receipt,
+              travel: travel.receipt,
+              travelKey: key,
+            }),
+          );
         } finally {
+          vi.unstubAllEnvs();
+          resetConfigForTest();
           vi.useRealTimers();
           if (store) await disposeStore(store);
           await isolated?.close();

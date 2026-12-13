@@ -50,6 +50,8 @@ import {
   inactiveWeatherEvidence,
   inMomentHorizon,
   invitationReminderWindowOpen,
+  isMorningCalendarFindingKey,
+  MAX_MORNING_STACK_CARDS,
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
   momentReceiptId,
@@ -147,11 +149,13 @@ function additionalRankedReceiptKeys(input: OwnerNoticeDecisionFenceInput): stri
   );
   if (input.birthdayGift) occasionKeys.add(morningGiftIdeaKey(input.birthdayGift));
   if (input.giftThankYou) occasionKeys.add(morningGiftThanksKey(input.giftThankYou));
+  const calendarKeys = new Set(input.morningCalendarFindings?.map(({ key }) => key));
   return [
     ...new Set(
       stack.cards.flatMap(({ id, category }) =>
         (category === 'school' && schoolKeys.has(id)) ||
-        (category === 'occasion' && occasionKeys.has(id))
+        (category === 'occasion' && occasionKeys.has(id)) ||
+        (category === 'event' && calendarKeys.has(id))
           ? [id]
           : [],
       ),
@@ -567,6 +571,18 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       throw new Error('Owner notice is outside the configured installation');
     const calendarLeadKeys = validateMorningCalendarLeadKeys(input);
     const rankedReceiptKeys = additionalRankedReceiptKeys(input);
+    const calendarFindings = input.morningCalendarFindings ?? [];
+    if (
+      calendarFindings.length > MAX_MORNING_STACK_CARDS ||
+      new Set(calendarFindings.map(({ key }) => key)).size !== calendarFindings.length ||
+      calendarFindings.some(
+        ({ key, endsAt }) =>
+          !isMorningCalendarFindingKey(key) ||
+          !rankedReceiptKeys.includes(key) ||
+          !Number.isFinite(Date.parse(endsAt)),
+      )
+    )
+      throw new Error('Invalid ranked Calendar finding');
     if (
       input.morningWeather &&
       (!input.taskId || !input.deduplicateBriefing || input.eveningWeather)
@@ -1354,6 +1370,11 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       }
       // Recheck the clock after the last source and destination read, before any writes.
       const publicationNow = this.store.now();
+      const inactiveMorningCalendarFindingKeys = calendarFindings
+        .filter(
+          ({ key, endsAt }) => priorRankedKeys.has(key) || Date.parse(endsAt) <= +publicationNow,
+        )
+        .map(({ key }) => key);
       const inactiveWeatherOccurrences = inactiveWeatherAt?.(publicationNow) ?? [];
       for (const { id, dueAt } of commitmentDigests) {
         if (!inMomentHorizon(dueAt, publicationNow, 'digest'))
@@ -1434,6 +1455,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         inactiveBirthdayReminderKeys.length ||
         inactiveMorningCommitmentIds.length ||
         inactiveMorningCalendarLeadKeys.length ||
+        inactiveMorningCalendarFindingKeys.length ||
         inactiveSchool.length ||
         inactiveSchoolChildIds.length ||
         inactiveSchoolCareChildIds.length ||
@@ -1451,6 +1473,9 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
           ...(inactiveMorningCommitmentIds.length ? { inactiveMorningCommitmentIds } : {}),
           ...(inactiveMorningCalendarLeadKeys.length ? { inactiveMorningCalendarLeadKeys } : {}),
+          ...(inactiveMorningCalendarFindingKeys.length
+            ? { inactiveMorningCalendarFindingKeys }
+            : {}),
           status: 'stale',
           ...(inactiveBirthdayGift ? { inactiveBirthdayGift: true } : {}),
           ...(inactiveInvitationReminderKeys.size

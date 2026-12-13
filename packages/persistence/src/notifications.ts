@@ -62,6 +62,12 @@ export interface OwnerNoticeRepository {
 
 export const MAX_MORNING_STACK_CARDS = 7;
 
+export type MorningCalendarFinding = { key: string; endsAt: string };
+
+export function isMorningCalendarFindingKey(key: string) {
+  return /^(?:morning-calendar-conflict|conflict-proposal):[a-f0-9]{64}$/.test(key);
+}
+
 type MorningStackPart = {
   type?: unknown;
   data?: {
@@ -160,6 +166,8 @@ export interface OwnerNoticeDecisionFenceInput {
   morningCommitments?: readonly MorningCommitment[];
   /** Exact fixed Pulse lead keys from the selected morning Calendar cards. */
   morningCalendarLeadKeys?: readonly string[];
+  /** Bounded window of each selected Calendar conflict card. */
+  morningCalendarFindings?: readonly MorningCalendarFinding[];
   /** Future stack cards use their own receipt and do not consume the interrupt. */
   commitmentDigestIds?: readonly string[];
   birthdayGift?: BirthdayGiftReference;
@@ -194,6 +202,7 @@ export type OwnerNoticeDecisionFenceResult =
       inactiveDeliveryKeys?: string[];
       inactiveMorningCommitmentIds?: string[];
       inactiveMorningCalendarLeadKeys?: string[];
+      inactiveMorningCalendarFindingKeys?: string[];
       inactiveEveningCommitment?: true;
       inactiveEveningCalendar?: true;
       inactiveWeatherOccurrences?: string[];
