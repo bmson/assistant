@@ -2906,6 +2906,28 @@ final class APIModelsTests: XCTestCase {
         }
     }
 
+    func testSavedCalendarConflictTimesResolveTheCardOrOwnerZone() throws {
+        let first = "2026-11-01T08:30:00Z"
+        let second = "2026-11-01T09:30:00Z"
+        let zone = "America/Los_Angeles"
+        let locale = Locale(identifier: "en_US")
+        let firstLabel = try XCTUnwrap(CardText.calendarConflictTimeLabel(first, cardTimeZoneID: nil, ownerTimeZoneID: zone, locale: locale))
+        let secondLabel = try XCTUnwrap(CardText.calendarConflictTimeLabel(second, cardTimeZoneID: "Invalid/Zone", ownerTimeZoneID: zone, locale: locale))
+        XCTAssertTrue(firstLabel.contains("1:30"))
+        XCTAssertTrue(firstLabel.hasSuffix("GMT-7"))
+        XCTAssertTrue(secondLabel.contains("1:30"))
+        XCTAssertTrue(secondLabel.hasSuffix("GMT-8"))
+        let explicit = CardText.calendarConflictTimeLabel(first, cardTimeZoneID: zone, ownerTimeZoneID: "Asia/Tokyo", locale: locale)
+        XCTAssertEqual(explicit, Optional(firstLabel))
+        XCTAssertNil(CardText.calendarConflictTimeLabel(first, cardTimeZoneID: nil, ownerTimeZoneID: nil))
+        XCTAssertNil(CardText.calendarConflictTimeLabel("2026-11-01T01:30:00", cardTimeZoneID: nil, ownerTimeZoneID: zone))
+        let allDay = try XCTUnwrap(CardText.calendarConflictTimeLabel("2026-11-01", cardTimeZoneID: nil, ownerTimeZoneID: zone, locale: locale))
+        XCTAssertTrue(allDay.contains("Nov 1"))
+        XCTAssertFalse(allDay.contains("GMT"))
+        let previousDay = try XCTUnwrap(CardText.calendarConflictTimeLabel("2026-11-26T07:45:00Z", cardTimeZoneID: nil, ownerTimeZoneID: zone, locale: locale))
+        XCTAssertTrue(previousDay.contains("Nov 25"))
+    }
+
     func testGeneratedCardValuesReadOnlyWhatTheServerAdmits() {
         XCTAssertEqual(GeneratedCardValue.number("1,190 USD"), 1190)
         XCTAssertEqual(GeneratedCardValue.number("$38.50"), 38.5)

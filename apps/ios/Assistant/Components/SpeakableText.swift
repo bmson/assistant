@@ -177,7 +177,7 @@ enum SpeakableText {
             }
         case let .knowledgeGraph(_, title, edges, _):
             sentence = join([spoken(title), count(edges.count, "connection", "connections")])
-        case let .calendarConflicts(_, title, conflicts, _):
+        case let .calendarConflicts(_, title, conflicts, _, _):
             sentence = join([spoken(title), count(conflicts.count, "conflict", "conflicts")])
         }
         let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)

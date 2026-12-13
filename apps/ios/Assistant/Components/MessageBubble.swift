@@ -233,7 +233,7 @@ struct MessageBubble: View {
                 if !isStreaming, message.isDurableLogRow, message.hasSupportingResultCards {
                     let calendarCards = responseCards.filter { card in
                         switch card {
-                        case .event, .availability: true
+                        case .event, .availability, .calendarConflicts: true
                         default: false
                         }
                     }
@@ -241,6 +241,18 @@ struct MessageBubble: View {
                         CardDisclosure(collapsedLabel: "Calendar details", expandedLabel: "Hide calendar details",
                                        standalone: true, showsBottomCollapse: true) {
                             RichResponseCards(cards: calendarCards, savedMessageId: message.id)
+                        }
+                    }
+                    let fileAndMailCards = responseCards.filter { card in
+                        switch card {
+                        case .drive, .emails, .thread: true
+                        default: false
+                        }
+                    }
+                    if !fileAndMailCards.isEmpty {
+                        CardDisclosure(collapsedLabel: "Sources and details", expandedLabel: "Hide sources and details",
+                                       standalone: true, showsBottomCollapse: true) {
+                            RichResponseCards(cards: fileAndMailCards, savedMessageId: message.id)
                         }
                     }
                 }
@@ -1788,7 +1800,7 @@ enum MessageResponseCard: Identifiable {
     case resource(id: String, resourceType: String, title: String, subtitle: String, details: [Detail], linkLabel: String?, linkURL: String?)
     case status(id: String, title: String, detail: String, symbol: String, details: [Detail], linkLabel: String?, linkURL: String?)
     case knowledgeGraph(id: String, title: String, edges: [KnowledgeEdge], complete: Bool)
-    case calendarConflicts(id: String, title: String, conflicts: [CalendarConflict], complete: Bool)
+    case calendarConflicts(id: String, title: String, conflicts: [CalendarConflict], complete: Bool, timeZoneID: String?)
     case proactiveAlert(id: String, category: String, urgency: String, title: String, summary: String, startsAt: String, dueAt: String, timeZone: TimeZone?, details: [Detail])
     case generated(GeneratedCard)
     case briefing(BriefingCard)
@@ -1815,7 +1827,7 @@ enum MessageResponseCard: Identifiable {
         case let .resource(id, _, _, _, _, _, _): id
         case let .status(id, _, _, _, _, _, _): id
         case let .knowledgeGraph(id, _, _, _): id
-        case let .calendarConflicts(id, _, _, _): id
+        case let .calendarConflicts(id, _, _, _, _): id
         case let .proactiveAlert(id, _, _, _, _, _, _, _, _): id
         case let .generated(card): card.id
         case let .briefing(card): card.id
@@ -2042,7 +2054,8 @@ enum MessageResponseCard: Identifiable {
                 id: data["id"]?.string ?? "calendar-conflicts",
                 title: data["title"]?.string ?? "Schedule conflict",
                 conflicts: conflicts,
-                complete: data["complete"]?.boolValue ?? true
+                complete: data["complete"]?.boolValue ?? true,
+                timeZoneID: data["timeZone"]?.string
             )
         case "web-search-results":
             let results: [SearchResult] = {
@@ -3105,8 +3118,8 @@ struct RichResponseCards: View {
                 statusCard(title: title, detail: detail, symbol: symbol, details: details, linkLabel: linkLabel, linkURL: linkURL)
             case let .knowledgeGraph(_, title, edges, complete):
                 knowledgeGraphCard(title: title, edges: edges, complete: complete)
-            case let .calendarConflicts(_, title, conflicts, complete):
-                calendarConflictsCard(title: title, conflicts: conflicts, complete: complete)
+            case let .calendarConflicts(_, title, conflicts, complete, timeZoneID):
+                calendarConflictsCard(title: title, conflicts: conflicts, complete: complete, timeZoneID: timeZoneID)
             case let .proactiveAlert(id, category, urgency, title, summary, startsAt, dueAt, timeZone, details):
                 proactiveAlertCard(
                     id: id,
@@ -3908,8 +3921,19 @@ struct RichResponseCards: View {
     private func calendarConflictsCard(
         title: String,
         conflicts: [MessageResponseCard.CalendarConflict],
-        complete: Bool
+        complete: Bool,
+        timeZoneID: String?
     ) -> some View {
+        let ownerTimeZoneID = model?.bootstrap?.conversation.agentTimezone
+        func clock(_ value: String) -> String? {
+            CardText.calendarConflictTimeLabel(value, cardTimeZoneID: timeZoneID, ownerTimeZoneID: ownerTimeZoneID)
+        }
+        func range(_ start: String, _ end: String) -> String {
+            guard let first = clock(start) else { return "Time unavailable" }
+            if end.isEmpty { return first }
+            guard let last = clock(end) else { return "Time unavailable" }
+            return "\(first)–\(last)"
+        }
         let unique = conflicts.flatMap { $0.groups.flatMap { $0 } }.reduce(into: [MessageResponseCard.ConflictEvent]()) { rows, event in
             if !rows.contains(event) { rows.append(event) }
         }
@@ -3928,7 +3952,7 @@ struct RichResponseCards: View {
                 subtitle: complete ? "" : "Calendar coverage is partial", countLabel: "")
             ForEach(notices) { notice in
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Overlap \(cardTime(notice.start))–\(cardTime(notice.end))", systemImage: "calendar.badge.exclamationmark")
+                    Label("Overlap \(range(notice.start, notice.end))", systemImage: "calendar.badge.exclamationmark")
                         .assistantTextStyle(.supporting).fontWeight(.semibold)
                         .foregroundStyle(AssistantTheme.warningInk(for: colorScheme))
                     if let note = notice.note, !note.isEmpty {
@@ -3943,13 +3967,13 @@ struct RichResponseCards: View {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 if index > 0 { AssistantDivider().padding(.horizontal, -24) }
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("\(cardTime(row.event.start))–\(cardTime(row.event.end))")
+                    Text(range(row.event.start, row.event.end))
                         .assistantTextStyle(.supporting)
                         .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                     Text(row.event.title).assistantTextStyle(.title)
                         .fixedSize(horizontal: false, vertical: true)
                     if let earlier = row.earlierStart {
-                        Text("Earlier calendar start: \(cardTime(earlier))").assistantTextStyle(.supporting)
+                        Text("Earlier calendar start: \(range(earlier, ""))").assistantTextStyle(.supporting)
                             .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                     }
                     if !row.calendars.isEmpty {
@@ -4838,11 +4862,6 @@ struct RichResponseCards: View {
         return "\(messages.count) \(messages.count == 1 ? "email" : "emails")"
     }
 
-    private func cardTime(_ value: String, timeZone: TimeZone = .current) -> String {
-        guard let date = cardTimestamp(value) else { return value }
-        return date.formatted(Date.FormatStyle(timeZone: timeZone).hour().minute())
-    }
-
     /// ISO 8601 from the Google APIs, or a raw RFC 5322 header off a Gmail
     /// message. Not ISO-only any more, so not named as if it were.
     private func cardTimestamp(_ value: String) -> Date? { CardText.timestamp(value) }
@@ -5546,6 +5565,16 @@ enum CardText {
     }
 
     // MARK: Timestamps
+
+    static func calendarConflictTimeLabel(
+        _ value: String, cardTimeZoneID: String?, ownerTimeZoneID: String?, locale: Locale = .autoupdatingCurrent
+    ) -> String? {
+        if let day = GeneratedCardValue.literalDate(value) {
+            return day.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, timeZone: .gmt))
+        }
+        let zone = cardTimeZoneID.flatMap(TimeZone.init(identifier:))?.identifier ?? ownerTimeZoneID
+        return GeneratedCardValue.displayInstant(value, ownerTimeZoneID: zone, locale: locale)
+    }
 
     static func reminderNextRunLabel(
         _ value: String, ownerTimeZoneID: String?, locale: Locale = .autoupdatingCurrent

@@ -36,6 +36,10 @@ final class MobileControlsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(
             format: "label CONTAINS %@ AND label CONTAINS %@", "GMT-7", "GMT-8"
         )).firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label CONTAINS %@ AND label CONTAINS %@",
+            "Overlap ", "GMT-7", "GMT-8"
+        )).firstMatch.exists)
         let link = app.descendants(matching: .any)["Open Fictional repeated-hour meeting in calendar"].firstMatch
         try revealTogether([link], surface: app, app: app, fullyVisible: false)
         link.tap()
@@ -46,6 +50,31 @@ final class MobileControlsUITests: XCTestCase {
         expanded.tap()
         XCTAssertEqual(collapsed.value as? String, "Collapsed")
         XCTAssertFalse(event.exists)
+        try assertTransport(app)
+    }
+
+    func testSavedDriveAndMailResultsAreAvailableBelowProse() throws {
+        continueAfterFailure = false
+        deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        try launch(app, fixture: "calendar-support")
+
+        func result(_ name: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        }
+        let names = ["Fictional Drive reference", "Fictional mail result", "Fictional mail thread"]
+        let disclosure = app.buttons["Sources and details"]
+        XCTAssertTrue(app.staticTexts["One event spans the repeated hour."].exists)
+        XCTAssertEqual(disclosure.value as? String, "Collapsed")
+        for name in names { XCTAssertFalse(result(name).exists) }
+
+        disclosure.tap()
+        let expanded = app.buttons["Hide sources and details"]
+        XCTAssertTrue(expanded.waitForExistence(timeout: try waitBudget()))
+        XCTAssertEqual(expanded.value as? String, "Expanded")
+        for name in names { XCTAssertTrue(result(name).exists, name) }
+        XCTAssertEqual(app.buttons["Calendar details"].value as? String, "Collapsed")
         try assertTransport(app)
     }
 

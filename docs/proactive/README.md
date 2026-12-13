@@ -96,6 +96,8 @@ Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 
 
 A13 saved iPhone briefing fallback is in review. Both agenda layouts use the authenticated owner zone when a saved card has no valid zone.
 
+Saved Calendar conflicts use the card time zone or the authenticated owner zone on web and iPhone. In saved iPhone chat, Calendar details and Sources and details reopen the supporting results under the reply.
+
 A13 notification confirmations use the authenticated owner zone for saved mail snoozes and commitment decisions. The offset distinguishes the two repeated-hour times.
 
 Saved shipment, mail, and commitment Snooze receipts in Chat show the owner-local date, time, and offset when the saved wake time can be resolved.

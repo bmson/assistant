@@ -201,17 +201,20 @@ function link(value: unknown): { label: string; url: string } | undefined {
   return { label: str(parsed.label) || 'Open', url };
 }
 
-function timeRange(start: string, end: string, timeZone: string): string {
-  const fmt = (value: string) => {
-    const date = new Date(value);
-    if (Number.isNaN(date.valueOf())) return value;
-    return new Intl.DateTimeFormat('en-US', {
-      hour: 'numeric',
-      minute: '2-digit',
-      timeZone,
-    }).format(date);
-  };
-  return [fmt(start), end ? fmt(end) : ''].filter(Boolean).join('–');
+function timeRange(
+  start: string,
+  end: string,
+  cardTimeZone: string,
+  ownerTimeZone: string,
+): string {
+  const range =
+    savedCardRangeLabels(start, end, cardTimeZone) ??
+    savedCardRangeLabels(start, end, ownerTimeZone);
+  if (range) return `${range.start}–${range.end}`;
+  const first = savedCardTemporalLabel(start, ownerTimeZone, cardTimeZone);
+  const last = end ? savedCardTemporalLabel(end, ownerTimeZone, cardTimeZone) : undefined;
+  if (!first || (end && !last)) return 'Time unavailable';
+  return last ? `${first}–${last}` : first;
 }
 
 export function generatedFactRevealKey(revision: string, id: string, value: string): string {
@@ -2131,7 +2134,8 @@ function CalendarConflictsCard({ data, timeZone }: { data: Raw; timeZone: string
                 {timeRange(
                   str(conflict.overlapStart),
                   str(conflict.overlapEnd),
-                  str(data.timeZone) || timeZone,
+                  str(data.timeZone),
+                  timeZone,
                 )}
               </p>
               <div className="grid gap-2 sm:grid-cols-2">
@@ -2152,11 +2156,7 @@ function CalendarConflictsCard({ data, timeZone }: { data: Raw; timeZone: string
                       className="min-w-0 border-l-2 border-accent/35 py-1 pl-3"
                     >
                       <p className="text-xs font-medium tabular-nums text-accent">
-                        {timeRange(
-                          str(event.start),
-                          str(event.end),
-                          str(data.timeZone) || timeZone,
-                        )}
+                        {timeRange(str(event.start), str(event.end), str(data.timeZone), timeZone)}
                       </p>
                       <p className="mt-1 text-sm font-medium text-strong [overflow-wrap:anywhere]">
                         {str(event.title) || 'Untitled event'}
@@ -2190,7 +2190,8 @@ function CalendarConflictsCard({ data, timeZone }: { data: Raw; timeZone: string
                                 {timeRange(
                                   str(source.start),
                                   str(source.end),
-                                  str(data.timeZone) || timeZone,
+                                  str(data.timeZone),
+                                  timeZone,
                                 )}
                               </p>
                               {str(source.location) ? <p>{str(source.location)}</p> : null}
