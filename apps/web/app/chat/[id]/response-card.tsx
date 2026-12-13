@@ -99,6 +99,7 @@ import { InvitationRsvp } from './invitation-rsvp';
 import { NewsStoryFeedback } from './news-story-feedback';
 import { PulseCardRating } from './pulse-card-rating';
 import { PulseMailActions } from './pulse-mail-actions';
+import { ReminderOccurrenceCard } from './reminder-occurrence-card';
 import { RouteCard } from './route-card';
 import { savedMailDateLabel } from './saved-mail-date';
 import { ScoreboardCard } from './scoreboard-card';
@@ -1599,6 +1600,18 @@ function ProactiveAlertCard({
   return (
     <CardShell icon={Icon} label={str(data.urgencyLabel) || 'Worth your attention'}>
       <p className="text-base font-semibold leading-6 text-strong">{str(data.title)}</p>
+      {conversationId &&
+      messageId &&
+      category === 'commitment' &&
+      cardId.startsWith('reminder-fired:') ? (
+        <ReminderOccurrenceCard
+          key={JSON.stringify([conversationId, messageId, cardId])}
+          conversationId={conversationId}
+          messageId={messageId}
+          cardId={cardId}
+          timeZone={timeZone}
+        />
+      ) : null}
       {conversationId && messageId && cardId.startsWith('bill-due:') && data.billSourceURL ? (
         <BillNoticeSnooze
           key={JSON.stringify([conversationId, messageId, cardId])}

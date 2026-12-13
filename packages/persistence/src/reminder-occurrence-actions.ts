@@ -24,9 +24,14 @@ export type ReminderOccurrenceTarget = {
   agentId: string;
   conversationId: string;
   messageId: string;
+  cardId?: string;
 };
+export type ReminderOccurrenceState =
+  | { status: 'open' | 'done' | 'follow-up-sent' | 'unavailable' }
+  | { status: 'snoozed'; wakeAt: string };
 export interface ReminderOccurrenceActions {
   readonly kind: 'reminder-occurrence-actions';
+  state?(target: ReminderOccurrenceTarget): Promise<ReminderOccurrenceState | null>;
   read(
     target: ReminderOccurrenceTarget,
     operationId: string,
@@ -66,6 +71,7 @@ function savedReminderOccurrenceCard(
     message.origin !== 'assistant' ||
     message.hiddenAt ||
     !message.taskId ||
+    (target.cardId !== undefined && target.cardId !== `reminder-fired:${message.taskId}`) ||
     !message.text.trim() ||
     !Array.isArray(message.parts)
   )

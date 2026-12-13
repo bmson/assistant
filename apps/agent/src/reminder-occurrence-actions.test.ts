@@ -159,7 +159,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           if (!target?.reminderOccurrenceActions)
             throw new Error('Expected committed actionable notification');
           const after = await readSchedule(schedule.id);
-          return { target, schedule, after };
+          return { target, schedule, after, taskId: tick.taskId };
         }
         const choice = (target: ReminderOccurrenceTarget, decision: 'snooze' | 'done') => ({
           decision,
@@ -167,6 +167,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         });
 
         const a = await parent();
+        const chatTarget = { ...a.target, cardId: `reminder-fired:${a.taskId}` };
         const snooze = choice(a.target, 'snooze');
         const done = choice(a.target, 'done');
         const payload = JSON.parse(pushes.at(-1) ?? '{}');
@@ -183,6 +184,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(
           await actions.decide(a.target, { ...snooze, operationId: done.operationId }),
         ).toBeNull();
+        if (store) {
+          expect(await actions.state(chatTarget)).toEqual({ status: 'open' });
+          const wrongCard = { ...chatTarget, cardId: `reminder-fired:${randomUUID()}` };
+          expect(await actions.state(wrongCard)).toBeNull();
+          expect(await actions.decide(wrongCard, done)).toBeNull();
+          expect(await actions.state({ ...chatTarget, agentId: randomUUID() })).toBeNull();
+        }
         const [first, duplicate] = await Promise.all([
           actions.decide(a.target, snooze),
           actions.decide(a.target, snooze),
@@ -190,6 +198,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const wake = new Date(+now + hour);
         expect(first).toMatchObject({ wakeAt: wake.toISOString() });
         expect(duplicate).toEqual(first);
+        if (store)
+          expect(await actions.state(chatTarget)).toEqual({
+            status: 'snoozed',
+            wakeAt: wake.toISOString(),
+          });
         const child = await readSchedule(reminderFollowUpScheduleId(a.target));
         expect(child?.nextRunAt).toEqual(wake);
         expect(child?.taskTemplate).toMatchObject({ reminderText: 'Snoozed reminder' });
@@ -201,9 +214,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const alreadyRunning = await claimTask(persistence.tasks, queued.taskId);
         if (!alreadyRunning) throw new Error('Expected a live follow-up lease before Done');
         const before = pushes.length;
-        const completion = await actions.decide(a.target, done);
+        const completion = await actions.decide(chatTarget, done);
         expect(completion).toMatchObject({ decision: 'done', wakeAt: null });
         expect(await actions.decide(a.target, done)).toEqual(completion);
+        if (store) expect(await actions.state(chatTarget)).toEqual({ status: 'done' });
         await runCodeJob(runtime, 'reminder.notify', alreadyRunning);
         expect(pushes).toHaveLength(before);
         expect(await actions.decide(a.target, snooze)).toEqual(first);
@@ -222,6 +236,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           aps: { category: 'ASSISTANT_UPDATE', alert: { body: text } },
         });
         expect(await actions.decide(b.target, choice(b.target, 'done'))).toBeNull();
+        if (store) expect(await actions.state(b.target)).toEqual({ status: 'follow-up-sent' });
         expect(await actions.read(b.target, bSnooze.operationId)).toEqual(later);
         if (sql && process.env.FIRESTORE_EMULATOR_HOST) {
           const imported = emulatorStore(() => now);
