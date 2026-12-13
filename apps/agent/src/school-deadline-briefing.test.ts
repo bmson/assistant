@@ -32,6 +32,7 @@ import {
   createFirestoreWeeklySignalCollection,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
+  firestoreSavedPulseDeliveryClaims,
   InstallationStore,
   readFirestoreRenewalSource,
   readFirestoreSavedBriefing,
@@ -865,6 +866,21 @@ for (const driver of ['postgres', 'firestore'] as const) {
             expect(JSON.stringify(decodeRecord(eveningMessage.get('parts')))).toContain(
               `evening-school-deadline:${active.row.id}`,
             );
+            const read = firestoreSavedPulseDeliveryClaims(store);
+            for (const saved of [morningMessage, eveningMessage]) {
+              const publicationAt = saved.get('createdAt').toMillis();
+              const receipts = await store
+                .collection('proactiveMoments')
+                .where('messageId', '==', saved.get('id'))
+                .get();
+              expect(receipts.docs).toHaveLength(1);
+              const key = receipts.docs[0]?.get('momentKey');
+              expect(await read(ownerId, new Date(publicationAt + 1))).toContainEqual({
+                kind: 'school-form-deadline',
+                momentKey: key,
+                hasSavedNotice: true,
+              });
+            }
             expect(
               phases.filter(({ verdict }) => verdict === 'saved').map(({ noticeRef }) => noticeRef),
             ).toEqual([
@@ -1072,6 +1088,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             {
               title: 'art order form',
               detail: 'Due December 10, 2026',
+              publishedMomentKey: expect.stringMatching(/^school-form-deadline:[a-f0-9]{64}$/),
               date: '2026-12-10',
               precision: 'date',
               source: {

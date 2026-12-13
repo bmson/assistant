@@ -1286,6 +1286,8 @@ export interface Records {
     kind: string;
     summary: string;
     momentKey: string;
+    /** Exact saved notice when the publisher records it atomically with this occurrence. */
+    messageId?: string;
     pinged: boolean;
     deliveredAt: Date;
   };

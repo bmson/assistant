@@ -13,6 +13,7 @@ import {
   ownerLocalDay,
   type Records,
   type SchoolDeadlinePublication,
+  schoolDeadlineMomentKey,
   TOMORROW_CHECK_SCHEDULE,
 } from '@assistant/persistence';
 import { ownerDateTime, truncateAtBoundary } from '../owner-text.js';
@@ -112,16 +113,17 @@ async function publishComposedEvening(
     const care = await (deps.composed?.readCare
       ? eveningCareCards(deps.composed.readCare, schedule, agentId).catch(() => [])
       : []);
-    const deadlineCards = (deadlines?.items ?? []).map(({ cutoff, ingestId }) => ({
+    const deadlineCards = (deadlines?.items ?? []).map((item) => ({
       type: 'data-card',
       data: {
         kind: 'proactive-alert',
-        id: `evening-school-deadline:${ingestId}`,
+        id: `evening-school-deadline:${item.ingestId}`,
+        publishedMomentKey: schoolDeadlineMomentKey(item, 'evening'),
         category: 'event',
         urgencyLabel: 'Due tomorrow',
         title: 'School form due tomorrow',
-        summary: truncateAtBoundary(cutoff.formName, 160),
-        details: [{ label: 'Due date', value: cutoff.iso }],
+        summary: truncateAtBoundary(item.cutoff.formName, 160),
+        details: [{ label: 'Due date', value: item.cutoff.iso }],
       },
     }));
     const travelPart = await readEveningTravel(deps, agentId, schedule.timeZone, startedAt);

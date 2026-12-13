@@ -19,6 +19,7 @@ const labels = {
   'evening-delivery': 'Evening delivery changes',
   'evening-school-closure': 'School closures',
   'school-form-deadline': 'School form deadlines',
+  'rsvp-pending': 'RSVP reminders',
   'weather-impact': 'Weather impact',
   'event-lead': 'Upcoming events',
   'mail-action': 'Mail actions',
