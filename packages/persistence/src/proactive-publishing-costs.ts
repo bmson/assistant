@@ -62,7 +62,8 @@ export interface ProactiveCostPublication {
     | 'pulse-execution'
     | 'weekly-review'
     | 'weekly-renewal-lead'
-    | 'renewal';
+    | 'renewal'
+    | 'curiosity';
   publicationKey: string;
   messageId: string;
   taskId: string;

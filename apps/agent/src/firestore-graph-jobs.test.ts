@@ -1,8 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { type ExecutorDeps, executeTask } from '@assistant/core';
+import { runScheduleBatch } from '@assistant/core/workflow/schedules';
 import type { Db } from '@assistant/db';
-import { createFirestoreExecutionPersistence } from '@assistant/firestore';
+import {
+  createFirestoreExecutionPersistence,
+  FirestoreScheduleRepository,
+  firestoreSavedPulseDeliveryClaims,
+} from '@assistant/firestore';
+import { firestoreCuriosityCostPublications } from '@assistant/firestore/curiosity-cost-publications';
 import type { ExecutionPersistence } from '@assistant/persistence';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { canonicalizeDateLabel } from '../../../packages/core/src/memory/date-labels.js';
@@ -185,9 +192,23 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       await relation(bo, 'friend_of', owner, hidden);
       await relation(bo, 'likes', coffee, replaced);
 
-      expect(await runJob('graph.curiosity')).toBe(
-        'curiosity: asked about a missing-predicate gap, 3 known',
-      );
+      const schedules = new FirestoreScheduleRepository(store);
+      const due = new Date();
+      due.setUTCSeconds(0, 0);
+      await schedules.ensure({
+        agentId,
+        name: 'knowledge-graph-curiosity',
+        cron: '0 8 * * *',
+        enabled: true,
+        nextRunAt: due,
+        taskTemplate: { type: 'scheduled', job: 'graph.curiosity' },
+      });
+      const [occurrence] = await runScheduleBatch(schedules, 'UTC', { now: due });
+      if (!occurrence) throw new Error('Missing scheduled curiosity occurrence');
+      expect(await executeTask(deps, occurrence.taskId)).toMatchObject({
+        outcome: 'done',
+        detail: 'curiosity: asked about a missing-predicate gap, 3 known',
+      });
       expect(await runJob('graph.curiosity')).toBe(
         'curiosity: asked about a missing-predicate gap, 3 known',
       );
@@ -215,6 +236,65 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         'I do not have current knowledge of where Anna works. Would you like me to remember it?',
         'I have notes about Anna but no contact details. Do you want me to keep track of how to reach them?',
       ]);
+
+      const asOf = new Date(Date.now() + 1);
+      const read = () => firestoreCuriosityCostPublications(store, agentId, asOf);
+      const claims = await firestoreSavedPulseDeliveryClaims(store)(agentId, asOf);
+      expect(claims.filter(({ kind }) => kind === 'curiosity')).toHaveLength(3);
+      const [publication] = await read();
+      expect(publication).toMatchObject({
+        kind: 'curiosity',
+        taskId: occurrence.taskId,
+        noModelDispatch: true,
+        taskDone: true,
+        events: [],
+        attempts: [],
+      });
+      if (!publication) throw new Error('Missing exact curiosity publication');
+      const saved = notices.docs.find((doc) => doc.get('id') === publication.messageId);
+      const parts = saved?.get('parts') as Array<{ type: string; data?: Record<string, unknown> }>;
+      const witness = parts?.find(({ type }) => type === 'data-curiosity-notice');
+      expect(witness?.data).toEqual({
+        id: publication.messageId,
+        noModelDispatchTaskId: occurrence.taskId,
+      });
+      expect(await read()).toEqual([publication]);
+      expect(await firestoreCuriosityCostPublications(store, randomUUID(), asOf)).toEqual([]);
+      expect(proactivePublishingCostsView(claims, [publication])).toMatchObject({
+        curiosity: { saved: 1, known: 1, provenZero: 1, unknown: 0 },
+        byKind: [
+          { label: 'Curiosity questions without task evidence', saved: 2, shared: 0, unknown: 2 },
+        ],
+      });
+
+      const observed = store.doc('modelCalls', randomUUID());
+      await observed.set({ taskId: occurrence.taskId });
+      expect(proactivePublishingCostsView(claims, await read()).curiosity).toMatchObject({
+        saved: 1,
+        known: 0,
+        provenZero: 0,
+        unknown: 1,
+      });
+      await observed.delete();
+
+      const message = store.doc('messages', publication.messageId);
+      await message.update(
+        encodeRecord({
+          parts: parts.map((part) =>
+            part.type === 'data-curiosity-notice'
+              ? { type: part.type, data: { id: publication.messageId } }
+              : part,
+          ),
+        }),
+      );
+      expect(proactivePublishingCostsView(claims, await read()).curiosity).toMatchObject({
+        saved: 1,
+        known: 0,
+        unknown: 1,
+        provenZero: 0,
+      });
+      await message.update({ hiddenAt: asOf });
+      expect(await read()).toEqual([]);
     });
 
     it('canonicalizes date nodes for free, folding duplicates and leaving ambiguous wording', async () => {

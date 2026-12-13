@@ -210,11 +210,14 @@ export async function firestoreCuriosityPublications(
         return null;
       const id = curiosityMessageId(agentId, row.sourceRef);
       const notice = await savedOwnedChatNotice(tx, store, id, agentId);
-      return notice &&
-        notice.conversationId === row.conversationId &&
-        notice.createdAt.getTime() === row.createdAt.getTime()
-        ? curiosityPublication(agentId, row.sourceRef, notice)
-        : null;
+      if (
+        !notice ||
+        notice.conversationId !== row.conversationId ||
+        notice.createdAt.getTime() !== row.createdAt.getTime()
+      )
+        return null;
+      const publication = curiosityPublication(agentId, row.sourceRef, notice);
+      return publication ? { ...publication, messageId: notice.id, taskId: notice.taskId } : null;
     }),
   );
   return results.filter((publication) => publication !== null);

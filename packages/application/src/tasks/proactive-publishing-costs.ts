@@ -79,7 +79,7 @@ export function proactivePublishingCostsView(
   claims: readonly PulseDeliveryClaim[],
   publications: readonly ProactiveCostPublication[],
 ) {
-  if (publications.length > 2 * briefingCostReadLimit + pulseDeliveryReadLimit)
+  if (publications.length > 3 * briefingCostReadLimit + pulseDeliveryReadLimit)
     throw new Error('Proactive publication read exceeded its bound');
   const occurrences = verifiedProactiveCohort([
     ...claims,
@@ -122,6 +122,7 @@ export function proactivePublishingCostsView(
   const renewals = empty();
   const weeklyReviews = empty();
   const weekdayRenewals = empty();
+  const curiosity = empty();
   const totalsByKind = {
     'morning-briefing': briefing,
     'evening-look-ahead': evening,
@@ -130,6 +131,7 @@ export function proactivePublishingCostsView(
     renewal: renewals,
     'weekly-review': weeklyReviews,
     'weekly-renewal-lead': weekdayRenewals,
+    curiosity,
   };
   const sharedKeys = new Set<string>();
   for (const candidates of byOccurrence.values()) {
@@ -178,18 +180,20 @@ export function proactivePublishingCostsView(
   }
 
   const byKind = new Map<string, { saved: number; shared: number; unknown: number }>();
-  const renewalPublicationKeys = new Set(
-    publications
-      .filter(({ kind, canonicalPublication }) => kind === 'renewal' && canonicalPublication)
-      .map(({ publicationKey }) => publicationKey),
-  );
+  const distinctPublicationKinds = new Set(['renewal', 'curiosity']);
+  const distinctPublications = new Map<string, Set<string>>();
+  for (const { kind, canonicalPublication, publicationKey } of publications) {
+    if (!distinctPublicationKinds.has(kind)) continue;
+    const keys = distinctPublications.get(kind) ?? new Set<string>();
+    if (canonicalPublication) keys.add(publicationKey);
+    distinctPublications.set(kind, keys);
+  }
   for (const claim of occurrences.values()) {
     if (!claim.hasSavedNotice) continue;
-    if (claim.kind === 'renewal' && renewalPublicationKeys.has(claim.momentKey)) continue;
-    const label =
-      claim.kind === 'renewal' && publications.some(({ kind }) => kind === 'renewal')
-        ? 'Monthly renewals without task evidence'
-        : proactiveKindLabel(claim.kind);
+    const directKeys = distinctPublications.get(claim.kind);
+    if (directKeys?.has(claim.momentKey)) continue;
+    const kindLabel = proactiveKindLabel(claim.kind);
+    const label = directKeys ? `${kindLabel} without task evidence` : kindLabel;
     const count = byKind.get(label) ?? { saved: 0, shared: 0, unknown: 0 };
     count.saved++;
     if (sharedKeys.has(claim.momentKey)) count.shared++;
@@ -204,6 +208,7 @@ export function proactivePublishingCostsView(
     renewals,
     weeklyReviews,
     weekdayRenewals,
+    curiosity,
     byKind: [...byKind.entries()]
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([label, count]) => ({ label, ...count })),

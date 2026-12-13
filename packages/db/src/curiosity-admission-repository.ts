@@ -15,6 +15,7 @@ import type { CuriosityQuestionInput, CuriosityQuestionOutcome } from '@assistan
 import {
   curiosityDeliveryKey,
   curiosityMessageId,
+  curiosityNoticePart,
   curiosityNudgeChannel,
   curiosityNudgePingId,
   insideQuietHours,
@@ -277,7 +278,7 @@ export async function admitPostgresCuriosityQuestion(
       text: input.question,
       parts: [
         { type: 'text', text: input.question },
-        { type: 'data-curiosity-notice', data: { id } },
+        curiosityNoticePart(id, input.noModelDispatch ? input.taskId : undefined),
       ],
       createdAt: input.now,
     });
