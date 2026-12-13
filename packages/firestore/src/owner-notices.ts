@@ -50,12 +50,14 @@ import {
   inactiveWeatherEvidence,
   inMomentHorizon,
   invitationReminderWindowOpen,
+  isMorningCalendarChangeKey,
   isMorningCalendarFindingKey,
   MAX_MORNING_STACK_CARDS,
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
   momentReceiptId,
   morningBirthdayKey,
+  morningCalendarChangeIsAdvance,
   morningCommitmentIsCurrent,
   morningCommitmentSourceIds,
   morningGiftIdeaKey,
@@ -87,6 +89,7 @@ import { readFirestoreGiftThankYou } from './gift-thank-you.js';
 import { readFirestoreHouseholdCalendarInTransaction } from './google-calendar-connections.js';
 import { readFirestoreGroundedBillNomination } from './grounded-bill.js';
 import { messageRecord } from './messages.js';
+import { readFirestoreMorningCalendarChanges } from './morning-calendar-changes.js';
 import { readFirestoreNewsClaim } from './news-briefing.js';
 import { FirestoreOwnerAuthRepository } from './owner-auth.js';
 import {
@@ -149,7 +152,10 @@ function additionalRankedReceiptKeys(input: OwnerNoticeDecisionFenceInput): stri
   );
   if (input.birthdayGift) occasionKeys.add(morningGiftIdeaKey(input.birthdayGift));
   if (input.giftThankYou) occasionKeys.add(morningGiftThanksKey(input.giftThankYou));
-  const calendarKeys = new Set(input.morningCalendarFindings?.map(({ key }) => key));
+  const calendarKeys = new Set([
+    ...(input.morningCalendarFindings?.map(({ key }) => key) ?? []),
+    ...(input.morningCalendarChangeKeys ?? []),
+  ]);
   return [
     ...new Set(
       stack.cards.flatMap(({ id, category }) =>
@@ -572,6 +578,15 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
     const calendarLeadKeys = validateMorningCalendarLeadKeys(input);
     const rankedReceiptKeys = additionalRankedReceiptKeys(input);
     const calendarFindings = input.morningCalendarFindings ?? [];
+    const calendarChanges = input.morningCalendarChangeKeys ?? [];
+    if (
+      calendarChanges.length > MAX_MORNING_STACK_CARDS ||
+      new Set(calendarChanges).size !== calendarChanges.length ||
+      calendarChanges.some(
+        (key) => !isMorningCalendarChangeKey(key) || !rankedReceiptKeys.includes(key),
+      )
+    )
+      throw new Error('Invalid ranked Calendar change');
     if (
       calendarFindings.length > MAX_MORNING_STACK_CARDS ||
       new Set(calendarFindings.map(({ key }) => key)).size !== calendarFindings.length ||
@@ -1369,7 +1384,24 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         newsLeaseExpiry = current.lockedUntil;
       }
       // Recheck the clock after the last source and destination read, before any writes.
+      const currentCalendarChanges = calendarChanges.length
+        ? await readFirestoreMorningCalendarChanges(
+            tx,
+            this.store,
+            this.agentId,
+            this.store.now(),
+            new Set(calendarChanges),
+          )
+        : [];
       const publicationNow = this.store.now();
+      const currentCalendarChangeKeys = new Set(
+        currentCalendarChanges
+          .filter((change) => morningCalendarChangeIsAdvance(change, publicationNow))
+          .map(({ key }) => key),
+      );
+      const inactiveMorningCalendarChangeKeys = calendarChanges.filter(
+        (key) => priorRankedKeys.has(key) || !currentCalendarChangeKeys.has(key),
+      );
       const inactiveMorningCalendarFindingKeys = calendarFindings
         .filter(
           ({ key, endsAt }) => priorRankedKeys.has(key) || Date.parse(endsAt) <= +publicationNow,
@@ -1455,6 +1487,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         inactiveBirthdayReminderKeys.length ||
         inactiveMorningCommitmentIds.length ||
         inactiveMorningCalendarLeadKeys.length ||
+        inactiveMorningCalendarChangeKeys.length ||
         inactiveMorningCalendarFindingKeys.length ||
         inactiveSchool.length ||
         inactiveSchoolChildIds.length ||
@@ -1473,6 +1506,9 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           ...(inactiveDeliveryKeys.length ? { inactiveDeliveryKeys } : {}),
           ...(inactiveMorningCommitmentIds.length ? { inactiveMorningCommitmentIds } : {}),
           ...(inactiveMorningCalendarLeadKeys.length ? { inactiveMorningCalendarLeadKeys } : {}),
+          ...(inactiveMorningCalendarChangeKeys.length
+            ? { inactiveMorningCalendarChangeKeys }
+            : {}),
           ...(inactiveMorningCalendarFindingKeys.length
             ? { inactiveMorningCalendarFindingKeys }
             : {}),
@@ -1889,6 +1925,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
 /** Background producers' notices default to primary chat with a Notifications fallback. */
 export function firestoreOwnerNotices(
   notices: FirestoreOwnerNoticeRepository,
+  calendarDigestEnabled = false,
 ): OwnerNoticeRepository {
   return {
     kind: 'owner-notice-repository',
@@ -1912,11 +1949,23 @@ export function firestoreOwnerNotices(
       return posted;
     },
     readBriefingPublication: (agentId, taskId) => notices.readBriefingPublication(agentId, taskId),
+    ...(calendarDigestEnabled
+      ? {
+          readMorningCalendarChanges: (agentId: string, at: Date) => {
+            if (agentId !== notices.agentId) return Promise.resolve([]);
+            return notices.store.db.runTransaction((tx) =>
+              readFirestoreMorningCalendarChanges(tx, notices.store, agentId, at),
+            );
+          },
+        }
+      : {}),
     readGiftThankYou: (agentId, now) => notices.readGiftThankYou(agentId, now),
     readBirthdayGift: (agentId, target, now) => notices.readBirthdayGift(agentId, target, now),
     async postWithDecisionFence(input) {
       if (input.agentId !== notices.agentId)
         throw new Error('Owner notice is outside the configured owner');
+      if (!calendarDigestEnabled && input.morningCalendarChangeKeys?.length)
+        throw new Error('Calendar change digest is disabled');
       return notices.postWithDecisionFence(input);
     },
   };

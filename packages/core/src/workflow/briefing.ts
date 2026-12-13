@@ -64,6 +64,7 @@ import {
   hasSensitiveFact,
   type InvitationReminderSlot,
   inMomentHorizon,
+  isMorningCalendarChangeKey,
   morningBirthdayKey,
   morningCalendarBirthdayKey,
   morningGiftIdeaKey,
@@ -2223,6 +2224,22 @@ async function composeBriefing(
         for (const key of history?.saidKeys ?? []) alreadyLedCalendar.add(key);
       }
     }
+    let calendarChanges =
+      morningStack && rankingV2
+        ? ((await portable?.notices.readMorningCalendarChanges?.(agent.id, now).catch(() => [])) ??
+          [])
+        : [];
+    if (calendarChanges.length) {
+      const history = await morningPulse
+        ?.rankingState?.(
+          agent.id,
+          [],
+          calendarChanges.map(({ key }) => key),
+        )
+        .catch(() => null);
+      const prior = new Set(history?.saidKeys);
+      calendarChanges = calendarChanges.filter(({ key }) => !prior.has(key));
+    }
     let calendarFindings: RankedCalendarFinding[] = [];
     const inactiveCalendarFindings = new Set<string>();
     const selectStack = () =>
@@ -2237,6 +2254,7 @@ async function composeBriefing(
             commitments: stackCommitments,
             calendar: calendar?.complete ? salient : [],
             calendarFindings,
+            calendarChanges,
             calendarLeadKeys,
             alreadyLedCalendar,
             schoolPickups: rankSchoolLogistics ? schoolPickups : [],
@@ -2466,6 +2484,8 @@ async function composeBriefing(
     [schoolPickups, schoolCare] = await Promise.all([readSchoolPickups(), readSchoolCare()]);
     let stack = selectStack();
     const rankedCard = (key: string) => stack.cards.some(({ data }) => data.id === key);
+    const hasRankedCalendarChanges = () =>
+      stack.cards.some(({ data }) => isMorningCalendarChangeKey(data.id));
     const otherPickupSection = (): BriefingSection | undefined => {
       const items = schoolPickups
         .filter((row) => !rankedCard(morningSchoolPickupKey(row)))
@@ -2479,6 +2499,7 @@ async function composeBriefing(
       schoolCare.length > 0 ||
       deliveries.length > 0 ||
       schoolDeadlines.length > 0 ||
+      calendarChanges.length > 0 ||
       invitationReminders.length > 0 ||
       Boolean(giftIdea) ||
       Boolean(giftThanks) ||
@@ -2810,6 +2831,7 @@ async function composeBriefing(
         !groundedBill &&
         (reminders.length > 0 ||
           calendarBirthdays.length > 0 ||
+          hasRankedCalendarChanges() ||
           giftIdea ||
           giftThanks ||
           schoolDeadlines.length > 0 ||
@@ -3021,23 +3043,25 @@ async function composeBriefing(
     const buildBody = () =>
       [
         briefingMarkdown(lead, sections),
-        ...stack.cards.map(({ data }) => {
-          const next = data.details[0];
-          const action = next
-            ? next.label === 'Reply by'
-              ? ` ${next.label} ${next.value}.`
-              : ` ${next.value}`
-            : '';
-          const source = 'source' in data ? data.source : undefined;
-          const link =
-            source &&
-            typeof source === 'object' &&
-            'href' in source &&
-            typeof source.href === 'string'
-              ? ` · [${'label' in source && typeof source.label === 'string' ? source.label : 'Open source message'}](${source.href})`
+        ...stack.cards
+          .filter(({ data }) => !isMorningCalendarChangeKey(data.id))
+          .map(({ data }) => {
+            const next = data.details[0];
+            const action = next
+              ? next.label === 'Reply by'
+                ? ` ${next.label} ${next.value}.`
+                : ` ${next.value}`
               : '';
-          return `- ${data.title}. ${data.summary}${action}${link}`;
-        }),
+            const source = 'source' in data ? data.source : undefined;
+            const link =
+              source &&
+              typeof source === 'object' &&
+              'href' in source &&
+              typeof source.href === 'string'
+                ? ` · [${'label' in source && typeof source.label === 'string' ? source.label : 'Open source message'}](${source.href})`
+                : '';
+            return `- ${data.title}. ${data.summary}${action}${link}`;
+          }),
         ...deliveries
           .filter(({ momentKey }) => !stack.cards.some(({ data }) => data.id === momentKey))
           .map(
@@ -3046,7 +3070,7 @@ async function composeBriefing(
           ),
       ].join('\n\n');
     let body = buildBody();
-    if (!body && !giftIdea && !giftThanks) return result;
+    if (!body && !giftIdea && !giftThanks && !hasRankedCalendarChanges()) return result;
     const householdCalendarLink = opts.taskId
       ? await deps
           .householdCalendarLink?.({
@@ -3401,6 +3425,7 @@ async function composeBriefing(
                 morningCalendarFindings: calendarFindings
                   .map(({ source }) => source)
                   .filter(({ key }) => rankedCard(key)),
+                morningCalendarChangeKeys: calendarChanges.map(({ key }) => key).filter(rankedCard),
                 commitmentDigestIds: stackCommitments.filter(dueAfterToday).map(({ id }) => id),
                 morningCommitments: stackCommitments.filter((row) =>
                   stack.cards.some(
@@ -3501,6 +3526,10 @@ async function composeBriefing(
         inactiveCalendarFindings.add(key);
       }
       calendarFindings = currentCalendarFindings();
+      if (publication.inactiveMorningCalendarChangeKeys?.length) {
+        const inactive = new Set(publication.inactiveMorningCalendarChangeKeys);
+        calendarChanges = calendarChanges.filter(({ key }) => !inactive.has(key));
+      }
       if (publication.inactiveBirthdayGift) giftIdea = null;
       if (publication.inactiveGiftThankYou) giftThanks = null;
       if (publication.inactiveGroundedBill) groundedBill = null;
@@ -3574,7 +3603,7 @@ async function composeBriefing(
       if (!outdoorCalendar) {
         sections = await buildSections();
         body = buildBody();
-        if (!body && !giftIdea && !giftThanks) return result;
+        if (!body && !giftIdea && !giftThanks && !hasRankedCalendarChanges()) return result;
         card = buildCard();
         parts[0] = { type: 'data-card', data: card };
       }

@@ -1,5 +1,6 @@
 import {
   applyCalendarDigestObservation,
+  type CalendarDigestRead,
   calendarDigestAuthority,
   createGoogleCalendarConnectionRepository,
   emptyGoogleCalendarConnection,
@@ -114,38 +115,13 @@ export function createFirestoreGoogleCalendarConnectionRepository(
 
   if (!digestEnabled) return connectionRepository;
 
-  const readDigestContext = async (tx: Transaction, ownerId: string) => {
-    const [connection, settings, digest, erasure] = await tx.getAll(
-      store.doc('googleCalendarConnections', ownerId),
-      store.doc('googleHouseholdCalendarChoices', ownerId),
-      digestRef(ownerId),
-      store.doc('privacyErasureJobs', ownerId),
-    );
-    if (!erasure) throw new Error('Missing privacy erasure snapshot');
-    const erasureFence = privacyErasureGeneration(erasure, ownerId);
-    const authority = calendarDigestAuthority(
-      connection?.exists ? readState(connection.data(), settings?.data(), ownerId) : null,
-    );
-    const row = decodeRecord<Records['calendarChangeDigests'] | undefined>(digest?.data());
-    if (row && row.agentId !== ownerId) throw new Error('Calendar digest owner mismatch');
-    return { authority, erasureFence, row };
-  };
-
   return {
     ...connectionRepository,
     readCalendarDigest: (ownerId) =>
-      store.db.runTransaction(async (tx) => {
-        const { authority, erasureFence, row } = await readDigestContext(tx, ownerId);
-        if (!authority) return null;
-        const state =
-          row && sameCalendarDigestAuthority(row.authority, authority)
-            ? row.state
-            : { baseline: [], changes: [] };
-        return { authority, erasureFence, state };
-      }),
+      store.db.runTransaction((tx) => readFirestoreCalendarDigest(tx, store, ownerId)),
     commitCalendarDigest: (ownerId, input) =>
       store.db.runTransaction(async (tx) => {
-        const { authority, erasureFence, row } = await readDigestContext(tx, ownerId);
+        const { authority, erasureFence, row } = await readDigestContext(tx, store, ownerId);
         if (
           erasureFence !== input.erasureFence ||
           !sameCalendarDigestAuthority(authority, input.authority)
@@ -169,6 +145,37 @@ export function createFirestoreGoogleCalendarConnectionRepository(
         return true;
       }),
   };
+}
+
+async function readDigestContext(tx: Transaction, store: InstallationStore, ownerId: string) {
+  const [connection, settings, digest, erasure] = await tx.getAll(
+    store.doc('googleCalendarConnections', ownerId),
+    store.doc('googleHouseholdCalendarChoices', ownerId),
+    store.doc('calendarChangeDigests', ownerId),
+    store.doc('privacyErasureJobs', ownerId),
+  );
+  if (!erasure) throw new Error('Missing privacy erasure snapshot');
+  const erasureFence = privacyErasureGeneration(erasure, ownerId);
+  const authority = calendarDigestAuthority(
+    connection?.exists ? readState(connection.data(), settings?.data(), ownerId) : null,
+  );
+  const row = decodeRecord<Records['calendarChangeDigests'] | undefined>(digest?.data());
+  if (row && row.agentId !== ownerId) throw new Error('Calendar digest owner mismatch');
+  return { authority, erasureFence, row };
+}
+
+export async function readFirestoreCalendarDigest(
+  tx: Transaction,
+  store: InstallationStore,
+  ownerId: string,
+): Promise<CalendarDigestRead | null> {
+  const { authority, erasureFence, row } = await readDigestContext(tx, store, ownerId);
+  if (!authority) return null;
+  const state =
+    row && sameCalendarDigestAuthority(row.authority, authority)
+      ? row.state
+      : { baseline: [], changes: [] };
+  return { authority, erasureFence, state };
 }
 
 export async function readFirestoreEncounterCalendar(

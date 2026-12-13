@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { MOMENT_HORIZON_HOURS } from './moment-framework.js';
 
 /** D2 tracks occurrences independently of the interrupt ledger. Only the calendar
@@ -149,12 +150,14 @@ export interface CalendarDigestObservation {
   revokedCalendarIds: string[];
 }
 
+export interface CalendarDigestRead {
+  authority: CalendarDigestAuthority;
+  erasureFence: string | null;
+  state: CalendarDigestState;
+}
+
 export interface CalendarDigestRepository {
-  readCalendarDigest(ownerId: string): Promise<{
-    authority: CalendarDigestAuthority;
-    erasureFence: string | null;
-    state: CalendarDigestState;
-  } | null>;
+  readCalendarDigest(ownerId: string): Promise<CalendarDigestRead | null>;
   commitCalendarDigest(ownerId: string, input: CalendarDigestObservation): Promise<boolean>;
 }
 
@@ -194,6 +197,85 @@ export function sameCalendarDigestAuthority(
       a.selectionRevision === b.selectionRevision &&
       JSON.stringify(a.calendarIds) === JSON.stringify(b.calendarIds),
   );
+}
+
+const MORNING_CALENDAR_CHANGE_LIMIT = 32;
+const CALENDAR_CHANGE_INTERRUPT_WINDOW_MS = 24 * 3_600_000;
+
+export interface MorningCalendarChange {
+  key: string;
+  startsAt: string;
+}
+
+export function isMorningCalendarChangeKey(value: unknown): value is string {
+  return typeof value === 'string' && /^change-digest:[a-f0-9]{64}$/u.test(value);
+}
+
+export function currentMorningCalendarChanges(digest: CalendarDigestRead, at: Date) {
+  const { authority, state } = digest;
+  const calendars = new Set(authority.calendarIds);
+  return state.changes.flatMap((change) => {
+    const { occurrence, previous, current, detectedAt } = change;
+    if (
+      occurrence.redacted ||
+      occurrence.sourceId !== authority.sourceId ||
+      !calendars.has(occurrence.calendarId) ||
+      !occurrence.occurrenceId ||
+      !occurrence.revision ||
+      !Number.isFinite(detectedAt) ||
+      detectedAt > +at ||
+      !calendarDigestChangeInHorizon(change, +at)
+    )
+      return [];
+    const before = Date.parse(previous.start);
+    const after = current ? Date.parse(current.start) : before;
+    if (!Number.isFinite(before) || !Number.isFinite(after)) return [];
+    const key = `change-digest:${createHash('sha256')
+      .update(
+        JSON.stringify([
+          authority.sourceId,
+          authority.selectionRevision,
+          occurrence.calendarId,
+          occurrence.occurrenceId,
+          occurrence.revision,
+          occurrence.updatedAt,
+          [previous.start, previous.end, previous.title, previous.location],
+          current && [current.start, current.end, current.title, current.location],
+        ]),
+      )
+      .digest('hex')}`;
+    return [{ key, startsAt: new Date(Math.min(before, after)).toISOString(), change }];
+  });
+}
+
+/** A change to either side of a near-term appointment belongs to the interrupt path. */
+export function morningCalendarChangeIsAdvance(change: MorningCalendarChange, at: Date) {
+  return Date.parse(change.startsAt) > +at + CALENDAR_CHANGE_INTERRUPT_WINDOW_MS;
+}
+
+export function upcomingMorningCalendarChanges(digest: CalendarDigestRead, at: Date) {
+  return currentMorningCalendarChanges(digest, at)
+    .filter((candidate) => morningCalendarChangeIsAdvance(candidate, at))
+    .sort((a, b) => a.startsAt.localeCompare(b.startsAt) || a.key.localeCompare(b.key))
+    .slice(0, MORNING_CALENDAR_CHANGE_LIMIT);
+}
+
+export function pastPulseCalendarChangeKeys(change: CalendarDigestChange): string[] {
+  const { occurrence, previous, current } = change;
+  // The legacy Pulse key uses colons as delimiters. Only match unambiguous IDs.
+  if ([occurrence.calendarId, occurrence.providerEventId].some((id) => !id || id.includes(':')))
+    return [];
+  const identity = `${occurrence.calendarId}:${occurrence.providerEventId}`;
+  if (!current) return [`calendar-cancelled:${identity}`];
+  if (Date.parse(current.start) === Date.parse(previous.start)) return [];
+  const iso = new Date(current.start).toISOString();
+  const starts = [
+    current.start,
+    iso,
+    iso.replace(/\.000Z$/u, 'Z'),
+    iso.replace(/\.000Z$/u, '+00:00'),
+  ];
+  return [...new Set(starts.map((start) => `calendar-moved:${identity}:${start}`))];
 }
 
 const PREVIOUS_PULSE_CRON = '*/20 * * * *';

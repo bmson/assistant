@@ -17,6 +17,7 @@ import {
   type InvitationReminder,
   inMomentHorizon,
   MAX_MORNING_STACK_CARDS,
+  type MorningCalendarChange,
   type MorningCalendarFinding,
   morningBirthdayKey,
   morningCalendarBirthdayKey,
@@ -305,6 +306,7 @@ export function selectMorningStack(input: {
   commitments: readonly Records['commitments'][];
   calendar: readonly EventSalience[];
   calendarFindings?: readonly RankedCalendarFinding[];
+  calendarChanges?: readonly MorningCalendarChange[];
   calendarLeadKeys: ReadonlyMap<BriefingCalendarEvent, string>;
   alreadyLedCalendar: ReadonlySet<string>;
   schoolPickups: readonly BriefingSchoolPickupPublication[];
@@ -476,6 +478,24 @@ export function selectMorningStack(input: {
       },
     };
   });
+  // The saved shell carries no provider details. Chat resolves the exact selected source.
+  const calendarChanges = (input.calendarChanges ?? []).map(({ key, startsAt }) =>
+    moment(
+      key,
+      'event',
+      Date.parse(startsAt),
+      'Calendar changed',
+      '',
+      'Check the updated calendar.',
+      timeZone,
+      scoreEligibleMoment('change-digest', {
+        urgency: horizonUrgency(new Date(startsAt), now, 'digest'),
+        confidence: 1,
+        novelty: 1,
+        preference: 1,
+      }),
+    ),
+  );
   const schoolPickups = input.schoolPickups
     .filter((row) => briefingSchoolPickupIsCurrent(row, timeZone, now))
     .map((row) => {
@@ -725,6 +745,7 @@ export function selectMorningStack(input: {
     ...commitments,
     ...calendarMoments,
     ...calendarFindings,
+    ...calendarChanges,
     ...schoolPickups,
     ...schoolCare,
     ...weatherMoments,

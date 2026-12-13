@@ -46,6 +46,7 @@ import { FirestoreExecutionEvidenceRepository } from './execution-evidence.js';
 import { resolveFirestoreGiftThankYou } from './gift-thank-you.js';
 import { assertFirestoreInstallationOwner } from './installation-owner.js';
 import { FirestoreMcpConnectionReadRepository } from './mcp-connections.js';
+import { resolveFirestoreMorningCalendarChanges } from './morning-calendar-changes.js';
 import { createWakeIntent } from './outbox.js';
 import {
   assertPrivacyErasureGenerationInTransaction,
@@ -228,6 +229,17 @@ export class FirestoreApplicationChatPersistence implements ApplicationChatPersi
     if ((await assertFirestoreInstallationOwner(this.store, this.configuredAgentId)) !== agentId)
       return null;
     return resolveFirestoreGiftThankYou(this.store, agentId, messageId, reference, now);
+  }
+
+  async resolveMorningCalendarChanges(
+    agentId: string,
+    messageId: string,
+    keys: readonly string[],
+    now: Date,
+  ) {
+    if ((await assertFirestoreInstallationOwner(this.store, this.configuredAgentId)) !== agentId)
+      return [];
+    return resolveFirestoreMorningCalendarChanges(this.store, agentId, messageId, keys, now);
   }
 
   async resolveBirthdayGift(
