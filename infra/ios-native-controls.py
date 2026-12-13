@@ -38,10 +38,11 @@ else:
         'MobileControlsUITests/testNativeControlsCapability',
         'MobileControlsUITests/testAccessibleControlsMatrix',
         'MobileControlsUITests/testSavedInvoiceSnoozeReopensAndExpiresInOwnerZone',
+        'MobileControlsUITests/testSavedCardsRenderTimesInOwnerZone',
     ]
     result_name = 'capability.xcresult'
-    scope = 'synthetic capability, 20-case accessibility matrix, and signed invoice transport fixture'
-    qualification = 'synthetic capability, 20-case native simulator matrix and invoice receipt projection; no physical-device, VoiceOver or persistence acceptance'
+    scope = 'synthetic capability, 20-case accessibility matrix, and signed invoice and saved-card clock fixtures'
+    qualification = 'synthetic capability, 20-case native simulator matrix with invoice receipt and saved-card clock projections; no physical-device, VoiceOver or persistence acceptance'
     build_seconds, test_seconds, allowance = 480, 1020, '900'
 
 if action == 'run':

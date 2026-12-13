@@ -43,6 +43,7 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
         }
         private var householdCalendar = false
         private var phoneHealth = false
+        private var savedCardClock = false
         private var choices: [String: String] = [:]
         private var revision: String?
         private var sharingScenario = false
@@ -64,13 +65,14 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             (id: "holidays", name: "Holiday calendar", purpose: "holidays", title: "Local holiday")
         ]
 
-        func install(_ value: Data, householdCalendar: Bool, schoolRhythm: Bool, householdRota: Bool, householdSharing: Bool, phoneHealth: Bool = false, noticing: Data?, dailyCapScenario: Bool, derivedHealth: Bool = false) {
+        func install(_ value: Data, householdCalendar: Bool, schoolRhythm: Bool, householdRota: Bool, householdSharing: Bool, phoneHealth: Bool = false, noticing: Data?, dailyCapScenario: Bool, derivedHealth: Bool = false, savedCardClock: Bool = false) {
             lock.withLock {
                 data = value
                 self.householdCalendar = householdCalendar
                 self.phoneHealth = phoneHealth
                 self.noticing = noticing
                 self.derivedHealth = derivedHealth
+                self.savedCardClock = savedCardClock
                 sharingScenario = householdSharing
                 sharingReads = 0
                 rotaScenario = householdRota
@@ -139,7 +141,8 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
                        url.query == nil, let reply = dailyCapResponse(for: request) {
                         return reply
                     }
-                    if dailyCapScenario, request.httpMethod == "GET", url.path == "/api/mobile/v1/bootstrap",
+                    if (dailyCapScenario || savedCardClock), request.httpMethod == "GET",
+                       url.path == "/api/mobile/v1/bootstrap",
                        url.query == nil, request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-only" {
                         return Reply(body: bootstrapResponse())
                     }

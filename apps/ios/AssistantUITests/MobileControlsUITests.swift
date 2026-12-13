@@ -527,6 +527,65 @@ final class MobileControlsUITests: XCTestCase {
         try capture(app, "invoice-expired-same-operation")
     }
 
+    func testSavedCardsRenderTimesInOwnerZone() throws {
+        continueAfterFailure = false
+        deadline = ContinuousClock.now.advanced(by: .seconds(90))
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        try launch(app, fixture: "saved-card-clock")
+
+        func text(containing time: String, and offset: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(
+                format: "label CONTAINS %@ AND label CONTAINS %@", time, offset
+            )).firstMatch
+        }
+
+        let beforeMidnight = text(containing: "Nov 25", and: "11:45")
+        let afterMidnight = text(containing: "Nov 26", and: "12:15")
+        try require(app.staticTexts["fixture.clock.owner"].label == "America/Los_Angeles",
+                    "Saved owner zone must be Los Angeles", app)
+        try require(app.staticTexts["fixture.clock.device"].label == "Asia/Tokyo",
+                    "Fixture system default must differ from the owner zone", app)
+        try require(beforeMidnight.exists, "Generated title should fall on the owner's previous civil date", app)
+        try require(text(containing: "1:30", and: "GMT-7").exists, "First fold should keep the daylight offset", app)
+        try require(text(containing: "1:30", and: "GMT-8").exists, "Second fold should keep the standard offset", app)
+
+        let show = app.buttons["Show private boarding time"]
+        try require(show.exists && show.value as? String == "Hidden", "Private timestamp must start hidden", app)
+        try require(!afterMidnight.exists, "Private timestamp leaked into visible text", app)
+        try revealTogether([show], surface: app, app: app, fullyVisible: false)
+        show.tap()
+        let hide = app.buttons["Hide private boarding time"]
+        try require(hide.waitForExistence(timeout: waitBudget()), "Private timestamp did not reveal", app)
+        let privateTime = hide.value as? String ?? ""
+        try require(privateTime.contains("Nov 26") && privateTime.contains("12:15") && privateTime.contains("GMT-8"),
+                    "Revealed timestamp should use the owner's next civil date and offset", app)
+        hide.tap()
+        try require(show.waitForExistence(timeout: waitBudget()) && show.value as? String == "Hidden",
+                    "Private timestamp should hide again", app)
+
+        let share = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label CONTAINS %@ AND label CONTAINS %@",
+            "Share ", "Nov 25", "11:45"
+        )).firstMatch
+        try revealTogether([share], surface: app, app: app, fullyVisible: false)
+        try capture(app, "saved-generated-card-owner-clock")
+
+        app.buttons["Status"].tap()
+        try require(beforeMidnight.waitForExistence(timeout: waitBudget()),
+                    "Saved status detail should use the previous owner date", app)
+        try require(app.staticTexts["Time unavailable"].exists && !app.staticTexts["07:45 UTC"].exists,
+                    "An ambiguous legacy time should not display as an owner clock", app)
+        try capture(app, "saved-status-card-owner-clock")
+
+        app.buttons["Resource"].tap()
+        try require(afterMidnight.waitForExistence(timeout: waitBudget()),
+                    "Saved resource detail should use the next owner date", app)
+        try require(app.staticTexts["2026-11-26"].exists, "A civil date should stay unchanged", app)
+        try assertTransport(app)
+        try capture(app, "saved-resource-card-owner-clock")
+    }
+
     private func launch(_ app: XCUIApplication, fixture: String, theme: String = "light", textSize: String = "default") throws {
         try checkBudget()
         app.launchArguments = ["--fixture-case", fixture, "--fixture-theme", theme,
