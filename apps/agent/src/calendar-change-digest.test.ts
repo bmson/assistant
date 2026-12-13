@@ -353,6 +353,7 @@ describe('D2 through the normal schedule and code job', () => {
             interruption?: {
               detail: string;
               nearEvents?: BriefingCalendarEvent[];
+              dailyCap?: number;
               beforeAdmission?: (input: PulseNoticeInput) => Promise<void>;
             },
           ) => {
@@ -372,7 +373,7 @@ describe('D2 through the normal schedule and code job', () => {
                 persistence: {
                   ...persistence,
                   pulse: Object.assign(Object.create(pulse), {
-                    ambientDailyCap: async () => (interruption ? 3 : 0),
+                    ambientDailyCap: async () => (interruption ? (interruption.dailyCap ?? 3) : 0),
                     admitNotice: async (input: PulseNoticeInput) => {
                       await interruption?.beforeAdmission?.(input);
                       return pulse.admitNotice(input);
@@ -976,15 +977,87 @@ describe('D2 through the normal schedule and code job', () => {
             (await receipts()).filter(({ momentKey }) => momentKey === cancelledKey),
           ).toHaveLength(1);
 
+          const formattingOnly = {
+            ...moved,
+            etag: 'venue-format',
+            updated: instant(start + 165 * minute),
+            location: '  Fictional   VENUE ',
+          };
+          const unavailableVenue = {
+            ...absent,
+            etag: 'venue-unavailable',
+            updated: instant(start + 165 * minute),
+            location: '',
+          };
+          interruptEvents = [formattingOnly, tombstone, unavailableVenue, revoke];
+          const unchangedVenue = await run(start + 170 * minute, { detail: 'no-candidates' });
+          expect(await messagesFor(unchangedVenue)).toEqual([]);
+          expect((await receipts()).length).toBe(before.length + 2);
+
+          const venueMove = {
+            ...formattingOnly,
+            etag: 'venue-move',
+            updated: instant(start + 175 * minute),
+            location: 'Fictional east grounds',
+          };
+          interruptEvents = [venueMove, tombstone, unavailableVenue, revoke];
+          const venueTask = await run(start + 180 * minute, { detail: 'calendar-moved delivered' });
+          const venueMessages = await messagesFor(venueTask);
+          expect(venueMessages).toHaveLength(1);
+          expect(venueMessages[0]?.text).toContain('A selected Calendar event changed location');
+          expect(JSON.stringify(venueMessages[0]?.parts)).toContain('Location changed');
+          expect(JSON.stringify(venueMessages[0])).not.toContain(venueMove.location);
+          expect(JSON.stringify(venueMessages[0])).not.toContain(
+            'Fictional private agenda details',
+          );
+          const venueDigest = await read(id);
+          const venueCandidate =
+            venueDigest &&
+            calendarDigestInterrupts(venueDigest, new Date()).find(
+              ({ change }) => change.occurrence.providerEventId === venueMove.id,
+            );
+          if (!venueCandidate) throw new Error('Missing exact venue witness');
+          expect(venueCandidate.venueMove).toBe(true);
+          expect(venueCandidate.keys).toEqual([venueCandidate.momentKey]);
+          expect(venueCandidate.momentKey).not.toBe(moveKey);
+          expect(venueCandidate.change).toMatchObject({
+            previous: { start: formattingOnly.start.dateTime, location: 'Fictional   VENUE' },
+            current: { start: formattingOnly.start.dateTime, location: venueMove.location },
+          });
+          expect(JSON.stringify(venueMessages[0]?.parts)).toContain(venueCandidate.momentKey);
+          expect(
+            (await receipts()).filter(
+              ({ momentKey }) => momentKey === moveKey || momentKey === venueCandidate.momentKey,
+            ),
+          ).toHaveLength(2);
+
+          const heldVenueRetry = await run(start + 190 * minute, {
+            detail: 'min-gap',
+            dailyCap: 4,
+          });
+          expect(await messagesFor(heldVenueRetry)).toEqual([]);
+          const oldVenueRetry = await run(start + 250 * minute, {
+            detail: 'no-candidates',
+            dailyCap: 4,
+          });
+          expect(await messagesFor(oldVenueRetry)).toEqual([]);
+          expect((await receipts()).length).toBe(before.length + 3);
+
           interruptEvents = [
-            moved,
+            {
+              ...venueMove,
+              etag: 'withdrawn-venue',
+              updated: instant(start + 255 * minute),
+              location: 'Fictional west grounds',
+            },
             tombstone,
-            absent,
-            timed(revoke.id, 21, 'two', start + 165 * minute),
+            unavailableVenue,
+            revoke,
           ];
           let withdrawnAtAdmission = false;
-          const revokedTask = await run(start + 170 * minute, {
+          const revokedTask = await run(start + 260 * minute, {
             detail: 'stale-source',
+            dailyCap: 4,
             beforeAdmission: async (input) => {
               if (!input.calendarDigestInterrupt || withdrawnAtAdmission) return;
               withdrawnAtAdmission = true;
@@ -999,7 +1072,7 @@ describe('D2 through the normal schedule and code job', () => {
           });
           expect(withdrawnAtAdmission).toBe(true);
           expect(await messagesFor(revokedTask)).toEqual([]);
-          expect((await receipts()).length).toBe(before.length + 2);
+          expect((await receipts()).length).toBe(before.length + 3);
           // Both readers see identical moves in the six-hour window. The
           // revision receipt settles the ordinary snapshot exactly once.
           const resume = start + 27 * 60 * minute;

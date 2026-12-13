@@ -1026,7 +1026,7 @@ function mergeCalendarDigestInterrupts(
   const extra: PulseMoment[] = [];
   const directKeys = new Map<string, string>();
   if (!digest) return { direct, extra, directKeys };
-  for (const { change, kind, momentKey, startsAt, witness } of calendarDigestInterrupts(
+  for (const { change, kind, momentKey, startsAt, venueMove, witness } of calendarDigestInterrupts(
     digest,
     now,
   )) {
@@ -1062,9 +1062,11 @@ function mergeCalendarDigestInterrupts(
     // Detail remains in the revocable Calendar changes view.
     const moved = kind === 'calendar-moved';
     const summary = 'Review Calendar changes for the latest details.';
-    const title = moved
-      ? 'A selected Calendar event moved'
-      : 'A selected Calendar event was cancelled';
+    const title = venueMove
+      ? 'A selected Calendar event changed location'
+      : moved
+        ? 'A selected Calendar event moved'
+        : 'A selected Calendar event was cancelled';
     extra.push({
       kind,
       key: momentKey,
@@ -1081,7 +1083,7 @@ function mergeCalendarDigestInterrupts(
         kind: 'proactive-alert',
         id: momentKey,
         category: 'event',
-        urgencyLabel: moved ? 'Moved' : 'Cancelled',
+        urgencyLabel: venueMove ? 'Location changed' : moved ? 'Moved' : 'Cancelled',
         title,
         summary,
       },
