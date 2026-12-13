@@ -28,13 +28,13 @@ export function weeklyRenewalLeadWindow(timeZone: string, now: Date) {
 }
 
 /** The morning Stack slot remains eligible through the end of the same local day. */
-export function careLeadWindow(timeZone: string, now: Date) {
+export function careLeadWindow(timeZone: string, now: Date, leadDays: 14 | 3 = 14) {
   const day = ownerLocalDay(timeZone, now);
   const startOfDay = calendarCivilBoundary(day, timeZone);
   if (startOfDay === undefined) return null;
   const dueAt = nextRun(CARE_LEAD_SCHEDULE.cron, timeZone, new Date(startOfDay - 1));
   if (dueAt > now) return null;
-  const breakStart = addDays(day, 14);
+  const breakStart = addDays(day, leadDays);
   const weekday = new Date(`${breakStart}T00:00:00Z`).getUTCDay() || 7;
   const monday = addDays(breakStart, 1 - weekday);
   return { dueAt, breakStart, monday, lastDay: addDays(monday, 6) };

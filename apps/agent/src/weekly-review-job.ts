@@ -102,6 +102,11 @@ export interface WeeklyCareCoverage extends CareCoverageWitness {
 }
 
 type ReadCare = (request: CareWeekRequest) => Promise<WeeklyCareCoverage | null>;
+type ReviewScheduleTrigger = {
+  source?: string;
+  payload?: { schedule?: string; scheduleId?: string; occurrenceId?: string };
+};
+const savedReviewSummary = 'Weekly review saved';
 type CalendarSelection = { connectionId: string | null; revision: string | null };
 export type WeeklyCalendarReader = (
   window: Parameters<BriefingCalendarReader>[0],
@@ -164,18 +169,45 @@ export async function weeklyReviewJob(
   readOnCall?: GoogleOnCallReader,
   mayReadRenewalMail?: () => boolean,
 ) {
-  const trigger = task.trigger as {
-    source?: string;
-    payload?: { schedule?: string; scheduleId?: string; occurrenceId?: string };
-  };
+  const input = [
+    deps,
+    task,
+    clock,
+    calendarReader,
+    readCare,
+    readSchool,
+    readOnCall,
+    mayReadRenewalMail,
+  ] as const;
+  const review = await runWeeklyReview(...input);
+  if ((task.trigger as ReviewScheduleTrigger).payload?.schedule !== CARE_LEAD_SCHEDULE.name)
+    return review;
+  const reminder = await runWeeklyReview(...input, 3);
+  if (!review.done) return review;
+  return !reminder.done || reminder.summary === savedReviewSummary ? reminder : review;
+}
+
+async function runWeeklyReview(
+  deps: Pick<AgentDeps, 'config' | 'db' | 'firestoreStore'>,
+  task: TaskRow,
+  clock: () => Date,
+  calendarReader: WeeklyCalendarReader | undefined,
+  readCare?: ReadCare,
+  readSchool?: WeeklySchoolReader,
+  readOnCall?: GoogleOnCallReader,
+  mayReadRenewalMail?: () => boolean,
+  leadDays: 14 | 3 = 14,
+) {
+  const trigger = task.trigger as ReviewScheduleTrigger;
   const { schedule: scheduleName, scheduleId, occurrenceId } = trigger.payload ?? {};
   const lead = scheduleName === CARE_LEAD_SCHEDULE.name;
+  const reminder = lead && leadDays === 3;
   const renewalOnly = scheduleName === WEEKLY_RENEWAL_LEAD_SCHEDULE.name;
   const fullReview = !lead && !renewalOnly;
   const checkVehicle = fullReview && vehicleServicePreviewEnabled(deps.config);
   const windowFor = lead
     ? (zone: string, at: Date) => {
-        const leadWindow = careLeadWindow(zone, at);
+        const leadWindow = careLeadWindow(zone, at, leadDays);
         return (
           leadWindow && {
             ...leadWindow,
@@ -243,7 +275,7 @@ export async function weeklyReviewJob(
     zone === timeZone &&
     windowFor(timeZone, at)?.scope === window.scope;
 
-  const cursor = `${lead ? 'school-care-lead-v1' : 'weekly-review-v1'}:${agentId}`;
+  const cursor = `${reminder ? 'school-care-reminder-v1' : lead ? 'school-care-lead-v1' : 'weekly-review-v1'}:${agentId}`;
   const schedule = store
     ? decodeRecord<Records['schedules'] | undefined>(
         (await store.doc('schedules', scheduleId).get()).data(),
@@ -264,7 +296,7 @@ export async function weeklyReviewJob(
   );
   const result = (decision: Decision) => ({
     done: true,
-    summary: decision.messageId ? 'Weekly review saved' : 'Weekly review quiet',
+    summary: decision.messageId ? savedReviewSummary : 'Weekly review quiet',
   });
   if (old?.week === window.scope) return result(old);
 
@@ -381,15 +413,16 @@ export async function weeklyReviewJob(
       care.expiresAt > clock() &&
       (await care.isCurrent(clock()).catch(() => false)),
   );
+  // The follow-up is useful only with a current, explicitly assessed care plan.
+  if (reminder && !careCurrent) return { done: true, summary: 'Weekly review quiet' };
   const leadDates = new Map<string, Set<string>>();
   if (lead && careCurrent && care && window.breakStart) {
     // Use the confirmed closure run in this saved plan's week. A later day of
     // the same closure must not generate a new two-week notice for its gaps.
-    const children = new Set(
-      [...(care.carePlanFences ?? []), ...(care.schoolAuthorities ?? [])].map(
-        ({ childId }) => childId,
-      ),
-    );
+    const bindings = reminder
+      ? (care.carePlanFences ?? [])
+      : [...(care.carePlanFences ?? []), ...(care.schoolAuthorities ?? [])];
+    const children = new Set(bindings.map(({ childId }) => childId));
     for (const childId of children) {
       const dates = care.days
         .filter((day) => day.childId === childId && day.school === 'closed')
@@ -496,7 +529,12 @@ export async function weeklyReviewJob(
               ? day.gaps
                   .filter((gap) => Date.parse(gap.end) > +now)
                   .map((gap) => ({
-                    key: findingKey(['care', day.childId, gap.start, gap.end]),
+                    key: findingKey([
+                      reminder ? 'school-care-reminder' : 'care',
+                      day.childId,
+                      gap.start,
+                      gap.end,
+                    ]),
                     childId: day.childId,
                     title: identify('Care coverage needed'),
                     ...(day.school === 'closed' ? { careGap: true as const } : {}),
@@ -535,6 +573,7 @@ export async function weeklyReviewJob(
             });
           }
           if (
+            !reminder &&
             day.school === 'closed' &&
             schoolChildren.has(day.childId) &&
             day.date >= ownerLocalDay(day.timeZone, now)
@@ -558,7 +597,12 @@ export async function weeklyReviewJob(
   const partialCare = Boolean(
     !renewalOnly &&
       readCare &&
-      (!careCurrent || assessedDays.some((day) => day.coverage === 'unverified')),
+      (!careCurrent ||
+        assessedDays.some(
+          (day) =>
+            day.coverage === 'unverified' &&
+            (!reminder || leadDates.get(day.childId)?.has(day.date)),
+        )),
   );
   const complete = !partialCalendar && !partialCare;
   const receiptKeys = [
@@ -684,7 +728,12 @@ export async function weeklyReviewJob(
       .slice(0, Math.max(0, 7 - items.length));
     const holidayItem =
       bindings.holiday && holiday?.leadDay === ownerLocalDay(timeZone, at) ? holiday : null;
-    const title = `${lead ? 'School break coverage' : 'Weekly review'} · ${monday} to ${lastDay}`;
+    const reviewTitle = reminder
+      ? 'School break care reminder'
+      : lead
+        ? 'School break coverage'
+        : 'Weekly review';
+    const title = `${reviewTitle} · ${monday} to ${lastDay}`;
     const limitations = [
       partialCalendar || !bindings.calendar ? 'Some calendars could not be checked.' : '',
       partialCare || expiredSources ? 'Some care coverage could not be verified.' : '',
