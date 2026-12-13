@@ -282,10 +282,23 @@ export function pastPulseCalendarChangeKeys(change: CalendarDigestChange): strin
   return [...new Set(starts.map((start) => `calendar-moved:${identity}:${start}`))];
 }
 
+function calendarDigestVenueMove(change: CalendarDigestChange): boolean {
+  const { previous, current } = change;
+  if (!current || Date.parse(current.start) !== Date.parse(previous.start)) return false;
+  const venue = (value: string | null) =>
+    value?.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+  const before = venue(previous.location);
+  const after = venue(current.location);
+  // An omitted venue does not establish a new place.
+  return Boolean(before && after && before !== after);
+}
+
 /** The first key is the current receipt. Older destination-only receipts cannot be bound to a revision. */
 export function calendarDigestPulseKeys(item: { key: string; change: CalendarDigestChange }) {
   const legacyKeys = pastPulseCalendarChangeKeys(item.change);
-  return item.change.current && legacyKeys.length && isMorningCalendarChangeKey(item.key)
+  return item.change.current &&
+    (legacyKeys.length || calendarDigestVenueMove(item.change)) &&
+    isMorningCalendarChangeKey(item.key)
     ? [`calendar-moved:d2:${item.key.slice('change-digest:'.length)}`, ...legacyKeys]
     : legacyKeys;
 }
@@ -321,6 +334,7 @@ export function calendarDigestInterrupts(digest: CalendarDigestRead, now: Date) 
           startsAt,
           kind: change.current ? ('calendar-moved' as const) : ('calendar-cancelled' as const),
           momentKey,
+          venueMove: calendarDigestVenueMove(change),
           keys,
           witness: { digestKey: item.key, observedAt },
         },
