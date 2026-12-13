@@ -229,6 +229,10 @@ describe('derivePersonGroup', () => {
     expect(derivePersonGroup({ relationship: 'friend' })).toBe('friends');
     expect(derivePersonGroup({ relationship: 'neighbour' })).toBe('friends');
     expect(derivePersonGroup({ relationship: 'Niece' })).toBe('family');
+    expect(derivePersonGroup({ relationship: 'the owner’s stepdaughter' })).toBe('family');
+    expect(derivePersonGroup({ relationship: 'my partner' })).toBe('family');
+    expect(derivePersonGroup({ relationship: 'business partner' })).toBe('work');
+    expect(derivePersonGroup({ relationship: 'reading partner' })).toBe('other');
   });
 
   it('matches a hyphenated relationship as one word', () => {

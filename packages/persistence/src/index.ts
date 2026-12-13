@@ -210,6 +210,7 @@ export * from './proactive-canaries.js';
 export * from './proactive-health.js';
 export * from './proactive-publishing-costs.js';
 export * from './profile-contact-identity.js';
+export * from './profile-contact-relationship.js';
 export * from './profile-library.js';
 export * from './profile-memory-maintenance.js';
 export * from './profile-memory-management.js';

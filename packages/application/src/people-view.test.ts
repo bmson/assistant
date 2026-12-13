@@ -89,6 +89,14 @@ describe('toPersonCardView', () => {
     ['owner', 'owner', 'owner'],
     ['co-op owner', 'known', 'co-op owner'],
     ['daughter', 'known', 'daughter'],
+    ['  My DAUGHTER ', 'known', 'daughter'],
+    ['the owner’s Child', 'known', 'child'],
+    ['my stepdaughter', 'known', 'stepdaughter'],
+    ['Owner’s Dad', 'known', 'father'],
+    ['former wife', 'known', 'former wife'],
+    ['business partner', 'known', 'business partner'],
+    ['my friend’s daughter', 'known', 'my friend’s daughter'],
+    [' SELF ', 'known', 'Needs review'],
     ['', 'known', ''],
   ])('projects only the supported relationship label for %s (%s)', (relationship, trust, label) => {
     const source = dossier();

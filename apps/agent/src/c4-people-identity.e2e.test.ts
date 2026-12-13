@@ -549,7 +549,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           emails: ['avery.child@example.test'],
           identityAuthority: 'inferred' as const,
           trust: 'unknown',
-          relationship: 'child',
+          relationship: 'owner’s child',
         },
         {
           id: lookalikeId,
@@ -934,6 +934,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const custom = await peopleReader().getContact(lookalikeId);
         if (!custom) throw new Error('Missing distinct coworker');
         expect(personRelationshipLabel(custom)).toBe('coworker');
+        const oldChild = await peopleReader().getContact(duplicateId);
+        if (!oldChild) throw new Error('Missing legacy child');
+        expect(oldChild.relationship).toBe('owner’s child');
+        expect(personRelationshipLabel(oldChild)).toBe('child');
         expect(
           await updatePersonIdentity(
             store ? new FirestoreProfilePeopleCommandRepository(store, agentId) : db,
@@ -941,7 +945,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             legacy.name,
             legacy.aliases.join(', '),
             legacy.identityRevision,
-            'sister',
+            '  my SISTER  ',
           ),
         ).toEqual({});
         await reopen();
