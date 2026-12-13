@@ -4,7 +4,6 @@ import {
 } from '@assistant/application/owner-editor';
 import {
   createOwnerEditorDomain,
-  createPostgresOwnerEditorDomain,
   type PreparedOwnerEditor,
 } from '@assistant/application/owner-editor-domain';
 import { loadConfig, parseFirestoreEmbeddingSpace } from '@assistant/config';
@@ -17,8 +16,6 @@ import { authenticateMobileBearer, resolveMobileOwner } from '@/mobile-auth';
 import type { MobileOwnerMemoryCorrectionBackend } from './mobile-owner-memory-correction';
 import { createMobileOwnerMemoryCorrectionHandlers } from './mobile-owner-memory-correction';
 import {
-  createPostgresOwnerEditorOperationRepository,
-  getDb,
   getFirestoreInstallationStore,
   getRouter,
   loadOwnerMemoryCorrectionAuthorizationState,
@@ -54,10 +51,12 @@ export async function handleMobileOwnerMemoryCorrectionRequest(
   params: { memoryId: string; operationId?: string },
 ): Promise<Response> {
   const config = loadConfig();
-  if (config.ASSISTANT_RELEASE_WRITES_PAUSED || config.RESTORE_REHEARSAL) return unavailable();
-  const postgresWriteFenced =
-    config.PERSISTENCE_DRIVER !== 'firestore' && config.POSTGRES_SOURCE_WRITES_FENCED;
-  if (action !== 'status' && postgresWriteFenced) return unavailable();
+  if (
+    config.ASSISTANT_RELEASE_WRITES_PAUSED ||
+    config.RESTORE_REHEARSAL ||
+    config.PERSISTENCE_DRIVER !== 'firestore'
+  )
+    return unavailable();
 
   const handlers = createMobileOwnerMemoryCorrectionHandlers({
     authenticate: authenticateMobileBearer,
@@ -65,39 +64,23 @@ export async function handleMobileOwnerMemoryCorrectionRequest(
     readAuthorizationState: loadOwnerMemoryCorrectionAuthorizationState,
     secret: () => config.AUTH_SECRET,
     now: Date.now,
-    canReconcile: () => !postgresWriteFenced,
+    canReconcile: () => true,
     async withBackend<T>(
       scope: OwnerEditorScope,
       run: (backend: MobileOwnerMemoryCorrectionBackend) => Promise<T>,
     ) {
-      if (config.PERSISTENCE_DRIVER === 'firestore') {
-        const store = getFirestoreInstallationStore();
-        const operations = createFirestoreOwnerEditorOperationRepository(store, scope.ownerId);
-        const domain = lazyDomain(async () =>
-          createOwnerEditorDomain({
-            storage: createFirestoreOwnerEditorDomainStorage(
-              store,
-              scope.ownerId,
-              parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
-            ),
-            router: getRouter(),
-          }),
-        );
-        return run({
-          operations,
-          apply: (applyRequest, currentScope) =>
-            applyOwnerEditorCommand({
-              request: applyRequest,
-              scope: currentScope,
-              operations,
-              domain,
-            }),
-        });
-      }
-
-      const db = getDb();
-      const operations = createPostgresOwnerEditorOperationRepository(db);
-      const domain = lazyDomain(() => createPostgresOwnerEditorDomain({ db, router: getRouter() }));
+      const store = getFirestoreInstallationStore();
+      const operations = createFirestoreOwnerEditorOperationRepository(store, scope.ownerId);
+      const domain = lazyDomain(async () =>
+        createOwnerEditorDomain({
+          storage: createFirestoreOwnerEditorDomainStorage(
+            store,
+            scope.ownerId,
+            parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
+          ),
+          router: getRouter(),
+        }),
+      );
       return run({
         operations,
         apply: (applyRequest, currentScope) =>

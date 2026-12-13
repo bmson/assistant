@@ -602,11 +602,8 @@ export async function startFirestoreGoalWork(id: string) {
 export {
   assertPostgresInstallationOwner,
   createPostgresEmailSyncRepository,
-  createPostgresFamilyOccasionWriter,
   createPostgresOwnerContextRepository,
-  createPostgresOwnerEditorOperationRepository,
   createPostgresProfilePeopleReadRepository,
-  postgresContactFieldImport,
   postgresPrivacyObservationFence,
   setPostgresCommitmentPerson,
 } from '@assistant/db';

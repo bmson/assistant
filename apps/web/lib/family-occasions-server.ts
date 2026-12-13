@@ -18,14 +18,7 @@ import {
 } from '@assistant/persistence';
 import { isAuthed } from '@/auth';
 import { readBoundedJson } from '@/lib/bounded-json';
-import {
-  assertPostgresInstallationOwner,
-  createPostgresFamilyOccasionWriter,
-  createPostgresProfilePeopleReadRepository,
-  getDb,
-  getFamilyOccasionCalendarClaims,
-  getFirestoreInstallationStore,
-} from '@/lib/server';
+import { getFamilyOccasionCalendarClaims, getFirestoreInstallationStore } from '@/lib/server';
 
 const json = (body: unknown, status = 200) =>
   Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
@@ -38,7 +31,7 @@ export async function handleFamilyOccasionReview(request: Request): Promise<Resp
   if (
     config.ASSISTANT_RELEASE_WRITES_PAUSED ||
     config.RESTORE_REHEARSAL ||
-    (config.PERSISTENCE_DRIVER !== 'firestore' && config.POSTGRES_SOURCE_WRITES_FENCED)
+    config.PERSISTENCE_DRIVER !== 'firestore'
   )
     return json({ error: 'Family occasion review is temporarily unavailable.' }, 503);
   const bounded = await readBoundedJson(request, 300_000, 5_000);
@@ -48,37 +41,27 @@ export async function handleFamilyOccasionReview(request: Request): Promise<Resp
     return json({ error: 'Choose a valid occasion date or Contacts export.' }, 400);
   const input = parsed.data;
   try {
-    const postgres = config.PERSISTENCE_DRIVER !== 'firestore' ? getDb() : null;
-    if (!postgres && validateAgentPersistenceConfig(config).length)
+    if (validateAgentPersistenceConfig(config).length)
       throw new Error('Occasion persistence is unavailable');
-    const agentId = postgres
-      ? await assertPostgresInstallationOwner(postgres)
-      : config.FIRESTORE_AGENT_ID;
-    const firestore = postgres ? null : getFirestoreInstallationStore();
-    if (firestore) await assertFirestoreInstallationOwner(firestore, agentId);
-    const fence = firestore ? await readPrivacyErasureFence(firestore, agentId) : null;
-    const read = firestore
-      ? new FirestoreProfilePeopleReadRepository(firestore, agentId)
-      : createPostgresProfilePeopleReadRepository(
-          postgres as NonNullable<typeof postgres>,
-          agentId,
-        );
+    const agentId = config.FIRESTORE_AGENT_ID;
+    const store = getFirestoreInstallationStore();
+    await assertFirestoreInstallationOwner(store, agentId);
+    const fence = await readPrivacyErasureFence(store, agentId);
+    const read = new FirestoreProfilePeopleReadRepository(store, agentId);
     if (input.action === 'review') {
       const calendar = input.includeCalendar
         ? await getFamilyOccasionCalendarClaims(agentId)
         : { events: [], status: 'not_requested' };
 
       const review = await reviewFamilyOccasions(read, calendar.events, input.vcard);
-      if (firestore) await assertPrivacyErasureFenceUnchanged(firestore, agentId, fence);
+      await assertPrivacyErasureFenceUnchanged(store, agentId, fence);
       return json({ review, calendar: calendar.status });
     }
-    const writer = firestore
-      ? new FirestoreProfileOccasionCommandRepository(firestore, agentId)
-      : createPostgresFamilyOccasionWriter(postgres as NonNullable<typeof postgres>, agentId);
+    const writer = new FirestoreProfileOccasionCommandRepository(store, agentId);
     if (input.action === 'shipping-lead') {
       const saved = await writer.confirmFamilyOccasion({ ...input, kind: 'birthday' });
       const record = confirmedBirthday(await read.listOccasions(input.contactId));
-      if (firestore) await assertPrivacyErasureFenceUnchanged(firestore, agentId, fence);
+      await assertPrivacyErasureFenceUnchanged(store, agentId, fence);
       if (
         !saved ||
         record?.id !== saved.id ||
