@@ -212,6 +212,7 @@ describe.skipIf(!localEmulator)('Firestore owner settings page with PostgreSQL o
     expect(html).toContain('value="07:30"');
     expect(html).toContain('Quiet wind-down');
     expect(html).toContain('Offer a lighter day after a short night');
+    expect(html).toContain('in your private Health summaries');
     await expect(
       actions.updateSleepWindow({
         sleepStart: '',

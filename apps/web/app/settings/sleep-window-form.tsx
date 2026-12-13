@@ -102,8 +102,8 @@ export function SleepWindowForm({
             <span>
               Offer a lighter day after a short night
               <span className="block text-sm text-muted">
-                Shown in the morning brief when an approved summary is available. Device sharing is
-                currently unavailable.
+                Shown only when you check today's suggestion in your private Health summaries and an
+                eligible sleep summary is available.
               </span>
             </span>
           </label>
