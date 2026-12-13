@@ -182,7 +182,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | in review · cross-topic owner answers and scheduled briefings                |
 | G2  | Health data minimization                                               | 4     | M    | —          | in review ([synthetic privacy checks](g2-derived-health.md))                 |
 | G3  | Permissions live in policy, not memory                                 | 5     | S    | —          | open · owner-only note review and reviewed removal in review                 |
-| G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar sharing](g4-household-consent.md); confirmed care in review        |
+| G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar](g4-household-consent.md) and [Mail](g4-household-mail.md) consent |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | Weekly audit and ranked miss stages. Authorized operating week remains open  |
 | H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Pulse candidates and hold reasons in Activity.                         |
