@@ -13,6 +13,8 @@ import type {
 import {
   activityDiagnosticDeduplicationKey,
   activityRetriesExhaustedDiagnostic,
+  eveningActivityEvidence,
+  hasEveningCommitmentCheck,
   isActivityDiagnosticJob,
   isScheduledMorningStackActivityTask,
   isScheduledPulseActivityTask,
@@ -28,6 +30,7 @@ import {
 import { Filter } from '@google-cloud/firestore';
 import { prepareFirestoreBriefingWatchdog } from './briefing-watchdog.js';
 import { createWakeIntent } from './outbox.js';
+import { privacyErasureGeneration } from './privacy-erasure.js';
 import { decodeRecord, documentKey, encodeRecord } from './store.js';
 import { createTask } from './task-creation.js';
 import { FirestoreTaskLeaseRepository } from './tasks.js';
@@ -329,6 +332,28 @@ export class FirestoreTaskRepository
         row.agentId,
         row.externalEventId,
       );
+      const eveningActivity =
+        typeof task !== 'string' &&
+        outcome.status === 'done' &&
+        hasEveningCommitmentCheck(row) &&
+        outcome.eveningActivity
+          ? eveningActivityEvidence.safeParse({
+              ...outcome.eveningActivity,
+              version: 1,
+              recordedAt: now,
+            })
+          : null;
+      let eveningPrivacyCurrent = false;
+      if (eveningActivity?.success) {
+        const erasure = await tx.get(this.store.doc('privacyErasureJobs', row.agentId));
+        try {
+          eveningPrivacyCurrent =
+            privacyErasureGeneration(erasure, row.agentId) ===
+            eveningActivity.data.privacyGeneration;
+        } catch {
+          // The task can settle without retaining observations from an erased source.
+        }
+      }
 
       const watchdog =
         outcome.status === 'done' && outcome.briefingOutcome
@@ -389,6 +414,9 @@ export class FirestoreTaskRepository
           ...(pulseActivity?.success ? { pulseActivity: pulseActivity.data } : {}),
           ...(morningStackActivity?.success
             ? { morningStackActivity: morningStackActivity.data }
+            : {}),
+          ...(eveningActivity?.success && eveningPrivacyCurrent
+            ? { eveningActivity: eveningActivity.data }
             : {}),
         }),
       );

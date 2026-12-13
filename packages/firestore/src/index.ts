@@ -46,6 +46,7 @@ export {
   createFirestoreEstimatedCostQuotePreparer,
   createFirestoreEstimatedCostTurnParking,
 } from './estimated-cost-preparer.js';
+export * from './evening-activity.js';
 export { createFirestoreExecutionPersistence } from './execution.js';
 export { FirestoreExecutionContextRepository } from './execution-context.js';
 export { FirestoreExecutionEvidenceRepository } from './execution-evidence.js';

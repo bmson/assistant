@@ -844,13 +844,15 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             this.store.doc('conversations', expected.conversationId),
             ...eveningSourceIds(expected).map((id) => this.store.doc('messages', id)),
           );
+          const currentSchedule = decodeRecord<Records['schedules'] | undefined>(schedule?.data());
+          const checkedAt = this.store.now();
           if (
             !eveningPublicationIsCurrent({
               fence: input.evening,
               agentId: this.agentId,
               timeZone: owner.timezone,
-              now: this.store.now(),
-              schedule: decodeRecord<Records['schedules'] | undefined>(schedule?.data()),
+              now: checkedAt,
+              schedule: currentSchedule,
               commitment: decodeRecord<Records['commitments'] | undefined>(commitment?.data()),
               conversation: decodeRecord<Records['conversations'] | undefined>(
                 conversation?.data(),
@@ -860,7 +862,20 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
                 .map((message) => decodeRecord<Records['messages']>(message.data())),
             })
           )
-            return { ...stale, inactiveEveningCommitment: true };
+            return {
+              ...stale,
+              inactiveEveningCommitment: true,
+              ...(input.evening.combined &&
+              eveningScheduleIsCurrent(
+                input.evening,
+                this.agentId,
+                owner.timezone,
+                checkedAt,
+                currentSchedule,
+              )
+                ? { eveningSourceChanges: { commitment: true as const } }
+                : {}),
+            };
         }
       }
       const weather = input.eveningWeather;
@@ -1072,6 +1087,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         }
       }
       const inactiveDeliveryKeys: string[] = [];
+      const changedEveningDeliveryKeys: string[] = [];
       const deliveryMoments: Records['proactiveMoments'][] = [];
       // Imported PostgreSQL receipts can retain UUIDs. Query the exact owner/key
       // identity and keep the canonical point read for concurrent native writes.
@@ -1117,6 +1133,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           !ingest ||
           (isEvening && !eveningDelivery(delivery, input.evening?.tomorrow ?? ''))
         ) {
+          if (isEvening && (!currentSignal || !ingest)) changedEveningDeliveryKeys.push(momentKey);
           inactiveDeliveryKeys.push(momentKey);
           continue;
         }
@@ -1142,6 +1159,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             delivery,
           )
         ) {
+          if (isEvening) changedEveningDeliveryKeys.push(momentKey);
           inactiveDeliveryKeys.push(momentKey);
           continue;
         }
@@ -1477,13 +1495,24 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           eveningWindow.tomorrow
       )
         return { status: 'stale', inactiveSuggestionSourceRefs: [], inactiveSecurityIncidents: [] };
-      const inactiveSchool =
+      const changedSchool =
         school && schoolEvidence
           ? inactiveSchoolDeadlineIds(school, schoolEvidence, owner.timezone, publicationNow)
-          : (school?.items.map(({ ingestId }) => ingestId) ?? []);
+          : [];
+      const inactiveSchool = schoolEvidence
+        ? [...changedSchool]
+        : (school?.items.map(({ ingestId }) => ingestId) ?? []);
       for (const [index, moment] of schoolMoments.entries()) {
         if (already[index]?.exists) inactiveSchool.push(moment.item.ingestId);
       }
+      const changedEveningSchoolIds = input.evening?.combined
+        ? changedSchool.filter(
+            (id) =>
+              !schoolMoments.some(
+                ({ item }, index) => item.ingestId === id && already[index]?.exists,
+              ),
+          )
+        : [];
       const inactiveGiftThankYou =
         thanks &&
         (!verifiedThanks ||
@@ -1576,6 +1605,18 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           ...(inactiveSchoolCareChildIds.length ? { inactiveSchoolCareChildIds } : {}),
           ...(inactiveGiftThankYou ? { inactiveGiftThankYou: true } : {}),
           ...(inactiveWeatherOccurrences.length ? { inactiveWeatherOccurrences } : {}),
+          ...(input.evening?.combined &&
+          (changedEveningDeliveryKeys.length ||
+            changedEveningSchoolIds.length ||
+            inactiveWeatherOccurrences.length)
+            ? {
+                eveningSourceChanges: {
+                  deliveryKeys: changedEveningDeliveryKeys,
+                  schoolDeadlineIds: changedEveningSchoolIds,
+                  weatherOccurrences: inactiveWeatherOccurrences,
+                },
+              }
+            : {}),
           inactiveSuggestionSourceRefs,
           inactiveSchoolDeadlineIds: inactiveSchool,
           inactiveSecurityIncidents,

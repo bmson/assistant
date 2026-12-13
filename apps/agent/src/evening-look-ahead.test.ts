@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { recordOwnerForegroundWithRepository } from '@assistant/application';
+import { eveningCandidateActivityView } from '@assistant/application/tasks';
 import { type ExecutorDeps, executeTask, runBriefing, runDueSchedules } from '@assistant/core';
 import {
   agents,
@@ -20,6 +21,7 @@ import {
 import {
   createFirestoreExecutionPersistence,
   FirestoreScheduleRepository,
+  readFirestoreEveningActivity,
 } from '@assistant/firestore';
 import {
   type DeliverySignal,
@@ -780,6 +782,13 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
             progress: 'evening: no verified findings',
           });
           expect(await assistantHistory()).toEqual(beforeReplacement);
+          const currentEveningActivity = async (targetDay: string) =>
+            store
+              ? (
+                  await readFirestoreEveningActivity(store, agentId, new Date(Date.now() + 1))
+                ).filter((row) => row.targetDay === targetDay)
+              : [];
+          expect(await currentEveningActivity('2026-11-03')).toEqual([]);
 
           const tuesday = '2026-11-03';
           const nextMail = await insertMail(
@@ -800,8 +809,31 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
           const unavailable = await takeOccurrence(mondayEvening + 1);
           await executeBuiltIn(unavailable);
           expect(await assistantHistory()).toEqual(beforeReplacement);
+          expect(await currentEveningActivity(tuesday)).toEqual([]);
           await editCommitment({ status: 'open', resolvedAt: null });
 
+          const lateCommitmentId = randomUUID();
+          const lateSourceId = randomUUID();
+          const lateTitle = 'Second confirmed promise tomorrow';
+          if (store) {
+            await store.doc('messages', lateSourceId).set(
+              encodeRecord({
+                ...source,
+                id: lateSourceId,
+                text: `${lateTitle} at 7 PM. ${NEXT_STEP}.`,
+              }),
+            );
+            await store.doc('commitments', lateCommitmentId).set(
+              encodeRecord({
+                ...commitment,
+                id: lateCommitmentId,
+                title: lateTitle,
+                sourceMessageId: lateSourceId,
+                sourceOccurrenceKey: `v1:${agentId}:${conversationId}:promise:${lateSourceId}`,
+                dueAt: new Date('2026-11-04T03:00:00Z'),
+              }),
+            );
+          }
           const cancellationTuesday = { ...cancelledEvent, originalStartTime: tuesday };
           calendarList.mockResolvedValue({ events: [cancellationTuesday], complete: true });
           calendarCurrent.mockResolvedValue(cancellationTuesday);
@@ -829,6 +861,44 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
               }),
             ]),
           );
+          expect(JSON.stringify(grouped[0]?.parts)).not.toContain(lateTitle);
+          if (store) {
+            const observed = await currentEveningActivity(tuesday);
+            expect(observed).toHaveLength(1);
+            expect(eveningCandidateActivityView(observed)).toEqual(
+              expect.arrayContaining([
+                {
+                  label: 'Evening commitments',
+                  produced: 2,
+                  sectionLimitHeld: 1,
+                  sourceChangedHeld: 0,
+                },
+              ]),
+            );
+            const metadata = await Promise.all(
+              [first, duplicate].map(async (id) =>
+                (await store.doc('tasks', id).get()).get('eveningActivity'),
+              ),
+            );
+            expect(metadata.filter(Boolean)).toHaveLength(1);
+            for (const privateValue of [
+              lateTitle,
+              lateSourceId,
+              lateCommitmentId,
+              FORM_TITLE,
+              messageId,
+            ])
+              expect(JSON.stringify(metadata)).not.toContain(privateValue);
+
+            const canonical = store.doc(
+              'messages',
+              `evening-look-ahead:combined:${agentId}:${tuesday}`,
+            );
+            await canonical.update({ hiddenAt: new Date() });
+            expect(await currentEveningActivity(tuesday)).toEqual([]);
+            await canonical.update({ hiddenAt: null });
+            expect(await currentEveningActivity(tuesday)).toEqual(observed);
+          }
           expect(await mailMoments()).toEqual([`delivery-today:${replacement.channelMessageId}`]);
 
           const wednesday = '2026-11-04';
@@ -862,6 +932,22 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
               data: expect.objectContaining({ urgencyLabel: 'Cancelled' }),
             }),
           ]);
+          if (store) {
+            expect(eveningCandidateActivityView(await currentEveningActivity(wednesday))).toEqual([
+              {
+                label: 'Evening calendar changes',
+                produced: 1,
+                sectionLimitHeld: 0,
+                sourceChangedHeld: 0,
+              },
+              {
+                label: 'Evening delivery changes',
+                produced: 1,
+                sectionLimitHeld: 0,
+                sourceChangedHeld: 1,
+              },
+            ]);
+          }
 
           const queuedBeforePause = await takeOccurrence(tuesdayEvening + 1);
           await editSchedule({ enabled: false });
@@ -1039,6 +1125,55 @@ describe('Evening look-ahead through the ordinary scheduler', () => {
               }),
             ]),
           );
+          if (store) {
+            const friday = '2026-11-06';
+            deps.eveningSchoolCalendarReader = undefined;
+            deps.calendarReader = undefined;
+            deps.weeklyCareReader = undefined;
+            await editCommitment({ dueAt: new Date('2026-11-07T02:00:00Z') });
+            raceRead.mockImplementationOnce(async (input) => {
+              const observed = await read(input);
+              await hideSource(new Date());
+              return observed;
+            });
+            const thursdayEvening = wednesdayEvening + 24 * 60;
+            const heldOnly = await takeOccurrence(thursdayEvening);
+            await executeBuiltIn(heldOnly);
+            expect(
+              (
+                await store
+                  .doc('messages', `evening-look-ahead:combined:${agentId}:${friday}`)
+                  .get()
+              ).exists,
+            ).toBe(false);
+            const held = await currentEveningActivity(friday);
+            expect(held).toMatchObject([
+              {
+                outcome: 'held-only',
+                counts: [
+                  {
+                    kind: 'evening-commitment',
+                    produced: 1,
+                    sectionLimitHeld: 0,
+                    sourceChangedHeld: 1,
+                  },
+                ],
+              },
+            ]);
+            // The next occurrence starts with the source already hidden.
+            const privateSource = await takeOccurrence(thursdayEvening + 1);
+            await executeBuiltIn(privateSource);
+            expect(
+              (await store.doc('tasks', privateSource).get()).get('eveningActivity'),
+            ).toBeUndefined();
+            expect(await currentEveningActivity(friday)).toEqual(held);
+            await store.doc('privacyErasureJobs', agentId).set({
+              agentId,
+              generation: 'completed-evening-fixture-erasure',
+              status: 'complete',
+            });
+            expect(await currentEveningActivity(friday)).toEqual([]);
+          }
         } finally {
           vi.useRealTimers();
           if (postgres) await postgres.close();

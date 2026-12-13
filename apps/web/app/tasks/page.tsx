@@ -15,6 +15,7 @@ import { requireOwner } from '@/auth';
 import { formatUsd, relativeTime, stripMarkdown, truncate } from '@/lib/format';
 import { getEmailObligationRepository } from '@/lib/server';
 import {
+  getActivityEveningCandidates,
   getActivityMorningStackCandidates,
   getActivityPlanReviewDismissals,
   getActivityProactivePublications,
@@ -111,6 +112,7 @@ export default async function TasksPage({
     proactivePublications,
     pulseCandidates,
     morningStackCandidates,
+    eveningCandidates,
     pulsePhoneHolds,
     pulseCardRatings,
     watchActivity,
@@ -120,6 +122,7 @@ export default async function TasksPage({
     showPulseActivity ? getActivityProactivePublications(now) : null,
     showPulseActivity ? getActivityPulseCandidates(now) : null,
     showPulseActivity ? getActivityMorningStackCandidates(now) : null,
+    showPulseActivity ? getActivityEveningCandidates(now) : null,
     showPulseActivity ? getActivityPulsePhoneHolds(now) : null,
     showPulseActivity ? getActivityPulseCardRatings(now) : null,
     showWatchActivity ? getActivityWatchTelemetry(now) : null,
@@ -287,6 +290,32 @@ export default async function TasksPage({
               </>
             ) : (
               <p className="mt-1 text-sm text-muted">No Morning Stack candidates observed.</p>
+            )}
+          </section>
+          <section aria-labelledby="evening-candidates" className="mt-4 border-t border-edge pt-4">
+            <h3 id="evening-candidates" className="font-semibold text-strong">
+              Evening Look-ahead candidates
+            </h3>
+            {eveningCandidates === null ? (
+              <p className="mt-1 text-sm text-muted">Evening candidate counts are unavailable.</p>
+            ) : eveningCandidates.length ? (
+              <ul className="mt-3 grid gap-1 text-sm text-strong sm:grid-cols-2">
+                {eveningCandidates.map(
+                  ({ label, produced, sectionLimitHeld, sourceChangedHeld }) => (
+                    <li key={label}>
+                      {label} · {produced} produced
+                      {sectionLimitHeld ? ` · ${sectionLimitHeld} held (section limit)` : null}
+                      {sourceChangedHeld
+                        ? ` · ${sourceChangedHeld} held (source changed before saving)`
+                        : null}
+                    </li>
+                  ),
+                )}
+              </ul>
+            ) : (
+              <p className="mt-1 text-sm text-muted">
+                No verified Evening candidates in the last 24 hours.
+              </p>
             )}
           </section>
           <section aria-labelledby="pulse-phone-holds" className="mt-4 border-t border-edge pt-4">

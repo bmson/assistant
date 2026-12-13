@@ -220,6 +220,12 @@ export type OwnerNoticeDecisionFenceResult =
       inactiveMorningCalendarChangeKeys?: string[];
       inactiveEveningCommitment?: true;
       inactiveEveningCalendar?: true;
+      eveningSourceChanges?: {
+        commitment?: true;
+        deliveryKeys?: string[];
+        schoolDeadlineIds?: string[];
+        weatherOccurrences?: string[];
+      };
       inactiveWeatherOccurrences?: string[];
       inactiveGroundedBill?: true;
       inactiveSchoolChildIds?: string[];

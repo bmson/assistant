@@ -13,6 +13,7 @@ import {
 import {
   type CostRepository,
   currentSchoolDeadlineCandidates,
+  type EveningActivityOutcome,
   eveningNoModelDispatchWitness,
   hasEveningCommitmentCheck,
   ownerLocalDay,
@@ -473,6 +474,7 @@ export async function runCodeJobPhase(
           : readPostgresEveningDeliveries.bind(null, db)
         : undefined);
     let summary = 'evening: unavailable (owner notice storage)';
+    let eveningActivity: EveningActivityOutcome | undefined;
     if ((!firestore || notices?.observationFence) && (!useBuiltInJob || scheduleReader)) {
       if (schoolAuditAttempt)
         await deps.weeklySchoolRuntime
@@ -510,8 +512,7 @@ export async function runCodeJobPhase(
                     if (!evidence) return null;
                     const items = currentSchoolDeadlineCandidates(evidence, now)
                       .filter(({ cutoff }) => cutoff.iso === tomorrow)
-                      .sort((a, b) => a.ingestId.localeCompare(b.ingestId))
-                      .slice(0, 4);
+                      .sort((a, b) => a.ingestId.localeCompare(b.ingestId));
                     return items.length
                       ? {
                           preference,
@@ -525,6 +526,11 @@ export async function runCodeJobPhase(
                   },
                 }
               : undefined,
+          recordActivity: firestore
+            ? (activity) => {
+                eveningActivity = activity;
+              }
+            : undefined,
           executionContext:
             deps.persistence?.executionContext ?? createPostgresExecutionContextRepository(db),
           ownerContext: deps.persistence?.ownerContext ?? createPostgresOwnerContextRepository(db),
@@ -548,6 +554,7 @@ export async function runCodeJobPhase(
       const completed = await completeTask(deps.persistence?.tasks ?? db, lease, {
         status: 'done',
         progress: summary,
+        eveningActivity,
       });
       return completed ? { outcome: 'done', detail: summary } : LOST_LEASE;
     }
