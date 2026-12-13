@@ -7,7 +7,6 @@ const mocks = vi.hoisted(() => ({
   loadConfig: vi.fn(),
   uploadDocument: vi.fn(),
   getImportCommands: vi.fn(),
-  getApplication: vi.fn(),
   getWorkspace: vi.fn(),
   getFirestoreDocumentStores: vi.fn(),
   redirect: vi.fn(),
@@ -26,7 +25,6 @@ vi.mock('@assistant/config', () => ({
 vi.mock('@assistant/application/documents', () => ({ uploadDocument: mocks.uploadDocument }));
 vi.mock('@/lib/server', () => ({
   getImportCommands: mocks.getImportCommands,
-  getApplication: mocks.getApplication,
   getWorkspace: mocks.getWorkspace,
 }));
 vi.mock('@/lib/firestore-documents', () => ({
@@ -74,7 +72,6 @@ describe('multipart upload route bounds', () => {
       expect(response.status).toBe(413);
       expect(mocks.uploadDocument).not.toHaveBeenCalled();
       expect(mocks.getImportCommands).not.toHaveBeenCalled();
-      expect(mocks.getApplication).not.toHaveBeenCalled();
     },
   );
 
@@ -87,7 +84,6 @@ describe('multipart upload route bounds', () => {
       expect(response.status).toBe(401);
       expect(mocks.uploadDocument).not.toHaveBeenCalled();
       expect(mocks.getImportCommands).not.toHaveBeenCalled();
-      expect(mocks.getApplication).not.toHaveBeenCalled();
       expect(name).toBeTruthy();
     },
   );
@@ -99,7 +95,6 @@ describe('multipart upload route bounds', () => {
       expect(response.status).toBe(400);
       expect(mocks.uploadDocument).not.toHaveBeenCalled();
       expect(mocks.getImportCommands).not.toHaveBeenCalled();
-      expect(mocks.getApplication).not.toHaveBeenCalled();
     },
   );
 });

@@ -43,7 +43,6 @@ vi.mock('@/lib/server', () => ({
   discoverFirestoreMcpConnection: mocks.effect,
   encryptMcpConnectionBearerToken: mocks.effect,
   getAgentIdentity: mocks.effect,
-  getApplication: mocks.effect,
   getCallsPorts: mocks.effect,
   getCardRefresh: mocks.effect,
   getChatApplication: mocks.effect,

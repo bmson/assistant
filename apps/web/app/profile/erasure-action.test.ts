@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   owner: vi.fn(),
   mobileOwner: vi.fn(),
-  application: vi.fn(),
   store: vi.fn(),
   workspaceDelete: vi.fn(),
   revalidate: vi.fn(),
@@ -18,7 +17,6 @@ vi.mock('@/mobile-auth', () => ({
   mobileUnauthorized: () => Response.json({ error: 'unauthorized' }, { status: 401 }),
 }));
 vi.mock('@/lib/server', () => ({
-  getApplication: mocks.application,
   getFirestoreInstallationStore: mocks.store,
   getWorkspace: () => ({ delete: mocks.workspaceDelete }),
 }));
@@ -53,9 +51,6 @@ describe.skipIf(!localEmulator)('Firestore web memory erasure with PostgreSQL of
     store = createInstallationStore({ projectId: 'demo-assistant-test', installationId });
     mocks.owner.mockReset().mockResolvedValue({ user: { email: 'owner@example.test' } });
     mocks.mobileOwner.mockReset().mockResolvedValue(true);
-    mocks.application.mockReset().mockImplementation(() => {
-      throw new Error('PostgreSQL application is unreachable');
-    });
     mocks.store.mockReset().mockReturnValue(store);
     mocks.workspaceDelete.mockReset().mockResolvedValue(undefined);
     mocks.revalidate.mockReset();
@@ -94,7 +89,6 @@ describe.skipIf(!localEmulator)('Firestore web memory erasure with PostgreSQL of
     expect((await store.doc('memories', 'owner-memory').get()).exists).toBe(true);
     expect((await store.collection('privacyErasureJobs').get()).empty).toBe(true);
     expect(mocks.workspaceDelete).not.toHaveBeenCalled();
-    expect(mocks.application).not.toHaveBeenCalled();
   });
 
   it('resumes the same asset cleanup from mobile after a failed web delete', async () => {
@@ -149,6 +143,5 @@ describe.skipIf(!localEmulator)('Firestore web memory erasure with PostgreSQL of
       generation: interrupted.get('generation'),
     });
     expect((await store.doc('memoryTombstones', `hash-${agentId}`).get()).exists).toBe(true);
-    expect(mocks.application).not.toHaveBeenCalled();
   }, 30_000);
 });

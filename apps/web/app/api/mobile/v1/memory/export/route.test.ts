@@ -11,9 +11,6 @@ vi.mock('@/mobile-auth', () => ({
 }));
 vi.mock('@/auth', () => ({ isAuthed: auth.web }));
 vi.mock('@/lib/server', () => ({
-  getApplication: () => {
-    throw new Error('PostgreSQL is unreachable');
-  },
   getFirestoreInstallationStore: auth.store,
 }));
 
