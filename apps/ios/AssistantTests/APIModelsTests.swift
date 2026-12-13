@@ -2558,6 +2558,42 @@ final class APIModelsTests: XCTestCase {
         XCTAssertTrue(try parsed([shipping], [section("attention", "Needs you", shipping)]).morningSourceRatingIDs.isEmpty)
     }
 
+    func testEveningRainFeedbackBindsOnlyAnExactCombinedMessageRow() throws {
+        let taskID = "40d70cba-a79c-4d4c-ba1b-62fda185a8bd"
+        let messageID = "evening-look-ahead:combined:owner:2030-04-25"
+        let occurrence = String(repeating: "a", count: 64)
+        let key = "weather-impact:evening:2030-04-25:\(occurrence)"
+        func item(_ title: String, _ id: String) -> JSONValue {
+            .object([
+                "title": .string(title),
+                "weatherImpact": .object(["phase": .string("evening"), "occurrence": .string(id)]),
+            ])
+        }
+        let first = item("Outdoor practice", occurrence)
+        let sibling = item("Outdoor class", String(repeating: "b", count: 64))
+        func parsed(_ markers: [String], _ items: [JSONValue]) throws -> MessageResponseCard.BriefingCard {
+            try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
+                "id": .string("briefing-\(taskID)"),
+                "eveningWeatherRatingIds": .array(markers.map(JSONValue.string)),
+                "sections": .array([.object([
+                    "type": .string("attention"),
+                    "title": .string("Weather impact tomorrow"),
+                    "items": .array(items),
+                ])]),
+            ]))
+        }
+        let card = try parsed([key], [first, sibling])
+        guard case let .list(_, _, items, _, _, _, _, _)? = card.sections.first else {
+            return XCTFail("Missing saved weather rows")
+        }
+        XCTAssertEqual(card.eveningWeatherRatingID(for: items[0], messageID: messageID), key)
+        XCTAssertNil(card.eveningWeatherRatingID(for: items[1], messageID: messageID))
+        XCTAssertNil(card.eveningWeatherRatingID(for: items[0], messageID: "briefing:\(taskID)"))
+        XCTAssertNil(card.eveningWeatherRatingID(for: items[0], messageID: "evening-look-ahead:combined:owner:2030-04-24"))
+        XCTAssertTrue(try parsed([], [first, sibling]).eveningWeatherRatingIDs.isEmpty)
+        XCTAssertTrue(try parsed([key], [first, first]).eveningWeatherRatingIDs.isEmpty)
+    }
+
     func testWeeklyReviewUsesBriefingPresentation() throws {
         let data: [String: JSONValue] = [
             "kind": .string("briefing"),

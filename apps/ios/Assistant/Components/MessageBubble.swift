@@ -1598,6 +1598,7 @@ enum MessageResponseCard: Identifiable {
             var commitmentActionID: String? = nil
             var weeklyRenewalRatingID: String? = nil
             var morningSourceRatingID: String? = nil
+            var eveningWeatherOccurrence: String? = nil
         }
         struct Overlap: Hashable {
             let title: String
@@ -1631,11 +1632,20 @@ enum MessageResponseCard: Identifiable {
         let ordinaryCommitmentRatingIDs: Set<String>
         let weeklyRenewalRatingIDs: Set<String>
         let morningSourceRatingIDs: Set<String>
+        let eveningWeatherRatingIDs: Set<String>
         let sections: [Section]
 
         func agendaTimeLabel(for item: AgendaItem, ownerTimeZoneID: String?, locale: Locale = .current) -> String {
             let zone = timeZone ?? ownerTimeZoneID.flatMap(TimeZone.init(identifier:))
             return item.localTimeLabel(timeZone: zone, locale: locale)
+        }
+
+        func eveningWeatherRatingID(for item: ListItem, messageID: String) -> String? {
+            guard messageID.range(of: #"^evening-look-ahead:combined:[^:]+:\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil,
+                  let day = messageID.split(separator: ":").last,
+                  let occurrence = item.eveningWeatherOccurrence else { return nil }
+            let id = "weather-impact:evening:\(day):\(occurrence)"
+            return eveningWeatherRatingIDs.contains(id) ? id : nil
         }
 
         init?(data: [String: JSONValue]) {
@@ -1657,6 +1667,15 @@ enum MessageResponseCard: Identifiable {
                     return nil
                 }
             }
+            func eveningWeatherOccurrence(_ item: [String: JSONValue]) -> String? {
+                guard let weather = item["weatherImpact"]?.objectValue, text(weather, "phase") == "evening",
+                      !text(item, "title").isEmpty,
+                      let id = weather["occurrence"]?.string,
+                      id.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil else { return nil }
+                return id
+            }
+            var eveningWeatherSectionCount = 0
+            var eveningWeatherOccurrences: [String] = []
             var morningSourceKeys: [String] = []
             var commitmentSectionCount = 0
             var commitmentAnchors: [String] = []
@@ -1672,6 +1691,12 @@ enum MessageResponseCard: Identifiable {
                         return rows.compactMap { if case let .object(row) = $0 { return row } else { return nil } }
                     }()
                     morningSourceKeys.append(contentsOf: items.compactMap { morningSourceKey(section, $0) })
+                    let isEveningWeatherSection = text(section, "type") == "attention" &&
+                        text(section, "title") == "Weather impact tomorrow"
+                    if isEveningWeatherSection {
+                        eveningWeatherSectionCount += 1
+                        eveningWeatherOccurrences.append(contentsOf: items.compactMap(eveningWeatherOccurrence))
+                    }
                     let isCommitmentSection = text(section, "type") == "attention" &&
                         text(section, "title") == "Commitments to follow through"
                     if isCommitmentSection {
@@ -1747,7 +1772,8 @@ enum MessageResponseCard: Identifiable {
                                 invitationRsvpSignalId: signalId?.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil ? signalId : nil,
                                 commitmentActionID: isCommitmentSection ? ChatMessage.savedMorningCommitmentActionID(item) : nil,
                                 weeklyRenewalRatingID: isRenewalSection ? item["weeklyRenewalRatingId"]?.string : nil,
-                                morningSourceRatingID: morningSourceKey(section, item)
+                                morningSourceRatingID: morningSourceKey(section, item),
+                                eveningWeatherOccurrence: isEveningWeatherSection ? eveningWeatherOccurrence(item) : nil
                             )
                         }
                             .filter { !$0.title.isEmpty }
@@ -1850,6 +1876,18 @@ enum MessageResponseCard: Identifiable {
                 } ? ids : []
             } else {
                 self.morningSourceRatingIDs = []
+            }
+            if eveningWeatherSectionCount == 1, !self.isWeeklyReview, data["presentation"] == nil,
+               id.hasPrefix("briefing-"), UUID(uuidString: taskID) != nil,
+               case let .array(markers)? = data["eveningWeatherRatingIds"], (1...100).contains(markers.count) {
+                let ids = Set(markers.compactMap(\.string))
+                self.eveningWeatherRatingIDs = ids.count == markers.count && ids.allSatisfy { id in
+                    guard id.range(of: #"^weather-impact:evening:\d{4}-\d{2}-\d{2}:[a-f0-9]{64}$"#, options: .regularExpression) != nil,
+                          let occurrence = id.split(separator: ":").last else { return false }
+                    return eveningWeatherOccurrences.filter { $0 == String(occurrence) }.count == 1
+                } ? ids : []
+            } else {
+                self.eveningWeatherRatingIDs = []
             }
             self.sections = sections
         }

@@ -1467,6 +1467,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       'evening venue withdrawn at append',
       'evening Calendar revoked at append',
       'evening forecast expired at append',
+      'combined weather feedback',
       'venue removed',
       'rescheduled',
       'cancelled',
@@ -1480,8 +1481,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const morningAppend = scenario === 'ranked venue withdrawn at append';
       const olderReceipt = scenario === 'older D5 receipt after a custom time';
       const eveningChange = scenario.startsWith('evening ');
+      const weatherFeedback = scenario === 'combined weather feedback';
       const eveningAppend = eveningChange && scenario.endsWith('at append');
-      const replacement = scenario === 'built-in replacement' || olderReceipt || eveningChange;
+      const replacement =
+        scenario === 'built-in replacement' || olderReceipt || eveningChange || weatherFeedback;
       const morning = new Date('2026-11-20T15:45:00Z');
       const wake = new Date('2026-11-20T14:10:00Z');
       const target = Date.parse('2026-11-20T18:45:00Z');
@@ -1592,7 +1595,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
             if (scenario === 'incomplete' && mutated) return new Response(null, { status: 503 });
             return Response.json({
               items: events
-                .filter(({ id }) => !beforeCutover || id !== 'already-started')
+                .filter(({ id }) =>
+                  weatherFeedback
+                    ? id === 'qualified' || id === 'different-place'
+                    : !beforeCutover || id !== 'already-started',
+                )
                 .map((event) => {
                   if (!mutated || event.id !== 'qualified') return event;
                   if (scenario === 'cancelled') return { ...event, status: 'cancelled' };
@@ -1659,7 +1666,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
           const members: Record<string, number[]> = {};
           const units: Record<string, string> = {};
           const wet =
-            latitude === '22.57' ? (isMorning && scenario === 'forecast dropped' ? 10 : 11) : 0;
+            latitude === '22.57' || weatherFeedback
+              ? isMorning && scenario === 'forecast dropped'
+                ? 10
+                : 11
+              : 0;
           for (let n = 0; n < 18; n++) {
             const key = n ? `rain_member${String(n).padStart(2, '0')}` : 'rain';
             members[key] = hourEnds.map((_, index) => {
@@ -2060,6 +2071,141 @@ for (const driver of ['postgres', 'firestore'] as const) {
             rated: 1,
             useful: 1,
           });
+        }
+
+        if (weatherFeedback) {
+          if (!eveningSaved || !combinedKey) throw new Error('Missing exact combined notice');
+          const weather = (
+            eveningSaved.parts as Array<{
+              data?: BriefingCard & { eveningWeatherRatingIds?: string[] };
+            }>
+          ).find(({ data }) => data?.id === `briefing-${eveningTask}`)?.data;
+          const section = weather?.sections.find(
+            ({ title }) => title === 'Weather impact tomorrow',
+          );
+          if (!weather || section?.type !== 'attention') throw new Error('Missing saved rain rows');
+          const qualified = section.items.find(({ title }) => title === qualifyingTitle);
+          const sibling = section.items.find(
+            ({ title }) => title === 'Outdoor meeting at dry grounds',
+          );
+          const occurrence = (row: unknown) =>
+            (row as { weatherImpact?: { occurrence?: string } } | undefined)?.weatherImpact
+              ?.occurrence;
+          const first = occurrence(qualified);
+          const second = occurrence(sibling);
+          if (!first || !second || first === second) throw new Error('Missing two exact rain rows');
+          const cardIds = [first, second].map((id) => `weather-impact:evening:2026-11-20:${id}`);
+          expect(section.items).toHaveLength(2);
+          const store = state.store;
+          if (!store) {
+            expect(weather.eveningWeatherRatingIds).toBeUndefined();
+            expect(await state.readFresh(eveningTask, combinedKey)).toEqual(eveningSaved);
+            return;
+          }
+          expect(weather.eveningWeatherRatingIds).toEqual(expect.arrayContaining(cardIds));
+          expect(weather.eveningWeatherRatingIds).toHaveLength(2);
+
+          const chats = {
+            chat: new FirestoreApplicationChatPersistence(store, agentId),
+            generatedCards: state.persistence.generatedCards,
+          };
+          const repository = new FirestorePulseCardRatingRepository(store);
+          const [target, siblingTarget] = cardIds.map((cardId) => ({
+            conversationId: eveningSaved.conversationId,
+            messageId: combinedKey,
+            cardId,
+          }));
+          if (!target || !siblingTarget) throw new Error('Missing rating targets');
+          const asOf = new Date(+evening + 1);
+          const readPublicationMetrics = async () => {
+            const [publications, claims, candidates] = await Promise.all([
+              firestoreBriefingCostPublications(store)(agentId, asOf),
+              firestoreSavedPulseDeliveryClaims(store)(agentId, asOf),
+              readFirestoreEveningActivity(store, agentId, asOf),
+            ]);
+            return {
+              publications,
+              costs: proactivePublishingCostsView([], publications),
+              deliveries: await savedPulseDeliveriesView(
+                async () => [...claims, ...savedScheduledPublicationClaims(publications)],
+                agentId,
+                asOf,
+              ),
+              candidates,
+            };
+          };
+          const metrics = await readPublicationMetrics();
+          expect(
+            metrics.publications.filter(({ messageId }) => messageId === combinedKey),
+          ).toHaveLength(1);
+          expect(metrics.costs.byKind).toContainEqual({
+            label: 'Weather impact',
+            saved: 2,
+            shared: 2,
+            unknown: 0,
+          });
+          expect(metrics.deliveries.byKind).toContainEqual({
+            label: 'Weather impact',
+            delivered: 2,
+            recordOnly: 0,
+          });
+          const providerReadsBefore = providerReads;
+          const initial = { receipt: { verdict: null, revision: 0 }, conflict: false };
+          const [initialPrimary, initialSibling] = await Promise.all([
+            pulseCardRating(chats, repository, target),
+            pulseCardRating(chats, repository, siblingTarget),
+          ]);
+          expect(initialPrimary).toMatchObject(initial);
+          expect(initialSibling).toMatchObject(initial);
+          expect(
+            await pulseCardRating(chats, repository, {
+              ...target,
+              cardId: `weather-impact:evening:2026-11-20:${'0'.repeat(64)}`,
+            }),
+          ).toBeNull();
+          const choice = {
+            verdict: 'not_useful',
+            reason: 'already_knew',
+            operationId: randomUUID(),
+            expectedRevision: 0,
+          } as const;
+          const result = await pulseCardRating(chats, repository, target, choice);
+          expect(result).toMatchObject({
+            receipt: { verdict: 'not_useful', revision: 1 },
+            feedback: { reason: 'already_knew', operationId: choice.operationId },
+            conflict: false,
+          });
+          expect(await pulseCardRating(chats, repository, target, choice)).toEqual(result);
+          expect(await pulseCardRating(chats, repository, target)).toEqual(result);
+          expect(await pulseCardRating(chats, repository, siblingTarget)).toEqual(initialSibling);
+          expect(
+            await pulseCardRatingsView(firestorePulseCardRatings(store), agentId, asOf),
+          ).toContainEqual({ label: 'Weather impact', eligible: 2, rated: 1, useful: 0 });
+
+          await removeVenue();
+          expect(await pulseCardRating(chats, repository, target, choice)).toBeNull();
+          expect(await pulseCardRating(chats, repository, siblingTarget)).toEqual(initialSibling);
+          vi.setSystemTime(new Date(+evening + 11 * 60_000));
+          expect(await pulseCardRating(chats, repository, siblingTarget)).toBeNull();
+          vi.setSystemTime(evening);
+          expect(await pulseCardRating(chats, repository, siblingTarget)).toEqual(initialSibling);
+          if (!withdraw) throw new Error('Missing saved Calendar withdrawal operation');
+          await withdraw();
+          expect(await pulseCardRating(chats, repository, siblingTarget)).toBeNull();
+          expect(await readPublicationMetrics()).toEqual(metrics);
+          expect(providerReads).toBe(providerReadsBefore);
+          expect(await state.readFresh(eveningTask, combinedKey)).toEqual(eveningSaved);
+          const output = process.env.ASSISTANT_D5_EVIDENCE_DIR;
+          if (output)
+            await writeFile(
+              join(output, 'firestore-combined-weather-feedback.json'),
+              JSON.stringify(
+                { messageId: combinedKey, taskId: eveningTask, cardIds, result, metrics },
+                null,
+                2,
+              ),
+            );
+          return;
         }
 
         if (eveningChange) {
