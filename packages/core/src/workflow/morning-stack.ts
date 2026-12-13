@@ -37,11 +37,7 @@ import {
 import { collapseWhitespace, ownerDateTime, truncateAtBoundary } from '../owner-text.js';
 import type { EventSalience } from '../proactive/calendar-salience.js';
 import type { BriefingCalendarEvent, CalendarConflict } from './briefing.js';
-import {
-  canonicalOccurrenceGroups,
-  corroboratedSubjectOverlaps,
-  verifiedPersonalCommitment,
-} from './calendar-relationship.js';
+import { canonicalOccurrenceGroups, verifiedPersonalCommitment } from './calendar-relationship.js';
 import { hasVerifiedEventStart } from './outdoor-event-weather.js';
 import type { WeatherImpactItem } from './weather-impact.js';
 
@@ -436,15 +432,12 @@ export function selectMorningStack(input: {
       Date.parse(event.start) >= now.getTime() &&
       ownerLocalDay(timeZone, new Date(event.start)) === today,
   );
-  const sharedSubject = input.rankingV2
-    ? corroboratedSubjectOverlaps(calendar.map(({ event }) => event))
-    : new Set();
   const weatherSources = new Set(
     input.morningWeather.map(({ source }) => weatherCalendarFacts(source)),
   );
-  const unsaidEvents = calendar.flatMap(({ event }) =>
+  const unsaidEvents = calendar.flatMap(({ event, verifiedHouseholdOverlap }) =>
     input.alreadyLedCalendar.has(input.calendarLeadKeys.get(event) ?? '') ||
-    (!sharedSubject.has(event) && weatherSources.has(weatherCalendarFacts(event)))
+    (!verifiedHouseholdOverlap && weatherSources.has(weatherCalendarFacts(event)))
       ? []
       : [event],
   );
@@ -470,7 +463,7 @@ export function selectMorningStack(input: {
         'Review the event in Calendar.',
         timeZone,
         scoreEligibleMoment('event-lead', {
-          consequence: sharedSubject.has(event) ? 3 : 2,
+          consequence: score.verifiedHouseholdOverlap ? 3 : 2,
           urgency: horizonUrgency(new Date(event.start), now, 'digest'),
           confidence: 1,
           novelty: 1,

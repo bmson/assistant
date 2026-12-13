@@ -1,5 +1,7 @@
 import { savedMorningStackActivity } from '@assistant/persistence';
 import { expect, it } from 'vitest';
+import { salientEvents } from '../proactive/calendar-salience.js';
+import type { BriefingCalendarEvent } from './briefing.js';
 import { selectMorningStack } from './morning-stack.js';
 
 it('replays unique candidate counts across the seven-card limit without exposing sources', () => {
@@ -47,6 +49,59 @@ it('replays unique candidate counts across the seven-card limit without exposing
   expect(savedMorningStackActivity(parts.slice(0, -1), 'task')).toBeUndefined();
   expect(savedMorningStackActivity([...parts, envelope], 'task')).toBeUndefined();
   expect(savedMorningStackActivity([...parts.slice(0, -1), parts[1]], 'task')).toBeUndefined();
+});
+
+it('ranks shared household commitments ahead of work only with a complete Calendar read', () => {
+  const now = new Date('2026-03-04T06:00:00Z');
+  const event = (summary: string, start: string): BriefingCalendarEvent => ({
+    eventId: summary,
+    calendarId: 'fixture-calendar',
+    calendar: 'Fixture Calendar',
+    summary,
+    start,
+    end: '2026-03-04T17:00:00Z',
+    allDay: false,
+    blocksTime: true,
+    calendarPurpose: 'commitments',
+    status: 'confirmed',
+  });
+  const subjectAttribution = {
+    state: 'attributed',
+    people: [{ id: 'fixture-person', label: 'Family member' }],
+    basis: ['calendar'],
+  };
+  const events = [
+    event('Work review', '2026-03-04T06:30:00Z'),
+    { ...event('Library pickup', '2026-03-04T07:00:00Z'), subjectAttribution },
+    { ...event('Family appointment', '2026-03-04T07:30:00Z'), subjectAttribution },
+  ];
+  const titles = (complete: boolean) =>
+    selectMorningStack({
+      now,
+      timeZone: 'UTC',
+      rankingV2: true,
+      calendar: salientEvents(events, {
+        timeZone: 'UTC',
+        selfEmails: [],
+        verifiedSubjectConflicts: complete,
+      }),
+      calendarLeadKeys: new Map(),
+      alreadyLedCalendar: new Set(),
+      deliveries: [],
+      groundedBill: null,
+      commitments: [],
+      schoolPickups: [],
+      schoolCare: [],
+      morningWeather: [],
+      birthdayReminders: [],
+      calendarBirthdays: [],
+      schoolDeadlines: [],
+      invitations: [],
+      displayEvent: (source) => source,
+    }).cards.map(({ data }) => data.title);
+
+  expect(titles(false)).toEqual(['Work review', 'Library pickup', 'Family appointment']);
+  expect(titles(true)).toEqual(['Library pickup', 'Family appointment', 'Work review']);
 });
 
 it.each([

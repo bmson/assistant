@@ -2166,6 +2166,7 @@ async function composeBriefing(
               verifiedSubjectConflicts: Boolean(
                 morningStack &&
                   calendar.complete &&
+                  !calendarTrimmed &&
                   loadConfig().PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED,
               ),
             }).filter((scored) => {
@@ -3327,7 +3328,8 @@ async function composeBriefing(
         const calendarChanged =
           calendar !== null &&
           (calendar.complete !== currentCalendar?.complete ||
-            visibleCalendar.length !== calendar.events.length);
+            visibleCalendar.length !== calendar.events.length ||
+            visibleCalendar.length !== currentCalendar?.events.length);
 
         if (commitmentsChanged || calendarChanged) {
           if (!priorClaims) {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { type EventSalience, scoreCalendarEvent } from './calendar-salience.js';
+import { type EventSalience, salientEvents, scoreCalendarEvent } from './calendar-salience.js';
 import type { PulseMoment } from './pulse.js';
 import {
   persistNextPulseMoment as admitPulseMoment,
@@ -56,6 +56,65 @@ function salient(
 }
 
 describe('pulse ranking and duplicate suppression', () => {
+  it('uses shared-household consequence only for a complete and corroborated Calendar read', () => {
+    const subjectAttribution = {
+      state: 'attributed',
+      people: [{ id: 'person-a', label: 'Family member' }],
+      basis: ['attendee'],
+    };
+    const event = {
+      status: 'confirmed',
+      calendarPurpose: 'commitments' as const,
+      calendarId: 'personal',
+      blocksTime: true,
+      subjectAttribution,
+      end: '2026-03-04T12:25:00Z',
+    };
+    const pickup = salient({
+      ...event,
+      eventId: 'pickup',
+      iCalUID: 'pickup@example.test',
+      summary: 'Library pickup',
+      organizer: 'scheduler@outside.example.test',
+      attendees: Array.from({ length: 5 }, (_, index) => `person-${index}@example.test`),
+    }).event;
+    const appointment = salient({
+      ...event,
+      eventId: 'appointment',
+      summary: 'Family appointment',
+      start: '2026-03-04T09:15:00Z',
+      organizer: 'scheduler@outside.example.test',
+      attendees: pickup.attendees,
+    }).event;
+    const contraryCopy = {
+      ...pickup,
+      eventId: 'pickup-copy',
+      calendarId: 'other-personal',
+      status: 'tentative',
+      attendees: [],
+      organizer: undefined,
+    };
+    const context = { timeZone: 'UTC', selfEmails: ['owner@example.test'] };
+    const leads = (events: (typeof pickup)[], complete: boolean) =>
+      eventLeadMoments(
+        salientEvents(events, { ...context, verifiedSubjectConflicts: complete }),
+        now,
+      );
+
+    const partial = leads([pickup, appointment], false);
+    expect(partial).toHaveLength(2);
+    expect(partial.map((lead) => lead.leadFactors?.consequence)).toEqual([2, 2]);
+    expect(partial.map((lead) => lead.text).join(' ')).not.toContain('same household member');
+
+    const complete = leads([pickup, appointment], true);
+    expect(complete.map((lead) => lead.leadFactors?.consequence)).toEqual([3, 3]);
+    expect(complete.every((lead) => lead.text.includes('same household member'))).toBe(true);
+
+    const contradictory = leads([pickup, appointment, contraryCopy], true);
+    expect(contradictory.map((lead) => lead.leadFactors?.consequence)).toEqual([2, 2]);
+    expect(contradictory.map((lead) => lead.text).join(' ')).not.toContain('same household member');
+  });
+
   it('names the place once and drops a reason that only repeats it', () => {
     const travelling = salient({ start: '2026-03-04T09:35:00Z', location: 'Laugavegur 12' });
     travelling.reasons = [

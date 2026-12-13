@@ -594,8 +594,8 @@ export function calendarRelationshipNote(
  * Attribution never grants access to a calendar or proves another adult's availability.
  */
 export function corroboratedSubjectOverlaps(events: readonly BriefingCalendarEvent[]) {
-  const groups = canonicalOccurrenceGroups(
-    events.filter(
+  const groups = canonicalOccurrenceGroups(events).filter((group) =>
+    group.every(
       (event) =>
         event.status === 'confirmed' &&
         !event.allDay &&

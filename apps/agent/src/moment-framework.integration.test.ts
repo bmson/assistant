@@ -386,6 +386,41 @@ describe('D1 moment framework', () => {
           ).toBeNull();
           expect((await noticesFor(ranked.task.id)).map(({ id }) => id)).toEqual([savedRanked?.id]);
           expect(await rankedLedger()).toHaveLength(1);
+
+          const subjectAttribution = {
+            state: 'attributed',
+            people: [{ id: 'fixture-person', label: 'Family member' }],
+            basis: ['attendee'],
+          };
+          for (const complete of [false, true]) {
+            setClock(+now + 24 * HOUR);
+            const reader: NonNullable<PulseDeps['calendarReader']> = async () => ({
+              complete,
+              events: [
+                lead('Fictional work review', 8),
+                { ...lead('Fictional library pickup', 12), subjectAttribution },
+                { ...lead('Fictional family appointment', 14), subjectAttribution },
+              ].map((event) => ({
+                ...event,
+                eventId: `${event.eventId}-${complete ? 'complete' : 'partial'}`,
+              })),
+            });
+            const calendarTask = await scheduledTask('pulse');
+            const runCalendar = () =>
+              runPulse(
+                { db, persistence, calendarReader: reader },
+                { agentId, now, taskId: calendarTask.id },
+              );
+            expect((await runCalendar()).delivered).toBe('event-lead');
+            const [savedLead] = await noticesFor(calendarTask.id);
+            expect(savedLead?.text).toContain(
+              complete ? 'Fictional library pickup' : 'Fictional work review',
+            );
+            expect(savedLead?.text?.includes('same household member')).toBe(complete);
+            expect((await runCalendar()).delivered).toBeNull();
+            const actualLead = await noticesFor(calendarTask.id);
+            expect(actualLead.map(({ id }) => id)).toEqual([savedLead?.id]);
+          }
           expect(
             codeJobName({
               ...reviewTask,
