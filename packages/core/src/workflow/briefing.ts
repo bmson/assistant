@@ -67,8 +67,14 @@ import {
   inMomentHorizon,
   isMorningCalendarChangeKey,
   MORNING_COMMITMENT_SECTION,
+  type MorningCalendarConflictPhase,
+  type MorningCalendarSelection,
+  momentHorizonEnd,
   morningBirthdayKey,
   morningCalendarBirthdayKey,
+  morningCalendarConflictPhase,
+  morningCalendarConflictPhaseKey,
+  morningCalendarFindingHistoryKeys,
   morningCommitmentRowAction,
   morningGiftIdeaKey,
   morningGiftThanksKey,
@@ -293,6 +299,7 @@ export interface BriefingCalendarEvent {
 export interface BriefingCalendarWindow {
   events: BriefingCalendarEvent[];
   complete: boolean;
+  selection?: MorningCalendarSelection;
 }
 
 function calendarSourceKey(event: BriefingCalendarEvent): string {
@@ -2458,22 +2465,64 @@ async function composeBriefing(
             (matches(conflict.a, b) && matches(conflict.b, a))),
       );
     };
+    const readConflictCalendar = (timeMax: Date) =>
+      deps.calendarReader?.({ timeMin: now, timeMax, agentId: agent.id }).catch(() => null);
+    const conflictHorizon = momentHorizonEnd(now, 'digest');
+    const advanceCalendar =
+      morningStack && rankingV2 ? await readConflictCalendar(conflictHorizon) : null;
+    const useWideConflictCalendar = advanceCalendar?.complete === true;
+    const stagedCalendarFindings = (
+      window: BriefingCalendarWindow | null | undefined,
+      phase: MorningCalendarConflictPhase,
+    ): RankedCalendarFinding[] => {
+      if (!window?.complete) return [];
+      const privacy = calendarDisplayProjection([
+        ...window.events,
+        ...(calendar?.events ?? []),
+        ...(outdoorCalendar?.events ?? []),
+      ]);
+      return findConflicts(window.events, agent.timezone).flatMap((conflict) => {
+        const pairKey = morningCalendarConflictKey(conflict);
+        if (
+          !pairKey ||
+          travelCovers(conflict) ||
+          morningCalendarConflictPhase(conflict.overlapStart, agent.timezone, now) !== phase
+        )
+          return [];
+        const visible = {
+          ...conflict,
+          a: conflict.a.map((event) => displayCalendarEvent(privacy.display(event))),
+          b: conflict.b.map((event) => displayCalendarEvent(privacy.display(event))),
+        };
+        const [item] = calendarOverlapBriefingItems([visible], 1, agent.timezone);
+        if (!item) return [];
+        return [
+          {
+            source: {
+              key: morningCalendarConflictPhaseKey(pairKey, phase),
+              endsAt: conflict.overlapEnd,
+              conflict: {
+                pairKey,
+                phase,
+                startsAt: conflict.overlapStart,
+                timeZone: agent.timezone,
+                ...(window.selection ? { selection: window.selection } : {}),
+              },
+            },
+            startsAt: conflict.overlapStart,
+            title: item.title,
+            summary: item.detail ?? '',
+            nextStep: 'Review the two invitations in Calendar.',
+          },
+        ];
+      });
+    };
     const currentCalendarFindings = () => {
       if (!morningStack || !rankingV2) return [];
-      const findings: RankedCalendarFinding[] = [];
-      for (const conflict of calendar?.complete ? conflicts : []) {
-        const key = morningCalendarConflictKey(conflict);
-        if (!key || travelCovers(conflict)) continue;
-        const [item] = calendarOverlapBriefingItems([conflict], 1, agent.timezone);
-        if (!item) continue;
-        findings.push({
-          source: { key, endsAt: conflict.overlapEnd },
-          startsAt: conflict.overlapStart,
-          title: item.title,
-          summary: item.detail ?? '',
-          nextStep: 'Review the two invitations in Calendar.',
-        });
-      }
+      const findings = [
+        ...stagedCalendarFindings(calendar, 'day-of'),
+        ...stagedCalendarFindings(useWideConflictCalendar ? advanceCalendar : calendar, 'advance'),
+      ];
       if (householdTravel) {
         const { id, title, summary } = householdTravel.part.data;
         findings.push({
@@ -2491,14 +2540,18 @@ async function composeBriefing(
     };
     calendarFindings = currentCalendarFindings();
     if (calendarFindings.length) {
+      const historyKeys = [
+        ...new Set(
+          calendarFindings.flatMap(({ source }) => morningCalendarFindingHistoryKeys(source)),
+        ),
+      ];
       const history = await morningPulse
-        ?.rankingState?.(
-          agent.id,
-          [],
-          calendarFindings.map(({ source }) => source.key),
-        )
+        ?.rankingState?.(agent.id, [], historyKeys)
         .catch(() => null);
-      for (const key of history?.saidKeys ?? []) inactiveCalendarFindings.add(key);
+      const prior = new Set(history?.saidKeys);
+      for (const { source } of calendarFindings)
+        if (morningCalendarFindingHistoryKeys(source).some((key) => prior.has(key)))
+          inactiveCalendarFindings.add(source.key);
       calendarFindings = currentCalendarFindings();
     }
     [schoolPickups, schoolCare] = await Promise.all([readSchoolPickups(), readSchoolCare()]);
@@ -2506,6 +2559,22 @@ async function composeBriefing(
     const rankedCard = (key: string) => stack.cards.some(({ data }) => data.id === key);
     const hasRankedCalendarChanges = () =>
       stack.cards.some(({ data }) => isMorningCalendarChangeKey(data.id));
+    const hasRankedCalendarFindings = () =>
+      calendarFindings.some(({ source }) => rankedCard(source.key));
+    const localConflictKey = (conflict: CalendarConflict) => {
+      const pairKey = morningCalendarConflictKey(conflict);
+      const phase = morningCalendarConflictPhase(conflict.overlapStart, agent.timezone, now);
+      return pairKey && phase ? morningCalendarConflictPhaseKey(pairKey, phase) : pairKey;
+    };
+    const currentOverlapCount = () =>
+      Math.max(
+        0,
+        overlaps.conflictCount -
+          conflicts.filter((conflict) =>
+            inactiveCalendarFindings.has(localConflictKey(conflict) ?? ''),
+          ).length,
+      );
+
     const otherPickupSection = (): BriefingSection | undefined => {
       const items = schoolPickups
         .filter((row) => !rankedCard(morningSchoolPickupKey(row)))
@@ -2514,6 +2583,7 @@ async function composeBriefing(
     };
     const hasBriefingContent = (securityIncidents: number) =>
       Boolean(householdTravel && !inactiveCalendarFindings.has(householdTravel.part.data.id)) ||
+      hasRankedCalendarFindings() ||
       stack.cards.some(({ data }) => data.urgencyLabel === 'Upcoming') ||
       schoolPickups.length > 0 ||
       schoolCare.length > 0 ||
@@ -2524,7 +2594,11 @@ async function composeBriefing(
       Boolean(giftIdea) ||
       Boolean(giftThanks) ||
       Boolean(groundedBill) ||
-      hasOtherNews(securityIncidents);
+      hasOtherNews(
+        securityIncidents,
+        true,
+        Math.max(currentOverlapCount(), Number(!!(handoff || householdSetupConflict))),
+      );
     if (!readNews && !hasBriefingContent(securityCandidates.length + (priorClaims?.length ?? 0))) {
       result.outcome = quietOutcome;
       return result;
@@ -2893,7 +2967,7 @@ async function composeBriefing(
     const unrankedCalendarConflicts = () => {
       if (!conflicts.length) return undefined;
       const items = conflicts.filter((conflict) => {
-        const key = morningCalendarConflictKey(conflict);
+        const key = localConflictKey(conflict);
         return (
           !travelCovers(conflict) &&
           (!key || (!rankedCard(key) && !inactiveCalendarFindings.has(key)))
@@ -3314,9 +3388,6 @@ async function composeBriefing(
       if (
         morningStack &&
         (alreadyLedCalendar.size > 0 ||
-          calendarFindings.some(({ source }) =>
-            source.key.startsWith('morning-calendar-conflict:'),
-          ) ||
           stack.cards.some(
             ({ data }) => data.category === 'calendar' || data.category === 'commitment',
           ))
@@ -3389,6 +3460,46 @@ async function composeBriefing(
           }
           result.composedFallback = true;
           stack = selectStack();
+          lead = fallbackLead();
+          sections = await buildSections(true);
+          body = buildBody();
+          card = buildCard();
+          parts[0] = { type: 'data-card', data: card };
+        }
+      }
+      const pendingConflicts = calendarFindings.filter(({ source }) => source.conflict);
+      if (pendingConflicts.length) {
+        const needsNear = pendingConflicts.some(
+          ({ source }) => source.conflict?.phase === 'day-of' || !useWideConflictCalendar,
+        );
+        const needsAdvance =
+          useWideConflictCalendar &&
+          pendingConflicts.some(({ source }) => source.conflict?.phase === 'advance');
+        const [near, advance] = await Promise.all([
+          needsNear ? readConflictCalendar(agendaUntil) : null,
+          needsAdvance ? readConflictCalendar(conflictHorizon) : null,
+        ]);
+        const current = [
+          ...stagedCalendarFindings(near, 'day-of'),
+          ...stagedCalendarFindings(useWideConflictCalendar ? advance : near, 'advance'),
+        ];
+        const stale = pendingConflicts.filter(
+          (finding) => !current.some((candidate) => isDeepStrictEqual(candidate, finding)),
+        );
+        if (stale.length) {
+          for (const { source } of stale) inactiveCalendarFindings.add(source.key);
+          calendarFindings = currentCalendarFindings();
+          stack = selectStack();
+          result.calendarConflicts = Math.max(
+            currentOverlapCount(),
+            Number(!!(handoff || householdSetupConflict)),
+          );
+          if (!news && !hasBriefingContent(claimedSecurity.length)) {
+            await settleSecurity('unknown');
+            result.outcome = quietOutcome;
+            return result;
+          }
+          result.composedFallback = true;
           lead = fallbackLead();
           sections = await buildSections(true);
           body = buildBody();
@@ -3578,6 +3689,11 @@ async function composeBriefing(
       for (const key of publication.inactiveMorningCalendarFindingKeys ?? []) {
         inactiveCalendarFindings.add(key);
       }
+      if (publication.inactiveMorningCalendarFindingKeys?.length)
+        result.calendarConflicts = Math.max(
+          currentOverlapCount(),
+          Number(!!(handoff || householdSetupConflict)),
+        );
       calendarFindings = currentCalendarFindings();
       if (publication.inactiveMorningCalendarChangeKeys?.length) {
         const inactive = new Set(publication.inactiveMorningCalendarChangeKeys);
@@ -3693,7 +3809,7 @@ async function composeBriefing(
       !hasOtherNews(
         claimedSecurity.length,
         false,
-        morningStack ? overlaps.conflictCount : result.calendarConflicts,
+        morningStack ? currentOverlapCount() : result.calendarConflicts,
       )
     )
       return result;

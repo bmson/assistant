@@ -92,11 +92,13 @@ import {
   householdHandoffNoticePart,
   householdHandoffPublicationCurrent,
   INVITATION_REMINDER_LIMIT,
+  inactiveMorningCalendarFindings,
   inactiveSchoolDeadlineIds,
   inactiveWeatherEvidence,
   inMomentHorizon,
   invitationReminderWindowOpen,
   momentReceiptId,
+  morningCalendarFindingHistoryKeys,
   morningCommitmentIsCurrent,
   morningCommitmentSourceIds,
   nextCivilDay,
@@ -112,6 +114,7 @@ import {
   sameNewsAuthority,
   savedEveningWeatherOccurrences,
   schoolDeadlineMomentKey,
+  validateMorningCalendarFindings,
   validateMorningCalendarLeadKeys,
 } from '@assistant/persistence';
 import {
@@ -774,6 +777,7 @@ export async function postOwnerNoticeWithDecisionFence(
   input: OwnerNoticeDecisionFenceInput,
 ): Promise<OwnerNoticeDecisionFenceResult> {
   const calendarLeadKeys = validateMorningCalendarLeadKeys(input);
+  const calendarFindings = validateMorningCalendarFindings(input);
   if (input.morningWeather && (!input.taskId || !input.deduplicateBriefing || input.eveningWeather))
     throw new Error('Invalid morning weather publication');
   const invitations = input.invitationReminders;
@@ -859,6 +863,44 @@ export async function postOwnerNoticeWithDecisionFence(
             ),
           )
       : [];
+    const calendarFindingKeys = [
+      ...new Set(calendarFindings.flatMap(morningCalendarFindingHistoryKeys)),
+    ];
+    const priorCalendarFindingKeys = new Set(
+      calendarFindingKeys.length
+        ? (
+            await tx
+              .select({ key: commitmentDigestMentions.momentKey })
+              .from(commitmentDigestMentions)
+              .where(
+                and(
+                  eq(commitmentDigestMentions.agentId, input.agentId),
+                  inArray(commitmentDigestMentions.momentKey, calendarFindingKeys),
+                ),
+              )
+          ).map(({ key }) => key)
+        : [],
+    );
+    const [calendarOwner] = calendarFindings.some(({ conflict }) => conflict)
+      ? await tx
+          .select({ timeZone: agents.timezone })
+          .from(agents)
+          .where(eq(agents.id, input.agentId))
+      : [];
+    const conflictCalendar = calendarFindings.some(({ conflict }) => conflict?.selection)
+      ? (await readLockedPostgresHouseholdCalendar(tx as unknown as Db, input.agentId)).base
+      : null;
+    const checkCalendarFindings = (at: Date) =>
+      inactiveMorningCalendarFindings(
+        calendarFindings,
+        priorCalendarFindingKeys,
+        at,
+        calendarOwner?.timeZone,
+        {
+          connectionId: conflictCalendar?.connection?.id ?? null,
+          revision: conflictCalendar?.household?.revision ?? null,
+        },
+      );
     const early = input.privateEarlyBriefing;
     if (early) {
       // Health consent changes share the privacy owner lock acquired above.
@@ -1543,6 +1585,7 @@ export async function postOwnerNoticeWithDecisionFence(
       ? await readPostgresGiftThankYou(tx, input.agentId, new Date(), thanks)
       : null;
     const publicationNow = new Date();
+    const inactiveMorningCalendarFindingKeys = checkCalendarFindings(publicationNow);
     const inactiveSchool =
       school && schoolEvidence
         ? inactiveSchoolDeadlineIds(school, schoolEvidence, schoolOwner?.zone, publicationNow)
@@ -1586,6 +1629,7 @@ export async function postOwnerNoticeWithDecisionFence(
       inactiveSchoolCareChildIds.length ||
       inactiveMorningCommitmentIds.length ||
       priorCalendarLeads.length ||
+      inactiveMorningCalendarFindingKeys.length ||
       inactiveBirthdayGift ||
       inactiveGroundedBill ||
       inactiveInvitationReminderKeys.length ||
@@ -1608,6 +1652,9 @@ export async function postOwnerNoticeWithDecisionFence(
           ? { inactiveMorningCalendarLeadKeys: priorCalendarLeads.map(({ key }) => key) }
           : {}),
         ...(inactiveGroundedBill ? { inactiveGroundedBill: true } : {}),
+        ...(inactiveMorningCalendarFindingKeys.length
+          ? { inactiveMorningCalendarFindingKeys }
+          : {}),
       } as const;
 
     const txDb = tx as unknown as Db;
@@ -1658,6 +1705,14 @@ export async function postOwnerNoticeWithDecisionFence(
       : [];
     // Source reads and suggestion inserts may have waited. Recheck the publication windows.
     const writeAt = new Date();
+    const expiredCalendarFindings = checkCalendarFindings(writeAt);
+    if (expiredCalendarFindings.length)
+      return {
+        status: 'stale',
+        inactiveMorningCalendarFindingKeys: expiredCalendarFindings,
+        inactiveSuggestionSourceRefs: [],
+        inactiveSecurityIncidents: [],
+      };
     const expiredWeather = inactiveWeatherAt?.(writeAt) ?? [];
     const expiredPreparations = birthdayTimeZone
       ? expiredBirthdayPreparations(reminders, writeAt, birthdayTimeZone)
@@ -1769,6 +1824,7 @@ export async function postOwnerNoticeWithDecisionFence(
       ...(invitations?.items ?? []),
       ...commitmentDigests,
       ...birthdayLeadReceipts,
+      ...calendarFindings.map(({ key }) => ({ momentKey: key })),
     ];
     if (digestReceipts.length) {
       await tx.insert(commitmentDigestMentions).values(

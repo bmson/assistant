@@ -13,6 +13,7 @@ import { runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
   agents,
   assertPostgresInstallationOwner,
+  commitmentDigestMentions,
   commitments,
   contacts,
   conversations,
@@ -23,6 +24,8 @@ import {
   createPostgresScheduleRepository,
   type Db,
   emailIngest,
+  googleCalendarConnections,
+  googleHouseholdCalendarChoices,
   maintenanceCursors,
   messages,
   occasions,
@@ -59,6 +62,7 @@ import {
   type GoogleCalendarConnectionState,
   type HouseholdHandoffRecord,
   momentReceiptId,
+  morningCalendarConflictPhaseKey,
   morningCommitmentCardId,
   notificationLeg,
   type Records,
@@ -72,7 +76,9 @@ import { and, eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { runPulse } from '../../../packages/core/src/proactive/pulse.js';
 import { readRatingPreferences } from '../../../packages/core/src/proactive/rating-preferences.js';
+import { findConflicts } from '../../../packages/core/src/workflow/briefing.js';
 import type { HouseholdHandoffReader } from '../../../packages/core/src/workflow/household-conflict.js';
+import { morningCalendarConflictKey } from '../../../packages/core/src/workflow/morning-stack.js';
 import { readFirestoreBirthdayOrderFeedbackAuthority } from '../../../packages/firestore/src/birthday-gift-idea.js';
 import { savedMorningSourceRatingRows } from '../../../packages/firestore/src/morning-source-ratings.js';
 import {
@@ -2291,6 +2297,207 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               }),
             );
           }
+          vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
+          resetConfigForTest();
+          const targetDate = Date.parse('2027-03-03T18:00:00Z');
+          const stableConflict = (starts: number, scope: string) =>
+            [0, 30].map((offset, index) => ({
+              calendarId: 'accepted-conflict-source',
+              calendar: 'Owner calendar',
+              eventId: `${scope}-${index}`,
+              status: 'confirmed',
+              blocksTime: true,
+              allDay: false,
+              ownerParticipation: accepted,
+              summary: index === 0 ? 'Private procedure fixture' : 'Fictional orientation',
+              visibility: index === 0 ? 'private' : 'public',
+              start: new Date(starts + offset * 60_000).toISOString(),
+              end: new Date(starts + (offset + 60) * 60_000).toISOString(),
+            }));
+          const hour = 3_600_000;
+          let pair = stableConflict(targetDate, 'verified');
+          let complete = true;
+          let wideReads = 0;
+          let changeOnRecheck: (() => Promise<void>) | undefined;
+          let selected: { connectionId: string; revision: string } | undefined;
+          const phaseRuntime: ExecutorDeps = {
+            ...conflictRuntime,
+            calendarReader: async ({ timeMin, timeMax }) => {
+              const requested = +timeMax - +timeMin;
+              expect([36 * hour, 14 * 24 * hour]).toContain(requested);
+              if (requested === 14 * 24 * hour) wideReads++;
+              const prior = selected;
+              const events = pair.filter(
+                ({ start, end }) => +new Date(start) <= +timeMax && +new Date(end) > +timeMin,
+              );
+              if (requested === 14 * 24 * hour && wideReads === 2) await changeOnRecheck?.();
+              return { events, complete, ...(prior ? { selection: prior } : {}) };
+            },
+          };
+          const runPhase = async (when: string) => {
+            setClock(when);
+            wideReads = 0;
+            const outcome = await briefing(phaseRuntime);
+            const parts = outcome.receipt ? await partsFor(outcome.receipt.messageId) : [];
+            const findings =
+              savedMorningStackParts(parts, outcome.task.id)?.cards.filter(({ id }) =>
+                id.startsWith('morning-calendar-conflict:'),
+              ) ?? [];
+            return { ...outcome, parts, findings };
+          };
+          const readStage = async (key: string) =>
+            store
+              ? decodeRecord<Records['commitmentDigestMentions'] | undefined>(
+                  (
+                    await store.doc('commitmentDigestMentions', momentReceiptId(agentId, key)).get()
+                  ).data(),
+                )
+              : (
+                  await db
+                    .select()
+                    .from(commitmentDigestMentions)
+                    .where(eq(commitmentDigestMentions.momentKey, key))
+                )[0];
+          const [pairFacts] = findConflicts(pair, owner.timezone);
+          const pairKey = pairFacts && morningCalendarConflictKey(pairFacts);
+          if (!pairKey) throw new Error('Missing accepted conflict identity');
+          const advanceKey = morningCalendarConflictPhaseKey(pairKey, 'advance');
+          const dayKey = morningCalendarConflictPhaseKey(pairKey, 'day-of');
+          expect((await runPhase('2027-02-16T15:45:00Z')).findings).toEqual([]);
+          complete = false;
+          expect((await runPhase('2027-02-20T15:45:00Z')).findings).toEqual([]);
+          complete = true;
+          const advance = await runPhase('2027-02-21T15:45:00Z');
+          expect(advance.findings.map(({ id }) => id)).toEqual([advanceKey]);
+          expect(JSON.stringify(advance.parts)).toContain('Busy (Calendar)');
+          expect(JSON.stringify(advance.parts)).toContain(
+            'Review the two invitations in Calendar.',
+          );
+          expect(JSON.stringify(advance.parts)).not.toContain('Private procedure fixture');
+          expect(await readStage(advanceKey)).toMatchObject({
+            agentId,
+            momentKey: advanceKey,
+            messageId: advance.receipt?.messageId,
+          });
+          expect(await readStage(dayKey)).toBeUndefined();
+          expect((await runPhase('2027-03-02T15:45:00Z')).findings).toEqual([]);
+          const sameDay = await runPhase('2027-03-03T15:45:00Z');
+          expect(sameDay.findings.map(({ id }) => id)).toEqual([dayKey]);
+          expect(await readStage(dayKey)).toMatchObject({
+            agentId,
+            momentKey: dayKey,
+            messageId: sameDay.receipt?.messageId,
+          });
+          expect(sameDay.receipt?.messageId).not.toBe(advance.receipt?.messageId);
+          expect(JSON.stringify(sameDay.parts)).not.toContain('Private procedure fixture');
+          expect(
+            (
+              await runBriefing(phaseRuntime, {
+                agentId,
+                now: clock,
+                taskId: sameDay.task.id,
+                trigger: sameDay.task.trigger,
+              })
+            ).outcome,
+          ).toEqual({ kind: 'delivered', messageId: sameDay.receipt?.messageId });
+
+          pair = stableConflict(Date.parse('2027-03-14T18:00:00Z'), 'moved');
+          const [unconfirmedPair] = findConflicts(pair, owner.timezone);
+          const unconfirmedKey = unconfirmedPair && morningCalendarConflictKey(unconfirmedPair);
+          if (!unconfirmedKey) throw new Error('Missing unconfirmed fixture pair');
+          changeOnRecheck = async () => {
+            pair = pair.slice(0, 1);
+          };
+          // The second broad read must see the disappearance itself.
+          const disappearingRuntime: ExecutorDeps = {
+            ...phaseRuntime,
+            calendarReader: async (window) => {
+              const response = await phaseRuntime.calendarReader?.(window);
+              return wideReads === 2
+                ? { ...response, events: pair, complete: true }
+                : (response ?? { events: [], complete: false });
+            },
+          };
+          setClock('2027-03-04T15:45:00Z');
+          wideReads = 0;
+          await briefing(disappearingRuntime);
+          expect(wideReads).toBeGreaterThanOrEqual(2);
+          expect(
+            await readStage(morningCalendarConflictPhaseKey(unconfirmedKey, 'advance')),
+          ).toBeUndefined();
+
+          const connectionId = randomUUID();
+          const revision = randomUUID();
+          const settings = {
+            connectionId,
+            revision,
+            choices: [{ id: 'accepted-conflict-source', purpose: 'household' as const }],
+          };
+          const connection: GoogleCalendarConnectionState = {
+            version: 1,
+            adopted: true,
+            ownerId: agentId,
+            revision: 1,
+            flow: null,
+            connection: {
+              id: connectionId,
+              credentialVersion: 0,
+              status: 'connected',
+              account: { subject: 'fixture-owner', email: owner.email },
+              scopes: ['https://www.googleapis.com/auth/calendar.readonly'],
+              connectedAt: clock.toISOString(),
+              refreshLease: null,
+              refreshTokenEncrypted: 'fixture',
+              accessTokenEncrypted: null,
+              accessTokenExpiresAt: null,
+            },
+          };
+          if (store) {
+            await store
+              .doc('googleCalendarConnections', agentId)
+              .set(encodeRecord({ agentId, state: connection }));
+            await store
+              .doc('googleHouseholdCalendarChoices', agentId)
+              .set(encodeRecord({ agentId, settings }));
+          } else {
+            await db
+              .insert(googleCalendarConnections)
+              .values({ agentId, state: connection })
+              .onConflictDoUpdate({
+                target: googleCalendarConnections.agentId,
+                set: { state: connection },
+              });
+            await db
+              .insert(googleHouseholdCalendarChoices)
+              .values({ agentId, settings })
+              .onConflictDoUpdate({
+                target: googleHouseholdCalendarChoices.agentId,
+                set: { settings },
+              });
+          }
+          selected = { connectionId, revision };
+          pair = stableConflict(Date.parse('2027-03-16T18:00:00Z'), 'withdrawn');
+          const [withdrawalPair] = findConflicts(pair, owner.timezone);
+          const withdrawalKey = withdrawalPair && morningCalendarConflictKey(withdrawalPair);
+          if (!withdrawalKey) throw new Error('Missing withdrawal fixture pair');
+          let revokedConflict = false;
+          changeOnRecheck = async () => {
+            const repository = persistence.googleCalendarConnection;
+            if (!repository) throw new Error('Missing Calendar settings writer');
+            expect(
+              await repository.saveHousehold(agentId, connectionId, revision, {
+                revision: randomUUID(),
+                choices: [{ id: 'accepted-conflict-source', purpose: 'ignore' }],
+              }),
+            ).toBe(true);
+            revokedConflict = true;
+          };
+          const withdrawn = await runPhase('2027-03-06T15:45:00Z');
+          expect(revokedConflict).toBe(true);
+          expect(withdrawn.findings).toEqual([]);
+          expect(
+            await readStage(morningCalendarConflictPhaseKey(withdrawalKey, 'advance')),
+          ).toBeUndefined();
         } finally {
           vi.unstubAllEnvs();
           resetConfigForTest();
