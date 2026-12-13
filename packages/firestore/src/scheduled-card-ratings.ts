@@ -3,6 +3,7 @@ import {
   briefingMessageKey,
   isPulseCardVerdict,
   isPulseMailFeedbackReason,
+  momentReceiptId,
   type PulseCardRatingState,
   type PulseMailFeedbackReceipt,
   type Records,
@@ -12,6 +13,7 @@ import {
   scheduledRatingCards,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
+import { resolveFirestoreMorningCalendarChanges } from './morning-calendar-changes.js';
 import { decodeRecord, type InstallationStore } from './store.js';
 
 type ScheduledRating = PulseCardRatingState & {
@@ -136,10 +138,51 @@ export async function readScheduledCardRatings(
       return [];
   }
 
+  const changes = selected.flatMap(({ cardId, kind }) =>
+    kind === 'change-digest' ? [cardId] : [],
+  );
+  const liveChanges = new Set(
+    changes.length
+      ? (
+          await resolveFirestoreMorningCalendarChanges(
+            store,
+            agentId,
+            message.id,
+            changes,
+            store.now(),
+            tx,
+          )
+        ).map(({ key }) => key)
+      : [],
+  );
+  const conflicts = selected.flatMap(({ cardId, kind }) =>
+    kind === 'conflict-proposal' ? [{ cardId, id: momentReceiptId(agentId, cardId) }] : [],
+  );
+  const receipts = conflicts.length
+    ? await tx.getAll(...conflicts.map(({ id }) => store.doc('commitmentDigestMentions', id)))
+    : [];
+  const savedConflicts = new Set(
+    conflicts.flatMap(({ cardId, id }, index) => {
+      const row = decodeRecord<Records['commitmentDigestMentions'] | undefined>(
+        receipts[index]?.data(),
+      );
+      return row?.id === id &&
+        row.agentId === agentId &&
+        row.momentKey === cardId &&
+        row.messageId === message.id &&
+        row.deliveredAt instanceof Date &&
+        +row.deliveredAt === +binding.deliveredAt
+        ? [cardId]
+        : [];
+    }),
+  );
+
   return selected.flatMap(({ cardId, kind }, index) => {
     const card = binding.cards[index];
     if (
       card?.cardId !== cardId ||
+      (kind === 'change-digest' && !liveChanges.has(cardId)) ||
+      (kind === 'conflict-proposal' && !savedConflicts.has(cardId)) ||
       (card.verdict !== null && !isPulseCardVerdict(card.verdict)) ||
       !Number.isSafeInteger(card.revision) ||
       card.revision < 0 ||

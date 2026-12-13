@@ -50,6 +50,7 @@ export function resolveFirestoreMorningCalendarChanges(
   messageId: string,
   keys: readonly string[],
   now: Date,
+  tx?: Transaction,
 ) {
   const unique = [...new Set(keys)];
   if (
@@ -58,7 +59,7 @@ export function resolveFirestoreMorningCalendarChanges(
     !unique.every(isMorningCalendarChangeKey)
   )
     return Promise.resolve([]);
-  return store.db.runTransaction(async (tx) => {
+  const resolve = async (tx: Transaction) => {
     const message = decodeRecord<Records['messages'] | undefined>(
       (await tx.get(store.doc('messages', messageId))).data(),
     );
@@ -110,5 +111,6 @@ export function resolveFirestoreMorningCalendarChanges(
     return currentMorningCalendarChanges(digest, now)
       .filter(({ key }) => verified.has(key))
       .map(({ key, change }) => ({ key, change }));
-  });
+  };
+  return tx ? resolve(tx) : store.db.runTransaction(resolve);
 }

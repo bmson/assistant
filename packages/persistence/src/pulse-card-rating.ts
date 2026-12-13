@@ -1,4 +1,5 @@
-import { savedMorningStackParts } from './notifications.js';
+import { isMorningCalendarChangeKey } from './calendar-change-digest.js';
+import { isMorningCalendarFindingKey, savedMorningStackParts } from './notifications.js';
 import type { PulseMailFeedbackReason, PulseMailFeedbackReceipt } from './pulse-mail-feedback.js';
 import type { Records } from './records.js';
 
@@ -60,6 +61,9 @@ export type ReadPulseCardRatings = (input: {
 
 const rankedCards = {
   'morning-calendar': ['calendar', 'morning-calendar'],
+  'morning-calendar-conflict': ['event', 'conflict-proposal'],
+  'conflict-proposal': ['event', 'conflict-proposal'],
+  'change-digest': ['event', 'change-digest'],
   'morning-calendar-birthday': ['occasion', 'morning-calendar-birthday'],
   'delivery-today': ['email', 'delivery-today'],
   'bill-due': ['email', 'bill-due'],
@@ -90,7 +94,9 @@ export function rankedMorningRatingCards(parts: unknown, taskId: string) {
       card.category !== category ||
       typeof card.title !== 'string' ||
       !card.title.trim() ||
-      card.id.length <= prefix.length + 1
+      card.id.length <= prefix.length + 1 ||
+      (kind === 'conflict-proposal' && !isMorningCalendarFindingKey(card.id)) ||
+      (kind === 'change-digest' && !isMorningCalendarChangeKey(card.id))
     )
       return [];
     const stage = card.occasionReminder?.stage;
