@@ -4382,6 +4382,13 @@ struct RichResponseCards: View {
                     .id("\(messageId)/\(signalId)")
             }
             if let messageId = savedMessageId, let model,
+               category == "commitment", id.hasPrefix("reminder-fired:") {
+                SavedReminderOccurrenceAction(ownerTimeZone: ownerZone) { decision in
+                    try await model.savedReminderOccurrence(messageId: messageId, cardId: id, decision: decision)
+                }
+                .id("\(messageId)/\(id)")
+            }
+            if let messageId = savedMessageId, let model,
                id.hasPrefix("evening-commitment:") || id.hasPrefix("commitment-due:") {
                 SavedCommitmentCardAction(ownerTimeZone: ownerZone) { action in
                     try await model.savedCommitmentCard(messageId: messageId, cardId: id, action: action)

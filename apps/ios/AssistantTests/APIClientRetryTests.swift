@@ -5917,10 +5917,12 @@ extension APIClientRetryTests {
     private var notificationSideID: String { "00000000-0000-4000-8000-000000000002" }
     private var notificationOtherID: String { "00000000-0000-4000-8000-000000000003" }
 
-    private func notificationConversation(_ id: String, ownerTimeZone: String = "UTC") -> ConversationView {
+    private func notificationConversation(
+        _ id: String, ownerTimeZone: String = "UTC", messages: [ChatMessage]? = nil
+    ) -> ConversationView {
         ConversationView(conversation: .init(id: id, title: "Notification destination", modelOverride: nil,
             archivedAt: nil, isPrimary: id == notificationPrimaryID), agentName: "Ada", agentTimezone: ownerTimeZone,
-            messages: [.init(id: "message-\(id)", role: .assistant, parts: [.init(type: "text", text: "Update for \(id)")])],
+            messages: messages ?? [.init(id: "message-\(id)", role: .assistant, parts: [.init(type: "text", text: "Update for \(id)")])],
             models: [], goalTitle: nil, canArchive: id != notificationPrimaryID, cursor: nil, asyncTurn: nil)
     }
 
@@ -9342,6 +9344,70 @@ extension APIClientRetryTests {
         await model.openNotificationDestination(foreign)
         XCTAssertEqual(model.navigationPath, [.route(.today)])
         XCTAssertTrue(StubURLProtocol.attempts.isEmpty)
+    }
+
+    @MainActor
+    func testSavedReminderChatRecoversTheExactDecisionWithoutReposting() async throws {
+        let model = try await notificationModel()
+        let messageId = notificationOtherID
+        let cardId = "reminder-fired:00000000-0000-4000-8000-000000000004"
+        let message = ChatMessage(id: messageId, role: .assistant, parts: [
+            .init(type: "data-card", data: .object([
+                "kind": .string("proactive-alert"), "category": .string("commitment"),
+                "id": .string(cardId), "title": .string("Pick up the package"),
+            ])),
+        ])
+        let conversation = notificationConversation(notificationSideID, messages: [message])
+        StubURLProtocol.prime([.success(status: 200, body: try JSONEncoder().encode(conversation))])
+        let opened = await model.openConversation(id: notificationSideID)
+        XCTAssertTrue(opened)
+        XCTAssertEqual(model.messages.first?.id, messageId)
+
+        let wakeAt = "2026-11-01T09:15:00.000Z"
+        let open = Data(#"{"state":{"status":"open"},"writesPaused":false,"confirmed":false}"#.utf8)
+        let snoozed = Data("""
+            {"state":{"status":"snoozed","wakeAt":"\(wakeAt)"},"writesPaused":false,"confirmed":false}
+            """.utf8)
+        let done = Data(#"{"state":{"status":"done"},"writesPaused":false,"confirmed":true}"#.utf8)
+        StubURLProtocol.prime([
+            .success(status: 200, body: open), .failure(URLError(.networkConnectionLost)),
+            .success(status: 200, body: snoozed), .success(status: 200, body: done),
+        ])
+
+        let before = try await model.savedReminderOccurrence(messageId: messageId, cardId: cardId, decision: nil)
+        XCTAssertEqual(before?.state.status, .open)
+        let after = try await model.savedReminderOccurrence(messageId: messageId, cardId: cardId, decision: .snooze)
+        XCTAssertEqual(after?.confirmed, true)
+        XCTAssertEqual(after?.state.wakeAt, wakeAt)
+        let completed = try await model.savedReminderOccurrence(messageId: messageId, cardId: cardId, decision: .done)
+        XCTAssertEqual(completed?.state.status, .done)
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET", "POST", "GET", "POST"])
+
+        for (_, url, headers, _) in StubURLProtocol.requests {
+            XCTAssertEqual(url.path, "/api/mobile/v1/chat/reminder-occurrence")
+            let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            XCTAssertEqual(params, [
+                URLQueryItem(name: "conversationId", value: notificationSideID),
+                URLQueryItem(name: "messageId", value: messageId),
+                URLQueryItem(name: "cardId", value: cardId),
+            ])
+            XCTAssertEqual(headers.first { $0.key.caseInsensitiveCompare("Authorization") == .orderedSame }?.value,
+                           "Bearer t")
+        }
+        let mutations = try StubURLProtocol.requests.filter { $0.0 == "POST" }.map {
+            try JSONDecoder().decode([String: String].self, from: $0.3)
+        }
+        XCTAssertEqual(mutations, [["decision": "snooze"], ["decision": "done"]])
+
+        StubURLProtocol.prime([])
+        do {
+            _ = try await model.savedReminderOccurrence(
+                messageId: messageId, cardId: "reminder-fired:decoy", decision: .done
+            )
+            XCTFail("A card outside the saved row must not be mutable")
+        } catch is CancellationError {
+            XCTAssertTrue(StubURLProtocol.attempts.isEmpty)
+        }
     }
 
     func testApprovalAndReminderNotificationShapesAreMutuallyExclusive() throws {

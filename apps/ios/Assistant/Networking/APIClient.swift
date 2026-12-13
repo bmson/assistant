@@ -1076,6 +1076,29 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         }
     }
 
+    func savedReminderOccurrence(
+        conversationId: String, messageId: String, cardId: String,
+        decision: SavedReminderOccurrenceReadback.Decision?
+    ) async throws -> SavedReminderOccurrenceReadback? {
+        let endpoint = configuration.baseURL.appending(path: "api/mobile/v1/chat/reminder-occurrence")
+            .appending(queryItems: [
+                URLQueryItem(name: "conversationId", value: conversationId),
+                URLQueryItem(name: "messageId", value: messageId),
+                URLQueryItem(name: "cardId", value: cardId),
+            ])
+        var request = makeRequest(url: endpoint)
+        if let decision {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = try JSONEncoder().encode(["decision": decision.rawValue])
+        }
+        do {
+            return try await perform(request, as: SavedReminderOccurrenceReadback.self)
+        } catch APIError.server(status: 404, message: _) {
+            return nil
+        }
+    }
+
     struct ReminderOccurrenceReceipt: Decodable, Sendable {
         let decision: ReminderOccurrenceNotificationChoice.Decision
         let operationId: String

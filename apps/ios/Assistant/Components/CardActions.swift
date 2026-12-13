@@ -499,6 +499,99 @@ struct DeliveryNoticeCard<Content: View>: View {
     }
 }
 
+struct SavedReminderOccurrenceAction: View {
+    typealias Decision = SavedReminderOccurrenceReadback.Decision
+
+    let ownerTimeZone: TimeZone?
+    let load: (Decision?) async throws -> SavedReminderOccurrenceReadback?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var result: SavedReminderOccurrenceReadback?
+    @State private var pending = false
+    @State private var refreshVersion = 0
+    @State private var status: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let result {
+                switch result.state.status {
+                case .open:
+                    actions(canSnooze: true)
+                case .snoozed:
+                    Label(SavedSnoozeReceiptPresentation.label(
+                        "Snoozed", until: result.state.wakeAt, ownerTimeZoneID: ownerTimeZone?.identifier
+                    ), systemImage: "clock").font(.caption)
+                    actions(canSnooze: false)
+                case .done:
+                    Label("Done", systemImage: "checkmark").font(.caption)
+                case .followUpSent:
+                    Text("Follow-up saved in Chat.").font(.caption)
+                case .unavailable:
+                    Text("This reminder is no longer available for actions.").font(.caption)
+                }
+            }
+            if let status { Text(status).font(.caption) }
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await refresh() }
+        }
+    }
+
+    @ViewBuilder private func actions(canSnooze: Bool) -> some View {
+        if result?.writesPaused == true {
+            Text("Reminder actions are paused.").font(.caption)
+        } else {
+            AssistantFlowLayout(spacing: 8) {
+                if canSnooze { button("Snooze for 1 hour", decision: .snooze) }
+                button("Mark done", decision: .done)
+            }
+            .disabled(pending)
+        }
+    }
+
+    private func button(_ title: String, decision: Decision) -> some View {
+        Button(title) {
+            guard !pending else { return }
+            pending = true
+            refreshVersion += 1
+            status = nil
+            Task {
+                defer { pending = false }
+                do {
+                    let saved = try await load(decision)
+                    result = saved
+                    if saved?.confirmed != true || saved?.state.confirms(decision) != true {
+                        status = "This reminder action couldn’t be confirmed."
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    status = "Couldn’t confirm the change. Reopen the reminder to check."
+                }
+            }
+        }
+        .buttonStyle(AssistantActionButtonStyle(kind: .neutral, compact: true))
+        .frame(minHeight: 44)
+    }
+
+    private func refresh() async {
+        guard !pending else { return }
+        refreshVersion += 1
+        let version = refreshVersion
+        do {
+            let saved = try await load(nil)
+            guard !Task.isCancelled, version == refreshVersion else { return }
+            result = saved
+            status = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, version == refreshVersion else { return }
+            result = nil
+            status = "Couldn’t check this reminder."
+        }
+    }
+}
+
 struct SavedCommitmentCardAction: View {
     let ownerTimeZone: TimeZone?
     let load: (CommitmentReminderDecision.Action?) async throws -> SavedCommitmentCardState?
