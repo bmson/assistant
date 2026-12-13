@@ -31,10 +31,12 @@ import {
   FirestorePulseCardRatingRepository,
   FirestorePulseRepository,
   FirestoreSettingsRepository,
+  firestorePulseCostPublications,
 } from '@assistant/firestore';
 import {
   GOOGLE_CALENDAR_READ_SCOPE,
   type GoogleCalendarConnectionRepository,
+  LEAVE_TRIP_PHONE_PUBLICATION_PART,
   type LeaveTripRepository,
   leaveTripMomentKey,
   leaveTripPushKey,
@@ -42,6 +44,7 @@ import {
   notificationOutboxDeliveryKey,
   pushDeviceKey,
   type SavedPlacesRepository,
+  savedLeaveTripPhoneDeliveryKey,
 } from '@assistant/persistence';
 import { leaveTripCalendar } from '@assistant/tools/modules/google';
 import { AmbiguousApnsDeliveryError, type ApnsClient } from '@assistant/tools/modules/push';
@@ -632,7 +635,26 @@ describe.each([
 
         const deliveredTarget = notify.mock.calls[0]?.[0]?.savedMessageTarget;
         if (deliveredTarget?.kind !== 'pulse-review') throw new Error('Missing exact trip card');
-        const tripCardId = leaveTripMomentKey(agentId, (await trip(trips, agentId)).plan);
+        const heldTrip = await trip(trips, agentId);
+        const heldKey = notificationOutboxDeliveryKey(agentId, leaveTripPushKey(heldTrip));
+        const heldNotice = await state.readMessage(deliveredTarget.messageId);
+        expect(savedLeaveTripPhoneDeliveryKey(heldNotice?.parts)).toBe(heldKey);
+        const readPhoneSettlements = async () =>
+          store
+            ? (await firestorePulseCostPublications(store, agentId, new Date(Date.now() + 1), true))
+                .phoneOutcomes
+            : null;
+        const settled = {
+          kind: 'leave-by',
+          saved: 2,
+          acknowledged: 1,
+          skipped: 1,
+          failed: 0,
+          unknown: 0,
+        };
+        if (store)
+          expect(await readPhoneSettlements()).toEqual([{ ...settled, saved: 1, acknowledged: 0 }]);
+        const tripCardId = leaveTripMomentKey(agentId, heldTrip.plan);
         const ratingTarget = { ...deliveredTarget, cardId: tripCardId };
         const portsForRating = store
           ? {
@@ -779,6 +801,12 @@ describe.each([
         });
         const publication = await trip(trips, agentId);
         const key = notificationOutboxDeliveryKey(agentId, leaveTripPushKey(publication));
+        const savedTarget = exactNotice;
+        if (!savedTarget) throw new Error('Missing saved Leave-by notice');
+        const publishedNotice = await state.readMessage(savedTarget.messageId);
+        expect(savedLeaveTripPhoneDeliveryKey(publishedNotice?.parts)).toBe(key);
+        expect(key).not.toBe(heldKey);
+        if (store) expect(await readPhoneSettlements()).toEqual([settled]);
         expect(await state.readOutbox()).toEqual(
           expect.arrayContaining([
             expect.objectContaining({
@@ -809,6 +837,65 @@ describe.each([
         await state.setUpcoming(true);
         await drainPushNotificationOutbox(push);
         expect(transport).toHaveBeenCalledTimes(2);
+        if (store && publishedNotice) {
+          const noticeRef = store.doc('messages', savedTarget.messageId);
+          const parts = publishedNotice.parts;
+          if (!Array.isArray(parts)) throw new Error('Missing saved trip parts');
+          const witness = parts.find((part) => part?.type === LEAVE_TRIP_PHONE_PUBLICATION_PART);
+          if (!witness) throw new Error('Missing exact persisted Leave-by phone witness');
+          expect(witness).toEqual({
+            type: LEAVE_TRIP_PHONE_PUBLICATION_PART,
+            data: { version: 1, deliveryKey: key },
+          });
+          const withoutWitness = parts.filter(
+            (part) => part?.type !== LEAVE_TRIP_PHONE_PUBLICATION_PART,
+          );
+          const unsupported = { ...settled, acknowledged: 0, unknown: 1 };
+          for (const unproven of [
+            withoutWitness,
+            [...parts, witness],
+            [...withoutWitness, { ...witness, data: { version: 0, deliveryKey: key } }],
+          ]) {
+            await noticeRef.update({ parts: unproven });
+            expect(await readPhoneSettlements()).toEqual([unsupported]);
+          }
+          await noticeRef.update({
+            parts: [...withoutWitness, { ...witness, data: { version: 1, deliveryKey: heldKey } }],
+          });
+          expect(await readPhoneSettlements()).toEqual([
+            { ...unsupported, skipped: 0, unknown: 2 },
+          ]);
+          await noticeRef.update({ parts });
+          const chat = new FirestoreApplicationChatPersistence(store, agentId);
+          const opened = await getChatConversationView(chat, savedTarget.conversationId, {
+            savedMessageTarget: savedTarget,
+          });
+          expect(opened?.notificationMessageId).toBe(savedTarget.messageId);
+          expect(JSON.stringify(opened?.messages)).not.toContain(key);
+          const legs = await store
+            .collection('notificationOutbox')
+            .where('deliveryKey', '==', key)
+            .get();
+          const accepted = legs.docs.find((doc) => doc.get('status') === 'delivered');
+          if (!accepted) throw new Error('No APNs receipt for the opened Leave-by notice');
+          const acceptedData = accepted.get('payload.data');
+          for (const changed of [
+            { agentId: randomUUID() },
+            { conversationId: randomUUID() },
+            { messageId: deliveredTarget.messageId },
+            { taskId: randomUUID() },
+          ]) {
+            await accepted.ref.update({ 'payload.data': { ...acceptedData, ...changed } });
+            expect(await readPhoneSettlements()).toEqual([unsupported]);
+          }
+          await accepted.ref.update({
+            'payload.data': acceptedData,
+            'payload.purpose': 'answer-ready',
+          });
+          expect(await readPhoneSettlements()).toEqual([unsupported]);
+          await accepted.ref.update({ 'payload.purpose': 'leave-by' });
+          expect(await readPhoneSettlements()).toEqual([settled]);
+        }
         expect(await leaveTripPushDeadline(trips, provider.read, agentId, key, new Date())).toBe(
           Date.parse('2026-12-02T22:39:00Z'),
         );
@@ -923,6 +1010,20 @@ describe.each([
             expectedStart: '2026-12-03T00:30:00.000Z',
           }),
         ).toHaveProperty('record');
+        expect((await trip(trips, agentId)).plan.grantId).not.toBe(publication.plan.grantId);
+        expect(
+          savedLeaveTripPhoneDeliveryKey((await state.readMessage(savedTarget.messageId))?.parts),
+        ).toBe(key);
+        if (store) {
+          expect(await readPhoneSettlements()).toEqual([settled]);
+          const deliveryOnly = await firestorePulseCostPublications(
+            store,
+            agentId,
+            new Date(Date.now() + 1),
+          );
+          expect(deliveryOnly.claims.filter(({ kind }) => kind === 'leave-by')).toHaveLength(2);
+          expect(deliveryOnly.phoneOutcomes).toBeNull();
+        }
         raw.location = 'Different Fictional Hall';
         const beforeVenueChange = requests.length;
         expect(await wake()).toBe('confirmed-place-changed');

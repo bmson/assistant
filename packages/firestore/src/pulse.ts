@@ -22,6 +22,7 @@ import {
   isPulseRatingCard,
   leaveTripAdmissionCurrent,
   leaveTripMomentPrefix,
+  leaveTripPhonePublicationWitness,
   leaveTripSupersedesFixedLead,
   mergeCalendarRecovery,
   momentReceiptId,
@@ -1159,6 +1160,7 @@ export class FirestorePulseRepository implements PulseRepository {
         now: input.now,
         extraParts: [
           ...extraParts,
+          ...(publishedTrip ? [leaveTripPhonePublicationWitness(publishedTrip)] : []),
           ...(renewalWitness ? [renewalWitness] : []),
           ...(resolutionPart ? [resolutionPart] : []),
           ...(suggestion

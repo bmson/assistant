@@ -45,6 +45,7 @@ import {
   isPulseReviewNotificationCard,
   isSavedNotificationMessageId,
   isSavedNotificationMessageKind,
+  LEAVE_TRIP_PHONE_PUBLICATION_PART,
   matchesSavedNoticeText,
   morningGiftIdeaKey,
   morningGiftThanksKey,
@@ -566,7 +567,9 @@ function toUiMessages(rows: PersistedMessage[]): UIMessage[] {
           parts
             .filter(
               (part) =>
-                part?.type !== 'data-turn-origin' && part?.type !== PULSE_MAIL_RESOLUTION_PART,
+                part?.type !== 'data-turn-origin' &&
+                part?.type !== PULSE_MAIL_RESOLUTION_PART &&
+                part?.type !== LEAVE_TRIP_PHONE_PUBLICATION_PART,
             )
             .map((part) =>
               row.role === 'assistant' && part?.type === 'text' && typeof part.text === 'string'

@@ -255,6 +255,36 @@ export function leaveTripPushKey(record: Pick<LeaveTripRecord, 'agentId' | 'plan
   );
 }
 
+export const LEAVE_TRIP_PHONE_PUBLICATION_PART = 'data-leave-trip-phone-publication';
+const leaveTripPhonePublication = z.strictObject({
+  type: z.literal(LEAVE_TRIP_PHONE_PUBLICATION_PART),
+  data: z.strictObject({
+    version: z.literal(1),
+    deliveryKey: z.string().regex(/^outbox:[a-f0-9]{64}$/u),
+  }),
+});
+
+export function leaveTripPhonePublicationWitness(
+  published: Pick<LeaveTripRecord, 'agentId' | 'plan' | 'leaveBy'>,
+): z.infer<typeof leaveTripPhonePublication> {
+  return {
+    type: LEAVE_TRIP_PHONE_PUBLICATION_PART,
+    data: {
+      version: 1,
+      deliveryKey: notificationOutboxDeliveryKey(published.agentId, leaveTripPushKey(published)),
+    },
+  };
+}
+
+/** A legacy or ambiguous publication has no recoverable phone lookup key. */
+export function savedLeaveTripPhoneDeliveryKey(parts: unknown): string | null {
+  if (!Array.isArray(parts)) return null;
+  const witnesses = parts.filter((part) => part?.type === LEAVE_TRIP_PHONE_PUBLICATION_PART);
+  if (witnesses.length !== 1) return null;
+  const parsed = leaveTripPhonePublication.safeParse(witnesses[0]);
+  return parsed.success ? parsed.data.data.deliveryKey : null;
+}
+
 export function matchesLeaveTripPush(
   record: LeaveTripRecord | null,
   deliveryKey: string,

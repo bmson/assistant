@@ -6,6 +6,7 @@ import {
   notificationOutboxLegId,
   type PulseRatingKind,
   type Records,
+  savedLeaveTripPhoneDeliveryKey,
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
@@ -18,11 +19,10 @@ export type PulsePhoneOutcomeCounts = {
 } & Record<Outcome, number>;
 
 type Target = {
-  mode: 'mail' | 'commitment' | 'review';
   kind: PulseRatingKind;
   momentKey: string;
   message: Records['messages'];
-};
+} & ({ mode: 'mail' | 'commitment' | 'review' } | { mode: 'leave-by'; deliveryKey: string | null });
 
 export function pulsePhoneTarget(
   moment: { momentKey: string; kind: PulseRatingKind },
@@ -31,6 +31,17 @@ export function pulsePhoneTarget(
   const { momentKey, kind } = moment;
   if (kind === 'mail-action') return { mode: 'mail', kind, momentKey, message };
   if (kind === 'commitment-due') return { mode: 'commitment', kind, momentKey, message };
+  if (kind === 'leave-by') {
+    return message.taskId == null
+      ? {
+          mode: 'leave-by',
+          kind,
+          momentKey,
+          message,
+          deliveryKey: savedLeaveTripPhoneDeliveryKey(message.parts),
+        }
+      : null;
+  }
   if (!Array.isArray(message.parts)) return null;
   const card = message.parts.find(
     (part) => part?.type === 'data-card' && part.data?.id === momentKey,
@@ -46,10 +57,22 @@ function matchesTarget(leg: DocumentSnapshot, target: Target, owner: string): bo
   if (
     data?.route !== 'chat' ||
     data.agentId !== owner ||
-    data.conversationId !== message.conversationId ||
-    data.taskId !== message.taskId
+    data.conversationId !== message.conversationId
   )
     return false;
+  if (mode === 'leave-by') {
+    return (
+      leg.get('payload.purpose') === 'leave-by' &&
+      leg.get('payload.category') === 'ASSISTANT_PULSE_REVIEW' &&
+      data.taskId === undefined &&
+      data.messageId === message.id &&
+      data.messageKind === 'pulse-review' &&
+      data.commitmentMessageId === undefined &&
+      data.commitmentId === undefined &&
+      data.commitmentDueAt === undefined
+    );
+  }
+  if (data.taskId !== message.taskId) return false;
   if (mode === 'commitment') {
     const due = typeof data.commitmentDueAt === 'string' ? new Date(data.commitmentDueAt) : null;
     return (
@@ -124,15 +147,25 @@ export async function readPulsePhoneOutcomes(
   asOf: Date,
   targets: readonly Target[],
 ): Promise<PulsePhoneOutcomeCounts[]> {
-  const byKey = new Map(
-    targets.map((target) => [
-      notificationOutboxDeliveryKey(
-        owner,
-        notificationDeliveryKey('pulse-notice', target.momentKey),
-      ),
-      target,
-    ]),
-  );
+  const keyed = targets.map((target) => ({
+    target,
+    key:
+      target.mode === 'leave-by'
+        ? target.deliveryKey
+        : notificationOutboxDeliveryKey(
+            owner,
+            notificationDeliveryKey('pulse-notice', target.momentKey),
+          ),
+  }));
+  const byKey = new Map<string, Target>();
+  const conflicting = new Set<string>();
+  for (const { key, target } of keyed) {
+    if (!key || conflicting.has(key)) continue;
+    if (byKey.has(key)) {
+      conflicting.add(key);
+      byKey.delete(key);
+    } else byKey.set(key, target);
+  }
   const keys = [...byKey.keys()];
   const legs = new Map<string, Outcome[]>();
   const batchSize = 30;
@@ -150,6 +183,8 @@ export async function readPulsePhoneOutcomes(
           'adapter',
           'legKey',
           'payload.urgency',
+          'payload.purpose',
+          'payload.category',
           'payload.data.route',
           'payload.data.agentId',
           'payload.data.conversationId',
@@ -181,7 +216,10 @@ export async function readPulsePhoneOutcomes(
     }
   }
   const counts = new Map<PulseRatingKind, PulsePhoneOutcomeCounts>();
-  for (const [key, { kind }] of byKey) {
+  for (const {
+    key,
+    target: { kind },
+  } of keyed) {
     const row = counts.get(kind) ?? {
       kind,
       saved: 0,
@@ -191,7 +229,7 @@ export async function readPulsePhoneOutcomes(
       unknown: 0,
     };
     row.saved++;
-    row[summarizeLegs(legs.get(key) ?? [])]++;
+    row[summarizeLegs((key && legs.get(key)) || [])]++;
     counts.set(kind, row);
   }
   return [...counts.values()];
