@@ -133,6 +133,7 @@ export async function savedPulseDeliveriesView(
 }
 
 const candidateHoldLabels = {
+  'another-pulse-card': 'Another Pulse card was saved',
   'kind-disabled': 'Kind turned off',
   'daily-cap': 'Daily Pulse limit',
   'min-gap': 'Minimum time between Pulse cards',

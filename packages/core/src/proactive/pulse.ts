@@ -336,6 +336,8 @@ function timeUrgency(iso: string, now: Date, horizonMinutes: number): number {
   return Math.max(0, Math.min(1, 1 - away / horizonMinutes));
 }
 
+type PulseCandidateDecision = PulseNoticeOutcome['status'] | 'another-pulse-card';
+
 /**
  * Persist the best unsaid candidate. Historical duplicates cannot hide fresh
  * observations; each new candidate is admitted under the storage transaction's
@@ -357,7 +359,7 @@ export async function persistNextPulseMoment(
     fenceFixedLeaveLead?: boolean;
     unverifiedAuditKeys?: Set<string>;
     awarenessScheduleId?: string;
-    onDecision?: (candidate: PulseMoment, outcome: PulseNoticeOutcome['status']) => void;
+    onDecision?: (candidate: PulseMoment, outcome: PulseCandidateDecision) => void;
   },
 ): Promise<{
   moment: PulseMoment | null;
@@ -453,7 +455,7 @@ export async function persistNextPulseMoment(
       return true;
     });
   let staleSource = false;
-  for (const moment of ranked) {
+  for (const [index, moment] of ranked.entries()) {
     const notice = await store.admitNotice({
       agentId: input.agentId,
       ...(input.taskId ? { taskId: input.taskId } : {}),
@@ -546,8 +548,14 @@ export async function persistNextPulseMoment(
         : {}),
     });
     input.onDecision?.(moment, notice.status);
-    if (notice.status === 'persisted')
+    if (notice.status === 'persisted') {
+      if (ranking && input.onDecision) {
+        for (const deferred of ranked.slice(index + 1)) {
+          input.onDecision(deferred, 'another-pulse-card');
+        }
+      }
       return { moment, notice, alreadySaidKeys, disabledKeys, heldBy: null };
+    }
     if (notice.status === 'stale-source' || notice.status === 'permission-revoked') {
       input.unverifiedAuditKeys?.add(moment.key);
       staleSource = true;
@@ -2009,7 +2017,7 @@ export async function runPulse(
     const candidateIdentity = ({ kind, key }: PulseMoment) => JSON.stringify([kind, key]);
     const decisions =
       opts.recordCandidateActivity && opts.taskId
-        ? new Map<string, PulseNoticeOutcome['status']>()
+        ? new Map<string, PulseCandidateDecision>()
         : undefined;
     const { moment, notice, alreadySaidKeys, disabledKeys, heldBy } = await persistNextPulseMoment(
       store,
