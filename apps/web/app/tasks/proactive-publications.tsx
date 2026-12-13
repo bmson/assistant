@@ -60,6 +60,11 @@ export function ProactivePublishingCosts({
           summary: 'curiosity question',
           ...publishingCosts.curiosity,
         },
+        {
+          label: 'Application confirmation results',
+          summary: 'application confirmation result',
+          ...publishingCosts.applicationResults,
+        },
       ].filter(({ saved }) => saved > 0)
     : [];
   return (

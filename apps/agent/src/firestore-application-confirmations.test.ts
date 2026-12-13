@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import {
+  proactivePublishingCostsView,
+  savedPulseDeliveriesView,
+} from '@assistant/application/tasks';
 import type { Db } from '@assistant/db';
 import { createFirestoreExecutionPersistence } from '@assistant/firestore';
+import { firestoreApplicationNoticeCostPublications } from '@assistant/firestore/application-notice-cost-publications';
 import {
   applicationConfirmationTaskHandlers,
   applicationPersistence,
@@ -9,7 +14,7 @@ import {
   processApplicationConfirmation,
   processMessage,
 } from '@assistant/modules';
-import type { ExecutionPersistence } from '@assistant/persistence';
+import { type ExecutionPersistence, savedScheduledPublicationClaims } from '@assistant/persistence';
 import type { ToolContext } from '@assistant/tools';
 import {
   type GoogleClient,
@@ -411,6 +416,89 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         outcome: 'done',
       });
       expect(api).toHaveBeenCalledTimes(3);
+
+      const taskId: string = task.get('id');
+      const publicationKey = `application-confirmation-notice:${taskId}:updated`;
+      const pointer = await store.doc('messageChannelIds', publicationKey).get();
+      const messageId: string = pointer.get('messageId');
+      expect(pointer.get('conversationId')).toBe(created.conversationId);
+      const message = store.doc('messages', messageId);
+      const saved = await message.get();
+      expect(saved.data()).toMatchObject({
+        id: messageId,
+        taskId,
+        hiddenAt: null,
+        channelMessageId: publicationKey,
+      });
+
+      const copiedId = randomUUID();
+      await store.doc('messages', copiedId).set({ ...saved.data(), id: copiedId });
+      await persistence.messages.append({
+        conversationId: created.conversationId,
+        taskId,
+        role: 'assistant',
+        origin: 'assistant',
+        text: 'Synthetic dashboard copy',
+        parts: [{ type: 'text', text: 'Synthetic dashboard copy' }],
+        channelMessageId: 'notification:synthetic-application-result',
+      });
+
+      const asOf = new Date(Date.now() + 1_000);
+      const readPublications = (owner = agentId) =>
+        firestoreApplicationNoticeCostPublications(store, owner, asOf);
+      const publications = await readPublications();
+      expect(publications).toMatchObject([
+        {
+          kind: 'application-confirmation-result',
+          publicationKey,
+          messageId,
+          taskId,
+          taskDone: true,
+          noModelDispatch: false,
+        },
+      ]);
+      expect(
+        await savedPulseDeliveriesView(
+          async () => savedScheduledPublicationClaims(publications),
+          agentId,
+          asOf,
+        ),
+      ).toEqual({
+        delivered: 1,
+        recordOnly: 0,
+        byKind: [{ label: 'Application confirmation results', delivered: 1, recordOnly: 0 }],
+      });
+      expect(proactivePublishingCostsView([], publications).applicationResults).toMatchObject({
+        saved: 1,
+        known: 0,
+        unknown: 1,
+        provenZero: 0,
+      });
+
+      const cost = {
+        source: 'model',
+        evidence: { basis: 'provider_reported', provider: 'synthetic' },
+      } as const;
+      await persistence.costs.record({ ...cost, taskId: (await ownerTask()).id, usd: 0.045 });
+      await persistence.costs.record({ ...cost, taskId, usd: 0.017 });
+      expect(
+        proactivePublishingCostsView([], await readPublications()).applicationResults,
+      ).toMatchObject({
+        saved: 1,
+        known: 1,
+        unknown: 0,
+        reportedMicros: 17_000,
+      });
+      expect(await readPublications(randomUUID())).toEqual([]);
+
+      await message.update({ hiddenAt: new Date() });
+      expect(await readPublications()).toEqual([]);
+      await message.update({ hiddenAt: null });
+      const sourceId: string = (await store.doc('messageChannelIds', 'gmail:m-1').get()).get(
+        'messageId',
+      );
+      await store.doc('messages', sourceId).update({ hiddenAt: new Date() });
+      expect(await readPublications()).toEqual([]);
     });
 
     it('changes nothing when one email matches two watches', async () => {

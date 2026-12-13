@@ -74,6 +74,7 @@ export interface ProactiveCostPublication {
     | 'weekly-review'
     | 'weekly-renewal-lead'
     | 'renewal'
+    | 'application-confirmation-result'
     | 'curiosity';
   publicationKey: string;
   messageId: string;
