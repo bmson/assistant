@@ -17,6 +17,7 @@ import {
   type InvitationReminder,
   inMomentHorizon,
   MAX_MORNING_STACK_CARDS,
+  type MorningCalendarFinding,
   morningBirthdayKey,
   morningCalendarBirthdayKey,
   morningGiftIdeaKey,
@@ -31,7 +32,7 @@ import {
 } from '@assistant/persistence';
 import { collapseWhitespace, ownerDateTime, truncateAtBoundary } from '../owner-text.js';
 import type { EventSalience } from '../proactive/calendar-salience.js';
-import type { BriefingCalendarEvent } from './briefing.js';
+import type { BriefingCalendarEvent, CalendarConflict } from './briefing.js';
 import {
   canonicalOccurrenceGroups,
   corroboratedSubjectOverlaps,
@@ -45,7 +46,15 @@ const text = (value: string) => truncateAtBoundary(collapseWhitespace(value), 18
 
 function moment(
   id: string,
-  category: 'calendar' | 'commitment' | 'email' | 'school' | 'weather' | 'occasion' | 'invitation',
+  category:
+    | 'calendar'
+    | 'commitment'
+    | 'email'
+    | 'school'
+    | 'weather'
+    | 'occasion'
+    | 'invitation'
+    | 'event',
   due: number,
   title: string,
   why: string,
@@ -243,6 +252,49 @@ export function schoolDeadlineDisplay(item: SchoolDeadlineCandidate) {
   };
 }
 
+export interface RankedCalendarFinding {
+  source: MorningCalendarFinding;
+  startsAt: string;
+  title: string;
+  summary: string;
+  nextStep: string;
+}
+
+export function morningCalendarConflictKey(conflict: CalendarConflict): string | null {
+  if (
+    conflict.sourceIdentityDisagreement ||
+    conflict.classification !== 'personal_commitment_conflict'
+  )
+    return null;
+  const identity = (events: readonly BriefingCalendarEvent[]) => {
+    if (
+      !events.length ||
+      events.some(
+        (event) =>
+          !event.calendarId ||
+          !event.eventId ||
+          event.status !== 'confirmed' ||
+          !hasVerifiedEventStart(event) ||
+          !/(?:Z|[+-]\d{2}:\d{2})$/u.test(event.end) ||
+          !Number.isFinite(Date.parse(event.end)),
+      )
+    )
+      return null;
+    return events
+      .map(({ calendarId, eventId, start, end }) =>
+        JSON.stringify([calendarId, eventId, Date.parse(start), Date.parse(end)]),
+      )
+      .sort();
+  };
+  const a = identity(conflict.a);
+  const b = identity(conflict.b);
+  if (!a || !b) return null;
+  const digest = createHash('sha256')
+    .update(JSON.stringify([JSON.stringify(a), JSON.stringify(b)].sort()))
+    .digest('hex');
+  return `morning-calendar-conflict:${digest}`;
+}
+
 export function selectMorningStack(input: {
   now: Date;
   timeZone: string;
@@ -252,6 +304,7 @@ export function selectMorningStack(input: {
   promiseNomination?: string | null;
   commitments: readonly Records['commitments'][];
   calendar: readonly EventSalience[];
+  calendarFindings?: readonly RankedCalendarFinding[];
   calendarLeadKeys: ReadonlyMap<BriefingCalendarEvent, string>;
   alreadyLedCalendar: ReadonlySet<string>;
   schoolPickups: readonly BriefingSchoolPickupPublication[];
@@ -395,6 +448,34 @@ export function selectMorningStack(input: {
     ];
   });
 
+  const calendarFindings = (input.calendarFindings ?? []).map((finding) => {
+    const candidate = moment(
+      finding.source.key,
+      'event',
+      Date.parse(finding.startsAt),
+      finding.title,
+      finding.summary,
+      finding.nextStep,
+      timeZone,
+      scoreEligibleMoment('conflict-proposal', {
+        urgency: horizonUrgency(new Date(finding.startsAt), now, 'digest'),
+        confidence: 1,
+        novelty: 1,
+        preference: 1,
+      }),
+    );
+    return {
+      ...candidate,
+      part: {
+        ...candidate.part,
+        data: {
+          ...candidate.part.data,
+          urgencyLabel: 'Check coverage',
+          startsAt: finding.startsAt,
+        },
+      },
+    };
+  });
   const schoolPickups = input.schoolPickups
     .filter((row) => briefingSchoolPickupIsCurrent(row, timeZone, now))
     .map((row) => {
@@ -643,6 +724,7 @@ export function selectMorningStack(input: {
     ...shipments,
     ...commitments,
     ...calendarMoments,
+    ...calendarFindings,
     ...schoolPickups,
     ...schoolCare,
     ...weatherMoments,

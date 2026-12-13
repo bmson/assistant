@@ -5,6 +5,7 @@ import {
   commitmentDueMomentKey,
   giftThankYouPartType,
   INVITATION_REMINDER_LIMIT,
+  isMorningCalendarFindingKey,
   momentReceiptId,
   morningBirthdayKey,
   morningGiftIdeaKey,
@@ -229,6 +230,12 @@ export async function readRankedMorningDeliveryClaims(
           hasSavedNotice: await matchesSavedReceipt(key),
         };
 
+      if (card.category === 'event' && isMorningCalendarFindingKey(key))
+        return {
+          kind: 'conflict-proposal',
+          momentKey: key,
+          hasSavedNotice: await matchesSavedReceipt(key),
+        };
       if (card.category === 'school' && /^morning-school-(?:pickup|care):[a-f0-9]{64}$/.test(key)) {
         const kind = key.startsWith('morning-school-pickup:')
           ? 'morning-school-pickup'

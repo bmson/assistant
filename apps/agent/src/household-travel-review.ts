@@ -220,6 +220,12 @@ export function householdTravelReviewReader(
           summary,
         },
       },
+      startsAt: target.start,
+      sources: [target, event].map(({ calendarId, eventId, start }) => ({
+        calendarId,
+        eventId,
+        start,
+      })),
       async stillCurrent() {
         if (!(await readTrip())) return false;
         const current = await readEvents();
