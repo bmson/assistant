@@ -841,7 +841,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     const sourceDay = new Date(+at + 5 * 24 * HOUR).toISOString().slice(0, 10);
     const cancellationIdentity = 'synthetic-cancelled-booking';
     const cancelledKey = emailBookingKey(agentId, cancellationIdentity);
-    await seedBooking();
+    const { bookingKey } = await seedBooking();
     await put('emailBookingOccurrences', {
       id: emailBookingOccurrenceId(agentId, cancelledKey),
       agentId,
@@ -991,8 +991,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     const payment = references.find((ref) => ref.get('morningPublication.kind') === kinds[2]);
     if (!payment) throw new Error('Missing exact payment suggestion');
     const paymentRow = payment.data();
-    const paymentPart = parts.find((part) => part.suggestionId === payment.id);
-    if (!paymentRow || !paymentPart) throw new Error('Missing attached payment part');
+    const paymentId = paymentRow?.id;
+    const paymentPart = parts.find((part) => part.suggestionId === paymentId);
+    if (typeof paymentId !== 'string' || !paymentRow || !paymentPart)
+      throw new Error('Missing attached payment part');
     const expectOnePayment = async () => {
       expect((await read()).deliveries).toContainEqual({
         label: 'Payment reminder suggestions',
@@ -1029,8 +1031,12 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     });
     await message.update({ parts: withoutStack, hiddenAt: null });
     const decisions = new FirestoreSuggestionDecisionRepository(store, agentId);
-    expect(await decisions.decide(payment.id, 'dismissed')).toEqual({ ok: true });
+    expect(await decisions.decide(paymentId, 'dismissed')).toEqual({ ok: true });
     expect(await read()).toEqual(report);
+    expect(await persistence.suggestions.supersedeBooking(agentId, bookingKey, asOf)).toBe(1);
+    expect((await read()).deliveries).toEqual(
+      report.deliveries?.filter(({ label }) => label !== 'Booking suggestions'),
+    );
     expect(await runDueSchedules(repository, 'UTC', { now: at })).toEqual([]);
     expect((await store.doc('schedules', scheduleId).get()).get('lastRunAt')).toBeDefined();
   }, 40_000);
