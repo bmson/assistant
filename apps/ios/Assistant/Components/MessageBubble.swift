@@ -1595,6 +1595,7 @@ enum MessageResponseCard: Identifiable {
             var sourceURL: URL? = nil
             var sourceLabel: String = "Open source message"
             var invitationRsvpSignalId: String? = nil
+            var commitmentActionID: String? = nil
         }
         struct Overlap: Hashable {
             let title: String
@@ -1697,7 +1698,8 @@ enum MessageResponseCard: Identifiable {
                                 title: text(item, "title"), detail: text(item, "detail"), meta: text(item, "meta"),
                                 sourceURL: sourceURL,
                                 sourceLabel: sourceLabel,
-                                invitationRsvpSignalId: signalId?.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil ? signalId : nil
+                                invitationRsvpSignalId: signalId?.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil ? signalId : nil,
+                                commitmentActionID: ChatMessage.savedMorningCommitmentActionID(item)
                             )
                         }
                             .filter { !$0.title.isEmpty }
@@ -3204,7 +3206,8 @@ struct RichResponseCards: View {
                 generatedCard(card)
             case let .briefing(card):
                 BriefingCardView(card: card, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone, invitationRsvpMessageId: savedMessageId,
-                                 openApprovals: invitationRsvpOpenApprovals)
+                                 openApprovals: invitationRsvpOpenApprovals,
+                                 savedCommitmentActionCardIDs: savedCommitmentActionCardIDs)
                     .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 22)
             case let .scoreboard(_, title, games, fetchedAt, pollSeconds, live):
                 ScoreboardCardView(title: title, initialGames: games, fetchedAt: fetchedAt,

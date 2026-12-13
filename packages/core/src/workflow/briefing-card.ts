@@ -48,6 +48,7 @@ export interface BriefingListItem {
   title: string;
   /** Occurrence identity for a row backed by a publication receipt. */
   publishedMomentKey?: string;
+  commitmentAction?: import('@assistant/persistence').MorningCommitmentRowAction;
   source?: { href: string; label?: 'Open booking email' | 'Open bill email' | 'Review invitation' };
   invitationEmailReply?: import('@assistant/persistence').InvitationEmailReplyAnchor;
   invitationProviderRsvp?: import('@assistant/persistence').InvitationReminder['providerRsvp'];
@@ -369,6 +370,7 @@ export function listSection(
       ...(item.meta && tidy(item.meta) ? { meta: tidy(item.meta) } : {}),
       ...(item.source ? { source: item.source } : {}),
       ...(item.birthdaySource ? { birthdaySource: item.birthdaySource } : {}),
+      ...(item.commitmentAction ? { commitmentAction: item.commitmentAction } : {}),
     }))
     .filter((item) => item.title);
   return kept.length ? { type, title, items: kept } : undefined;

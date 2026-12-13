@@ -66,8 +66,10 @@ import {
   type InvitationReminderSlot,
   inMomentHorizon,
   isMorningCalendarChangeKey,
+  MORNING_COMMITMENT_SECTION,
   morningBirthdayKey,
   morningCalendarBirthdayKey,
+  morningCommitmentRowAction,
   morningGiftIdeaKey,
   morningGiftThanksKey,
   type OwnerNoticeDecisionFenceResult,
@@ -2905,6 +2907,33 @@ async function composeBriefing(
         calendarOverlapBriefingItems(items, remainingCount, agent.timezone),
       );
     };
+    const ordinaryCommitmentRows = () =>
+      briefingLifeContext(
+        {
+          commitments: legacyCommitments(stackCommitments).filter(
+            (row) => !(morningStack && rankingV2 && rankedCard(morningCommitmentKey(row))),
+          ),
+        },
+        now,
+        agent.timezone,
+        (row) => {
+          const cardId = morningCommitmentKey(row);
+          if (
+            !morningStack ||
+            rankedCard(cardId) ||
+            !eligibleRankedPromise(row, now) ||
+            !Number.isFinite(+row.updatedAt)
+          )
+            return;
+          const action = morningCommitmentRowAction.safeParse({
+            cardId,
+            id: row.id,
+            dueAt: row.dueAt.toISOString(),
+            expectedUpdatedAt: row.updatedAt.toISOString(),
+          });
+          if (action.success) return action.data;
+        },
+      ).commitments;
     const buildSections = async (publishing = false) =>
       [
         briefingAgenda?.type === 'agenda' && briefingAgenda.items.length > 0
@@ -2970,21 +2999,7 @@ async function composeBriefing(
         ),
         unrankedSchool(),
         unrankedInvitations(),
-        listSection(
-          'attention',
-          'Commitments to follow through',
-          morningStack && rankingV2
-            ? briefingLifeContext(
-                {
-                  commitments: legacyCommitments(stackCommitments).filter(
-                    (row) => !rankedCard(morningCommitmentKey(row)),
-                  ),
-                },
-                now,
-                agent.timezone,
-              ).commitments
-            : life.commitments,
-        ),
+        listSection('attention', MORNING_COMMITMENT_SECTION, ordinaryCommitmentRows()),
         listSection('attention', 'Needs you', [
           ...pending.map((row) => ({ title: row.summary, meta: row.shortCode })),
           ...attention.map((row) => ({
@@ -3390,6 +3405,15 @@ async function composeBriefing(
         deliveries.length
           ? opts.shipmentAudit?.(verdict, deliveries, at).catch(() => undefined)
           : undefined;
+      const ordinaryCommitmentIds = new Set(
+        card.sections.flatMap((section) =>
+          section.type === 'attention' && section.title === MORNING_COMMITMENT_SECTION
+            ? section.items.flatMap(({ commitmentAction }) =>
+                commitmentAction ? [commitmentAction.id] : [],
+              )
+            : [],
+        ),
+      );
       await auditShipment('eligible', new Date());
       let publication: OwnerNoticeDecisionFenceResult;
       try {
@@ -3453,6 +3477,9 @@ async function composeBriefing(
                     ({ data }) =>
                       data.category === 'commitment' && data.id === morningCommitmentKey(row),
                   ),
+                ),
+                ordinaryMorningCommitments: stackCommitments.filter(({ id }) =>
+                  ordinaryCommitmentIds.has(id),
                 ),
               }
             : {}),

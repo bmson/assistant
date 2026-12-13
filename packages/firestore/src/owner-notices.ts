@@ -1190,28 +1190,38 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       const commitmentMomentKeys: string[] = [];
       const commitmentDigestIds = new Set(input.commitmentDigestIds);
       const commitmentDigests: Array<{ id: string; dueAt: Date; momentKey: string }> = [];
-      for (const expected of input.morningCommitments ?? []) {
+      const morningCandidates = [
+        ...(input.morningCommitments ?? []).map((expected) => ({ expected, revision: null })),
+        ...(input.ordinaryMorningCommitments ?? []).map((expected) => ({
+          expected,
+          revision: expected.updatedAt,
+        })),
+      ];
+      for (const { expected, revision } of morningCandidates) {
         if (!expected.dueAt) {
           inactiveMorningCommitmentIds.push(expected.id);
           continue;
         }
         const momentKey = commitmentDueMomentKey(expected.id, expected.dueAt);
-        const prior = await tx.get(
-          this.store
-            .collection('proactiveMoments')
-            .where('agentId', '==', this.agentId)
-            .where('momentKey', '==', momentKey)
-            .limit(1),
-        );
-        const digestKey = commitmentDigestIds.has(expected.id)
-          ? commitmentDigestMomentKey(expected.id, expected.dueAt)
-          : null;
+        const prior = revision
+          ? null
+          : await tx.get(
+              this.store
+                .collection('proactiveMoments')
+                .where('agentId', '==', this.agentId)
+                .where('momentKey', '==', momentKey)
+                .limit(1),
+            );
+        const digestKey =
+          !revision && commitmentDigestIds.has(expected.id)
+            ? commitmentDigestMomentKey(expected.id, expected.dueAt)
+            : null;
         const previousDigest = digestKey
           ? await tx.get(
               this.store.doc('commitmentDigestMentions', momentReceiptId(this.agentId, digestKey)),
             )
           : null;
-        if (digestKey ? previousDigest?.exists : !prior.empty) {
+        if (digestKey ? previousDigest?.exists : prior && !prior.empty) {
           inactiveMorningCommitmentIds.push(expected.id);
           continue;
         }
@@ -1220,12 +1230,14 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           this.store.doc('conversations', expected.conversationId),
           ...morningCommitmentSourceIds(expected).map((id) => this.store.doc('messages', id)),
         );
+        const row = current?.exists
+          ? decodeRecord<Records['commitments']>(current.data())
+          : undefined;
         if (
+          (revision && row?.updatedAt?.getTime() !== revision.getTime()) ||
           !morningCommitmentIsCurrent({
             expected,
-            current: current?.exists
-              ? decodeRecord<Records['commitments']>(current.data())
-              : undefined,
+            current: row,
             conversation: conversation?.exists
               ? decodeRecord<Records['conversations']>(conversation.data())
               : undefined,
@@ -1239,7 +1251,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           inactiveMorningCommitmentIds.push(expected.id);
         } else if (digestKey) {
           commitmentDigests.push({ id: expected.id, dueAt: expected.dueAt, momentKey: digestKey });
-        } else {
+        } else if (!revision) {
           commitmentMomentKeys.push(momentKey);
         }
       }

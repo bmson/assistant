@@ -1,17 +1,7 @@
 import { loadConfig } from '@assistant/config';
-import {
-  commitmentCanSnoozeForOneHour,
-  commitmentCardBinding,
-  commitmentDueMomentKey,
-  commitmentReminderOperationId,
-  commitmentSnoozeOperationId,
-} from '@assistant/persistence';
+import type { SavedCommitmentCardDecision } from '@assistant/persistence';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
-import {
-  getCommitmentReminderService,
-  hasCurrentCommitmentDueOccurrence,
-  savedOwnerAssistantMessageParts,
-} from '@/lib/server';
+import { savedCommitmentCard } from '@/lib/server';
 import {
   isMobileAuthed,
   mobileJson,
@@ -35,14 +25,13 @@ async function handle(request: Request) {
     !/^(?:morning-commitment|evening-commitment|commitment-due):[^\s/]{1,180}$/.test(cardId)
   )
     return mobileJson({ error: 'Invalid saved commitment card' }, { status: 400 });
-  const apply = request.method === 'POST';
-  let snooze = false;
-  if (apply) {
+  let decision: SavedCommitmentCardDecision | undefined;
+  if (request.method === 'POST') {
     const body = await readMobileMutationBody(request, ['action'], { allowEmptyObject: true });
     if (!body.ok) return body.response;
     if (body.value.action !== undefined && body.value.action !== 'snooze')
       return mobileJson({ error: 'Unsupported commitment action' }, { status: 400 });
-    snooze = body.value.action === 'snooze';
+    decision = body.value.action === 'snooze' ? 'snooze' : 'done';
     const config = loadConfig();
     if (
       config.RESTORE_REHEARSAL ||
@@ -53,48 +42,13 @@ async function handle(request: Request) {
   }
   const owner = await resolveAuthenticatedInstallationOwner();
   if (!owner.ok) return mobileJson({ error: 'Commitment unavailable' }, { status: 503 });
-  const agentId = owner.ownerId;
-  const parts = await savedOwnerAssistantMessageParts(agentId, conversationId, messageId);
-  const cards = parts.filter(
-    (part) =>
-      part?.type === 'data-card' &&
-      part.data?.kind === 'proactive-alert' &&
-      part.data?.category === 'commitment' &&
-      part.data?.id === cardId,
+  const state = await savedCommitmentCard(
+    { agentId: owner.ownerId, conversationId, messageId, cardId },
+    decision,
   );
-  const [card] = cards;
-  const binding = commitmentCardBinding.safeParse(card?.data?.commitmentAction);
-  const unavailable = () => mobileJson({ error: 'Commitment card unavailable' }, { status: 404 });
-  if (!binding.success || cards.length !== 1 || card.data.dueAt !== binding.data.dueAt)
-    return unavailable();
-  const { id, dueAt } = binding.data;
-  const due = new Date(dueAt);
-  if (
-    cardId !== `morning-commitment:${id}:${due.getTime()}` &&
-    cardId !== commitmentDueMomentKey(id, due) &&
-    !cardId.startsWith(`evening-commitment:${id}:`)
-  )
-    return unavailable();
-  const service = getCommitmentReminderService(agentId);
-  if (!snooze) {
-    const decision = {
-      ...binding.data,
-      operationId: commitmentReminderOperationId(agentId, binding.data),
-    };
-    const receipt = await service.decide('resolve-reminder', decision, apply);
-    if (receipt?.status === 'resolved') return mobileJson({ status: 'done', receipt });
-  }
-  if (snooze || !apply) {
-    const decision = {
-      ...binding.data,
-      operationId: commitmentSnoozeOperationId(agentId, binding.data),
-    };
-    const receipt = await service.decide('snooze-reminder', decision, apply);
-    if (receipt?.status === 'snoozed') return mobileJson({ status: 'snoozed', receipt });
-  }
-  return !apply && (await hasCurrentCommitmentDueOccurrence({ agentId, ...binding.data }))
-    ? mobileJson({ status: 'active', canSnooze: commitmentCanSnoozeForOneHour(dueAt, new Date()) })
-    : unavailable();
+  return state
+    ? mobileJson(state)
+    : mobileJson({ error: 'Commitment card unavailable' }, { status: 404 });
 }
 
 export const GET = handle;

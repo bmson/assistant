@@ -1096,6 +1096,16 @@ export function getCommitmentReminderService(ownerId: string) {
   );
 }
 
+export function savedCommitmentCard(
+  target: import('@assistant/persistence').SavedCommitmentCardTarget,
+  decision?: import('@assistant/persistence').SavedCommitmentCardDecision,
+) {
+  return new FirestoreCommitmentMutationRepository(
+    getFirestoreInstallationStore(),
+    target.agentId,
+  ).savedCard(target, decision);
+}
+
 async function queryFirestoreMobileDocumentPage(
   ownerId: string,
   limit: number,

@@ -11,6 +11,9 @@ export function briefingLifeContext(
   input: Pick<BriefingInputs, 'occasions' | 'commitments'>,
   now: Date,
   timeZone: string,
+  commitmentAction?: (
+    row: NonNullable<BriefingInputs['commitments']>[number],
+  ) => BriefingListItem['commitmentAction'],
 ): { occasions: BriefingListItem[]; commitments: BriefingListItem[] } {
   const today = new Intl.DateTimeFormat('en-CA', {
     timeZone,
@@ -67,12 +70,16 @@ export function briefingLifeContext(
       return true;
     })
     .slice(0, 5)
-    .map((row) => ({
-      title: tidy(row.title),
-      detail: row.dueAt
-        ? `Still open in your records; due ${ownerDate(row.dueAt.toISOString(), timeZone, now)}.`
-        : `Still open in your records; no update for at least ${staleDays(row.kind)} days. Check whether this still needs follow-through.`,
-      meta: row.dueAt && row.dueAt < now ? 'Past recorded due date' : 'Open commitment',
-    }));
+    .map((row) => {
+      const action = commitmentAction?.(row);
+      return {
+        title: tidy(row.title),
+        detail: row.dueAt
+          ? `Still open in your records; due ${ownerDate(row.dueAt.toISOString(), timeZone, now)}.`
+          : `Still open in your records; no update for at least ${staleDays(row.kind)} days. Check whether this still needs follow-through.`,
+        meta: row.dueAt && row.dueAt < now ? 'Past recorded due date' : 'Open commitment',
+        ...(action ? { commitmentAction: action } : {}),
+      };
+    });
   return { occasions, commitments };
 }

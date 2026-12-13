@@ -17,11 +17,18 @@ import {
   commitmentReminderResolution,
   commitmentReminderSnooze,
   commitmentWasRescheduled,
+  decideSavedCommitmentCard,
   isOwnerContextRepository,
   isOwnerTaskMemoryEphemeral,
+  morningCommitmentSourceIds,
+  morningCommitmentSourceIsVisible,
   type OwnerCommitment,
   type OwnerContextRepository,
   resolveCommitmentPatch,
+  type SavedCommitmentCardDecision,
+  type SavedCommitmentCardTarget,
+  savedCommitmentCardBinding,
+  savedCommitmentSnoozeDecision,
 } from '@assistant/persistence';
 import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -627,6 +634,80 @@ export async function resolveCommitment(
     )
     .returning({ id: commitments.id });
   return rows.length === 1;
+}
+
+export function readOrDecidePostgresSavedCommitmentCard(
+  db: Db,
+  target: SavedCommitmentCardTarget,
+  decision?: SavedCommitmentCardDecision,
+  clock = () => new Date(),
+) {
+  const { agentId } = target;
+  return db.transaction(async (tx) => {
+    await lockPostgresPrivacyObservationFence(tx, agentId);
+    const [saved] = await tx
+      .select({ parts: messages.parts })
+      .from(messages)
+      .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+      .where(
+        and(
+          eq(messages.id, target.messageId),
+          eq(conversations.id, target.conversationId),
+          eq(conversations.agentId, agentId),
+          eq(conversations.channel, 'chat'),
+          eq(messages.role, 'assistant'),
+          eq(messages.origin, 'assistant'),
+          isNull(messages.hiddenAt),
+        ),
+      )
+      .for('share');
+    const binding = savedCommitmentCardBinding(saved?.parts, target.cardId);
+    if (!binding) return null;
+    const scope = and(eq(commitments.id, binding.id), eq(commitments.agentId, agentId));
+    const [row] = await tx.select().from(commitments).where(scope).for('update');
+    if (!row) return null;
+    if (target.cardId.startsWith('morning-commitment:')) {
+      const sourceIds = morningCommitmentSourceIds(row);
+      if (!sourceIds.length) return null;
+      const [sourceChat] = await tx
+        .select()
+        .from(conversations)
+        .where(and(eq(conversations.id, row.conversationId), eq(conversations.agentId, agentId)))
+        .for('share');
+      if (!sourceChat) return null;
+      const sources = await tx
+        .select()
+        .from(messages)
+        .where(and(eq(messages.conversationId, sourceChat.id), inArray(messages.id, sourceIds)))
+        .for('share');
+      if (!morningCommitmentSourceIsVisible(row, agentId, sourceChat, sources)) return null;
+    }
+    const snooze = savedCommitmentSnoozeDecision(agentId, binding);
+    const [prior] = await tx
+      .select()
+      .from(commitmentSnoozeReceipts)
+      .where(
+        and(
+          eq(commitmentSnoozeReceipts.commitmentId, binding.id),
+          eq(commitmentSnoozeReceipts.operationId, snooze.operationId),
+        ),
+      );
+    const result = decideSavedCommitmentCard(row, binding, prior?.receipt, clock(), decision);
+    if (result?.snooze?.patch) {
+      await tx.update(commitments).set(result.snooze.patch).where(scope);
+      await tx.insert(commitmentSnoozeReceipts).values({
+        commitmentId: row.id,
+        operationId: snooze.operationId,
+        receipt: result.snooze.receipt,
+      });
+    }
+    if (result?.done?.patch)
+      await tx
+        .update(commitments)
+        .set({ ...result.done.patch, notificationResolveReceipt: result.done.receipt })
+        .where(scope);
+    return result?.state ?? null;
+  });
 }
 
 export function resolveCommitmentReminder(

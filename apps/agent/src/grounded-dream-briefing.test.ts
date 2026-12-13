@@ -3,6 +3,11 @@ import { getChatConversationView, pulseCardRating } from '@assistant/application
 import { profileMemoryCommands } from '@assistant/application/profile';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { type ExecutorDeps, executeTask, runBriefing } from '@assistant/core';
+import {
+  maintainCommitments,
+  readOrDecidePostgresSavedCommitmentCard,
+  resolveCommitment,
+} from '@assistant/core/memory/commitments';
 import { runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
   agents,
@@ -31,6 +36,8 @@ import {
   createFirestoreProfileMemoryCommandPersistence,
   embeddingSpaceKey,
   FirestoreApplicationChatPersistence,
+  FirestoreCommitmentMaintenanceRepository,
+  FirestoreCommitmentMutationRepository,
   FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
   firestorePulseCardRatings,
@@ -49,8 +56,12 @@ import {
   type GoogleCalendarConnectionState,
   type HouseholdHandoffRecord,
   momentReceiptId,
+  morningCommitmentCardId,
   notificationLeg,
   type Records,
+  type SavedCommitmentCardDecision,
+  type SavedCommitmentCardTarget,
+  savedCommitmentCardBinding,
   savedMorningStackParts,
 } from '@assistant/persistence';
 import { and, eq } from 'drizzle-orm';
@@ -1682,6 +1693,180 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               }),
             );
           }
+          vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'false');
+          resetConfigForTest();
+          setClock(store ? '2027-02-04T15:45:00Z' : '2027-02-01T15:45:00Z');
+          ordinaryNews = true;
+          repeatedCalendarChanges = false;
+          readHandoff = undefined;
+          const actions = store ? new FirestoreCommitmentMutationRepository(store, agentId) : null;
+          const action = (
+            target: SavedCommitmentCardTarget,
+            choice?: SavedCommitmentCardDecision,
+          ) =>
+            store
+              ? actions!.savedCard(target, choice)
+              : readOrDecidePostgresSavedCommitmentCard(db, target, choice, () => clock);
+          const ordinaryDue = new Date(+clock + 8 * 60 * 60_000);
+          const ordinary = await Promise.all(
+            ['Return a studio pass', 'Bring a library map', 'Collect the hall key'].map(
+              async (title) => {
+                const prompt = {
+                  ...source,
+                  id: randomUUID(),
+                  text: `I will ${title.toLowerCase()}.`,
+                };
+                const row = {
+                  ...promise,
+                  id: randomUUID(),
+                  title,
+                  dueAt: ordinaryDue,
+                  sourceMessageId: prompt.id,
+                  sourceOccurrenceKey: `v1:${agentId}:${conversation.id}:promise:${prompt.id}`,
+                  contentHash: randomUUID(),
+                  details: '',
+                  confidence: '1.00',
+                  updatedAt: clock,
+                };
+                if (store) {
+                  await store
+                    .doc('messages', prompt.id)
+                    .set(encodeRecord({ ...prompt, hiddenAt: null, createdAt: clock }));
+                  await store.doc('commitments', row.id).set(
+                    encodeRecord({
+                      ...row,
+                      resolvedAt: null,
+                      snoozedUntil: null,
+                      createdAt: clock,
+                    }),
+                  );
+                } else {
+                  await db.insert(messages).values(prompt);
+                  await db.insert(commitments).values(row);
+                }
+                return row;
+              },
+            ),
+          );
+          const ordinaryPublished = await briefing();
+          if (!ordinaryPublished.receipt) throw new Error('Missing ordinary Morning rows');
+          const saved = await partsFor(ordinaryPublished.receipt.messageId);
+          const targetFor = (id: string) => ({
+            agentId,
+            conversationId: ordinaryPublished.receipt!.conversationId,
+            messageId: ordinaryPublished.receipt!.messageId,
+            cardId: morningCommitmentCardId({ id, dueAt: ordinaryDue.toISOString() }),
+          });
+          expect(ordinaryPublished.receipt.morningStackCount).toBe(7);
+          for (const row of ordinary) {
+            const target = targetFor(row.id);
+            expect(
+              savedMorningStackParts(saved, ordinaryPublished.task.id)?.cards,
+            ).not.toContainEqual(expect.objectContaining({ id: target.cardId }));
+            expect(savedCommitmentCardBinding(saved, target.cardId)).toEqual({
+              id: row.id,
+              dueAt: ordinaryDue.toISOString(),
+              expectedUpdatedAt: row.updatedAt.toISOString(),
+            });
+            expect(await billLedger(commitmentDueMomentKey(row.id, ordinaryDue))).toEqual([]);
+          }
+          const [completeRow, wakeRow, independentRow] = ordinary;
+          if (!completeRow || !wakeRow || !independentRow)
+            throw new Error('Missing ordinary commitment fixture');
+          const exact = targetFor(completeRow.id);
+          expect(await action(exact)).toEqual({ status: 'active', canSnooze: true });
+          const foreignOwner = randomUUID();
+          if (!store) {
+            await db.insert(agents).values({
+              ...owner,
+              id: foreignOwner,
+              email: 'other-owner@example.test',
+              workspacePrefix: foreignOwner,
+            });
+          }
+          expect(await action({ ...exact, agentId: foreignOwner }, 'done')).toBeNull();
+          expect(await action({ ...exact, messageId: randomUUID() }, 'done')).toBeNull();
+          expect(
+            await action({ ...exact, cardId: targetFor(randomUUID()).cardId }, 'done'),
+          ).toBeNull();
+          const snoozed = await action(exact, 'snooze');
+          expect(snoozed).toMatchObject({ status: 'snoozed', canDone: true });
+          expect(await action(exact)).toEqual(snoozed);
+          const closed = await action(exact, 'done');
+          expect(closed).toMatchObject({ status: 'done', receipt: { id: completeRow.id } });
+          expect(await action(exact, 'done')).toEqual(closed);
+          expect(await action(exact)).toEqual(closed);
+          if (snoozed?.status !== 'snoozed') throw new Error('Missing fixed Snooze receipt');
+          expect(await action(exact, 'snooze')).toEqual({
+            ...closed,
+            operationReceipt: snoozed.receipt,
+          });
+
+          const wakeTarget = targetFor(wakeRow.id);
+          const wake = await action(wakeTarget, 'snooze');
+          if (wake?.status !== 'snoozed') throw new Error('Missing waking Snooze receipt');
+          const independent = targetFor(independentRow.id);
+          const independentlySnoozed = await action(independent, 'snooze');
+          if (independentlySnoozed?.status !== 'snoozed')
+            throw new Error('Missing independent Snooze receipt');
+          setClock(new Date(+clock + 60_000).toISOString());
+          // Close through the ordinary commitment editor, independent of the card receipt.
+          if (store) {
+            expect(await actions?.resolve(independentRow.id, 'Owner confirmed independently')).toBe(
+              true,
+            );
+          } else {
+            expect(
+              await resolveCommitment(
+                db,
+                agentId,
+                independentRow.id,
+                'Owner confirmed independently',
+              ),
+            ).toBe(true);
+          }
+          expect(await action(independent)).toEqual({ status: 'review' });
+          expect(await action(independent, 'snooze')).toEqual({
+            status: 'review',
+            operationReceipt: independentlySnoozed.receipt,
+          });
+          setClock(wake.receipt.snoozedUntil);
+          expect(await action(wakeTarget)).toEqual({ status: 'active', canSnooze: false });
+          if (store)
+            await maintainCommitments(
+              new FirestoreCommitmentMaintenanceRepository(store),
+              agentId,
+              clock,
+            );
+          else await maintainCommitments(db, agentId, clock);
+          expect(await action(wakeTarget)).toEqual({ status: 'review' });
+          expect(await action(wakeTarget, 'done')).toBeNull();
+          expect(await action(wakeTarget, 'snooze')).toEqual({
+            status: 'review',
+            operationReceipt: wake.receipt,
+          });
+          if (store)
+            await store
+              .doc('messages', wakeRow.sourceMessageId)
+              .update(encodeRecord({ hiddenAt: clock }));
+          else
+            await db
+              .update(messages)
+              .set({ hiddenAt: clock })
+              .where(eq(messages.id, wakeRow.sourceMessageId));
+          expect(await action(wakeTarget)).toBeNull();
+          expect(await action(wakeTarget, 'snooze')).toBeNull();
+          console.info(
+            'E4_ORDINARY_COMMITMENT_READBACK',
+            JSON.stringify({
+              driver,
+              saved: ordinaryPublished.receipt,
+              exact: exact.cardId,
+              snoozed,
+              closed,
+              wake: wake.receipt,
+            }),
+          );
         } finally {
           vi.unstubAllEnvs();
           resetConfigForTest();

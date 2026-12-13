@@ -600,6 +600,7 @@ struct SavedReminderOccurrenceAction: View {
 struct SavedCommitmentCardAction: View {
     let ownerTimeZone: TimeZone?
     let load: (CommitmentReminderDecision.Action?) async throws -> SavedCommitmentCardState?
+    @Environment(AppModel.self) private var model: AppModel?
     @State private var state: SavedCommitmentCardState?
     @State private var pending = false
     @State private var failed = false
@@ -612,6 +613,15 @@ struct SavedCommitmentCardAction: View {
                 Label(SavedSnoozeReceiptPresentation.label(
                     "Reminder snoozed", until: state?.receipt?.snoozedUntil, ownerTimeZoneID: ownerTimeZone?.identifier
                 ), systemImage: "clock").font(.caption)
+                if state?.canDone == true {
+                    decisionButton(pending ? "Saving…" : "Mark done", action: .resolve)
+                }
+            } else if state?.status == .review {
+                Text("Review the current commitment. This saved card may be out of date.").font(.caption)
+                if let model {
+                    Button("Review in Memory") { model.presentedRoute = .memory }
+                        .buttonStyle(AssistantActionButtonStyle(kind: .neutral, compact: true))
+                }
             } else if state?.status == .active {
                 AssistantFlowLayout(spacing: 8) {
                     if state?.canSnooze == true {
@@ -625,6 +635,18 @@ struct SavedCommitmentCardAction: View {
             }
         }
         .task { state = try? await load(nil) }
+        .task(id: state?.receipt?.snoozedUntil) {
+            guard state?.status == .snoozed,
+                  let raw = state?.receipt?.snoozedUntil,
+                  let wake = ISO8601DateFormatter.assistant.date(from: raw) else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, wake.timeIntervalSinceNow) + 0.25))
+                guard !pending else { return }
+                let updated = try await load(nil)
+                guard !pending, !Task.isCancelled else { return }
+                state = updated
+            } catch { }
+        }
     }
 
     private func decisionButton(_ title: String, action: CommitmentReminderDecision.Action) -> some View {
@@ -639,7 +661,9 @@ struct SavedCommitmentCardAction: View {
                     catch is CancellationError { return }
                     catch { saved = try await load(nil) }
                     state = saved
-                    failed = saved?.status != (action == .snooze ? .snoozed : .done)
+                    failed = action == .snooze
+                        ? saved?.status != .snoozed && saved?.operationReceipt?.status != "snoozed"
+                        : saved?.status != .done
                 } catch is CancellationError {
                     return
                 } catch {

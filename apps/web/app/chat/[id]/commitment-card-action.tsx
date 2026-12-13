@@ -3,10 +3,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { savedSnoozeTimeLabel } from '@/lib/saved-card-time';
 
-type State =
+type State = (
   | { status: 'active'; canSnooze?: boolean }
   | { status: 'done' }
-  | { status: 'snoozed'; receipt: { snoozedUntil: string } };
+  | { status: 'snoozed'; canDone?: boolean; receipt: { snoozedUntil: string } }
+  | { status: 'review' }
+) & { operationReceipt?: { status?: 'snoozed' } };
 type Action = 'done' | 'snooze';
 
 export function CommitmentCardAction({
@@ -26,6 +28,7 @@ export function CommitmentCardAction({
   const [failed, setFailed] = useState(false);
   const inflight = useRef(false);
   const revision = useRef(0);
+  const wake = state?.status === 'snoozed' ? state.receipt.snoozedUntil : undefined;
 
   useEffect(() => {
     let disposed = false;
@@ -46,6 +49,27 @@ export function CommitmentCardAction({
     };
   }, [endpoint]);
 
+  useEffect(() => {
+    if (!wake) return;
+    let disposed = false;
+    const timer = window.setTimeout(
+      () => {
+        if (inflight.current) return;
+        const startedAt = ++revision.current;
+        void read(endpoint)
+          .then((next) => {
+            if (!disposed && startedAt === revision.current) setState(next);
+          })
+          .catch(() => {});
+      },
+      Math.min(60 * 60_000, Math.max(250, Date.parse(wake) - Date.now() + 250)),
+    );
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
+  }, [endpoint, wake]);
+
   async function decide(action: Action) {
     if (inflight.current) return;
     inflight.current = true;
@@ -55,7 +79,11 @@ export function CommitmentCardAction({
     try {
       const saved = await read(endpoint, action).catch(() => read(endpoint));
       setState(saved);
-      setFailed(saved?.status !== (action === 'snooze' ? 'snoozed' : 'done'));
+      setFailed(
+        action === 'snooze'
+          ? saved?.status !== 'snoozed' && saved?.operationReceipt?.status !== 'snoozed'
+          : saved?.status !== 'done',
+      );
     } catch {
       setFailed(true);
     } finally {
@@ -77,9 +105,12 @@ export function CommitmentCardAction({
           {wakeLabel ? `Reminder snoozed until ${wakeLabel}` : 'Reminder snoozed'}
         </p>
       ) : null}
-      {state?.status === 'active' ? (
+      {state?.status === 'review' ? (
+        <p role="status">Review the current commitment. This saved card may be out of date.</p>
+      ) : null}
+      {state?.status === 'active' || (state?.status === 'snoozed' && state.canDone) ? (
         <div className="flex flex-wrap gap-2">
-          {state.canSnooze ? (
+          {state.status === 'active' && state.canSnooze ? (
             <button
               type="button"
               className={actionClass}
@@ -121,7 +152,8 @@ async function read(endpoint: string, action?: Action): Promise<State | null> {
   if (result.status === 404) return null;
   if (!result.ok) throw new Error('Commitment card unavailable');
   const state = await result.json();
-  if (state.status === 'active' || state.status === 'done') return state;
+  if (state.status === 'active' || state.status === 'done' || state.status === 'review')
+    return state;
   return state.status === 'snoozed' && Number.isFinite(Date.parse(state.receipt?.snoozedUntil))
     ? state
     : null;

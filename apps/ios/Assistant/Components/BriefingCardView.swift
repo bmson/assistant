@@ -22,6 +22,7 @@ struct BriefingCardView: View {
     let card: MessageResponseCard.BriefingCard
     private let invitationRsvpMessageId: String?
     private let openApprovals: (() -> Void)?
+    private let savedCommitmentActionCardIDs: Set<String>
 
     @Environment(AppModel.self) private var model: AppModel?
     @State private var isSyncingPhoneCalendars = false
@@ -57,11 +58,13 @@ struct BriefingCardView: View {
     private let ownerTimeZoneID: String?
 
     init(card: MessageResponseCard.BriefingCard, ownerTimeZoneID: String? = nil,
-         invitationRsvpMessageId: String? = nil, openApprovals: (() -> Void)? = nil) {
+         invitationRsvpMessageId: String? = nil, openApprovals: (() -> Void)? = nil,
+         savedCommitmentActionCardIDs: Set<String> = []) {
         self.card = card
         self.ownerTimeZoneID = ownerTimeZoneID
         self.invitationRsvpMessageId = invitationRsvpMessageId
         self.openApprovals = openApprovals
+        self.savedCommitmentActionCardIDs = savedCommitmentActionCardIDs
     }
 
     var body: some View {
@@ -693,6 +696,13 @@ struct BriefingCardView: View {
             }
             if let messageId = invitationRsvpMessageId, let signalId = item.invitationRsvpSignalId {
                 InvitationRsvpRow(messageId: messageId, signalId: signalId, openApprovals: openApprovals)
+            }
+            if let messageId = invitationRsvpMessageId, let model, let cardId = item.commitmentActionID,
+               savedCommitmentActionCardIDs.contains(cardId) {
+                SavedCommitmentCardAction(ownerTimeZone: ownerTimeZoneID.flatMap(TimeZone.init(identifier:))) { action in
+                    try await model.savedCommitmentCard(messageId: messageId, cardId: cardId, action: action)
+                }
+                .id("\(messageId)/\(cardId)")
             }
         }
         let metadata = Text(item.meta)

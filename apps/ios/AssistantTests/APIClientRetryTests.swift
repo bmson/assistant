@@ -9618,6 +9618,7 @@ extension APIClientRetryTests {
         let expectedUpdatedAt = "2037-05-02T19:00:00.000Z"
         let cardId = "morning-commitment:\(commitmentId):2124990000000"
         let oldCardId = "morning-commitment:\(notificationSideID):2124990000000"
+        let ordinaryCardId = "morning-commitment:\(notificationOtherID):2124990000000"
         let message = ChatMessage(id: messageId, role: .assistant, parts: [
             .init(type: "data-card", data: .object([
                 "kind": .string("proactive-alert"), "category": .string("commitment"),
@@ -9631,8 +9632,21 @@ extension APIClientRetryTests {
                 "kind": .string("proactive-alert"), "category": .string("commitment"),
                 "id": .string(oldCardId), "title": .string("An older saved card without a binding"),
             ])),
+            .init(type: "data-card", data: .object([
+                "kind": .string("briefing"), "id": .string("fixture-briefing"),
+                "sections": .array([.object([
+                    "type": .string("attention"), "title": .string("Commitments to follow through"),
+                    "items": .array([.object([
+                        "title": .string("Return the studio pass"),
+                        "commitmentAction": .object([
+                            "cardId": .string(ordinaryCardId), "id": .string(notificationOtherID),
+                            "dueAt": .string(dueAt), "expectedUpdatedAt": .string(expectedUpdatedAt),
+                        ]),
+                    ])]),
+                ])]),
+            ])),
         ])
-        XCTAssertEqual(message.savedCommitmentActionCardIDs, [cardId])
+        XCTAssertEqual(message.savedCommitmentActionCardIDs, [cardId, ordinaryCardId])
         let conversation = notificationConversation(notificationSideID, messages: [message])
         StubURLProtocol.prime([.success(status: 200, body: try JSONEncoder().encode(conversation))])
         let opened = await model.openConversation(id: notificationSideID)
@@ -9668,6 +9682,35 @@ extension APIClientRetryTests {
             if method == "POST" {
                 XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: body), ["action": "snooze"])
             }
+        }
+
+        let inSnooze = Data("""
+            {"status":"snoozed","canDone":true,"receipt":{"id":"\(notificationOtherID)","dueAt":"\(dueAt)",
+            "expectedUpdatedAt":"\(expectedUpdatedAt)","operationId":"\(notificationSideID)",
+            "status":"snoozed","snoozedUntil":"\(wakeAt)"}}
+            """.utf8)
+        let closed = Data(#"{"status":"done"}"#.utf8)
+        StubURLProtocol.prime([
+            .success(status: 200, body: inSnooze),
+            .success(status: 200, body: closed),
+            .success(status: 200, body: Data(#"{"status":"review"}"#.utf8)),
+        ])
+        let ordinary = try await model.savedCommitmentCard(
+            messageId: messageId, cardId: ordinaryCardId, action: nil
+        )
+        XCTAssertEqual(ordinary?.canDone, true)
+        let done = try await model.savedCommitmentCard(
+            messageId: messageId, cardId: ordinaryCardId, action: .resolve
+        )
+        XCTAssertEqual(done?.status, .done)
+        let review = try await model.savedCommitmentCard(
+            messageId: messageId, cardId: ordinaryCardId, action: nil
+        )
+        XCTAssertEqual(review?.status, .review)
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET", "POST", "GET"])
+        for (_, url, _, _) in StubURLProtocol.requests {
+            XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.last,
+                           URLQueryItem(name: "cardId", value: ordinaryCardId))
         }
 
         StubURLProtocol.prime([])

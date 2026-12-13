@@ -174,6 +174,8 @@ export interface OwnerNoticeDecisionFenceInput {
   securityIncidents: readonly { incidentId: string; revision: number }[];
   newsBriefing?: NewsBriefingFence;
   morningCommitments?: readonly MorningCommitment[];
+  /** Rows with action authority that do not claim a ranked or interrupt receipt. */
+  ordinaryMorningCommitments?: readonly (MorningCommitment & { updatedAt: Date })[];
   /** Exact fixed Pulse lead keys from the selected morning Calendar cards. */
   morningCalendarLeadKeys?: readonly string[];
   /** Bounded window of each selected Calendar conflict card. */
