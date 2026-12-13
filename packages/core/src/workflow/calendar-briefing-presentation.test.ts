@@ -675,7 +675,11 @@ describe('calendar day and practical briefing fidelity', () => {
     const response = verifiedReadResponse(dstRequest, evidence([berlinDay], true, dstRequest));
 
     expect(response).toContain('2026\\-11\\-01 \\(Europe/Berlin\\)');
-    expect(response).toContain('local Sun 1 Nov 12:00 AM–3:00 PM');
+    expect(calendarSourceInterval(berlinDay)).toEqual({
+      start: Date.parse('2026-10-31T23:00:00Z'),
+      end: Date.parse('2026-11-01T23:00:00Z'),
+    });
+    expect(response).toContain('local Sun 1 Nov 12:00 AM GMT\\-7–3:00 PM GMT\\-8');
     expect(response).toContain('event?eid=dst-berlin-day');
   });
 

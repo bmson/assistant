@@ -31,7 +31,7 @@ export async function prospectiveSettingsBrowser({
   space: unknown;
   output: string;
   browserMode?: boolean;
-  family?: 'calendar' | 'commitment' | 'shipment' | 'school';
+  family?: 'calendar' | 'commitment' | 'shipment' | 'school' | 'renewal';
 }) {
   const timeLimit = process.env.H2_PROSPECTIVE_SHARED_COMPILER === '1' ? 720_000 : 240_000;
   const socket = createServer();
@@ -73,7 +73,8 @@ export async function prospectiveSettingsBrowser({
         ASSISTANT_WORKSPACE_ID: installationId,
         FIRESTORE_AGENT_ID: agentId,
         FIRESTORE_EMBEDDING_SPACE: JSON.stringify(space),
-        ASSISTANT_MODULES: 'calendar',
+        ASSISTANT_MODULES: family === 'renewal' ? 'google' : 'calendar',
+        EMAIL_INGEST_MODE: 'direct',
         QUEUE_DRIVER: 'local',
         ASSISTANT_EMAIL: 'pulse@example.test',
         OWNER_EMAIL: ownerEmail,
@@ -133,21 +134,25 @@ export async function prospectiveSettingsBrowser({
     const kind = family === 'commitment' ? 'commitment-due' : 'event-lead';
     const otherKind = family === 'commitment' ? 'event-lead' : 'commitment-due';
     const enableButton =
-      family === 'school'
-        ? 'Enable school-form audit'
-        : family === 'shipment'
-          ? 'Enable shipment audit'
-          : family === 'commitment'
-            ? 'Enable commitment audit'
-            : 'Enable weekly audit';
+      family === 'renewal'
+        ? 'Enable renewal audit'
+        : family === 'school'
+          ? 'Enable school-form audit'
+          : family === 'shipment'
+            ? 'Enable shipment audit'
+            : family === 'commitment'
+              ? 'Enable commitment audit'
+              : 'Enable weekly audit';
     const withdrawButton =
-      family === 'school'
-        ? 'Withdraw school-form audit'
-        : family === 'shipment'
-          ? 'Withdraw shipment audit'
-          : family === 'commitment'
-            ? 'Withdraw commitment audit'
-            : 'Withdraw weekly audit';
+      family === 'renewal'
+        ? 'Withdraw renewal audit access'
+        : family === 'school'
+          ? 'Withdraw school-form audit'
+          : family === 'shipment'
+            ? 'Withdraw shipment audit'
+            : family === 'commitment'
+              ? 'Withdraw commitment audit'
+              : 'Withdraw weekly audit';
     const formName =
       family === 'school'
         ? 'Weekly school-form audit'
@@ -229,7 +234,14 @@ export async function prospectiveSettingsBrowser({
     const page = await context.newPage();
     const settings = async () => {
       await signIn(ownerEmail);
-      await page.goto(`${origin}/settings`, { timeout: timeLimit });
+      const reply = await page.goto(`${origin}/settings`, { timeout: timeLimit });
+      expect(reply?.status()).toBe(200);
+    };
+    const openImprovements = async () => {
+      await page
+        .getByRole('link', { name: 'Open weekly Improvements' })
+        .click({ timeout: timeLimit });
+      await page.waitForURL(url, { timeout: timeLimit });
     };
     return {
       close,
@@ -250,21 +262,21 @@ export async function prospectiveSettingsBrowser({
         await signIn('other@example.test');
         await checkDenied();
         await settings();
-        const link = page.getByRole('link', { name: 'Open weekly Improvements' });
-        await link.click({ timeout: timeLimit });
-        await page.waitForURL(url, { timeout: timeLimit });
+        await openImprovements();
         const article = page
           .locator('article')
           .filter({ hasText: `Week of ${report.startDate}` })
           .filter({
             hasText:
-              family === 'school'
-                ? 'Owner-authored school-form reminders'
-                : family === 'shipment'
-                  ? 'Verified shipment notices'
-                  : family === 'commitment'
-                    ? 'Commitment alerts'
-                    : 'In-person event leads',
+              family === 'renewal'
+                ? 'Verified renewal reminders'
+                : family === 'school'
+                  ? 'Owner-authored school-form reminders'
+                  : family === 'shipment'
+                    ? 'Verified shipment notices'
+                    : family === 'commitment'
+                      ? 'Commitment alerts'
+                      : 'In-person event leads',
           });
         await article.waitFor({ timeout: timeLimit });
         expect(
@@ -274,7 +286,7 @@ export async function prospectiveSettingsBrowser({
         ).toEqual(report.top.map(({ key }) => key));
         const body = await article.innerText();
         for (const text of countsOf(report)) expect(body).toContain(text);
-        if (family === 'shipment' || family === 'school') {
+        if (family === 'renewal' || family === 'shipment' || family === 'school') {
           const rows = await article.locator('[data-occurrence-key]').evaluateAll((nodes) =>
             nodes.map((node) => ({
               key: node.getAttribute('data-occurrence-key'),
@@ -287,9 +299,11 @@ export async function prospectiveSettingsBrowser({
               key,
               deadline,
               reason:
-                family === 'school'
-                  ? 'School-form reminder could not be saved'
-                  : 'Shipment notice could not be saved',
+                family === 'renewal'
+                  ? 'Renewal reminder could not be saved'
+                  : family === 'school'
+                    ? 'School-form reminder could not be saved'
+                    : 'Shipment notice could not be saved',
             })),
           );
           await writeFile(
@@ -304,6 +318,7 @@ export async function prospectiveSettingsBrowser({
       },
       async withdraw() {
         await settings();
+        if (family === 'renewal') await openImprovements();
         await page.getByRole('button', { name: withdrawButton }).click({ timeout: timeLimit });
         await page.getByRole('button', { name: enableButton }).waitFor({ timeout: timeLimit });
         await page.goto(url, { timeout: timeLimit });
@@ -311,6 +326,12 @@ export async function prospectiveSettingsBrowser({
       },
       async enroll() {
         await settings();
+        if (family === 'renewal') {
+          await openImprovements();
+          await page.getByRole('button', { name: enableButton }).click({ timeout: timeLimit });
+          await page.getByRole('button', { name: withdrawButton }).waitFor({ timeout: timeLimit });
+          return;
+        }
         await page
           .getByRole('heading', { name: 'Settings', exact: true })
           .waitFor({ timeout: 30_000 });

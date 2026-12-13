@@ -55,6 +55,33 @@ describe('route card', () => {
     expect(formatDuration(5400)).toBe('1 hr 30 min');
   });
 
+  it.each([
+    [
+      '2026-11-26T07:45:00Z',
+      '2026-11-26T08:15:00Z',
+      'Nov 25, 2026, 11:45 PM GMT-8',
+      'Nov 26, 2026, 12:15 AM GMT-8',
+    ],
+    [
+      '2026-11-01T08:45:00Z',
+      '2026-11-01T09:15:00Z',
+      'Nov 1, 2026, 1:45 AM GMT-7',
+      'Nov 1, 2026, 1:15 AM GMT-8',
+    ],
+  ])(
+    'shows both endpoints for a saved 30-minute trip departing %s',
+    (departAt, arriveAt, leave, arrive) => {
+      const html = renderToStaticMarkup(
+        <ResponseCards
+          cards={[{ ...card, durationSeconds: 1800, departAt, arriveAt }]}
+          timeZone="America/Los_Angeles"
+        />,
+      );
+      expect(html).toContain('30 min');
+      expect(html).toContain(`leave ${leave}, arrive ${arrive}`);
+    },
+  );
+
   it('drops a link that does not go to Apple Maps', () => {
     const html = renderToStaticMarkup(
       <ResponseCards cards={[{ ...card, mapsUrl: 'https://evil.example/' }]} timeZone="UTC" />,

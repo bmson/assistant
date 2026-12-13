@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { executeTask, getAgent } from '@assistant/core';
@@ -22,9 +24,12 @@ import {
 import {
   createFirestoreExecutionPersistence,
   createFirestoreSignalRepository,
+  createFirestoreWeeklySignalAudit,
+  createFirestoreWeeklySignalCollection,
   FirestoreApplicationChatPersistence,
   FirestoreModelRoutingRepository,
   FirestoreScheduleRepository,
+  FirestoreWorkspaceImprovementRepository,
   firestoreSavedPulseDeliveryClaims,
   firestoreWeeklyRenewalSettings,
 } from '@assistant/firestore';
@@ -39,9 +44,13 @@ import {
   type Records,
   WEATHER_IMPACT_EVENING_SCHEDULE,
   WEEKLY_RECONNECT_SCHEDULE,
+  WEEKLY_RENEWAL_AUDIT,
+  WEEKLY_RENEWAL_AUDIT_SOURCE,
   WEEKLY_RENEWAL_LEAD_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
+  weeklyCollectorDefinition,
   weeklyRenewalGrantKey,
+  weeklyRenewalGrantRevision,
 } from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { eq } from 'drizzle-orm';
@@ -61,7 +70,9 @@ import { executorDeps } from './executor-deps.js';
 import { runFirestoreSweep } from './firestore-sweep.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 import { runPostgresSweep } from './postgres-sweep.js';
+import * as renewalAudit from './weekly-renewal-audit.js';
 import { weeklyReviewJob } from './weekly-review-job.js';
+import { prospectiveSettingsBrowser } from './weekly-signal-prospective-browser.fixture.js';
 
 const space = { provider: 'synthetic', model: 'renewal-sweep', dimensions: 1536, revision: '1' };
 const timeZone = 'America/Los_Angeles';
@@ -97,6 +108,10 @@ describe('monthly and weekly renewals through the scheduler', () => {
               name: 'Synthetic owner',
               email: ownerEmail,
               timezone: timeZone,
+              locale: 'en-US',
+              signature: '',
+              createdAt: now,
+              updatedAt: now,
             });
             const primaryId = randomUUID();
             await store.doc('conversations', primaryId).set({
@@ -830,6 +845,375 @@ describe('monthly and weekly renewals through the scheduler', () => {
               taskTemplate: row.taskTemplate,
             });
           }
+          if (store) {
+            // One fictional week, independent observation before each ordinary publisher slot.
+            now = new Date('2027-01-03T20:00:00Z');
+            expect(await scheduleRepo.setOwnerEnabled(agentId, weekly.id, true)).toBe(true);
+            expect(await scheduleRepo.setOwnerEnabled(agentId, supplemental.id, true)).toBe(true);
+            expect(await firestoreWeeklyRenewalSettings(store, agentId).set(true)).toBe(true);
+            const renewalGrantRevision = weeklyRenewalGrantRevision(
+              (await store.doc('maintenanceCursors', grantKey).get()).get('cursor'),
+            );
+            if (!renewalGrantRevision) throw new Error('Missing ordinary renewal opt-in');
+            const audit = createFirestoreWeeklySignalCollection(store, 'renewal');
+            const auditStore = createFirestoreWeeklySignalAudit(store);
+            const output = process.env.H2_RENEWAL_AUDIT_EVIDENCE;
+            const browser =
+              output && process.env.H2_RENEWAL_AUDIT_BROWSER === '1'
+                ? await prospectiveSettingsBrowser({
+                    driver,
+                    agentId,
+                    ownerEmail,
+                    installationId: store.installationId,
+                    space,
+                    output,
+                    family: 'renewal',
+                  })
+                : null;
+            try {
+              expect(await audit.current(agentId)).toBeNull();
+              if (browser) await browser.enroll?.();
+              else {
+                expect(
+                  await audit.change(
+                    agentId,
+                    null,
+                    {
+                      family: 'renewal',
+                      revision: randomUUID(),
+                      timeZone,
+                      accountId: WEEKLY_RENEWAL_AUDIT_SOURCE,
+                      calendarId: WEEKLY_RENEWAL_AUDIT_SOURCE,
+                      enrolledAt: now.toISOString(),
+                      renewalGrantRevision,
+                      renewalLeadScheduleId: supplemental.id,
+                      renewalReviewScheduleId: weekly.id,
+                    },
+                    now,
+                  ),
+                ).toBe(true);
+              }
+              const authority = await audit.current(agentId);
+              if (!authority) throw new Error('Missing renewal audit opt-in');
+              await runScheduleBatch(scheduleRepo, timeZone, { now });
+              const collector = weeklyCollectorDefinition('renewal').name;
+              const collect = async (date: string) => {
+                const task = await weeklyTask(date, collector);
+                expect(await executeWeekly(task)).toMatchObject({
+                  outcome: 'done',
+                  detail: 'Weekly audit evidence captured',
+                });
+              };
+              const rejectSave = async (task: Awaited<ReturnType<typeof weeklyTask>>) => {
+                const normalTransaction = store.db.runTransaction.bind(store.db);
+                const spy = vi
+                  .spyOn(store.db, 'runTransaction')
+                  .mockImplementation((operation, options) =>
+                    normalTransaction(async (tx) => {
+                      let renewalWrite = false;
+                      const create = tx.create.bind(tx);
+                      tx.create = ((ref, row) => {
+                        const name = (row as { name?: unknown })?.name;
+                        if (typeof name === 'string' && name.startsWith('weekly-renewal-delivery:'))
+                          renewalWrite = true;
+                        return create(ref, row);
+                      }) as typeof tx.create;
+                      const result = await operation(tx);
+                      if (renewalWrite)
+                        throw Object.assign(new Error('Synthetic atomic renewal rollback'), {
+                          code: 3,
+                        });
+                      return result;
+                    }, options),
+                  );
+                try {
+                  expect((await executeWeekly(task)).outcome).toBe('failed');
+                } finally {
+                  spy.mockRestore();
+                }
+                expect(await readWeekly(task.id)).toHaveLength(0);
+              };
+
+              for (let i = 0; i < 8; i++) await admit(`SYN-H2-CAPACITY-${i}`, '2027-01-08');
+              await collect('2027-01-06T01:40:00Z');
+              const held = await weeklyTask('2027-01-06T02:00:00Z', supplementalName);
+              expect((await executeWeekly(held)).outcome).toBe('done');
+              expect(renewalLinks((await readWeekly(held.id))[0]?.parts)).toHaveLength(7);
+
+              for (let i = 0; i < 6; i++) await admit(`SYN-H2-ROLLBACK-${i}`, '2027-01-09');
+              await collect('2027-01-07T01:40:00Z');
+              const failed = await weeklyTask('2027-01-07T02:00:00Z', supplementalName);
+              await rejectSave(failed);
+
+              const failAuditRead = async (
+                task: Awaited<ReturnType<typeof weeklyTask>>,
+                afterAbort: () => Promise<unknown>,
+              ) => {
+                const failure = new Error('Synthetic audit-only context read failure');
+                const secondRead = vi
+                  .spyOn(renewalAudit, 'renewalAuditContext')
+                  .mockRejectedValueOnce(failure);
+                const runTransaction = store.db.runTransaction.bind(store.db);
+                const boundary = vi
+                  .spyOn(store.db, 'runTransaction')
+                  .mockImplementation((operation, options) =>
+                    runTransaction(operation, options).catch(async (error: unknown) => {
+                      if (error === failure) await afterAbort();
+                      throw error;
+                    }),
+                  );
+                try {
+                  const result = await executeWeekly(task);
+                  expect(secondRead).toHaveBeenCalledTimes(1);
+                  return result;
+                } finally {
+                  boundary.mockRestore();
+                  secondRead.mockRestore();
+                }
+              };
+              const deliveryReceipt = async (
+                task: Awaited<ReturnType<typeof weeklyTask>>,
+                mail: string,
+              ) => {
+                const [notice] = await readWeekly(task.id);
+                if (!notice) throw new Error('Missing ordinary notice');
+                expect(renewalLinks(notice.parts)).toEqual([
+                  `https://mail.google.com/mail/u/0/#all/${mail}`,
+                ]);
+                const receipts = await store
+                  .collection('maintenanceCursors')
+                  .where('cursor', '==', notice.id)
+                  .get();
+                expect(receipts.size).toBe(1);
+                const [receipt] = receipts.docs;
+                if (!receipt) throw new Error('Missing canonical delivery receipt');
+                expect(receipt.get('name')).toMatch(/^weekly-renewal-delivery:/);
+                await runWeekly(task);
+                expect(await readWeekly(task.id)).toEqual([notice]);
+                return { noticeId: notice.id, receiptRef: receipt.id, taskId: task.id };
+              };
+
+              const readable = await admit('SYN-H2-AUDIT-READ-ERROR', '2027-01-10');
+              const revoked = await admit('SYN-H2-AUDIT-REVOKED-SOURCE', '2027-01-10');
+              await collect('2027-01-08T01:40:00Z');
+              const auditReadFailure = await weeklyTask('2027-01-08T02:00:00Z', supplementalName);
+              expect((await failAuditRead(auditReadFailure, () => withdraw(revoked))).outcome).toBe(
+                'done',
+              );
+              const readFailureReceipt = await deliveryReceipt(auditReadFailure, readable);
+
+              await admit('SYN-H2-RETRY', '2027-01-11');
+              await collect('2027-01-09T01:40:00Z');
+              const retry = await weeklyTask('2027-01-09T02:00:00Z', supplementalName);
+              await rejectSave(retry);
+              const resumed = await persistence.tasks.wakeTask(retry.id);
+              if (!resumed) throw new Error('Missing ordinary publisher retry');
+              expect((await executeTask(executorDeps(deps, clock), resumed.id)).outcome).toBe(
+                'done',
+              );
+              expect(renewalLinks((await readWeekly(retry.id))[0]?.parts)).toHaveLength(1);
+
+              const writable = await admit('SYN-H2-AUDIT-WRITE-ERROR', '2027-01-12');
+              await collect('2027-01-10T01:40:00Z');
+              const auditWriteFailure = await weeklyTask('2027-01-10T02:00:00Z', supplementalName);
+              const failAuditWrite = async (
+                task: Awaited<ReturnType<typeof weeklyTask>>,
+                outcome: 'rejected' | 'ack-lost',
+              ) => {
+                const runTransaction = store.db.runTransaction.bind(store.db);
+                let failures = 0;
+                const fault = vi
+                  .spyOn(store.db, 'runTransaction')
+                  .mockImplementation((operation, options) => {
+                    let writesAuditResult = false;
+                    return runTransaction(async (tx) => {
+                      writesAuditResult = false;
+                      const set = tx.set.bind(tx);
+                      tx.set = ((ref, row, ...settings) => {
+                        const evidence = (row as { evidence?: { verdict?: string } }).evidence;
+                        writesAuditResult ||=
+                          ref.path.includes('/weeklySignalEvidence/') &&
+                          evidence?.verdict === 'saved';
+                        return Reflect.apply(set, tx, [ref, row, ...settings]);
+                      }) as typeof tx.set;
+                      const result = await operation(tx);
+                      if (writesAuditResult && outcome === 'rejected') {
+                        failures++;
+                        throw Object.assign(new Error('Synthetic rejected audit write'), {
+                          code: 7,
+                        });
+                      }
+                      return result;
+                    }, options).then((result) => {
+                      if (writesAuditResult && outcome === 'ack-lost') {
+                        failures++;
+                        throw Object.assign(new Error('Synthetic commit acknowledgement loss'), {
+                          code: 14,
+                        });
+                      }
+                      return result;
+                    });
+                  });
+                try {
+                  const result = await executeWeekly(task);
+                  expect(failures).toBe(1);
+                  return result;
+                } finally {
+                  fault.mockRestore();
+                }
+              };
+              expect((await failAuditWrite(auditWriteFailure, 'rejected')).outcome).toBe('done');
+              const writeFailureReceipt = await deliveryReceipt(auditWriteFailure, writable);
+
+              const monday = await weeklyTask('2027-01-11T17:00:00Z', WEEKLY_RENEWAL_AUDIT.name);
+              expect(await executeWeekly(monday)).toMatchObject({
+                outcome: 'done',
+                detail: 'Weekly audit filed',
+              });
+              expect((await executeWeekly(monday)).outcome).toBe('not_claimable');
+              const reports = await auditStore.listReports(agentId, undefined, 'renewal');
+              expect(reports).toHaveLength(1);
+              const report = reports[0];
+              if (!report) throw new Error('No renewal audit report');
+              expect(report).toMatchObject({
+                startDate: '2027-01-04',
+                endDate: '2027-01-11',
+                eligible: 18,
+                delivered: 8,
+                quiet: 1,
+                misses: 6,
+                unresolved: 3,
+                coverage: 'partial',
+              });
+              const evidence = await audit.read(
+                agentId,
+                authority,
+                new Date('2027-01-04T08:00:00Z'),
+                now,
+                now,
+              );
+              const failing = evidence.find(
+                (entry) => entry.kind === 'renewal-lead-source' && entry.day === '2027-01-06',
+              );
+              if (failing?.kind !== 'renewal-lead-source')
+                throw new Error('No independent rollback cohort');
+              const ranked = failing.facts.map(({ key }) => key).sort();
+              expect(ranked).toHaveLength(6);
+              expect(report.top.map(({ key }) => key)).toEqual(ranked.slice(0, 5));
+              for (const row of report.top)
+                expect(row).toMatchObject({
+                  stage: 'delivery',
+                  deadline: '2027-01-07T08:00:00.000Z',
+                });
+              const isolatedReceipts = [readFailureReceipt, writeFailureReceipt];
+              const isolatedDays = ['2027-01-07', '2027-01-09'];
+              for (const [index, receipt] of isolatedReceipts.entries()) {
+                expect(
+                  evidence.flatMap((entry) =>
+                    entry.kind === 'renewal-lead-result' && entry.day === isolatedDays[index]
+                      ? [entry.verdict]
+                      : [],
+                  ),
+                ).toEqual(['attempt']);
+                expect(evidence).toContainEqual(
+                  expect.objectContaining({
+                    kind: 'renewal-lead-unbound-receipt',
+                    receiptRef: receipt.receiptRef,
+                  }),
+                );
+              }
+              expect(await auditStore.listReports(randomUUID(), undefined, 'renewal')).toEqual([]);
+              const proposals = new FirestoreWorkspaceImprovementRepository(store);
+              expect(await proposals.listOpen(agentId)).toEqual([]);
+              const saved = await store
+                .collection('improvementProposals')
+                .where('agentId', '==', agentId)
+                .get();
+              expect(saved.size).toBe(1);
+              await expect(
+                proposals.applyAction(agentId, saved.docs[0]?.get('id'), 'apply'),
+              ).rejects.toThrow('Weekly audit reports are read-only');
+              expect(JSON.stringify(report)).not.toMatch(
+                /SYN-H2|subscriptions@example|mail.google.com/,
+              );
+
+              if (browser) await browser.read(report);
+              // Change the privacy generation between the aborted audit transaction and fallback.
+              await admit('SYN-H2-AUDIT-PRIVACY-FENCE', '2027-01-15');
+              const privacyTask = await weeklyTask('2027-01-13T02:00:00Z', supplementalName);
+              const privacy = store.doc('privacyErasureJobs', agentId);
+              try {
+                expect(
+                  (
+                    await failAuditRead(privacyTask, () =>
+                      privacy.set({ agentId, status: 'complete' }),
+                    )
+                  ).outcome,
+                ).toBe('done');
+                expect(await readWeekly(privacyTask.id)).toEqual([]);
+              } finally {
+                await privacy.delete();
+              }
+              // A lost acknowledgement after commit must not cause an inline unaudited retry.
+              const ambiguous = await admit('SYN-H2-AUDIT-ACK-LOST', '2027-01-16');
+              const ambiguousTask = await weeklyTask('2027-01-14T02:00:00Z', supplementalName);
+              expect((await failAuditWrite(ambiguousTask, 'ack-lost')).outcome).toBe('failed');
+              const ambiguousReceipt = await deliveryReceipt(ambiguousTask, ambiguous);
+              const replayEvidence = await audit.read(
+                agentId,
+                authority,
+                new Date('2027-01-11T08:00:00Z'),
+                now,
+                now,
+              );
+              expect(
+                replayEvidence
+                  .flatMap((entry) =>
+                    entry.kind === 'renewal-lead-result' && entry.day === '2027-01-13'
+                      ? [entry.verdict]
+                      : [],
+                  )
+                  .sort(),
+              ).toEqual(['attempt', 'saved']);
+              // Withdrawing the ordinary reminder grant independently fences an existing audit.
+              expect(await firestoreWeeklyRenewalSettings(store, agentId).set(false)).toBe(true);
+              expect(await auditStore.listReports(agentId, undefined, 'renewal')).toEqual([]);
+              expect(
+                await audit.read(agentId, authority, new Date('2027-01-04T08:00:00Z'), now, now),
+              ).toEqual([]);
+              expect(await firestoreWeeklyRenewalSettings(store, agentId).set(true)).toBe(true);
+              expect(await auditStore.listReports(agentId, undefined, 'renewal')).toEqual([]);
+              if (browser) await browser.withdraw?.();
+              else
+                expect(await audit.change(agentId, authority.grant.revision, null, now)).toBe(true);
+              expect(await audit.current(agentId)).toBeNull();
+              if (output) {
+                mkdirSync(output, { recursive: true });
+                writeFileSync(
+                  join(output, 'firestore-renewal-audit.json'),
+                  JSON.stringify(
+                    {
+                      report,
+                      evidence,
+                      omittedTie: ranked[5],
+                      isolatedReceipts,
+                      ambiguousReceipt,
+                      privacyTaskId: privacyTask.id,
+                      sourceWithdrawalRechecked: true,
+                      privacyFenceRechecked: true,
+                      browser: Boolean(browser),
+                      productWithdrawalHidReport: true,
+                      auditWithdrawal: true,
+                    },
+                    null,
+                    2,
+                  ),
+                );
+              }
+            } finally {
+              await browser?.close();
+            }
+          }
           expect(notify).not.toHaveBeenCalled();
           expect(
             embed.mock.calls
@@ -841,7 +1225,7 @@ describe('monthly and weekly renewals through the scheduler', () => {
           await Promise.all([sql?.close(), store && disposeStore(store)]);
         }
       },
-      120_000,
+      process.env.H2_RENEWAL_AUDIT_BROWSER === '1' ? 720_000 : 120_000,
     );
   }
 });

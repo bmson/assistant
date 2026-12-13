@@ -64,12 +64,7 @@ function publicationCost(publication: ProactiveCostPublication) {
       incomplete = true;
   }
   const dispatchEvidence = dispatched || publication.modelCallObserved || events.length > 0;
-  if (
-    (publication.kind === 'evening-look-ahead' || publication.kind === 'renewal') &&
-    publication.noModelDispatch &&
-    dispatchEvidence
-  )
-    incomplete = true;
+  if (publication.noModelDispatch && dispatchEvidence) incomplete = true;
   const noDispatch = publication.noModelDispatch && !dispatchEvidence;
   return {
     hasPricedEvent,
@@ -179,8 +174,14 @@ export function proactivePublishingCostsView(
   }
 
   const byKind = new Map<string, { saved: number; shared: number; unknown: number }>();
+  const renewalPublicationKeys = new Set(
+    publications
+      .filter(({ kind, canonicalPublication }) => kind === 'renewal' && canonicalPublication)
+      .map(({ publicationKey }) => publicationKey),
+  );
   for (const claim of occurrences.values()) {
     if (!claim.hasSavedNotice) continue;
+    if (claim.kind === 'renewal' && renewalPublicationKeys.has(claim.momentKey)) continue;
     const label =
       claim.kind === 'renewal' && publications.some(({ kind }) => kind === 'renewal')
         ? 'Monthly renewals without task evidence'

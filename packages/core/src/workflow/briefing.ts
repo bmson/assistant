@@ -42,7 +42,9 @@ import {
   birthdayGiftOrderTarget,
   birthdayGiftPlanOrigin,
   birthdayGiftTarget,
+  birthdayReminderReceiptField,
   birthdayReminders,
+  birthdayStackLeadMomentKey,
   briefingDeliveryFromSource,
   briefingModelNotDispatched,
   type CalendarOccurrenceIdentity,
@@ -69,6 +71,7 @@ import {
   type SecurityIncidentAttentionCandidate,
   ShipmentPublicationRolledBack,
   schoolDeadlineDay,
+  schoolDeadlineMomentKey,
   schoolDeadlinesDue,
 } from '@assistant/persistence';
 import { parseCalendarSubjectAttribution } from '@assistant/persistence/calendar-household-day';
@@ -139,12 +142,18 @@ import { postgresDream } from './dream.js';
 import type { WeeklyCareReader } from './executor/care-read.js';
 import { type HouseholdHandoffReader, householdAgendaEvents } from './household-conflict.js';
 import {
+  birthdayReminderDisplay,
+  type CalendarBirthdayItem,
+  invitationReminderDisplay,
   MORNING_STACK_TARGET,
+  morningBirthdayKey,
+  morningCalendarBirthdayKey,
   morningCommitmentKey,
   morningSchoolCareKey,
   morningSchoolPickupKey,
   morningWeatherCardId,
   type RankedMorningWeather,
+  schoolDeadlineDisplay,
   schoolPickupDisplay,
   selectMorningStack,
 } from './morning-stack.js';
@@ -1200,7 +1209,7 @@ async function briefingInputsFromSql(
         .where(and(eq(watchFires.agentId, agentId), gte(watchFires.createdAt, since)))
         .orderBy(desc(watchFires.createdAt))
         .limit(MAX_WATCH_HITS),
-      createPostgresOccasionToolReadRepository(db).list(agentId),
+      createPostgresOccasionToolReadRepository(db).list(agentId, { includeReminderReceipts: true }),
       createPostgresOwnerContextRepository(db).listOpenCommitments({ agentId, now, limit: 60 }),
     ]);
   const currentMail = [];
@@ -1498,6 +1507,7 @@ async function composeBriefing(
     const morningStack = intendedDate !== undefined && opts.taskId !== undefined;
     if (morningStack) result.morningStackCount = 0;
     const mailConfig = loadConfig();
+    const rankingV2 = mailConfig.PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED;
     const rsvpSlot =
       opts.taskId &&
       occurrence?.due &&
@@ -1796,6 +1806,8 @@ async function composeBriefing(
       }
       const currentKeys = [...currentOccurrences.values(), ...discoveredDeliveries.keys()];
       if (groundedBill) currentKeys.push(groundedBill.momentKey);
+      if (rankingV2)
+        currentKeys.push(...schoolDeadlines.map((item) => schoolDeadlineMomentKey(item)));
       const futureKeys = [...futureOccurrences.values()];
       if (currentKeys.length || futureKeys.length) {
         // Known deliveries should not occupy ranking slots or reach the model.
@@ -1811,6 +1823,10 @@ async function composeBriefing(
           ({ id }) => !said.has(currentOccurrences.get(id) ?? futureOccurrences.get(id) ?? ''),
         );
         if (groundedBill && said.has(groundedBill.momentKey)) groundedBill = null;
+        if (rankingV2)
+          schoolDeadlines = schoolDeadlines.filter(
+            (item) => !said.has(schoolDeadlineMomentKey(item)),
+          );
         const priorDeliveries = deliveries.filter(({ momentKey }) => said.has(momentKey));
         if (priorDeliveries.length) {
           deliveries = deliveries.filter(({ momentKey }) => !said.has(momentKey));
@@ -1842,9 +1858,28 @@ async function composeBriefing(
         mailConfig.PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED,
       ),
     );
+    const birthdayLeadKeys = dueReminders.flatMap((source) => {
+      const key = birthdayStackLeadMomentKey(source);
+      return key ? [key] : [];
+    });
+    const birthdayHistory =
+      rankingV2 && birthdayLeadKeys.length
+        ? await morningPulse?.rankingState?.(agent.id, [], birthdayLeadKeys).catch(() => {
+            console.error('briefing: prior birthday lead receipts unavailable');
+            return null;
+          })
+        : null;
+    const priorBirthdayLeads = new Set(birthdayHistory?.saidKeys);
+    const unsaidReminders = dueReminders.filter((source) => {
+      const key = birthdayStackLeadMomentKey(source);
+      if (key) return !priorBirthdayLeads.has(key);
+      if (!rankingV2 || source.stage === 'ship-ahead' || source.stage === 'order') return true;
+      const row = birthdayRows.get(source.contactId)?.find(({ id }) => id === source.occasionId);
+      return row?.[birthdayReminderReceiptField(source.stage)] !== source.occurrence;
+    });
     const orderReminders = (
       await Promise.all(
-        dueReminders
+        unsaidReminders
           .filter(({ stage }) => stage === 'order')
           .slice(0, 6)
           .map(async (reminder) => {
@@ -1857,16 +1892,18 @@ async function composeBriefing(
       )
     ).flat();
     let reminders = [
-      ...dueReminders.filter(({ stage }) => stage === 'ship' || stage === 'wish'),
-      ...dueReminders.filter(({ stage }) => stage === 'prepare'),
-      ...dueReminders.filter(({ stage }) => stage === 'ship-ahead'),
+      ...unsaidReminders.filter(({ stage }) => stage === 'ship' || stage === 'wish'),
+      ...unsaidReminders.filter(({ stage }) => stage === 'prepare'),
+      ...unsaidReminders.filter(({ stage }) => stage === 'ship-ahead'),
       ...orderReminders,
     ].slice(0, 6);
     const calendarPrivacy = calendarDisplayProjection([
       ...(calendar?.events ?? []),
       ...(outdoorCalendar?.events ?? []),
     ]);
-    const calendarBirthdayItems = (window: BriefingCalendarWindow | null | undefined) =>
+    const calendarBirthdayItems = (
+      window: BriefingCalendarWindow | null | undefined,
+    ): CalendarBirthdayItem[] =>
       morningStack && window?.complete
         ? window.events.flatMap((event) => {
             const title = collapseWhitespace(event.summary);
@@ -1900,41 +1937,17 @@ async function composeBriefing(
         : [];
     let calendarBirthdays = calendarBirthdayItems(calendar).slice(0, 1);
     const reminderOccasionIds = new Set(reminders.map((source) => source.occasionId));
-    const occasionItems = (includeBirthdayReminders = true) =>
+    const occasionItems = (includeBirthdayReminders = true, rankedIds: readonly string[] = []) =>
       [
         ...reminders
           .filter(() => includeBirthdayReminders)
-          .map((source) => {
-            const name = truncateAtBoundary(collapseWhitespace(source.contactName), 120);
-            if (source.stage === 'prepare')
-              return {
-                title: `${name}’s birthday is tomorrow`,
-                detail: 'Get a birthday card ready if you’d like.',
-              };
-            const date = new Intl.DateTimeFormat('en-US', {
-              timeZone: 'UTC',
-              month: 'long',
-              day: 'numeric',
-            }).format(new Date(`${source.shipBy ?? source.due}T12:00:00Z`));
-            if (source.stage === 'ship-ahead')
-              return {
-                title: `Ship by ${date} · ${name}’s birthday`,
-                detail: 'Your saved shipping deadline is in three days.',
-              };
-            if (source.stage === 'order')
-              return {
-                title: `Order a gift for ${name}’s birthday`,
-                detail: 'If you’d like to send a gift, check the delivery date before ordering.',
-              };
-            return source.stage === 'ship'
-              ? {
-                  title: `Ship by ${date} · ${name}’s birthday`,
-                  detail:
-                    'If you’re sending a gift, aim to ship today based on your saved shipping lead.',
-                }
-              : { title: `${name}’s birthday`, detail: 'Wish them a happy birthday today.' };
-          }),
-        ...(includeBirthdayReminders ? calendarBirthdays : []),
+          .filter((source) => !rankedIds.includes(morningBirthdayKey(source)))
+          .map(birthdayReminderDisplay),
+        ...(includeBirthdayReminders
+          ? calendarBirthdays.filter(
+              (item) => !rankedIds.includes(morningCalendarBirthdayKey(item)),
+            )
+          : []),
         ...life.occasions,
       ].slice(0, 6);
     const lifeOccasions = visibleOccasions?.filter(
@@ -2183,7 +2196,6 @@ async function composeBriefing(
     const initialCalendar = projectCalendar(calendar);
     let { overlaps, conflicts, salient, briefingAgenda } = initialCalendar;
     const { duplicateListings } = initialCalendar;
-    const rankingV2 = mailConfig.PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED;
     const calendarLeadKeys = new Map<BriefingCalendarEvent, string>();
     const alreadyLedCalendar = new Set<string>();
     if (rankingV2 && calendar?.complete && morningStack) {
@@ -2217,6 +2229,10 @@ async function composeBriefing(
             schoolPickups: rankSchoolLogistics ? schoolPickups : [],
             schoolCare: rankSchoolLogistics ? schoolCare : [],
             morningWeather: rankedWeather,
+            birthdayReminders: rankingV2 ? reminders : [],
+            calendarBirthdays: rankingV2 ? calendarBirthdays : [],
+            invitations: rankingV2 ? invitationReminders : [],
+            schoolDeadlines: rankingV2 ? schoolDeadlines : [],
             displayEvent: displayCalendarEvent,
           })
         : { cards: [], calendarLeadKeys: [] };
@@ -2597,9 +2613,13 @@ async function composeBriefing(
     );
     const leadOptions = hasRankedLead
       ? stack.cards
-          // Protected school and weather details have in-app authority. Ranking does not
-          // give them model input authority.
-          .filter(({ data }) => data.category !== 'school' && data.category !== 'weather')
+          // Only these source categories have authority to appear in model input.
+          .filter(
+            ({ data }) =>
+              data.category === 'calendar' ||
+              data.category === 'commitment' ||
+              data.category === 'email',
+          )
           .map(({ data }) => truncateAtBoundary(`${data.title}. ${data.summary}`, 240))
       : [];
     if (
@@ -2618,7 +2638,9 @@ async function composeBriefing(
       )
     ) {
       // Ordinary mail can lead a scheduled briefing without exposing subjects or reminder details.
-      leadOptions.push(briefingHeadline(result));
+      leadOptions.push(
+        briefingHeadline({ ...result, personalOccasions: occasionItems(false).length }),
+      );
     }
     const shouldDraft = morningStack
       ? leadOptions.length > 0 && !hasPrivateBooking && !priorClaims
@@ -2691,7 +2713,12 @@ async function composeBriefing(
     }
     const fallbackLead = () => {
       if (news && !hasBriefingContent(claimedSecurity.length)) return 'Here’s your personal news.';
-      const first = stack.cards[0];
+      const first = stack.cards.find(
+        ({ data }) =>
+          data.category !== 'occasion' &&
+          data.category !== 'invitation' &&
+          !data.id.startsWith('school-form-deadline:'),
+      );
       if (first && !hasPrivateBooking) return first.data.title;
       if (
         !hasOtherNews(claimedSecurity.length, false) &&
@@ -2714,6 +2741,22 @@ async function composeBriefing(
     const ambient = await getAmbientBlock(portable?.ownerContext ?? db, agent.id, { now }).catch(
       () => undefined,
     );
+    const unrankedSchool = () => {
+      const items = schoolDeadlines
+        .filter((item) => !rankedCard(schoolDeadlineMomentKey(item)))
+        .map(schoolDeadlineDisplay);
+      return items.length
+        ? { type: 'attention' as const, title: 'School deadlines', items }
+        : undefined;
+    };
+    const unrankedInvitations = () => {
+      const items = invitationReminders
+        .filter(({ momentKey }) => !rankedCard(momentKey))
+        .map(invitationReminderDisplay);
+      return items.length
+        ? { type: 'attention' as const, title: 'RSVP reminders', items }
+        : undefined;
+    };
     const buildSections = async (publishing = false) =>
       [
         briefingAgenda?.type === 'agenda' && briefingAgenda.items.length > 0
@@ -2779,46 +2822,16 @@ async function composeBriefing(
             .filter((row) => !rankedCard(morningSchoolCareKey(row)))
             .map(({ item }) => item),
         ),
-        listSection('upcoming', 'People and important dates', occasionItems()),
-        schoolDeadlines.length
-          ? {
-              type: 'attention' as const,
-              title: 'School deadlines',
-              items: schoolDeadlines.map(
-                ({ cutoff, messageId, channelMessageId, providerMessageId }) => ({
-                  title: cutoff.formName,
-                  detail: `Due ${new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(cutoff.iso))}`,
-                  date: cutoff.iso,
-                  precision: cutoff.precision,
-                  source: {
-                    href: `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(providerMessageId)}`,
-                    messageId,
-                    channelMessageId,
-                    providerMessageId,
-                  },
-                }),
-              ),
-            }
-          : undefined,
-        invitationReminders.length
-          ? {
-              type: 'attention' as const,
-              title: 'RSVP reminders',
-              items: invitationReminders.map(
-                ({ title, deadline, providerMessageId, emailReply, providerRsvp }) => ({
-                  title,
-                  detail: 'RSVP requested · no confirmed response on record',
-                  ...(emailReply ? { invitationEmailReply: emailReply } : {}),
-                  ...(providerRsvp ? { invitationProviderRsvp: providerRsvp } : {}),
-                  ...(deadline ? { meta: `Reply by ${deadline}` } : {}),
-                  source: {
-                    label: 'Review invitation',
-                    href: `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(providerMessageId)}`,
-                  },
-                }),
-              ),
-            }
-          : undefined,
+        listSection(
+          'upcoming',
+          'People and important dates',
+          occasionItems(
+            true,
+            stack.cards.map(({ data }) => data.id),
+          ),
+        ),
+        unrankedSchool(),
+        unrankedInvitations(),
         listSection(
           'attention',
           'Commitments to follow through',
@@ -2905,9 +2918,23 @@ async function composeBriefing(
     const buildBody = () =>
       [
         briefingMarkdown(lead, sections),
-        ...stack.cards.map(
-          ({ data }) => `- ${data.title}. ${data.summary} ${data.details[0]?.value ?? ''}`,
-        ),
+        ...stack.cards.map(({ data }) => {
+          const next = data.details[0];
+          const action = next
+            ? next.label === 'Reply by'
+              ? ` ${next.label} ${next.value}.`
+              : ` ${next.value}`
+            : '';
+          const source = 'source' in data ? data.source : undefined;
+          const link =
+            source &&
+            typeof source === 'object' &&
+            'href' in source &&
+            typeof source.href === 'string'
+              ? ` · [${'label' in source && typeof source.label === 'string' ? source.label : 'Open source message'}](${source.href})`
+              : '';
+          return `- ${data.title}. ${data.summary}${action}${link}`;
+        }),
         ...deliveries
           .filter(({ momentKey }) => !stack.cards.some(({ data }) => data.id === momentKey))
           .map(
@@ -3037,6 +3064,7 @@ async function composeBriefing(
           })
           .catch(() => null);
         if (dropUnavailableCalendarBirthday(current)) {
+          stack = selectStack();
           result.composedFallback = true;
           lead = fallbackLead();
         }

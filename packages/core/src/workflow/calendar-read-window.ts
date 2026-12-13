@@ -3,7 +3,8 @@ import type { PersonalReadRequest } from './read-intent.js';
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const ISO_INSTANT = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/i;
 const boundaryFormatters = new Map<string, Intl.DateTimeFormat>();
-const MAX_BOUNDARY_FORMATTERS = 16;
+const offsetFormatters = new Map<string, Intl.DateTimeFormat>();
+const MAX_ZONE_FORMATTERS = 16;
 const field = (event: Record<string, unknown>, key: string) =>
   typeof event[key] === 'string' ? (event[key] as string) : '';
 
@@ -29,6 +30,34 @@ export function calendarSourceInstant(value: string): number | undefined {
   }
   const instant = Date.parse(value);
   return Number.isFinite(instant) ? instant : undefined;
+}
+
+/** Append endpoint offsets only when the clocks move during a timed range. */
+export function calendarClockRangeSuffixes(
+  start: number | undefined,
+  end: number | undefined,
+  timeZone?: string,
+): [string, string] {
+  if (!timeZone || start === undefined || end === undefined || end <= start) return ['', ''];
+  try {
+    let formatter = offsetFormatters.get(timeZone);
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'shortOffset' });
+      if (offsetFormatters.size >= MAX_ZONE_FORMATTERS) {
+        const oldest = offsetFormatters.keys().next().value;
+        if (oldest !== undefined) offsetFormatters.delete(oldest);
+      }
+      offsetFormatters.set(timeZone, formatter);
+    }
+    const offsetAt = (instant: number) =>
+      formatter.formatToParts(instant).find((part) => part.type === 'timeZoneName')?.value;
+    const from = offsetAt(start);
+    const through = offsetAt(end);
+    return from && through && from !== through ? [` ${from}`, ` ${through}`] : ['', ''];
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return ['', ''];
+  }
 }
 
 /** Date-only values are civil source dates, never UTC midnight instants. */
@@ -63,7 +92,7 @@ export function calendarCivilTime(
         second: '2-digit',
         hourCycle: 'h23',
       });
-      if (boundaryFormatters.size >= MAX_BOUNDARY_FORMATTERS) {
+      if (boundaryFormatters.size >= MAX_ZONE_FORMATTERS) {
         const oldest = boundaryFormatters.keys().next().value;
         if (oldest !== undefined) boundaryFormatters.delete(oldest);
       }

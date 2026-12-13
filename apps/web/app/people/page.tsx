@@ -1,8 +1,4 @@
-import {
-  listPeopleDirectory,
-  matchesPersonSearch,
-  type PersonSummary,
-} from '@assistant/application/people';
+import { matchesPersonSearch, type PersonSummary } from '@assistant/application/people';
 import {
   birthdayLabel,
   PERSON_GROUP_LABELS,
@@ -14,6 +10,7 @@ import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import {
   assertFirestoreInstallationOwner,
   assertPrivacyErasureFenceUnchanged,
+  FirestoreProfilePeopleReadRepository,
   readFirestoreOwnerEditorIssuanceContext,
   readPrivacyErasureFence,
 } from '@assistant/firestore';
@@ -32,12 +29,7 @@ import { memoryNoteReturnTo } from '@/lib/memory-note-context';
 import { ownerEditorAvailability } from '@/lib/owner-editor-availability';
 import { buildOwnerEditorView } from '@/lib/owner-editor-view';
 import { readPeopleLastContactLabels } from '@/lib/people-last-contact';
-import {
-  getFirestoreInstallationStore,
-  getRelationshipCadence,
-  readPostgresOwnerEditorViewInputs,
-  withPostgresMemoryBrowseRead,
-} from '@/lib/server';
+import { getFirestoreInstallationStore, getRelationshipCadence } from '@/lib/server';
 import {
   Badge,
   btn,
@@ -61,39 +53,22 @@ async function loadPeopleDirectory(
   formSessionScope: string | undefined,
 ): Promise<{
   data: PersonSummary[];
+  self: { id: string; name: string } | null;
   editor: OwnerEditorControlsProps | null;
 }> {
   const config = loadConfig();
-  const enabled =
-    !config.ASSISTANT_RELEASE_WRITES_PAUSED &&
-    !config.RESTORE_REHEARSAL &&
-    !(config.PERSISTENCE_DRIVER !== 'firestore' && config.POSTGRES_SOURCE_WRITES_FENCED);
-  if (config.PERSISTENCE_DRIVER !== 'firestore')
-    return withPostgresMemoryBrowseRead(async (db) => {
-      const data = await listPeopleDirectory(db, { now, browseOnly: true });
-      let editor: OwnerEditorControlsProps | null = null;
-      if (enabled && formSessionScope && config.AUTH_SECRET) {
-        try {
-          const inputs = await readPostgresOwnerEditorViewInputs(db, {});
-          if (inputs)
-            editor = buildOwnerEditorView({
-              ...inputs,
-              enabled,
-              formSessionScope,
-              secret: config.AUTH_SECRET,
-            });
-        } catch {
-          /* Editor availability never substitutes an empty browse result. */
-        }
-      }
-      return { data, editor };
-    });
+  const enabled = !config.ASSISTANT_RELEASE_WRITES_PAUSED && !config.RESTORE_REHEARSAL;
   const problems = validateAgentPersistenceConfig(config);
   if (problems.length) throw new Error(problems.join('; '));
   const store = getFirestoreInstallationStore();
   await assertFirestoreInstallationOwner(store, config.FIRESTORE_AGENT_ID);
   const fence = await readPrivacyErasureFence(store, config.FIRESTORE_AGENT_ID);
-  const data = await listFirestorePeopleDirectory(store, config.FIRESTORE_AGENT_ID, now);
+  const [data, self] = await Promise.all([
+    listFirestorePeopleDirectory(store, config.FIRESTORE_AGENT_ID, now),
+    new FirestoreProfilePeopleReadRepository(store, config.FIRESTORE_AGENT_ID)
+      .getOwnerContact()
+      .catch(() => null),
+  ]);
   let editor: OwnerEditorControlsProps | null = null;
   if (enabled && formSessionScope && config.AUTH_SECRET) {
     try {
@@ -114,7 +89,7 @@ async function loadPeopleDirectory(
   }
   await assertFirestoreInstallationOwner(store, config.FIRESTORE_AGENT_ID);
   await assertPrivacyErasureFenceUnchanged(store, config.FIRESTORE_AGENT_ID, fence);
-  return { data, editor };
+  return { data, self, editor };
 }
 
 export default async function PeoplePage({
@@ -140,10 +115,12 @@ export default async function PeoplePage({
 
   const now = new Date();
   let everyone: PersonSummary[];
+  let self: Awaited<ReturnType<typeof loadPeopleDirectory>>['self'];
   let editor: OwnerEditorControlsProps | null = null;
   try {
     const loaded = await loadPeopleDirectory(now, session.formSessionScope);
     everyone = loaded.data;
+    self = loaded.self;
     editor = loaded.editor;
   } catch {
     return (
@@ -169,8 +146,17 @@ export default async function PeoplePage({
           .then((repo) => repo.readWeekly(now))
           .catch(() => null);
   const contactLabels = addingPersonNote ? null : await readPeopleLastContactLabels(now);
+  const selfEntry =
+    self &&
+    !addingPersonNote &&
+    (!query ||
+      query.toLowerCase() === 'you' ||
+      self.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()))
+      ? self
+      : null;
   const people = everyone.filter((person) => matchesPersonSearch(person, query));
 
+  const shownCount = people.length + (selfEntry ? 1 : 0);
   const byGroup = PERSON_GROUPS.map((group) => ({
     group,
     people: people.filter((person) => person.group === group),
@@ -209,8 +195,8 @@ export default async function PeoplePage({
         <div className="flex flex-wrap items-end justify-between gap-3">
           <SectionHeading
             title={query ? `Matching “${query}”` : 'People in this view'}
-            count={people.length}
-            hint={`${people.length} shown in this view`}
+            count={shownCount}
+            hint={`${shownCount} shown in this view`}
           />
           {editor ? <OwnerEditorControls {...editor} /> : null}
         </div>
@@ -268,15 +254,31 @@ export default async function PeoplePage({
           ) : null}
         </form>
 
-        {everyone.length === 0 ? (
+        {selfEntry ? (
+          <Link
+            href={`/people/${encodeURIComponent(selfEntry.id)}?self=1`}
+            prefetch={false}
+            className="mobile-touch-target mt-6 flex min-w-0 items-center gap-3 rounded-xl bg-raised p-3.5 ring-1 ring-edge/60 motion-safe:transition-colors hover:bg-sunken/50"
+          >
+            <PersonAvatar name={selfEntry.name} />
+            <span className="min-w-0">
+              <span className="block truncate text-sm font-medium text-strong">
+                {selfEntry.name}
+              </span>
+              <span className="block text-sm text-muted">You</span>
+            </span>
+          </Link>
+        ) : null}
+
+        {everyone.length === 0 && !selfEntry ? (
           <EmptyState>
             {editor?.createGrant
               ? 'No people are available in this view yet. Add a person to start recording their connections.'
               : 'No people are available in this view yet.'}
           </EmptyState>
-        ) : people.length === 0 ? (
+        ) : people.length === 0 && !selfEntry ? (
           <EmptyState>No people match “{query}” in this view.</EmptyState>
-        ) : (
+        ) : people.length > 0 ? (
           <div className="mt-6 flex flex-col gap-8">
             {byGroup.map((section) => (
               <div key={section.group}>
@@ -328,7 +330,7 @@ export default async function PeoplePage({
               </div>
             ))}
           </div>
-        )}
+        ) : null}
       </section>
       {/* Upcoming dates follow the people management controls. */}
       {upcoming.length > 0 && !query ? (

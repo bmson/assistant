@@ -348,7 +348,7 @@ final class AssistantMarkdownTests: XCTestCase {
             return XCTFail("expected a briefing agenda section")
         }
         XCTAssertEqual(omittedCount, 3)
-        guard case let .calendarConflicts(_, _, conflicts, complete)? = cards.last else { return XCTFail("expected overlap evidence") }
+        guard case let .calendarConflicts(_, _, conflicts, complete, _)? = cards.last else { return XCTFail("expected overlap evidence") }
         XCTAssertFalse(complete)
         XCTAssertEqual(conflicts.first?.evidenceNote, "Keep the earlier arrival time; identity is unverified.")
         XCTAssertEqual(conflicts.first?.groups.first?.first?.start, "2026-10-07T18:15:00Z")
@@ -376,7 +376,7 @@ final class AssistantMarkdownTests: XCTestCase {
     func testCompactCalendarConflictSnapshotsPreserveGroupedSources() throws {
         let json = #"""
         {"id":"calendar-conflict-review","role":"assistant","parts":[{"type":"data-card","data":{
-          "kind":"calendar-conflicts","id":"conflicts","title":"Possible overlap","complete":true,
+          "kind":"calendar-conflicts","id":"conflicts","title":"Possible overlap","complete":true,"timeZone":"America/Los_Angeles",
           "conflicts":[{"id":"game-gala","overlapStart":"2026-11-08T01:00:00Z","overlapEnd":"2026-11-08T02:30:00Z",
             "evidenceNote":"The game and gala overlap. Your attendance is not confirmed.","groups":[
               {"events":[
@@ -388,9 +388,10 @@ final class AssistantMarkdownTests: XCTestCase {
         """#
         let message = try JSONDecoder().decode(ChatMessage.self, from: Data(json.utf8))
         let cards = message.parts.compactMap(MessageResponseCard.init(part:))
-        guard case let .calendarConflicts(_, _, conflicts, _)? = cards.first else {
+        guard case let .calendarConflicts(_, _, conflicts, _, timeZoneID)? = cards.first else {
             return XCTFail("Expected conflict card")
         }
+        XCTAssertEqual(timeZoneID, "America/Los_Angeles")
         XCTAssertEqual(conflicts.count, 1)
         XCTAssertEqual(conflicts[0].groups.count, 2)
         XCTAssertEqual(conflicts[0].groups[0].count, 2)

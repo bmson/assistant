@@ -7,13 +7,8 @@ import {
   FirestoreProfilePeopleReadRepository,
 } from '@assistant/firestore';
 import { NextRequest } from 'next/server';
-import { expect, it, vi } from 'vitest';
-import {
-  briefingLifeContext,
-  createPostgresFamilyOccasionFixture,
-  createPostgresFamilyOccasionWriter,
-  createPostgresProfilePeopleReadRepository,
-} from '../../../packages/tools/test-fixtures/c5-family-occasion.js';
+import { describe, expect, it, vi } from 'vitest';
+import { briefingLifeContext } from '../../../packages/tools/test-fixtures/c5-family-occasion.js';
 import { POST } from '../app/api/people/family-occasions/route.js';
 import { proxy } from '../proxy.js';
 
@@ -22,7 +17,6 @@ const context = vi.hoisted(() => ({
   config: vi.fn(),
   db: vi.fn(),
   store: vi.fn(),
-  assertOwner: vi.fn(),
   calendar: vi.fn(),
   phone: vi.fn(),
 }));
@@ -35,11 +29,8 @@ vi.mock('@assistant/config', async (load) => ({
 vi.mock('@/lib/server', () => ({
   getDb: context.db,
   getFirestoreInstallationStore: context.store,
-  assertPostgresInstallationOwner: context.assertOwner,
   getFamilyOccasionCalendarClaims: context.calendar,
   getPhoneCalendarPorts: context.phone,
-  createPostgresFamilyOccasionWriter,
-  createPostgresProfilePeopleReadRepository,
 }));
 
 const origin = 'http://localhost';
@@ -65,18 +56,16 @@ function post(body: unknown, source = origin) {
   );
 }
 
-for (const driver of ['postgres', 'firestore'] as const) {
-  it.skipIf(driver === 'firestore' && !/^(localhost|127\.0\.0\.1):\d+$/.test(host))(
-    `reviews, explicitly confirms, reloads and feeds the briefing on ${driver}`,
-    async () => {
-      const pg = driver === 'postgres' ? await createPostgresFamilyOccasionFixture() : null;
-      const store = pg
-        ? null
-        : createInstallationStore({
-            projectId: 'demo-assistant-test',
-            installationId: `c5-${randomUUID()}`,
-          });
-      const agentId = pg?.agentId ?? randomUUID();
+describe.skipIf(!/^(localhost|127\.0\.0\.1):\d+$/.test(host))(
+  'Firestore family occasion review',
+  () => {
+    it('reviews, explicitly confirms, reloads and feeds the briefing on Firestore', async () => {
+      const store = createInstallationStore({
+        projectId: 'demo-assistant-test',
+        installationId: `c5-${randomUUID()}`,
+      });
+      const driver = 'firestore';
+      const agentId = randomUUID();
       const [ownerId, daughterId, cousinId] = [randomUUID(), randomUUID(), randomUUID()];
       const people = [
         {
@@ -151,26 +140,23 @@ for (const driver of ['postgres', 'firestore'] as const) {
         ownerConfirmed: false,
       };
       try {
-        await pg?.seed(people, [...legacy, named, formerFamilyDate]);
-        if (store) {
-          await store.doc('agents', agentId).set({ id: agentId });
-          await Promise.all(
-            people.map((person) =>
-              store.doc('contacts', person.id).set({
-                ...person,
-                phones: [],
-                notes: '',
-                createdAt: now,
-                updatedAt: now,
-              }),
-            ),
-          );
-          await Promise.all(
-            [...legacy, named, formerFamilyDate].map((row) =>
-              store.doc('occasions', row.id).set(row),
-            ),
-          );
-        }
+        await store.doc('agents', agentId).set({ id: agentId });
+        await Promise.all(
+          people.map((person) =>
+            store.doc('contacts', person.id).set({
+              ...person,
+              phones: [],
+              notes: '',
+              createdAt: now,
+              updatedAt: now,
+            }),
+          ),
+        );
+        await Promise.all(
+          [...legacy, named, formerFamilyDate].map((row) =>
+            store.doc('occasions', row.id).set(row),
+          ),
+        );
         for (const [subjectContactId, content, quarantined] of facts) {
           const row = {
             id: randomUUID(),
@@ -189,8 +175,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             importance: 1,
             pinned: false,
           };
-          await pg?.seedFact(row);
-          if (store) await store.doc('memories', row.id).set(row);
+          await store.doc('memories', row.id).set(row);
         }
 
         context.config.mockReturnValue({
@@ -205,11 +190,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
         });
         context.owner.mockResolvedValue({});
         context.db.mockImplementation(() => {
-          if (!pg) throw new Error('Firestore route reached PostgreSQL');
-          return pg.db;
+          throw new Error('Firestore route reached PostgreSQL');
         });
         context.store.mockReturnValue(store);
-        context.assertOwner.mockResolvedValue(agentId);
         context.calendar.mockClear();
         context.phone.mockClear();
         context.calendar.mockResolvedValue({ events: [], status: 'unavailable' });
@@ -232,19 +215,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
         });
 
         const readBrief = async () => {
-          const inputs = pg
-            ? { occasions: await pg.briefingOccasions() }
-            : await new FirestoreBriefingRepository(store as NonNullable<typeof store>).inputs(
-                agentId,
-                {
-                  now,
-                  since: new Date('2026-09-09T12:00:00Z'),
-                  attentionLimit: 1,
-                  pendingLimit: 1,
-                  goalLimit: 1,
-                  watchLimit: 1,
-                },
-              );
+          const inputs = await new FirestoreBriefingRepository(store).inputs(agentId, {
+            now,
+            since: new Date('2026-09-09T12:00:00Z'),
+            attentionLimit: 1,
+            pendingLimit: 1,
+            goalLimit: 1,
+            watchLimit: 1,
+          });
           return briefingLifeContext(inputs, now, 'UTC').occasions;
         };
         const review = async (): Promise<FamilyOccasionReview> => {
@@ -267,10 +245,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect((await post({ action: 'review', includeCalendar: true })).status).toBe(401);
         expect(context.calendar).not.toHaveBeenCalled();
         expect((await post({ action: 'review' }, 'https://another.example')).status).toBe(403);
-        if (store) {
-          expect(proxy(new NextRequest(origin + endpoint, { method: 'POST' })).status).toBe(200);
-          expect(proxy(new NextRequest(origin + endpoint)).status).toBe(405);
-        }
+        expect(proxy(new NextRequest(origin + endpoint, { method: 'POST' })).status).toBe(200);
+        expect(proxy(new NextRequest(origin + endpoint)).status).toBe(405);
         const proposed = await review();
         expect(await readBrief()).toEqual([]);
         const daughter = proposed.rows.find(({ person }) => person.id === daughterId);
@@ -305,9 +281,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect((await confirm(daughter, 14)).status).toBe(409);
         expect((await confirm(cousin, 15)).status).toBe(200);
         expect((await confirm(anniversary, 13)).status).toBe(200);
-        const read = pg
-          ? createPostgresProfilePeopleReadRepository(pg.db, agentId)
-          : new FirestoreProfilePeopleReadRepository(store as NonNullable<typeof store>, agentId);
+        const read = new FirestoreProfilePeopleReadRepository(store, agentId);
         const ownerOccasions = await read.listOccasions(ownerId);
         expect(ownerOccasions).toHaveLength(2);
         expect(ownerOccasions).toContainEqual(
@@ -322,19 +296,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect.objectContaining({ id: formerFamilyDate.id }),
         );
 
-        if (pg)
-          expect(
-            await pg.saveOccasion({ ...baseOccasion, day: 14, source: 'occasions.save' }),
-          ).toMatchObject({ saved: false, occasion: { id: receipt.id, day: 12 } });
-        if (store)
-          expect(
-            await new FirestoreOccasionToolRepository(store, agentId).save({
-              subject: 'Avery Junior',
-              ...baseOccasion,
-              day: 14,
-              source: 'occasions.save',
-            }),
-          ).toEqual({ saved: false });
+        expect(
+          await new FirestoreOccasionToolRepository(store, agentId).save({
+            subject: 'Avery Junior',
+            ...baseOccasion,
+            day: 14,
+            source: 'occasions.save',
+          }),
+        ).toEqual({ saved: false });
         const reloaded = await review();
         expect(
           reloaded.rows.map(({ person, saved, alreadyConfirmed, deceased }) => [
@@ -401,13 +370,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
           })}`,
         );
       } finally {
-        if (store) {
-          await store.db.recursiveDelete(store.root);
-          await store.db.terminate();
-        }
-        await pg?.dispose([ownerId, daughterId, cousinId]);
+        await store.db.recursiveDelete(store.root);
+        await store.db.terminate();
       }
-    },
-    45_000,
-  );
-}
+    }, 45_000);
+  },
+);

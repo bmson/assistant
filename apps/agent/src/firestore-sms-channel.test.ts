@@ -296,36 +296,47 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
     });
 
     it('counts definitive provider rejections and holds later sweeps at the same cap', async () => {
-      const provider = vi
-        .spyOn(deps.twilio, 'send')
-        .mockRejectedValueOnce(new Error('Synthetic rejection'));
-      const notify = (deliveryKey: string) =>
-        notifyOwnerBySms(deps, { purpose: 'task-attention', text: 'Private details', deliveryKey });
-      await expect(notify('first-attempt-rejected')).resolves.toMatchObject({
-        legs: [{ status: 'failed' }],
-      });
-      await notify('second-attempt');
-      await notify('third-attempt');
-      clockAdjustment = 60_000;
-      await drainSmsNotificationOutbox(deps, store.now());
-      expect(provider).toHaveBeenCalledTimes(3);
-      const outbox = await store
-        .collection('notificationOutbox')
-        .where('adapter', '==', 'sms')
-        .get();
-      expect(outbox.docs.map((row) => row.get('result.reason'))).toContain(
-        'proactive-sms-daily-cap',
-      );
+      vi.useFakeTimers({ toFake: ['Date'] });
+      // The sweep advances a minute within the same UTC budget day.
+      vi.setSystemTime(new Date('2026-12-12T12:00:00Z'));
+      try {
+        const provider = vi
+          .spyOn(deps.twilio, 'send')
+          .mockRejectedValueOnce(new Error('Synthetic rejection'));
+        const notify = (deliveryKey: string) =>
+          notifyOwnerBySms(deps, {
+            purpose: 'task-attention',
+            text: 'Private details',
+            deliveryKey,
+          });
+        await expect(notify('first-attempt-rejected')).resolves.toMatchObject({
+          legs: [{ status: 'failed' }],
+        });
+        await notify('second-attempt');
+        await notify('third-attempt');
+        clockAdjustment = 60_000;
+        await drainSmsNotificationOutbox(deps, store.now());
+        expect(provider).toHaveBeenCalledTimes(3);
+        const outbox = await store
+          .collection('notificationOutbox')
+          .where('adapter', '==', 'sms')
+          .get();
+        expect(outbox.docs.map((row) => row.get('result.reason'))).toContain(
+          'proactive-sms-daily-cap',
+        );
 
-      // A deliberate reply to a new inbound SMS remains available at the cap.
-      const incoming = await inbound('SM-after-proactive-cap', 'A deliberate question');
-      if (incoming.kind !== 'task') throw new Error('Expected deliberate SMS turn');
-      const row = await persistence.tasks.getTask(incoming.taskId);
-      if (!row) throw new Error('Deliberate SMS task missing');
-      await expect(
-        deliverSmsFinal(deps, row, 'A deliberate response', 'sms-attempt-deliberate'),
-      ).resolves.toMatchObject({ status: 'accepted' });
-      expect(provider).toHaveBeenCalledTimes(4);
+        // A deliberate reply to a new inbound SMS remains available at the cap.
+        const incoming = await inbound('SM-after-proactive-cap', 'A deliberate question');
+        if (incoming.kind !== 'task') throw new Error('Expected deliberate SMS turn');
+        const row = await persistence.tasks.getTask(incoming.taskId);
+        if (!row) throw new Error('Deliberate SMS task missing');
+        await expect(
+          deliverSmsFinal(deps, row, 'A deliberate response', 'sms-attempt-deliberate'),
+        ).resolves.toMatchObject({ status: 'accepted' });
+        expect(provider).toHaveBeenCalledTimes(4);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('reads the voice profile and the nearest samples of the register in the configured space', async () => {

@@ -1,20 +1,26 @@
 import { createHash } from 'node:crypto';
 import {
+  type BirthdayReminder,
   type BriefingDelivery,
   type BriefingSchoolCarePublication,
   type BriefingSchoolPickupPublication,
+  birthdayStackLeadMomentKey,
   briefingSchoolCareIsCurrent,
   briefingSchoolPickupIsCurrent,
   type EveningWeatherEvidence,
   eligibleRankedPromise,
   type GroundedBill,
   horizonUrgency,
+  type InvitationReminder,
   inMomentHorizon,
   MAX_MORNING_STACK_CARDS,
   morningPromiseRevision,
   ownerLocalDay,
   type Records,
+  type SchoolDeadlineCandidate,
+  schoolDeadlineMomentKey,
   scoreEligibleMoment,
+  scoreMoment,
 } from '@assistant/persistence';
 import { collapseWhitespace, ownerDateTime, truncateAtBoundary } from '../owner-text.js';
 import type { EventSalience } from '../proactive/calendar-salience.js';
@@ -32,7 +38,7 @@ const text = (value: string) => truncateAtBoundary(collapseWhitespace(value), 18
 
 function moment(
   id: string,
-  category: 'calendar' | 'commitment' | 'email' | 'school' | 'weather',
+  category: 'calendar' | 'commitment' | 'email' | 'school' | 'weather' | 'occasion' | 'invitation',
   due: number,
   title: string,
   why: string,
@@ -143,6 +149,105 @@ export function morningWeatherCardId(day: string, occurrence: string) {
   return `weather-impact:morning:${day}:${occurrence}`;
 }
 
+export function morningBirthdayKey(source: BirthdayReminder) {
+  return birthdayStackLeadMomentKey(source) ?? `morning-birthday:${source.key}`;
+}
+
+export function birthdayReminderDisplay(source: BirthdayReminder) {
+  const name = truncateAtBoundary(collapseWhitespace(source.contactName), 120);
+  if (source.stage === 'prepare')
+    return {
+      title: `${name}’s birthday is tomorrow`,
+      detail: 'Get a birthday card ready if you’d like.',
+    };
+  const date = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'UTC',
+    month: 'long',
+    day: 'numeric',
+  }).format(new Date(`${source.shipBy ?? source.due}T12:00:00Z`));
+  if (source.stage === 'ship-ahead')
+    return {
+      title: `Ship by ${date} · ${name}’s birthday`,
+      detail: 'Your saved shipping deadline is in three days.',
+    };
+  if (source.stage === 'order')
+    return {
+      title: `Order a gift for ${name}’s birthday`,
+      detail: 'If you’d like to send a gift, check the delivery date before ordering.',
+    };
+  return source.stage === 'ship'
+    ? {
+        title: `Ship by ${date} · ${name}’s birthday`,
+        detail: 'If you’re sending a gift, aim to ship today based on your saved shipping lead.',
+      }
+    : { title: `${name}’s birthday`, detail: 'Wish them a happy birthday today.' };
+}
+
+export interface CalendarBirthdayItem {
+  title: string;
+  detail: string;
+  birthdaySource: { calendarId: string; eventId: string; start: string };
+}
+
+export function morningCalendarBirthdayKey({ birthdaySource }: CalendarBirthdayItem) {
+  const { calendarId, eventId, start } = birthdaySource;
+  const identity = createHash('sha256')
+    .update(JSON.stringify([calendarId, eventId, start]))
+    .digest('hex');
+  return `morning-calendar-birthday:${identity}`;
+}
+
+function birthdayMoment(
+  id: string,
+  display: { title: string; detail: string },
+  timeZone: string,
+  kind: 'occasion-lead' | 'gift-ship-by',
+  urgency: number,
+) {
+  const candidate = moment(
+    id,
+    'occasion',
+    Infinity,
+    display.title,
+    display.detail,
+    '',
+    timeZone,
+    scoreEligibleMoment(kind, { urgency, confidence: 1, novelty: 1, preference: 1 }),
+  );
+  candidate.part.data.details = [];
+  return candidate;
+}
+
+export function invitationReminderDisplay(item: InvitationReminder) {
+  return {
+    title: item.title,
+    detail: 'RSVP requested · no confirmed response on record',
+    ...(item.emailReply ? { invitationEmailReply: item.emailReply } : {}),
+    ...(item.providerRsvp ? { invitationProviderRsvp: item.providerRsvp } : {}),
+    ...(item.deadline ? { meta: `Reply by ${item.deadline}` } : {}),
+    source: {
+      label: 'Review invitation' as const,
+      href: `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(item.providerMessageId)}`,
+    },
+  };
+}
+
+export function schoolDeadlineDisplay(item: SchoolDeadlineCandidate) {
+  const { cutoff, messageId, channelMessageId, providerMessageId } = item;
+  return {
+    title: cutoff.formName,
+    detail: `Due ${new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(cutoff.iso))}`,
+    date: cutoff.iso,
+    precision: cutoff.precision,
+    source: {
+      href: `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(providerMessageId)}`,
+      messageId,
+      channelMessageId,
+      providerMessageId,
+    },
+  };
+}
+
 export function selectMorningStack(input: {
   now: Date;
   timeZone: string;
@@ -157,6 +262,10 @@ export function selectMorningStack(input: {
   schoolPickups: readonly BriefingSchoolPickupPublication[];
   schoolCare: readonly SchoolCareFinding[];
   morningWeather: readonly RankedMorningWeather[];
+  birthdayReminders: readonly BirthdayReminder[];
+  calendarBirthdays: readonly CalendarBirthdayItem[];
+  invitations: readonly InvitationReminder[];
+  schoolDeadlines: readonly SchoolDeadlineCandidate[];
   displayEvent: (event: BriefingCalendarEvent) => BriefingCalendarEvent;
 }) {
   const { now, timeZone } = input;
@@ -369,6 +478,119 @@ export function selectMorningStack(input: {
     };
   });
 
+  const birthdays = input.birthdayReminders.map((source) => {
+    const shipping = source.stage === 'ship' || source.stage === 'ship-ahead';
+    const candidate = birthdayMoment(
+      morningBirthdayKey(source),
+      birthdayReminderDisplay(source),
+      timeZone,
+      shipping ? 'gift-ship-by' : 'occasion-lead',
+      source.stage === 'ship' || source.stage === 'wish' ? 1 : 0.5,
+    );
+    return {
+      ...candidate,
+      part: {
+        ...candidate.part,
+        data: {
+          ...candidate.part.data,
+          occasionReminder: {
+            occasionId: source.occasionId,
+            occurrence: source.occurrence,
+            due: source.due,
+            stage: source.stage,
+            ...(source.shipBy ? { shipBy: source.shipBy } : {}),
+          },
+        },
+      },
+    };
+  });
+
+  const calendarBirthdays = input.calendarBirthdays.map((item) => {
+    const candidate = birthdayMoment(
+      morningCalendarBirthdayKey(item),
+      item,
+      timeZone,
+      'occasion-lead',
+      1,
+    );
+    return {
+      ...candidate,
+      part: {
+        ...candidate.part,
+        data: { ...candidate.part.data, birthdaySource: item.birthdaySource },
+      },
+    };
+  });
+  const invitations = input.invitations.map((item) => {
+    const { title, detail, meta, ...actions } = invitationReminderDisplay(item);
+    const due = item.deadline ? Date.parse(item.deadline) : Infinity;
+    // A qualifying first reminder has its own 48-hour urgency even when the
+    // invitation has no confirmed deadline or the deadline is far away.
+    const urgency =
+      item.deadline === today ? 1 : Math.max(0.5, horizonUrgency(new Date(due), now, 'digest'));
+    const candidate = moment(
+      item.momentKey,
+      'invitation',
+      due,
+      title,
+      detail,
+      '',
+      timeZone,
+      scoreEligibleMoment('rsvp-pending', {
+        urgency,
+        confidence: 1,
+        novelty: 1,
+        preference: 1,
+      }),
+    );
+    return {
+      ...candidate,
+      part: {
+        ...candidate.part,
+        data: {
+          ...candidate.part.data,
+          ...actions,
+          meta,
+          details: item.deadline ? [{ label: 'Reply by', value: item.deadline }] : [],
+        },
+      },
+    };
+  });
+  const schoolDeadlines = input.schoolDeadlines.map((item) => {
+    const { title, detail, date, precision, source } = schoolDeadlineDisplay(item);
+    const due = new Date(date);
+    const candidate = moment(
+      schoolDeadlineMomentKey(item),
+      'school',
+      +due,
+      title,
+      detail,
+      '',
+      timeZone,
+      scoreMoment({
+        consequence: 2,
+        urgency: horizonUrgency(due, now, 'digest'),
+        confidence: 1,
+        novelty: 1,
+        preference: 1,
+      }),
+    );
+    return {
+      ...candidate,
+      part: {
+        ...candidate.part,
+        data: {
+          ...candidate.part.data,
+          urgencyLabel: 'Upcoming',
+          details: [],
+          date,
+          precision,
+          source,
+        },
+      },
+    };
+  });
+
   const ranked = [
     ...invoice,
     ...shipments,
@@ -377,6 +599,10 @@ export function selectMorningStack(input: {
     ...schoolPickups,
     ...schoolCare,
     ...weatherMoments,
+    ...birthdays,
+    ...calendarBirthdays,
+    ...invitations,
+    ...schoolDeadlines,
   ].sort((a, b) => {
     // A verified invoice due this morning and an explicit current Dream nomination
     // retain their reserved places. The remaining seven-card capacity uses common scoring.

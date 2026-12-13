@@ -44,6 +44,7 @@ import { approvalHeadline, approvalPrompt } from '../../owner-text.js';
 import { isSituationRequest } from '../../situations-schema.js';
 import {
   acceptedBirthdayGiftPlanKey,
+  acceptedBookingCalendarProposal,
   acceptedKnownSenderReplyIntent,
 } from '../accepted-suggestion-intent.js';
 import { buildPublicActivityQuery } from '../active-read-intent.js';
@@ -695,6 +696,8 @@ export async function runStepLoop(rc: RunContext, plan: Plan | null): Promise<Ex
       acceptedReplyIntent = acceptedKnownSenderReplyIntent({ task, proposal });
       const giftPlan = acceptedBirthdayGiftPlanKey({ task, proposal });
       if (giftPlan) ctx.acceptedBirthdayGiftPlan = giftPlan;
+      const calendarProposal = acceptedBookingCalendarProposal({ task, proposal });
+      if (calendarProposal) ctx.acceptedBookingCalendarProposal = calendarProposal;
     } catch (error) {
       // A failed lookup fails closed: the dispatcher receives no acceptance
       // scope and keeps the tainted external action blocked.

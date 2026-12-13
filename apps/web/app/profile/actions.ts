@@ -4,9 +4,7 @@ import { decideOwnerEmailObligation } from '@assistant/application/email-obligat
 import {
   addPersonOccasion,
   createPerson,
-  deletePerson,
   forgetPersonOccasion,
-  mergePeople,
   type OrganizeMemoryState,
   type PersonOccasionInput,
   type ProminenceLevel,
@@ -16,7 +14,6 @@ import {
   updatePersonIdentity,
   updatePersonOccasion,
   updatePersonRelationship,
-  updateVoiceProfile,
 } from '@assistant/application/profile';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import {
@@ -35,7 +32,6 @@ import {
 } from '@/lib/firestore-profile-commands';
 import { forgetOwnerLongTermMemory } from '@/lib/memory-erasure';
 import {
-  getDb,
   getEmailObligationRepository,
   getFirestoreInstallationStore,
   getOwnerMemoryCommands,
@@ -174,14 +170,9 @@ export async function updateContactRelationship(
   relationship: string,
 ): Promise<void> {
   await requireOwner();
-  const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const commands = getFirestoreProfileCommands();
-    await updatePersonRelationship(commands.people, contactId, relationship);
-    await recompileFirestoreProfileCard(commands);
-  } else {
-    await updatePersonRelationship(getDb(), contactId, relationship);
-  }
+  const commands = getFirestoreProfileCommands();
+  await updatePersonRelationship(commands.people, contactId, relationship);
+  await recompileFirestoreProfileCard(commands);
   revalidateProfile();
 }
 
@@ -197,10 +188,9 @@ export async function updateContactIdentityAction(
   refreshPending?: boolean;
 }> {
   await requireOwner();
-  const config = loadConfig();
-  const commands = config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreProfileCommands() : null;
+  const commands = getFirestoreProfileCommands();
   const result = await updatePersonIdentity(
-    commands?.people ?? getDb(),
+    commands.people,
     contactId,
     name,
     aliasesText,
@@ -208,7 +198,7 @@ export async function updateContactIdentityAction(
     relationship,
   );
   let refreshPending = false;
-  if (commands && !result.error) {
+  if (!result.error) {
     try {
       await recompileFirestoreProfileCard(commands);
     } catch {
@@ -221,10 +211,7 @@ export async function updateContactIdentityAction(
 
 export async function deleteContactAction(contactId: string): Promise<{ error?: string }> {
   await requireOwner();
-  const result =
-    loadConfig().PERSISTENCE_DRIVER === 'firestore'
-      ? await deleteFirestorePerson(contactId)
-      : await deletePerson(getDb(), contactId);
+  const result = await deleteFirestorePerson(contactId);
   revalidateProfile();
   return result;
 }
@@ -232,27 +219,23 @@ export async function deleteContactAction(contactId: string): Promise<{ error?: 
 export async function recompileCard(): Promise<void> {
   await requireOwner();
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    const store = getFirestoreInstallationStore();
-    const agents = await store.collection('agents').limit(2).get();
-    const owner = agents.docs[0];
-    if (
-      agents.size !== 1 ||
-      !owner ||
-      owner.id !== store.doc('agents', config.FIRESTORE_AGENT_ID).id ||
-      owner.get('id') !== config.FIRESTORE_AGENT_ID
-    )
-      throw new Error('Owner card refresh requires exactly one configured agent');
-    await readPrivacyErasureFence(store, config.FIRESTORE_AGENT_ID);
-    await recompileProfileCard(
-      new FirestoreOwnerCardCompilationRepository(store),
-      config.FIRESTORE_AGENT_ID,
-    );
-  } else {
-    await recompileProfileCard(getDb());
-  }
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  const store = getFirestoreInstallationStore();
+  const agents = await store.collection('agents').limit(2).get();
+  const owner = agents.docs[0];
+  if (
+    agents.size !== 1 ||
+    !owner ||
+    owner.id !== store.doc('agents', config.FIRESTORE_AGENT_ID).id ||
+    owner.get('id') !== config.FIRESTORE_AGENT_ID
+  )
+    throw new Error('Owner card refresh requires exactly one configured agent');
+  await readPrivacyErasureFence(store, config.FIRESTORE_AGENT_ID);
+  await recompileProfileCard(
+    new FirestoreOwnerCardCompilationRepository(store),
+    config.FIRESTORE_AGENT_ID,
+  );
   revalidateProfile();
 }
 
@@ -271,10 +254,7 @@ export async function mergeContactAction(
   targetId: string,
 ): Promise<{ error?: string }> {
   await requireOwner();
-  const result =
-    loadConfig().PERSISTENCE_DRIVER === 'firestore'
-      ? await mergeFirestorePeople(sourceId, targetId)
-      : await mergePeople(getDb(), sourceId, targetId);
+  const result = await mergeFirestorePeople(sourceId, targetId);
   revalidateProfile();
   return result;
 }
@@ -283,12 +263,10 @@ export async function purgeVoiceSamplesAction(): Promise<void> {
   await requireOwner();
   const config = loadConfig();
   await purgeProfileVoiceSamples(
-    config.PERSISTENCE_DRIVER === 'firestore'
-      ? new FirestoreVoiceSamplePurgeRepository(
-          getFirestoreInstallationStore(),
-          config.FIRESTORE_AGENT_ID,
-        )
-      : getDb(),
+    new FirestoreVoiceSamplePurgeRepository(
+      getFirestoreInstallationStore(),
+      config.FIRESTORE_AGENT_ID,
+    ),
     getWorkspace(),
   );
   revalidateProfile();
@@ -311,13 +289,10 @@ export async function updateVoiceProfileAction(input: {
 }): Promise<{ error?: string }> {
   await requireOwner();
   const config = loadConfig();
-  const result =
-    config.PERSISTENCE_DRIVER === 'firestore'
-      ? await new FirestoreVoiceProfileRepository(getFirestoreInstallationStore()).update(
-          config.FIRESTORE_AGENT_ID,
-          input,
-        )
-      : await updateVoiceProfile(getDb(), input);
+  const result = await new FirestoreVoiceProfileRepository(getFirestoreInstallationStore()).update(
+    config.FIRESTORE_AGENT_ID,
+    input,
+  );
   if (result.error) return result;
   revalidateProfile();
   revalidatePath('/profile/voice');
@@ -330,10 +305,9 @@ export async function createPersonAction(input: {
   aliases: string;
 }): Promise<{ error?: string; contactId?: string }> {
   await requireOwner();
-  const config = loadConfig();
-  const commands = config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreProfileCommands() : null;
-  const result = await createPerson(commands?.people ?? getDb(), input);
-  if (commands && result.contactId) await recompileFirestoreProfileCard(commands);
+  const commands = getFirestoreProfileCommands();
+  const result = await createPerson(commands.people, input);
+  if (result.contactId) await recompileFirestoreProfileCard(commands);
   revalidateProfile();
   return result;
 }
@@ -364,20 +338,16 @@ export async function addOccasionAction(
   },
 ): Promise<{ error?: string }> {
   await requireOwner();
-  const config = loadConfig();
-  const repository =
-    config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreProfileCommands().occasions : getDb();
-  const result = await addPersonOccasion(repository, contactId, input);
+  const { occasions } = getFirestoreProfileCommands();
+  const result = await addPersonOccasion(occasions, contactId, input);
   revalidateProfile();
   return result;
 }
 
 export async function forgetOccasionAction(occasionId: string): Promise<void> {
   await requireOwner();
-  const config = loadConfig();
-  const repository =
-    config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreProfileCommands().occasions : getDb();
-  await forgetPersonOccasion(repository, occasionId);
+  const { occasions } = getFirestoreProfileCommands();
+  await forgetPersonOccasion(occasions, occasionId);
   revalidateProfile();
 }
 
@@ -386,10 +356,8 @@ export async function reviewOccasionAction(
   verdict: 'approve' | 'reject',
 ): Promise<void> {
   await requireOwner();
-  const config = loadConfig();
-  const repository =
-    config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreProfileCommands().occasions : getDb();
-  await reviewPersonOccasion(repository, occasionId, verdict);
+  const { occasions } = getFirestoreProfileCommands();
+  await reviewPersonOccasion(occasions, occasionId, verdict);
   revalidateProfile();
 }
 
@@ -398,10 +366,8 @@ export async function updateOccasionAction(
   input: PersonOccasionInput,
 ): Promise<{ error?: string }> {
   await requireOwner();
-  const config = loadConfig();
-  const repository =
-    config.PERSISTENCE_DRIVER === 'firestore' ? getFirestoreProfileCommands().occasions : getDb();
-  const result = await updatePersonOccasion(repository, occasionId, input);
+  const { occasions } = getFirestoreProfileCommands();
+  const result = await updatePersonOccasion(occasions, occasionId, input);
   revalidateProfile();
   return result;
 }

@@ -1,3 +1,4 @@
+import { ownerCardTimeLabel, savedCardTemporalLabel } from '@/lib/saved-card-time';
 import { focusRing } from '@/lib/ui';
 
 export interface SuggestionContext {
@@ -9,6 +10,7 @@ export interface SuggestionContext {
   summary?: string;
   startsAt?: string;
   dueAt?: string;
+  timeZone?: string;
   details?: Array<{ label: string; value: string }>;
 }
 
@@ -35,6 +37,7 @@ export function suggestionContext(value: unknown): SuggestionContext | undefined
     summary: text('summary'),
     startsAt: text('startsAt'),
     dueAt: text('dueAt'),
+    timeZone: text('timeZone'),
     details: Array.isArray(card.details)
       ? card.details.flatMap((item) => {
           if (!item || typeof item !== 'object') return [];
@@ -70,18 +73,9 @@ function shortSummary(text: string): string {
 
 export function suggestionWakeLabel(
   value: string | undefined,
-  timeZone: string,
+  timeZone?: string,
 ): string | undefined {
-  const date = value ? new Date(value) : undefined;
-  return date && Number.isFinite(date.getTime())
-    ? new Intl.DateTimeFormat('en-US', {
-        timeZone,
-        month: 'short',
-        day: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-      }).format(date)
-    : undefined;
+  return value ? ownerCardTimeLabel(value, timeZone) : undefined;
 }
 
 export function SuggestionContextContent({
@@ -90,7 +84,7 @@ export function SuggestionContextContent({
   showTitle = true,
 }: {
   context: SuggestionContext;
-  timeZone: string;
+  timeZone?: string;
   showTitle?: boolean;
 }) {
   const summary = context.summary?.trim() ?? '';
@@ -98,19 +92,27 @@ export function SuggestionContextContent({
   const details = context.details ?? [];
   const temporalFacts = [
     { label: 'Starts', raw: context.startsAt },
-    { label: 'Due', raw: context.dueAt },
+    { label: 'Due', raw: context.dueAt === context.startsAt ? undefined : context.dueAt },
   ].flatMap(({ label, raw }) => {
     if (!raw) return [];
-    const formatted = suggestionWakeLabel(raw, timeZone);
-    return [{ label, value: formatted ?? raw, valid: Boolean(formatted) }];
+    return [
+      {
+        label,
+        value: savedCardTemporalLabel(raw, timeZone, context.timeZone) ?? 'Time unavailable',
+      },
+    ];
   });
-  const allFacts = [...temporalFacts, ...details.map((item) => ({ ...item, valid: true }))];
+  const allFacts = [
+    ...temporalFacts,
+    ...details.filter(
+      ({ label, value }) =>
+        !(label === 'Starts' && value === context.startsAt) &&
+        !(label === 'Due' && value === context.dueAt),
+    ),
+  ];
   const facts = allFacts
     .filter(
-      (item) =>
-        item.valid &&
-        !['from', 'source'].includes(item.label.toLowerCase()) &&
-        item.value.length <= 100,
+      (item) => !['from', 'source'].includes(item.label.toLowerCase()) && item.value.length <= 100,
     )
     .slice(0, 3);
   const additional = allFacts.filter((item) => !facts.includes(item));

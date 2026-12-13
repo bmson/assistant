@@ -1,27 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocked = vi.hoisted(() => ({
-  driver: 'postgres',
-  db: { id: 'postgres-db' },
+  driver: 'firestore',
   store: { id: 'firestore-store' },
   agentId: 'configured-owner-agent',
   commandRepositoryPolicies: [] as unknown[],
   application: {
-    archiveActivity: vi.fn(),
     archiveActivityWithRepository: vi.fn(),
-    archiveOldActivity: vi.fn(),
     archiveOldActivityWithRepository: vi.fn(),
-    getTaskDetail: vi.fn(),
     getTaskDetailWithRepository: vi.fn(),
-    getActivityStatus: vi.fn(),
     getActivityStatusWithRepository: vi.fn(),
-    listActivity: vi.fn(),
     listActivityWithRepository: vi.fn(),
-    restoreActivity: vi.fn(),
     restoreActivityWithRepository: vi.fn(),
     taskActivityChecklistCorrectionPolicy: { id: 'checklist-correction-policy' },
     taskActivityChecklistCancellationPolicy: { id: 'checklist-cancellation-policy' },
-    cancelPendingChecklistActivity: vi.fn(),
     cancelPendingChecklistWithRepository: vi.fn(),
   },
 }));
@@ -33,8 +25,10 @@ vi.mock('@assistant/config', () => ({
   }),
 }));
 vi.mock('@/lib/server', () => ({
-  getDb: () => mocked.db,
-  getFirestoreInstallationStore: () => mocked.store,
+  getFirestoreInstallationStore: () => {
+    if (mocked.driver !== 'firestore') throw new Error('Firestore mode is not enabled');
+    return mocked.store;
+  },
 }));
 vi.mock('@assistant/application/tasks', () => mocked.application);
 vi.mock('@assistant/firestore', () => ({
@@ -64,44 +58,24 @@ import {
 
 describe('web Activity persistence dispatch', () => {
   beforeEach(() => {
-    mocked.driver = 'postgres';
+    mocked.driver = 'firestore';
     mocked.commandRepositoryPolicies.length = 0;
     for (const method of Object.values(mocked.application)) {
       if (vi.isMockFunction(method)) method.mockReset();
     }
   });
 
-  it('keeps PostgreSQL list, detail, archive, restore, and archive-old use cases unchanged', async () => {
-    const filter = { archived: false, filter: 'working' as const };
-    await listTaskActivity(filter);
-    await getTaskActivityDetail('task-id', { pageSize: 10 });
-    await archiveTaskActivity('task-id');
-    await restoreTaskActivity('task-id');
-    await archiveOldTaskActivity();
-
-    expect(mocked.application.listActivity).toHaveBeenCalledWith(mocked.db, filter);
-    expect(mocked.application.getTaskDetail).toHaveBeenCalledWith(mocked.db, 'task-id', {
-      pageSize: 10,
-    });
-    expect(mocked.application.archiveActivity).toHaveBeenCalledWith(mocked.db, 'task-id');
-    expect(mocked.application.restoreActivity).toHaveBeenCalledWith(mocked.db, 'task-id');
-    expect(mocked.application.archiveOldActivity).toHaveBeenCalledWith(mocked.db);
-    const cancellation = {
-      taskId: 'task-id',
-      itemId: 'outcome-1',
-      expectedRevision: 2,
-      expectedCancellationRevision: 1,
-      ownerMessageId: '11111111-1111-4111-8111-111111111111',
-    };
-    await cancelTaskChecklistItemActivity(cancellation);
-    expect(mocked.application.cancelPendingChecklistActivity).toHaveBeenCalledWith(
-      mocked.db,
-      cancellation,
+  it('fails closed before reading or mutating Activity in legacy mode', () => {
+    mocked.driver = 'postgres';
+    expect(() => listTaskActivity({ archived: false, filter: 'working' })).toThrow(
+      'Firestore mode is not enabled',
     );
+    expect(() => archiveTaskActivity('task-id')).toThrow('Firestore mode is not enabled');
+    expect(mocked.application.listActivityWithRepository).not.toHaveBeenCalled();
+    expect(mocked.application.archiveActivityWithRepository).not.toHaveBeenCalled();
   });
 
   it('uses Firestore repositories and the configured owner ID for every Activity operation', async () => {
-    mocked.driver = 'firestore';
     const filter = { archived: true, filter: 'all' as const };
     await listTaskActivity(filter);
     await getTaskActivityDetail('task-id', { before: new Date('2026-09-20T12:00:00Z') });
@@ -149,6 +123,9 @@ describe('web Activity persistence dispatch', () => {
     expect(mocked.application.archiveOldActivityWithRepository).toHaveBeenCalledWith(
       expect.objectContaining({ store: mocked.store }),
       mocked.agentId,
+      30,
+      undefined,
+      undefined,
     );
     expect(mocked.application.cancelPendingChecklistWithRepository).toHaveBeenCalledWith(
       expect.objectContaining({ store: mocked.store }),
@@ -173,16 +150,9 @@ describe('web Activity persistence dispatch', () => {
         mocked.application.taskActivityChecklistCancellationPolicy,
       ],
     ]);
-    expect(mocked.application.listActivity).not.toHaveBeenCalled();
-    expect(mocked.application.getTaskDetail).not.toHaveBeenCalled();
   });
 
-  it('dispatches compact status reads through the configured persistence driver', async () => {
-    mocked.application.getActivityStatus.mockResolvedValue({ id: 'task-id', status: 'running' });
-    expect(await getTaskActivityStatus('task-id')).toMatchObject({ status: 'running' });
-    expect(mocked.application.getActivityStatus).toHaveBeenCalledWith(mocked.db, 'task-id');
-
-    mocked.driver = 'firestore';
+  it('binds compact status reads to the configured Firestore owner', async () => {
     mocked.application.getActivityStatusWithRepository.mockResolvedValue({
       id: 'task-id',
       status: 'done',

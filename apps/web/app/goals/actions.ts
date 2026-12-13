@@ -1,22 +1,6 @@
 'use server';
 
-import {
-  acceptResearchAssignmentShortlist as acceptPostgresResearchAssignmentShortlist,
-  archiveGoalRecord,
-  archiveInactiveGoalRecords,
-  changeGoalAutonomy,
-  changeGoalStatus,
-  createGoalWithWork,
-  editResearchAssignmentRecord as editPostgresResearchAssignment,
-  type GoalInput,
-  type GoalStatus,
-  recordResearchAssignmentOptionsRecord as recordPostgresResearchAssignmentOptions,
-  reopenResearchAssignmentRecord as reopenPostgresResearchAssignment,
-  restoreGoalRecord,
-  setResearchAssignmentStoppedStateRecord as setPostgresResearchAssignmentStoppedState,
-  startExistingGoalWork,
-  updateGoalSettings,
-} from '@assistant/application/goals';
+import type { GoalInput, GoalStatus } from '@assistant/application/goals';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import {
   FirestoreGoalMutationRepository,
@@ -36,10 +20,8 @@ import { requireOwner } from '@/auth';
 import { parseGoalTargetDate } from '@/lib/goal-input';
 import {
   createFirestoreGoalWithWork,
-  getDb,
   getFirestoreGoalScheduleUpdate,
   getFirestoreInstallationStore,
-  getPostgresResearchAssignments,
   startFirestoreGoalWork,
 } from '@/lib/server';
 
@@ -126,18 +108,14 @@ export async function editResearchAssignment(
   await requireOwner();
   if (!goalId) throw new Error('Missing assignment id.');
   assertResearchAssignmentBriefPatch(patch);
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore')
-    await firestoreResearchAssignments().edit(goalId, patch);
-  else await editPostgresResearchAssignment(await getPostgresResearchAssignments(), goalId, patch);
+  await firestoreResearchAssignments().edit(goalId, patch);
   revalidateGoalViews();
 }
 
 export async function reopenAssignment(goalId: string): Promise<void> {
   await requireOwner();
   if (!goalId) throw new Error('Missing assignment id.');
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore')
-    await firestoreResearchAssignments().reopen(goalId);
-  else await reopenPostgresResearchAssignment(await getPostgresResearchAssignments(), goalId);
+  await firestoreResearchAssignments().reopen(goalId);
   revalidateGoalViews();
 }
 
@@ -147,14 +125,7 @@ export async function setAssignmentStoppedState(
 ): Promise<void> {
   await requireOwner();
   if (!goalId) throw new Error('Missing assignment id.');
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore')
-    await firestoreResearchAssignments().setStoppedState(goalId, status);
-  else
-    await setPostgresResearchAssignmentStoppedState(
-      await getPostgresResearchAssignments(),
-      goalId,
-      status,
-    );
+  await firestoreResearchAssignments().setStoppedState(goalId, status);
   revalidateGoalViews();
 }
 
@@ -165,14 +136,7 @@ export async function acceptAssignmentShortlist(
   await requireOwner();
   if (!goalId || !Number.isSafeInteger(resultRevision) || resultRevision < 1)
     throw new Error('Invalid assignment shortlist.');
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore')
-    await firestoreResearchAssignments().acceptShortlist(goalId, resultRevision);
-  else
-    await acceptPostgresResearchAssignmentShortlist(
-      await getPostgresResearchAssignments(),
-      goalId,
-      resultRevision,
-    );
+  await firestoreResearchAssignments().acceptShortlist(goalId, resultRevision);
   revalidateGoalViews();
 }
 
@@ -183,14 +147,7 @@ export async function recordAssignmentOptions(
   await requireOwner();
   if (!goalId) throw new Error('Missing assignment id.');
   assertResearchAssignmentOptionsInput(input);
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore')
-    await firestoreResearchAssignments().recordOptions(goalId, input);
-  else
-    await recordPostgresResearchAssignmentOptions(
-      await getPostgresResearchAssignments(),
-      goalId,
-      input,
-    );
+  await firestoreResearchAssignments().recordOptions(goalId, input);
   revalidateGoalViews();
 }
 
@@ -199,20 +156,14 @@ export async function createGoal(_prev: GoalFormState, formData: FormData): Prom
   const parsed = parseGoalForm(formData);
   if ('error' in parsed) return { error: parsed.error, values: echo(formData) };
 
-  const work =
-    loadConfig().PERSISTENCE_DRIVER === 'firestore'
-      ? await createFirestoreGoalWithWork(parsed.form)
-      : await createGoalWithWork(getDb(), parsed.form);
+  const work = await createFirestoreGoalWithWork(parsed.form);
   revalidateGoalViews();
   redirect(workChatUrl(work));
 }
 
 export async function startGoalWork(goalId: string): Promise<void> {
   await requireOwner();
-  const work =
-    loadConfig().PERSISTENCE_DRIVER === 'firestore'
-      ? await startFirestoreGoalWork(goalId)
-      : await startExistingGoalWork(getDb(), goalId);
+  const work = await startFirestoreGoalWork(goalId);
   revalidateGoalViews();
   redirect(workChatUrl(work));
 }
@@ -224,55 +175,44 @@ export async function updateGoal(_prev: GoalFormState, formData: FormData): Prom
   const parsed = parseGoalForm(formData);
   if ('error' in parsed) return { error: parsed.error, values: echo(formData) };
 
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    await firestoreGoals().updateSettings(
-      goalId,
-      parsed.form,
-      getFirestoreGoalScheduleUpdate(goalId, parsed.form),
-    );
-  } else {
-    await updateGoalSettings(getDb(), goalId, parsed.form);
-  }
+  await firestoreGoals().updateSettings(
+    goalId,
+    parsed.form,
+    getFirestoreGoalScheduleUpdate(goalId, parsed.form),
+  );
   revalidateGoalViews();
   return { error: null };
 }
 
 export async function setGoalStatus(goalId: string, status: GoalStatus): Promise<void> {
   await requireOwner();
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore')
-    await firestoreGoals().setStatus(goalId, status);
-  else await changeGoalStatus(getDb(), goalId, status);
+  await firestoreGoals().setStatus(goalId, status);
   revalidateGoalViews();
 }
 
 export async function setGoalAutonomy(goalId: string, enabled: boolean): Promise<void> {
   await requireOwner();
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore')
-    await firestoreGoals().setAutonomy(goalId, enabled);
-  else await changeGoalAutonomy(getDb(), goalId, enabled);
+  await firestoreGoals().setAutonomy(goalId, enabled);
   revalidateGoalViews();
 }
 
 export async function archiveGoal(goalId: string): Promise<void> {
   await requireOwner();
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') await firestoreGoals().archive(goalId);
-  else await archiveGoalRecord(getDb(), goalId);
+  await firestoreGoals().archive(goalId);
   revalidateGoalViews();
   redirect('/goals');
 }
 
 export async function restoreGoal(goalId: string): Promise<void> {
   await requireOwner();
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') await firestoreGoals().restore(goalId);
-  else await restoreGoalRecord(getDb(), goalId);
+  await firestoreGoals().restore(goalId);
   revalidateGoalViews();
   redirect('/goals');
 }
 
 export async function archiveInactiveGoals(): Promise<void> {
   await requireOwner();
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') await firestoreGoals().archiveInactive();
-  else await archiveInactiveGoalRecords(getDb());
+  await firestoreGoals().archiveInactive();
   revalidateGoalViews();
   redirect('/goals');
 }

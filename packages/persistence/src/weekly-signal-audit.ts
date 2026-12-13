@@ -10,7 +10,7 @@ export const WEEKLY_SIGNAL_AUDIT = {
   titlePrefix: 'Weekly missed signals · ',
 } as const;
 
-export type WeeklyAuditFamily = 'calendar' | 'commitment' | 'shipment' | 'school';
+export type WeeklyAuditFamily = 'calendar' | 'commitment' | 'shipment' | 'school' | 'renewal';
 export const WEEKLY_COMMITMENT_SOURCE = 'owner-commitments';
 export const WEEKLY_COMMITMENT_AUDIT = {
   ...WEEKLY_SIGNAL_AUDIT,
@@ -32,7 +32,15 @@ export const WEEKLY_OWNER_SCHOOL_AUDIT = {
   titlePrefix: WEEKLY_SIGNAL_AUDIT.titlePrefix + 'Owner school forms · ',
 } as const;
 
+export const WEEKLY_RENEWAL_AUDIT_SOURCE = 'owner-weekly-renewals';
+export const WEEKLY_RENEWAL_AUDIT = {
+  ...WEEKLY_SIGNAL_AUDIT,
+  name: 'weekly-missed-renewal-leads',
+  titlePrefix: `${WEEKLY_SIGNAL_AUDIT.titlePrefix}Renewal reminders · `,
+} as const;
+
 export function weeklyAuditDefinition(family?: WeeklyAuditFamily) {
+  if (family === 'renewal') return WEEKLY_RENEWAL_AUDIT;
   if (family === 'school') return WEEKLY_OWNER_SCHOOL_AUDIT;
   if (family === 'shipment') return WEEKLY_SHIPMENT_AUDIT;
   return family === 'commitment' ? WEEKLY_COMMITMENT_AUDIT : WEEKLY_SIGNAL_AUDIT;
@@ -41,7 +49,7 @@ export function weeklyAuditDefinition(family?: WeeklyAuditFamily) {
 const instant = z.string().datetime({ offset: true });
 const opaque = z.string().regex(/^[a-f0-9]{64}$/);
 const grantSchema = z.object({
-  family: z.enum(['commitment', 'shipment', 'school']).optional(),
+  family: z.enum(['commitment', 'shipment', 'school', 'renewal']).optional(),
   revision: z.string().uuid(),
   accountId: z.string().min(1).max(256),
   calendarId: z.string().min(1).max(256),
@@ -61,6 +69,12 @@ const grantSchema = z.object({
   pulseScheduleId: z.string().uuid().optional(),
   briefingScheduleId: z.string().uuid().optional(),
   eveningScheduleId: z.string().uuid().optional(),
+  renewalLeadScheduleId: z.string().uuid().optional(),
+  renewalReviewScheduleId: z.string().uuid().optional(),
+  renewalGrantRevision: z
+    .string()
+    .regex(/^weekly-renewals:v1:[a-f0-9-]{36}$/u)
+    .optional(),
   pulseCadence: z.union([z.literal(10), z.literal(20)]).optional(),
 });
 
@@ -113,6 +127,16 @@ export function weeklyAuditAuthority(schedule: AuditSchedule | undefined, agentI
       grant.data.pulseScheduleId)
   )
     return null;
+  if (
+    grant.data.family === 'renewal' &&
+    (grant.data.accountId !== WEEKLY_RENEWAL_AUDIT_SOURCE ||
+      grant.data.calendarId !== WEEKLY_RENEWAL_AUDIT_SOURCE ||
+      !grant.data.renewalLeadScheduleId ||
+      !grant.data.renewalReviewScheduleId ||
+      !grant.data.renewalGrantRevision ||
+      grant.data.pulseScheduleId)
+  )
+    return null;
   return { scheduleId: schedule.id, grant: grant.data };
 }
 
@@ -133,6 +157,9 @@ export function sameWeeklyAuditAuthority(
     left.grant.enrolledAt === right.grant.enrolledAt &&
     left.grant.briefingScheduleId === right.grant.briefingScheduleId &&
     left.grant.eveningScheduleId === right.grant.eveningScheduleId &&
+    left.grant.renewalLeadScheduleId === right.grant.renewalLeadScheduleId &&
+    left.grant.renewalReviewScheduleId === right.grant.renewalReviewScheduleId &&
+    left.grant.renewalGrantRevision === right.grant.renewalGrantRevision &&
     left.grant.pulseScheduleId === right.grant.pulseScheduleId &&
     left.grant.pulseCadence === right.grant.pulseCadence
   );
@@ -149,7 +176,7 @@ export type WeeklyAuditStage = z.infer<typeof weeklyAuditStage>;
 const count = z.number().int().nonnegative();
 const weekDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const reportSchema = z.object({
-  family: z.enum(['commitment', 'shipment', 'school']).optional(),
+  family: z.enum(['commitment', 'shipment', 'school', 'renewal']).optional(),
   scheduleId: z.string().uuid(),
   grantRevision: z.string().uuid(),
   scopeKey: opaque,
@@ -271,6 +298,9 @@ export function weeklyAuditScopeKey(agentId: string, authority: WeeklyAuditAutho
     grant.enrolledAt,
     ...(grant.briefingScheduleId ? [grant.briefingScheduleId] : []),
     ...(grant.eveningScheduleId ? [grant.eveningScheduleId] : []),
+    ...(grant.renewalLeadScheduleId && grant.renewalReviewScheduleId && grant.renewalGrantRevision
+      ? [grant.renewalLeadScheduleId, grant.renewalReviewScheduleId, grant.renewalGrantRevision]
+      : []),
     ...(grant.pulseScheduleId && grant.pulseCadence
       ? [grant.pulseScheduleId, String(grant.pulseCadence)]
       : []),
@@ -299,6 +329,12 @@ export const WEEKLY_SIGNAL_COLLECTOR = {
 } as const;
 
 export function weeklyCollectorDefinition(family?: WeeklyAuditFamily) {
+  if (family === 'renewal')
+    return {
+      ...WEEKLY_SIGNAL_COLLECTOR,
+      name: 'weekly-missed-renewal-collector',
+      cron: '40 17 * * 2-6',
+    };
   if (family === 'school')
     return { ...WEEKLY_SIGNAL_COLLECTOR, name: 'weekly-missed-owner-school-collector' };
   if (family === 'shipment')
@@ -342,7 +378,25 @@ export interface OwnerSchoolAuditFact {
   sourceRef: string;
 }
 
+export interface WeeklyRenewalAuditFact {
+  receiptRef: string;
+  key: string;
+  revision: string;
+  sourceRef: string;
+}
+
 export type WeeklySignalEvidence =
+  | { kind: 'renewal-lead-unbound-receipt'; at: number; receiptRef: string }
+  | { kind: 'renewal-lead-source'; at: number; day: string; facts: WeeklyRenewalAuditFact[] }
+  | {
+      kind: 'renewal-lead-result';
+      at: number;
+      day: string;
+      attempt: string;
+      verdict: 'attempt' | 'saved' | 'held-capacity' | 'rollback';
+      facts: WeeklyRenewalAuditFact[];
+      noticeRef?: string;
+    }
   | {
       kind: 'owner-school-phase';
       at: number;
@@ -492,6 +546,8 @@ export function isWeeklySignalSchedule(name: string) {
   return [
     WEEKLY_SIGNAL_AUDIT.name,
     WEEKLY_OWNER_SCHOOL_AUDIT.name,
+    WEEKLY_RENEWAL_AUDIT.name,
+    weeklyCollectorDefinition('renewal').name,
     weeklyCollectorDefinition('school').name,
     WEEKLY_SIGNAL_COLLECTOR.name,
     WEEKLY_COMMITMENT_AUDIT.name,
