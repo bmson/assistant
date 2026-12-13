@@ -5,6 +5,7 @@ import { isPulseMomentKind } from './pulse-kind-preferences.js';
 import type { Records } from './records.js';
 
 export const pulseCandidateHoldReasons = [
+  'another-pulse-card',
   'kind-disabled',
   'daily-cap',
   'min-gap',
