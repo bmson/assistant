@@ -20,9 +20,14 @@ it('gives only the exact issued combined evening row a private reason control', 
     type: 'attention',
     title: 'Weather impact tomorrow',
     items: [
-      { title: 'Outdoor practice', weatherImpact: { phase: 'evening', occurrence } },
       {
-        title: 'Outdoor class',
+        title: 'Outdoor practice',
+        detail: 'First grounds',
+        weatherImpact: { phase: 'evening', occurrence },
+      },
+      {
+        title: 'Outdoor practice',
+        detail: 'Second grounds',
         weatherImpact: { phase: 'evening', occurrence: 'b'.repeat(64) },
       },
     ],
@@ -37,6 +42,7 @@ it('gives only the exact issued combined evening row a private reason control', 
         }
       : {}),
   }));
+  const reactErrors = vi.spyOn(console, 'error');
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -73,7 +79,7 @@ it('gives only the exact issued combined evening row a private reason control', 
     await mount('issued', [cardId]);
     expect(rate.mock.calls).toEqual([[{ conversationId, messageId, cardId }]]);
     const row = [...container.querySelectorAll('li')].find(({ textContent }) =>
-      textContent?.includes('Outdoor practice'),
+      textContent?.includes('First grounds'),
     );
     if (!row) throw new Error('Missing exact weather row');
     const click = (name: string) =>
@@ -102,9 +108,13 @@ it('gives only the exact issued combined evening row a private reason control', 
       },
     );
     expect(rate.mock.calls.filter(([, choice]) => choice)).toHaveLength(1);
+    expect(reactErrors.mock.calls.some(([message]) => String(message).includes('same key'))).toBe(
+      false,
+    );
   } finally {
     await act(async () => root.unmount());
     rate.mockReset();
+    reactErrors.mockRestore();
     vi.unstubAllGlobals();
   }
 });
