@@ -26,6 +26,7 @@ import {
   calendarRecoveryHash,
   type NotificationOutboxRepository,
   type NudgePolicyRepository,
+  type PulseRepository,
   sendNotificationOutboxLeg,
 } from '@assistant/persistence';
 import { describe, expect, it, vi } from 'vitest';
@@ -78,6 +79,7 @@ interface Fixture {
   ): ReturnType<typeof publishPostgresSweepRecovery>;
   acknowledge(recovery: SweepRecovery): Promise<void>;
   seed(): Promise<void>;
+  admit: PulseRepository['admitNotice'];
   seedCalendar(complete: boolean): Promise<void>;
   saved(): Promise<{ messages: Array<string | null>; parts: unknown[]; keys: string[] }>;
   close(): Promise<void>;
@@ -262,6 +264,7 @@ async function postgres(): Promise<Fixture> {
     nudgePolicy: createPostgresNudgePolicyRepository(db),
     publish: (recovery, notify) => publishPostgresSweepRecovery(db, recovery, end, notify),
     acknowledge: (recovery) => acknowledgePostgresSweepRecovery(db, recovery),
+    admit: createPostgresPulseAdmissionRepository(db).admitNotice,
     async seed() {
       const { mail, bookings } = records(agentId);
       await db.insert(emailIngest).values(mail);
@@ -311,6 +314,7 @@ async function firestore(): Promise<Fixture> {
     publish: (recovery, notify) =>
       publishFirestoreSweepRecovery(store, agentId, recovery, end, notify),
     acknowledge: (recovery) => acknowledgeFirestoreSweepRecovery(store, recovery),
+    admit: (input) => new FirestorePulseRepository(store).admitNotice(input),
     async seed() {
       const { mail, bookings } = records(agentId);
       const batch = store.db.batch();
@@ -448,6 +452,69 @@ for (const [driver, fixture] of [
           } finally {
             await f.close();
           }
+        }
+      },
+      90_000,
+    );
+    it.skipIf(driver === 'Firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+      'omits exact previously reported mail and rejects a stale catch-up draft',
+      async () => {
+        const f = await fixture();
+        try {
+          await f.seed();
+          const { id: agentId } = await f.chat.resolveAgent();
+          const mailKey = 'mail-action:gmail:reported';
+          const stale = {
+            agentId,
+            now: end,
+            observationFence: null,
+            pacing: { gapSince: end, windowSince: end, dailyCap: 0 },
+            moment: {
+              kind: 'sweep-recovery',
+              key: `sweep-recovery:${elapsed.fromMs}`,
+              summary: 'Catch-up',
+            },
+            recoveryMailKeys: [mailKey],
+            notice: { text: 'Important notice', extraParts: [] },
+          };
+          const notified = vi.fn<OwnerNotifier['notifyOwner']>();
+          const original = await f.admit({
+            agentId,
+            now: between,
+            observationFence: null,
+            pacing: { gapSince: between, windowSince: start, dailyCap: 6 },
+            moment: { kind: 'mail-action', key: mailKey, summary: 'Important notice' },
+            notice: { text: 'Important notice', extraParts: [] },
+          });
+          expect(original.status).toBe('persisted');
+          expect(await f.admit(stale)).toEqual({ status: 'stale-source' });
+          expect((await f.saved()).keys).toEqual([mailKey]);
+          const recovered = await f.publish(elapsed, notified);
+          if (recovered.status !== 'persisted') throw new Error('Missing fresh catch-up');
+          const view = await getChatConversationView(f.chat, recovered.conversationId, {
+            savedMessageTarget: {
+              kind: 'pulse-review',
+              agentId,
+              messageId: recovered.messageId,
+              conversationId: recovered.conversationId,
+            },
+          });
+          expect(view?.notificationMessageId).toBe(recovered.messageId);
+          const digest = view?.messages.find(({ id }) => id === recovered.messageId);
+          expect(JSON.stringify(digest)).toContain('Booking cancellation · Saturday booking');
+          expect(JSON.stringify(digest)).not.toContain('Important notice');
+          expect(await f.publish(elapsed, notified)).toEqual({ status: 'already-said' });
+          expect(notified).toHaveBeenCalledOnce();
+          console.log(
+            'D1_RECOVERY_MAIL_DEDUP',
+            JSON.stringify({
+              driver,
+              mailKey,
+              recoveryMessageId: recovered.messageId,
+            }),
+          );
+        } finally {
+          await f.close();
         }
       },
       90_000,

@@ -653,6 +653,16 @@ export class FirestorePulseRepository implements PulseRepository {
       }
       // Imported ledger-only claims are inert: their notice history is unknown.
       if (byId.exists || !byKey.empty) return { status: 'already-said' };
+      if (input.recoveryMailKeys?.length) {
+        const alreadyReported = await tx.get(
+          this.store
+            .collection('proactiveMoments')
+            .where('agentId', '==', input.agentId)
+            .where('momentKey', 'in', input.recoveryMailKeys)
+            .limit(1),
+        );
+        if (!alreadyReported.empty) return { status: 'stale-source' };
+      }
       if (input.commitmentDeadline) {
         const expected = input.commitmentDeadline;
         const snapshot = await tx.get(this.store.doc('commitments', expected.id));

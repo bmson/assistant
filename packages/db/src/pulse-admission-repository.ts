@@ -28,7 +28,7 @@ import {
   tripPackMomentKey,
   validatePulseNotice,
 } from '@assistant/persistence';
-import { and, count, eq, gte, isNull, like, lt, sql } from 'drizzle-orm';
+import { and, count, eq, gte, inArray, isNull, like, lt, sql } from 'drizzle-orm';
 import { readPostgresEmailBillStatus } from './bill-email-evidence.js';
 import type { Db } from './client.js';
 import { postgresLeaveTripAuthority, readPostgresLeaveTrip } from './leave-trips.js';
@@ -128,6 +128,19 @@ export function createPostgresPulseAdmissionRepository(
             return { status: 'stale-source' as const };
         }
         if (previous) return { status: 'already-said' as const };
+        if (input.recoveryMailKeys?.length) {
+          const [alreadyReported] = await tx
+            .select({ id: proactiveMoments.id })
+            .from(proactiveMoments)
+            .where(
+              and(
+                eq(proactiveMoments.agentId, input.agentId),
+                inArray(proactiveMoments.momentKey, input.recoveryMailKeys),
+              ),
+            )
+            .limit(1);
+          if (alreadyReported) return { status: 'stale-source' as const };
+        }
         const leaveTrip =
           input.leaveTripSource || input.fixedLeaveLead
             ? await readPostgresLeaveTrip(tx, input.agentId)

@@ -398,6 +398,8 @@ export interface PulseNoticeInput {
   /** Ordinary managed awareness requires its saved enabled schedule and its exact queued task. */
   awarenessScheduleId?: string;
   bookingSource?: PulseBookingSourceFence;
+  /** Exact ordinary mail keys included in a catch-up draft. Recheck before saving. */
+  recoveryMailKeys?: readonly string[];
 }
 
 export type PulseNoticeOutcome =
@@ -431,6 +433,16 @@ export function pulseDailyCap(maximum: number, owner: number | null): number {
 }
 
 export function validatePulseNotice(input: PulseNoticeInput): void {
+  if (
+    input.recoveryMailKeys &&
+    (input.moment.kind !== 'sweep-recovery' ||
+      input.recoveryMailKeys.length > 6 ||
+      input.recoveryMailKeys.some(
+        (key) => !key.startsWith('mail-action:') || key === 'mail-action:',
+      ))
+  )
+    throw new Error('Invalid catch-up mail deduplication scope');
+
   if (
     input.awarenessScheduleId !== undefined &&
     (!input.taskId || !input.awarenessScheduleId || input.awarenessScheduleId.length > 256)
