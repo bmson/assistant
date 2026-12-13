@@ -448,23 +448,6 @@ vi.mock('@/lib/server', () => ({
   getBillingOverview: async () => billingForVisualFixture(),
   getFirestoreInstallationStore: () => visualInstallationStore(),
   getWorkspace: () => ({}),
-  getApplication: () => ({
-    listClosedCommitments: async () =>
-      state.empty
-        ? []
-        : [
-            {
-              id: visualId,
-              kind: 'task',
-              title: 'Send the revised draft',
-              details: 'The draft was sent.',
-              nextAction: '',
-              dueAt: null,
-              status: 'resolved',
-              updatedAt: new Date(visualNow),
-            },
-          ],
-  }),
   getChatApplication: () => ({
     getPrimaryConversationId: async () => visualId,
     getChatConversation: async (id: string) => ({

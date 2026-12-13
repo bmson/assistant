@@ -8,7 +8,6 @@ import { deletePolicy, setPolicyEnabled, setScheduleEnabled } from './actions';
 const mocks = vi.hoisted(() => ({
   owner: vi.fn(),
   mobile: vi.fn(),
-  application: vi.fn(),
   store: null as unknown,
 }));
 vi.mock('@/auth', () => ({ requireOwner: mocks.owner }));
@@ -19,7 +18,6 @@ vi.mock('@/mobile-auth', () => ({
   mobileUnauthorized: () => Response.json({ error: 'unauthorized' }, { status: 401 }),
 }));
 vi.mock('@/lib/server', () => ({
-  getApplication: mocks.application,
   getFirestoreInstallationStore: () => mocks.store,
 }));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
@@ -62,9 +60,6 @@ describe.skipIf(!localEmulator)('Firestore settings controls with PostgreSQL off
     vi.stubEnv('LOCATION_PING_SECRET', '');
     resetConfigForTest();
     mocks.store = store;
-    mocks.application.mockImplementation(() => {
-      throw new Error('PostgreSQL application must not be opened');
-    });
   });
 
   beforeEach(async () => {
@@ -135,7 +130,6 @@ describe.skipIf(!localEmulator)('Firestore settings controls with PostgreSQL off
     await deletePolicy(ownPolicyId);
     expect((await store.doc('approvalPolicies', ownPolicyId).get()).exists).toBe(false);
     expect((await store.doc('approvalPolicies', foreignPolicyId).get()).exists).toBe(true);
-    expect(mocks.application).not.toHaveBeenCalled();
   });
 
   it('fails closed for active erasure and a non-sole configured owner', async () => {
@@ -214,6 +208,5 @@ describe.skipIf(!localEmulator)('Firestore settings controls with PostgreSQL off
         })
       ).status,
     ).toBe(401);
-    expect(mocks.application).not.toHaveBeenCalled();
   });
 });

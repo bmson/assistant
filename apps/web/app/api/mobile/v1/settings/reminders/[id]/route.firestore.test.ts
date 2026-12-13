@@ -5,7 +5,7 @@ import { taskFixture } from '@assistant/persistence/testing';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), application: vi.fn(), store: null as unknown }));
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), store: null as unknown }));
 vi.mock('@/mobile-auth', () => ({
   isMobileAuthed: mocks.auth,
   mobileJson: (value: unknown, init?: ResponseInit) =>
@@ -13,7 +13,6 @@ vi.mock('@/mobile-auth', () => ({
   mobileUnauthorized: () => Response.json({ error: 'unauthorized' }, { status: 401 }),
 }));
 vi.mock('@/lib/server', () => ({
-  getApplication: mocks.application,
   getFirestoreInstallationStore: () => mocks.store,
 }));
 
@@ -52,9 +51,6 @@ describe.skipIf(!localEmulator)(
       resetConfigForTest();
       mocks.store = store;
       mocks.auth.mockResolvedValue(true);
-      mocks.application.mockImplementation(() => {
-        throw new Error('PostgreSQL application must not be opened');
-      });
       ({ DELETE } = await import('./route.js'));
       await store.doc('agents', agentId).set({ id: agentId });
     });

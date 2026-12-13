@@ -12,7 +12,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 const auth = vi.hoisted(() => ({ allowed: vi.fn(), embed: vi.fn() }));
 vi.mock('@/lib/server', () => ({
   embedFirestoreSkillText: auth.embed,
-  getApplication: vi.fn(),
 }));
 vi.mock('@/mobile-auth', () => ({
   isMobileAuthed: auth.allowed,

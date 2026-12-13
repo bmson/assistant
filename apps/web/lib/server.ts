@@ -47,77 +47,40 @@ import composition from '../../../assistant.config.js';
 import path from 'node:path';
 import {
   acknowledgeChatMessageDelivery,
-  addAssistantSkill,
   addOwnerKnowledgeGraphFactFromRepository,
-  applyImprovementProposal,
   archiveChatConversation,
   archiveInactiveChats,
   type ChatConversationViewInput,
   type ChatHistoryStageObserver,
   cancelChatTurn,
   changeChatModel,
-  checkReadiness,
   checkReadinessWithProbe,
   type correctKnowledgeGraphRelation,
-  correctOwnerCommitment,
   correctOwnerKnowledgeGraphFactFromRepository,
   createCardFormAdmissionService,
   createChatConversation,
   createEstimatedCostApprovalService,
-  decideApproval,
-  deleteAssistantSkill,
-  deleteDocument,
   deleteImportedSource,
-  deleteReminder,
-  dismissAnomalyRecord,
-  dismissImprovementProposal,
-  dismissOwnerCommitment,
-  downloadArtifact,
   downloadArtifactWithLookup,
-  editAssistantSkill,
   getChatConversationView,
-  getCostsDashboard,
-  getDocument,
-  getDocumentsOverview,
   getImportOverview,
   getPrimaryConversationId,
-  getProactiveHealth,
-  getProfileOverview,
   getSettingsOverview,
   getShellStatus,
   handleChatTurn,
   hideChatMessage,
   type ImportCommandPersistence,
   isValidChatCursor,
-  listActivity,
-  listAnomalies,
-  listApprovalInbox,
-  listAssistantSkills,
   listChatHistory,
-  listClosedCommitmentOverview,
-  listCommitmentOverview,
-  listGoalsDashboard,
-  listImprovementProposals,
-  listMcpConnections,
   proactiveCanaryView,
   purgeImportedSource,
-  recordOwnerForeground,
-  recordOwnerLocationPing,
   recordOwnerLocationPingWithRepository,
-  recordRecallFeedback,
   recordRecallFeedbackWithRepository,
-  registerDeviceToken,
   registerDeviceTokenWithRepository,
-  reopenOwnerCommitment,
-  resolveOwnerCommitment,
   restoreChatConversation,
   reviewImportedSource,
-  setAssistantSkillDeprecated,
-  snoozeOwnerCommitment,
   startWorkspaceImport,
-  suspendAnomalyRecord,
   unhideChatMessage,
-  uploadDocument,
   uploadImport,
   waitForChatUpdates,
 } from '@assistant/application';
@@ -136,8 +99,6 @@ import { proactiveHealthView } from '@assistant/application/proactive-health';
 import {
   createProfileMemoryCommands,
   organizeMemoryNowWithRepository,
-  type ProfileMemoryCommandPersistence,
-  profileMemoryCommands,
 } from '@assistant/application/profile';
 import { getProviderBilling } from '@assistant/application/provider-billing';
 import { createSchoolRhythmService } from '@assistant/application/school-rhythm';
@@ -186,18 +147,12 @@ import {
   assertPostgresInstallationOwner,
   assertPostgresRestoreRehearsalReadOnly,
   createDb,
-  createPostgresApplicationChatPersistence,
-  createPostgresCardFormAdmissionRepository,
   createPostgresModelConnectionRepository,
   createPostgresModelRoutingRepository,
   createPostgresNewsProfileRepository,
-  createPostgresPulseCardRatingRepository,
-  createPostgresPulseMailFeedbackRepository,
   createPostgresResearchAssignmentRepository,
   createPostgresScheduleRepository,
-  createPostgresWeeklySignalAudit,
   type Db,
-  mcpConnections,
   type PostgresAgentResolutionStageObserver,
 } from '@assistant/db';
 import {
@@ -309,7 +264,6 @@ import {
   LocalWorkspaceStore,
   type WorkspaceStore,
 } from '@assistant/tools/workspace';
-import { and, eq } from 'drizzle-orm';
 import { unstable_cache } from 'next/cache';
 import { cache } from 'react';
 import { isValidFormSessionScope } from '../app/auth-form-session-scope';
@@ -334,7 +288,6 @@ const globalCache = globalThis as unknown as {
   __assistantDb?: Db;
   __assistantRouter?: ModelRouter;
   __assistantWorkspace?: WorkspaceStore;
-  __assistantApplication?: ReturnType<typeof createApplication>;
   __assistantFirestoreStore?: ReturnType<typeof createInstallationStore>;
 };
 
@@ -590,19 +543,6 @@ export {
   postgresPrivacyObservationFence,
   setPostgresCommitmentPerson,
 } from '@assistant/db';
-
-export async function listPostgresWeeklyMissedSignalReports() {
-  const db = getDb();
-  const ownerId = await assertPostgresInstallationOwner(db).catch(() => null);
-  if (!ownerId) return [];
-  const audit = createPostgresWeeklySignalAudit(db);
-  const reports = await Promise.all([
-    audit.listReports(ownerId, weeklyAuditConfiguredAccountKey()),
-    audit.listReports(ownerId, undefined, 'commitment'),
-    audit.listReports(ownerId, undefined, 'shipment'),
-  ]);
-  return reports.flat().sort((a, b) => b.startDate.localeCompare(a.startDate));
-}
 
 export function getDb(): Db {
   const config = loadConfig();
@@ -1175,198 +1115,10 @@ export async function getCurrentImportOverview(input?: {
   return overview;
 }
 
-/**
- * Bound application use-cases for the Next.js transport layer. Pages, route
- * handlers, and server actions call this facade instead of reaching into
- * persistence, model routing, or workspace adapters themselves.
- */
-function createApplication(options: { profileMemory?: ProfileMemoryCommandPersistence } = {}) {
-  const db = getDb();
-  const memoryCommands = profileMemoryCommands(options.profileMemory ?? db, {
-    embed: (texts) => getRouter().embed(texts),
-    embedWithIdentity: async (texts) => {
-      const result = await getRouter().embedWithIdentity(texts);
-      return { embeddings: result.embeddings, embeddingSpaceKey: result.spaceKey };
-    },
-  });
-  const workspace = getWorkspace();
-  return {
-    ...memoryCommands,
-    listAnomalies: () => listAnomalies(db),
-    dismissAnomaly: (id: string) => dismissAnomalyRecord(db, id),
-    suspendAnomaly: (id: string) => suspendAnomalyRecord(db, id),
-    listImprovementProposals: () => listImprovementProposals(db),
-    applyImprovementProposal: (id: string) => applyImprovementProposal(db, id),
-    dismissImprovementProposal: (id: string) => dismissImprovementProposal(db, id),
-    listSkills: () => listAssistantSkills(db),
-    addSkill: (input: { name: string; preconditions: string; steps: string; gotchas: string }) =>
-      addAssistantSkill(db, getRouter(), input),
-    editSkill: (
-      id: string,
-      patch: { name: string; preconditions: string; steps: string; gotchas: string },
-    ) => editAssistantSkill(db, getRouter(), id, patch),
-    deleteSkill: (id: string) => deleteAssistantSkill(db, id),
-    setSkillDeprecated: (id: string, deprecated: boolean) =>
-      setAssistantSkillDeprecated(db, id, deprecated),
-    listMcpConnections: () => listMcpConnections(db),
-    getSettings: () => getSettingsOverview(db),
-    getProfileOverview: () => getProfileOverview(db),
-    getCostsDashboard: () => getCostsDashboard(db),
-    getProactiveHealth: () => getProactiveHealth(db),
-    deleteReminder: (id: string) => deleteReminder(db, id),
-    getDocuments: () => getDocumentsOverview(db),
-    getDocument: (id: string, options?: Parameters<typeof getDocument>[2]) =>
-      getDocument(db, id, options),
-    deleteDocument: (id: string) => deleteDocument(db, workspace, id),
-    uploadDocument: (input: { name: string; title?: string; mime?: string; bytes: Buffer }) =>
-      uploadDocument(db, workspace, input),
-    downloadArtifact: (path: string) => downloadArtifact(db, workspace, path),
-    getImports: (input?: {
-      sourceCursor?: string | null;
-      filesCursor?: string | null;
-      limit?: number;
-    }) => getImportOverview(db, workspace, input),
-    startImport: (path: string, source: string) =>
-      startWorkspaceImport(db, workspace, path, source),
-    purgeImport: (source: string) => purgeImportedSource(db, source),
-    deleteImport: (source: string) => deleteImportedSource(db, workspace, source),
-    reviewImport: (source: string, verdict: 'approve' | 'reject') =>
-      reviewImportedSource(db, source, verdict),
-    uploadImport: (input: {
-      fileName: string;
-      content: string;
-      source?: string;
-      voice?: boolean;
-      register?: string;
-    }) => uploadImport(db, workspace, input),
-    getPrimaryConversationId: () => getPrimaryConversationId(db),
-    recordOwnerLocationPing: (body: unknown) => recordOwnerLocationPing(db, body),
-    registerDeviceToken: (body: unknown) => registerDeviceToken(db, body),
-    recordOwnerForeground: () => recordOwnerForeground(db),
-    recordRecallFeedback: (messageId: string, verdict: 'helpful' | 'not_helpful') =>
-      recordRecallFeedback(db, messageId, verdict),
-    listActivity: (input: {
-      archived: boolean;
-      filter: 'all' | 'needs-you' | 'working' | 'scheduled' | 'completed';
-      limit?: number;
-    }) => listActivity(db, input),
-    listCommitments: () => listCommitmentOverview(db),
-    listClosedCommitments: () => listClosedCommitmentOverview(db),
-    reopenCommitment: (id: string, expectedUpdatedAt: Date, operationId: string) =>
-      reopenOwnerCommitment(db, id, expectedUpdatedAt, operationId),
-    resolveCommitment: (id: string, resolution: string) =>
-      resolveOwnerCommitment(db, id, resolution),
-    snoozeCommitment: (id: string, until: Date) => snoozeOwnerCommitment(db, id, until),
-    dismissCommitment: (id: string) => dismissOwnerCommitment(db, id),
-    correctCommitment: (
-      id: string,
-      patch: { title: string; details?: string; nextAction?: string },
-    ) => correctOwnerCommitment(db, id, patch),
-    listGoals: (archived: boolean) => listGoalsDashboard(db, archived),
-    listApprovals: () => listApprovalInbox(db),
-    decideApproval: (approvalId: string, decision: 'approved' | 'denied') =>
-      decideApproval(db, approvalId, decision),
-    // The layout calls this on every request of every route (force-dynamic),
-    // and memory health aggregates the whole knowledge-memory table. A sidebar
-    // badge does not need transactional freshness; 30 seconds keeps the scan
-    // off the per-navigation path as the table grows.
-    getShellStatus: (agentId: string) =>
-      unstable_cache(() => getShellStatus(db, agentId), ['shell-status', agentId], {
-        revalidate: 30,
-      })(),
-    createChat: () => createChatConversation(db),
-    changeChatModel: (conversationId: string, modelId: string | null) =>
-      changeChatModel(db, conversationId, modelId),
-    archiveChat: (conversationId: string) => archiveChatConversation(db, conversationId),
-    restoreChat: (conversationId: string) => restoreChatConversation(db, conversationId),
-    hideChatMessage: (conversationId: string, messageId: string) =>
-      hideChatMessage(db, conversationId, messageId),
-    pulseMailCard: (
-      conversationId: string,
-      messageId: string,
-      choice?: Parameters<typeof pulseMailCard>[4],
-    ) => pulseMailCard(db, getEmailObligationRepository(), conversationId, messageId, choice),
-    pulseCardRating: (
-      target: Parameters<typeof pulseCardRating>[2],
-      choice?: Parameters<typeof pulseCardRating>[3],
-    ) => pulseCardRating(db, createPostgresPulseCardRatingRepository(db), target, choice),
-    pulseMailFeedback: (
-      conversationId: string,
-      messageId: string,
-      choice?: Parameters<typeof pulseMailFeedback>[4],
-    ) =>
-      pulseMailFeedback(
-        db,
-        createPostgresPulseMailFeedbackRepository(db),
-        conversationId,
-        messageId,
-        choice,
-      ),
-    unhideChatMessage: (conversationId: string, messageId: string) =>
-      unhideChatMessage(db, conversationId, messageId),
-    acknowledgeMessageDelivery: (conversationId: string, messageId: string, clientId: string) =>
-      acknowledgeChatMessageDelivery(db, conversationId, messageId, clientId),
-    archiveInactiveChats: () => archiveInactiveChats(db),
-    listChatHistory: (
-      archived: boolean,
-      observeStage?: ChatHistoryStageObserver,
-      observePostgresAgentResolutionStage?: PostgresAgentResolutionStageObserver,
-    ) => listChatHistory(db, archived, observeStage, observePostgresAgentResolutionStage),
-    getChatConversation: (conversationId: string, input: ChatConversationViewInput) =>
-      getChatConversationView(db, conversationId, input),
-    getChatUpdates: (input: {
-      conversationId: string;
-      taskId?: string;
-      cursor?: string;
-      pageSize?: number;
-      refreshIds?: string[];
-      /** Hold the poll open for up to this long rather than answering "nothing yet". */
-      waitMs?: number;
-      /** The request's own signal, so a client that hangs up ends the hold. */
-      signal?: AbortSignal;
-    }) => waitForChatUpdates(db, input),
-    submitCardForm: async (submission: CardFormSubmission) => {
-      const agent = await getAgent(db);
-      const admission = createCardFormAdmissionService(
-        createPostgresCardFormAdmissionRepository(db),
-      );
-      const result = await admission.submit({ agentId: agent.id, submission });
-      if (!result.ok) return result;
-      const rows = await createPostgresApplicationChatPersistence(db).listMessagesByIds(
-        agent.id,
-        submission.conversationId,
-        [result.messageId],
-      );
-      const message = rows?.find((row) => row.id === result.messageId);
-      if (!message) throw new Error('Admitted form message could not be read back');
-      return {
-        ...result,
-        messageCursor: encodeMessageCursor({ createdAt: message.createdAt, id: message.id }),
-      };
-    },
-    isValidChatCursor,
-    cancelChatTurn: (input: { conversationId: string; clientOperationId: string }) =>
-      cancelChatTurn(db, input),
-    handleChatTurn: (request: Request) =>
-      handleChatTurn(request, {
-        config: loadConfig(),
-        db,
-        router: getRouter(),
-        estimatedCostTurnParking: getEstimatedCostTurnParking(),
-      }),
-    checkReadiness: () => checkReadiness(db),
-  };
-}
-
 export function getCommitmentReminderService(ownerId: string) {
   return createCommitmentReminderService(
     new FirestoreCommitmentMutationRepository(getFirestoreInstallationStore(), ownerId),
   );
-}
-
-export function getApplication(): ReturnType<typeof createApplication> {
-  globalCache.__assistantApplication ??= createApplication();
-  return globalCache.__assistantApplication;
 }
 
 async function queryFirestoreMobileDocumentPage(

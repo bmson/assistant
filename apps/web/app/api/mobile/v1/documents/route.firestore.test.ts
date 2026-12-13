@@ -20,9 +20,6 @@ vi.mock('@/lib/server', () => ({
   getDb: () => {
     throw new Error('PostgreSQL-backed web surface is unavailable');
   },
-  getApplication: () => {
-    throw new Error('PostgreSQL-backed web surface is unavailable');
-  },
 }));
 vi.mock('@/mobile-auth', () => ({
   isMobileAuthed: auth.mobile,

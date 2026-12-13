@@ -17,9 +17,6 @@ const workspace = {
   })),
 };
 vi.mock('@/lib/server', () => ({
-  getApplication: () => {
-    throw new Error('PostgreSQL application must not be created');
-  },
   getWorkspace: () => workspace,
 }));
 
