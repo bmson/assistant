@@ -310,8 +310,16 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
       known: 1,
       estimatedMicros: 4000,
     });
+    expect(await activity.getActivityReminderPhoneOutcomes(asOf)).toEqual({
+      saved: 1,
+      acknowledged: 0,
+      sleepWindowSkipped: 0,
+      failedOrSkipped: 0,
+      unknown: 1,
+    });
     await store.doc('messages', saved).update({ hiddenAt: now });
     expect((await activity.getActivityProactivePublications(asOf)).deliveries?.delivered).toBe(0);
+    expect(await activity.getActivityReminderPhoneOutcomes(asOf)).toMatchObject({ saved: 0 });
 
     const excess = store.db.batch();
     for (let index = 0; index < briefingCostReadLimit; index++)
@@ -323,6 +331,7 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
       scheduledCoverageUnavailable: true,
       missingPublicationKinds: ['Scheduled reminders'],
     });
+    expect(await activity.getActivityReminderPhoneOutcomes(asOf)).toBeNull();
   });
 
   it('pages equal-time and nanosecond audit entries without loss or repeats', async () => {
