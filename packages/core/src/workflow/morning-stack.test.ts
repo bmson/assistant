@@ -56,7 +56,7 @@ it.each([
   'ranks civil deadlines after an earlier timed event on %s',
   (_, morning, appointment, deadline) => {
     const now = new Date(morning);
-    const stack = selectMorningStack({
+    const input: Parameters<typeof selectMorningStack>[0] = {
       now,
       timeZone: 'America/Los_Angeles',
       rankingV2: true,
@@ -126,7 +126,19 @@ it.each([
         },
       ],
       displayEvent: (event) => event,
+    };
+    const stack = selectMorningStack(input);
+    const withRatings = selectMorningStack({
+      ...input,
+      preferenceWeights: new Map([['morning-calendar', 5 / 6]]),
     });
+    expect(withRatings.cards.map(({ data }) => data.category)).toEqual([
+      'invitation',
+      'school',
+      'calendar',
+    ]);
+    expect(withRatings.activity).toHaveLength(stack.activity.length);
+    expect(withRatings.activity).toEqual(expect.arrayContaining(stack.activity));
 
     expect(stack.cards.map(({ data }) => data.category)).toEqual([
       'calendar',

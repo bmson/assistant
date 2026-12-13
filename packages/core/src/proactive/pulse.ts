@@ -110,6 +110,7 @@ import { resolveCalendarWindow } from './calendar-resolution.js';
 import { type EventSalience, salientEvents } from './calendar-salience.js';
 import { isFlightLikeCalendarEvent } from './flight-calendar.js';
 import { type ProactiveNotifier, pingOwner } from './notify.js';
+import { readRatingPreferences } from './rating-preferences.js';
 import { type ThanksgivingPackSources, thanksgivingPackMoment } from './thanksgiving-pack.js';
 import { tripPackMoment } from './trip-pack.js';
 
@@ -398,26 +399,10 @@ export async function persistNextPulseMoment(
         : [],
     ),
   );
-  const votes =
+  const preferences =
     feedbackKinds.size > 1 && [...feedbackKinds].some(isPulseRatingKind)
-      ? ((await store
-          .readCardRatings?.({
-            agentId: input.agentId,
-            since: new Date(+input.now - 7 * 24 * 60 * 60_000),
-            until: input.now,
-            limit: 51,
-            source: 'pulse',
-          })
-          .catch(() => [])) ?? [])
-      : [];
-  const preferences = new Map<string, { useful: number; notUseful: number }>();
-  for (const { kind, verdict } of votes) {
-    if (!isPulseRatingKind(kind) || (verdict !== 'useful' && verdict !== 'not_useful')) continue;
-    const tally = preferences.get(kind) ?? { useful: 0, notUseful: 0 };
-    if (verdict === 'useful') tally.useful++;
-    else tally.notUseful++;
-    preferences.set(kind, tally);
-  }
+      ? await readRatingPreferences(store.readCardRatings, input.agentId, input.now, 'pulse')
+      : undefined;
   const alreadySaidKeys: string[] = [];
   const disabledKeys: string[] = [];
   const ranked = [...input.candidates]
@@ -434,12 +419,7 @@ export async function persistNextPulseMoment(
           !!moment.securityIncident,
           ranking.disabledKinds,
         );
-        const tally = moment.securityIncident ? undefined : preferences.get(moment.kind);
-        // Keep a kind eligible. Two neutral votes soften one new rating, and
-        // Useful votes recover a weight lowered by past Not useful votes.
-        const feedbackWeight = tally
-          ? 1 - (0.5 * tally.notUseful) / (2 + tally.useful + tally.notUseful)
-          : 1;
+        const feedbackWeight = moment.securityIncident ? 1 : (preferences?.get(moment.kind) ?? 1);
         const frameworkScore = pulseFrameworkScore(
           moment,
           said ? 0 : 1,

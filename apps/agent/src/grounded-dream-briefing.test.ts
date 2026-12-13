@@ -44,6 +44,7 @@ import {
   birthdayGiftReceipt,
   type CalendarDigestOccurrence,
   commitmentDueMomentKey,
+  currentMorningCalendarChanges,
   DAILY_BRIEFING,
   type GoogleCalendarConnectionState,
   type HouseholdHandoffRecord,
@@ -55,6 +56,7 @@ import {
 import { and, eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { runPulse } from '../../../packages/core/src/proactive/pulse.js';
+import { readRatingPreferences } from '../../../packages/core/src/proactive/rating-preferences.js';
 import type { HouseholdHandoffReader } from '../../../packages/core/src/workflow/household-conflict.js';
 import {
   decodeRecord,
@@ -1221,11 +1223,24 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               conflict: false,
             });
             expect(await pulseCardRating(chat, repository, target, choice)).toEqual(rated);
+            const readVotes = persistence.pulse?.readCardRatings;
+            const nextMorning = new Date(+clock + 24 * 60 * 60_000);
+            const morningWeight = (owner = agentId, at = nextMorning) =>
+              readRatingPreferences(readVotes, owner, at, 'morning-stack');
+            expect((await morningWeight()).get('conflict-proposal')).toBeCloseTo(5 / 6);
+            expect((await morningWeight(randomUUID())).size).toBe(0);
+            expect((await morningWeight(agentId, clock)).size).toBe(0);
+            expect(
+              (await readRatingPreferences(readVotes, agentId, nextMorning, 'pulse')).has(
+                'conflict-proposal',
+              ),
+            ).toBe(false);
             const originalLedger = ledger.data();
             if (!originalLedger) throw new Error('Missing conflict receipt for feedback');
             await ledger.ref.delete();
             try {
               expect(await pulseCardRating(chat, repository, target)).toBeNull();
+              expect((await morningWeight()).has('conflict-proposal')).toBe(false);
             } finally {
               await ledger.ref.set(originalLedger);
             }
@@ -1455,8 +1470,14 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             expect(visible).toContain('Cancelled · Example class');
             expect(visible).toContain('New fixture hall');
             expect(visible).not.toMatch(/Near appointment|Already shown change/);
-            const [changedCard, neighbor] = cards.filter(({ id }) =>
-              id.startsWith('change-digest:'),
+            const currentDigest = await digest.readCalendarDigest(agentId);
+            if (!currentDigest) throw new Error('Missing current Calendar digest');
+            const cancelledKey = currentMorningCalendarChanges(currentDigest, clock).find(
+              ({ change }) => change.occurrence.occurrenceId === canceled.occurrenceId,
+            )?.key;
+            const changedCard = cards.find(({ id }) => id === cancelledKey);
+            const neighbor = cards.find(
+              ({ id }) => id.startsWith('change-digest:') && id !== cancelledKey,
             );
             if (!changedCard || !neighbor) throw new Error('Missing rated change and neighbor');
             for (const card of [changedCard, neighbor]) {
@@ -1501,8 +1522,8 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 })
               ).filter(({ kind }) => kind === 'change-digest'),
             ).toEqual([
-              { kind: 'change-digest', verdict: 'not_useful' },
               { kind: 'change-digest', verdict: null },
+              { kind: 'change-digest', verdict: 'not_useful' },
             ]);
             for (const key of changeKeys)
               expect(
@@ -1543,9 +1564,60 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 occurrences: [after],
               }),
             ).toBe(true);
+            setClock('2027-02-02T15:45:00Z');
+            expect(
+              (
+                await readRatingPreferences(
+                  digestPersistence.pulse?.readCardRatings,
+                  agentId,
+                  clock,
+                  'morning-stack',
+                )
+              ).get('change-digest'),
+            ).toBeCloseTo(5 / 6);
+            const feedbackCommitment = {
+              ...promise,
+              id: randomUUID(),
+              title: 'Review the rehearsal checklist',
+              nextAction: 'Open the synthetic checklist',
+              confidence: '1.0000',
+              dueAt: new Date('2027-02-06T21:00:00Z'),
+              contentHash: 'synthetic-ranked-feedback',
+              createdAt: clock,
+              updatedAt: clock,
+            };
+            await store
+              .doc('commitments', feedbackCommitment.id)
+              .set(encodeRecord(feedbackCommitment));
+            const learned = await briefing(digestRuntime);
+            if (!learned.receipt) throw new Error('Missing feedback-ranked morning briefing');
+            const learnedCards =
+              savedMorningStackParts(await partsFor(learned.receipt.messageId), learned.task.id)
+                ?.cards ?? [];
+            const commitmentIndex = learnedCards.findIndex(
+              ({ title }) => title === feedbackCommitment.title,
+            );
+            const changeIndex = learnedCards.findIndex(({ id }) => id.startsWith('change-digest:'));
+            expect(commitmentIndex).toBeGreaterThanOrEqual(0);
+            expect(changeIndex).toBeGreaterThan(commitmentIndex);
+            await store.doc('commitments', feedbackCommitment.id).delete();
+
+            setClock('2027-02-03T15:45:00Z');
+            expect(
+              await digest.commitCalendarDigest(agentId, {
+                ...context,
+                observedAt: +clock,
+                revokedCalendarIds: [],
+                occurrences: [
+                  {
+                    ...move(practice, '2027-02-06T21:00:00.000Z'),
+                    revision: 'withdraw-during-save',
+                  },
+                ],
+              }),
+            ).toBe(true);
             const post = digestPersistence.ownerNotices.postWithDecisionFence;
             let selectionWithdrawn = false;
-            setClock('2027-02-02T15:45:00Z');
             const withdrawn = await briefing({
               ...digestRuntime,
               persistence: {
@@ -1584,6 +1656,8 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               JSON.stringify({
                 publication: ranked.receipt,
                 changeKeys,
+                learnedPublication: learned.receipt,
+                learnedCardOrder: learnedCards.map(({ id }) => id),
                 withdrawnTask: withdrawn.task.id,
               }),
             );

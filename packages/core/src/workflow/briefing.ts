@@ -114,6 +114,7 @@ import { isFlightLikeCalendarEvent } from '../proactive/flight-calendar.js';
 import { briefingLifeContext } from '../proactive/life-context.js';
 import { type ProactiveNotifier, pingOwner } from '../proactive/notify.js';
 import { eventLeadMoments, postgresPulseRepository } from '../proactive/pulse.js';
+import { readRatingPreferences } from '../proactive/rating-preferences.js';
 import type { ShipmentAuditObserver } from '../proactive/weekly-shipment-audit.js';
 import {
   bookingDisclosure,
@@ -2243,12 +2244,17 @@ async function composeBriefing(
       const prior = new Set(history?.saidKeys);
       calendarChanges = calendarChanges.filter(({ key }) => !prior.has(key));
     }
+    const morningPreferences =
+      morningStack && rankingV2
+        ? await readRatingPreferences(morningPulse?.readCardRatings, agent.id, now, 'morning-stack')
+        : undefined;
     let calendarFindings: RankedCalendarFinding[] = [];
     const inactiveCalendarFindings = new Set<string>();
     const selectStack = () => {
       const selection = morningStack
         ? selectMorningStack({
             rankingV2,
+            preferenceWeights: morningPreferences,
             now,
             timeZone: agent.timezone,
             deliveries,
