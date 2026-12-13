@@ -57,7 +57,7 @@ export default async function CostsPage() {
         store,
         config.FIRESTORE_AGENT_ID,
         new Date(),
-        true,
+        'costs',
       );
     missingPublicationKinds = missingKinds;
     if (publications) {

@@ -9,13 +9,16 @@ import {
   FirestoreScheduleRepository,
   readFirestorePulseActivity,
 } from '@assistant/firestore';
+import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
 import {
   billDueMomentKey,
   type EmailContentProvenanceSnapshot,
   extractBillEmailEvidence,
   extractPracticeChangeMail,
   momentReceiptId,
+  notificationDeliveryKey,
   notificationLeg,
+  notificationOutboxDeliveryKey,
   PULSE_SCHEDULE,
   type PulseRepository,
   type Records,
@@ -24,6 +27,8 @@ import { expect, it, vi } from 'vitest';
 import { toSnapshotRow } from '../../../packages/core/src/proactive/calendar-diff.js';
 import { encodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import { notifyOwnerByPush } from '../../../packages/modules/src/push/channel.js';
+import { capturePush } from './capture-push.fixture.js';
 import { policyGatedOutOfBand } from './deps.js';
 
 const timezone = 'America/Los_Angeles';
@@ -393,6 +398,172 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           JSON.stringify({ driver: 'firestore', agentId, evidence, observedAdmissions }),
       );
     } finally {
+      await f.close();
+    }
+  },
+);
+
+it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+  'keeps saved Pulse cards, settled Apple Push outcomes, and initial holds distinct on Firestore',
+  { timeout: 150_000 },
+  async () => {
+    const f = await fixture();
+    const { store, agentId, execution } = f;
+    const policy = execution.nudgePolicy;
+    const outbox = execution.notificationOutbox;
+    if (!policy || !outbox) throw new Error('Synthetic phone persistence missing');
+    try {
+      const first = new Date('2026-12-18T16:00:00Z');
+      const interval = 2 * 3_600_000;
+      const schedule = new FirestoreScheduleRepository(store);
+      await schedule.ensure({
+        agentId,
+        name: PULSE_SCHEDULE,
+        enabled: true,
+        cron: '0 */2 * * *',
+        nextRunAt: first,
+        taskTemplate: { type: 'scheduled', job: 'pulse.check' },
+      });
+      const owner = { id: agentId, timezone, name: 'Synthetic owner' };
+      const settings = createSettingsFacade(f.settings);
+      await settings.updateDailyAlertLimit(agentId, 10);
+      const pushes: string[] = [];
+      const apns = capturePush(pushes);
+      const send = vi.spyOn(apns, 'send');
+      const devices = ['fictional-pulse-a', 'fictional-pulse-b'].map((token) => ({
+        token,
+        environment: 'sandbox' as const,
+      }));
+      const results = [
+        'accepted',
+        'skipped',
+        'rejected',
+        'retry',
+        'sms-only',
+        'policy-held',
+      ] as const;
+      let hiddenMessageId: string | undefined;
+      let acknowledgedLegIds: string[] = [];
+      vi.useFakeTimers({ toFake: ['Date'] });
+      for (const [index, result] of results.entries()) {
+        const now = new Date(+first + index * interval);
+        vi.setSystemTime(now);
+        await f.seedCommitment(now);
+        if (result === 'policy-held')
+          await settings.updateQuietHours(agentId, {
+            quietStartMin: 17 * 60,
+            quietEndMin: 19 * 60,
+          });
+        if (result === 'rejected' || result === 'retry')
+          send.mockResolvedValueOnce({
+            ok: false,
+            status: result === 'rejected' ? 400 : 503,
+            unregistered: false,
+            reason: 'Synthetic provider rejection',
+          });
+        const notifier = policyGatedOutOfBand(policy, async () => owner, {
+          notifyApprovals: async () => undefined,
+          notifyOwner: (input) =>
+            result === 'sms-only'
+              ? Promise.resolve(notificationLeg('sms', 'delivered'))
+              : notifyOwnerByPush(
+                  {
+                    apns,
+                    owner: async () => owner,
+                    notificationOutbox: outbox,
+                    devices: {
+                      listActive: async () => devices.slice(0, result === 'accepted' ? 2 : 1),
+                      invalidate: async () => {},
+                    },
+                    admitAmbientSleepWindow: async () =>
+                      result === 'skipped'
+                        ? { deliver: false, reason: 'sleep-window' }
+                        : { deliver: true },
+                  },
+                  input,
+                ),
+        });
+        const [fired] = await runScheduleBatch(schedule, timezone, { now });
+        if (!fired) throw new Error('Expected a scheduled Pulse task');
+        expect(
+          await executeTask(
+            {
+              db: f.db,
+              persistence: execution,
+              router: {} as ExecutorDeps['router'],
+              dispatcher: {} as ExecutorDeps['dispatcher'],
+              notifyOwner: notifier.notifyOwner,
+            },
+            fired.taskId,
+          ),
+        ).toMatchObject({ outcome: 'done', detail: expect.stringContaining('commitment-due') });
+        const [message] = await f.readNotices(fired.taskId);
+        if (!message) throw new Error('Missing scheduled Pulse card');
+        const moments = await store
+          .collection('proactiveMoments')
+          .where('agentId', '==', agentId)
+          .where('deliveredAt', '==', now)
+          .get();
+        expect(moments.size).toBe(1);
+        const [moment] = moments.docs;
+        if (!moment) throw new Error('Missing saved Pulse occurrence');
+        if (result === 'sms-only') expect(moment.get('pinged')).toBe(true);
+        const key = notificationOutboxDeliveryKey(
+          agentId,
+          notificationDeliveryKey('pulse-notice', moment.get('momentKey')),
+        );
+        const legs = await store
+          .collection('notificationOutbox')
+          .where('deliveryKey', '==', key)
+          .get();
+        if (result === 'accepted') {
+          expect(legs.size).toBe(2);
+          expect(
+            legs.docs.every(
+              (leg) =>
+                leg.get('providerMessageId') === 'fictional-push' &&
+                leg.get('payload.data.commitmentMessageId') === message.id &&
+                leg.get('payload.data.taskId') === fired.taskId,
+            ),
+          ).toBe(true);
+          hiddenMessageId = message.id;
+          acknowledgedLegIds = legs.docs.map(({ id }) => id);
+        }
+        if (result === 'skipped') expect(legs.docs[0]?.get('result.reason')).toBe('sleep-window');
+        if (result === 'rejected') expect(legs.docs[0]?.get('status')).toBe('failed');
+        if (result === 'retry') expect(legs.docs[0]?.get('retryable')).toBe(true);
+        if (result === 'sms-only' || result === 'policy-held') expect(legs.size).toBe(0);
+      }
+      expect(pushes).toHaveLength(2);
+      expect(await f.readPings()).toContainEqual(
+        expect.objectContaining({ delivered: false, reason: 'quiet-hours' }),
+      );
+      const asOf = new Date(+first + results.length * interval);
+      const read = () => firestorePulseCostPublications(store, agentId, asOf, true);
+      const full = await read();
+      expect(full.phoneOutcomes).toEqual([
+        { kind: 'commitment-due', saved: 6, acknowledged: 1, skipped: 1, failed: 1, unknown: 3 },
+      ]);
+      expect(full.claims).toHaveLength(6);
+      expect(full.publications).toHaveLength(6);
+      if (!hiddenMessageId) throw new Error('Missing acknowledged Pulse message');
+      const corrupt = store.db.batch();
+      for (const id of acknowledgedLegIds)
+        corrupt.update(store.collection('notificationOutbox').doc(id), {
+          'payload.data.commitmentMessageId': randomUUID(),
+        });
+      await corrupt.commit();
+      expect((await read()).phoneOutcomes).toEqual([
+        { kind: 'commitment-due', saved: 6, acknowledged: 0, skipped: 1, failed: 1, unknown: 4 },
+      ]);
+      await store.doc('messages', hiddenMessageId).update({ hiddenAt: asOf });
+      expect((await read()).phoneOutcomes).toEqual([
+        { kind: 'commitment-due', saved: 5, acknowledged: 0, skipped: 1, failed: 1, unknown: 3 },
+      ]);
+      await store.doc('privacyErasureJobs', agentId).set({ agentId, status: 'pending' });
+      expect((await read()).phoneOutcomes).toBeNull();
+    } finally {
+      vi.useRealTimers();
       await f.close();
     }
   },

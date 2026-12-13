@@ -191,7 +191,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar](g4-household-consent.md) and [Mail](g4-household-mail.md) consent |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | Weekly audit and ranked miss stages. Authorized operating week remains open  |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Pulse holds, card ratings and original email card costs.               |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Exact Pulse push outcomes, ratings and saved publication costs.        |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
 
 When Morning verifies two accepted Calendar commitments overlap, it can save an advance card up to 14 days out and a separate card on the day. Both ask the owner to review the invitations. The agenda still covers 36 hours. Private entries stay labeled Busy.
@@ -205,6 +205,8 @@ For combined Evening Look-ahead on Firestore, Activity counts verified candidate
 In Firestore Activity, email watch suggestions have their own counts for saved proposals, verified Chat deliveries, and explicit dismissals. Model costs use the original composing task when its ledger supports the amount.
 
 H3 Activity verifies ranked Morning Briefing weather, commitment and invoice deliveries from the saved card and its occurrence evidence. On Firestore, ranked birthday reminders, school pickup changes and care plans count as delivered when their receipts name the exact saved briefing. RSVP reminders and new school-form notices use the exact saved occurrence, including RSVP and school forms in briefing sections and next-day school forms in Evening Look-ahead. Activity counts a weather occurrence when its receipt matches the exact saved Evening Look-ahead section. Those weather occurrences share the whole briefing’s model cost. A card without the required receipt remains record-only. The briefing retains its publication cost. Costs also verifies saved curiosity questions against their scheduled task and records a no-model run only when the saved witness and usage ledger agree.
+
+Activity reports Apple Push acknowledgments, terminal skips or failures, and unknown outcomes by kind for saved scheduled Pulse cards with exact push targets. A settled outbox leg must match the owner, task, conversation and saved message. Multiple devices count once. Initial alert holds, in-app delivery and model spend have their own evidence. Device display remains unverified.
 
 On Firestore, Activity groups new reminder holds under Scheduled reminders when the ambient policy checked the exact saved occurrence. The in-app reminder remains visible when quiet hours, the sleep window or the daily alert limit hold the phone alert. Older evaluations without that link stay in the unlinked count.
 

@@ -604,6 +604,18 @@ vi.mock('@/lib/task-activity', () => ({
   listTaskActivity: async () => data().activity,
   getActivityProactivePublications: vi.fn(async () => ({
     publishingCosts: null,
+    pulsePhoneOutcomes: state.empty
+      ? []
+      : [
+          {
+            label: 'Commitments due',
+            saved: 5,
+            acknowledged: 1,
+            skipped: 1,
+            failed: 1,
+            unknown: 2,
+          },
+        ],
     deliveries: state.empty
       ? { delivered: 0, recordOnly: 0, byKind: [] }
       : {
@@ -1401,6 +1413,9 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   expect(text).toContain('$0.017000 model cost per priced suggestion');
   expect(text).toContain('1 with unknown model cost');
   expect(html).toContain('Phone alerts held');
+  expect(html).toContain('Pulse push results');
+  expect(html).toContain('Acknowledged by Apple Push');
+  expect(html).toContain('Unknown push outcome');
   expect(text).toContain('3 created in Cards · 2 verified Chat notices · 1 dismissed');
   expect(text).toContain(
     '1 held by the daily work limit · 2 held by the model budget · 4 without a settled outcome',

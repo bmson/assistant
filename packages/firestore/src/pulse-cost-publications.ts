@@ -3,6 +3,7 @@ import {
   isPulseRatingCard,
   isPulseRatingKind,
   isRecoveryPublicationKind,
+  isScheduledPulseActivityTask,
   type ProactiveCostPublication,
   type PulseDeliveryClaim,
   pulseDeliveryReadLimit,
@@ -12,8 +13,10 @@ import {
   recoveryCostPublication,
   renewalNoModelDispatchEvidence,
 } from '@assistant/persistence';
+import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { readFirestorePublicationCosts } from './proactive-publishing-costs.js';
 import { savedOwnedChatNotice } from './pulse-deliveries.js';
+import { pulsePhoneTarget, readPulsePhoneOutcomes } from './pulse-phone-outcomes.js';
 import {
   decodeRecord,
   documentKey,
@@ -50,6 +53,7 @@ export async function firestorePulseCostPublications(
   store: InstallationStore,
   agentId: string,
   asOf: Date,
+  includePhoneOutcomes = false,
 ) {
   return store.db.runTransaction(
     async (tx) => {
@@ -116,6 +120,7 @@ export async function firestorePulseCostPublications(
         }
       }
       const claims: PulseDeliveryClaim[] = [];
+      const phoneTargets: NonNullable<ReturnType<typeof pulsePhoneTarget>>[] = [];
       const pulseExecutions = new Map<string, Publication>();
       const renewalPublications: Publication[] = [];
       const recoveryPublications = [];
@@ -151,6 +156,17 @@ export async function firestorePulseCostPublications(
             ...(witness === 'conflicting' ? { costEvidenceUnavailable: true } : {}),
           });
         } else {
+          if (
+            includePhoneOutcomes &&
+            isScheduledPulseActivityTask(task) &&
+            isPulseRatingKind(moment.kind)
+          ) {
+            const target = pulsePhoneTarget(
+              { momentKey: moment.momentKey, kind: moment.kind },
+              message,
+            );
+            if (target) phoneTargets.push(target);
+          }
           const execution = pulseExecutions.get(task.id) ?? {
             kind: 'pulse-execution',
             publicationKey: `pulse-execution:${task.id}`,
@@ -172,7 +188,12 @@ export async function firestorePulseCostPublications(
             : readFirestorePublicationCosts(tx, store, publication),
         ),
       );
-      return { claims, publications: [...publications, ...recoveryPublications] };
+      const phoneOutcomes = includePhoneOutcomes
+        ? await assertPrivacyErasureInactiveInTransaction(tx, store, agentId)
+            .then(() => readPulsePhoneOutcomes(tx, store, agentId, asOf, phoneTargets))
+            .catch(() => null)
+        : null;
+      return { claims, publications: [...publications, ...recoveryPublications], phoneOutcomes };
     },
     { readOnly: true },
   );
