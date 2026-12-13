@@ -5,7 +5,11 @@
  * model room to invent a plausible calendar or inbox answer.
  */
 
-import type { ConversationSearchSourceRef } from '@assistant/persistence';
+import {
+  CALENDAR_CHANGE_HISTORY_TOOL,
+  type ConversationSearchSourceRef,
+  isCalendarChangeHistoryRequest,
+} from '@assistant/persistence';
 import { requestedSavedSkillInventory } from '../memory/saved-skill-inventory.js';
 import {
   type BillingAuditScope,
@@ -92,6 +96,7 @@ export type TemporalIntentResolution =
 
 export interface PersonalReadRequest {
   kind: PersonalReadKind;
+  calendarChangeHistory?: true;
   familyBirthday?: FamilyBirthdayRequest;
   /** Explicit owner-requested private sources, scheduled fairly within the existing task cap. */
   sourceReads?: PersonalReadRequest[];
@@ -146,6 +151,7 @@ export interface PersonalReadRequest {
   memorySearchQuery?: string;
   /** First read tool the executor must call. */
   firstToolName:
+    | typeof CALENDAR_CHANGE_HISTORY_TOOL
     | 'calendar.list_events'
     | 'calendar.search_events'
     | 'calendar.availability'
@@ -2727,6 +2733,16 @@ function detectPersonalReadRequestInternal(
   }
   if (latestIndex === -1) return null;
   const originalLatest = readIntentText(messages[latestIndex]);
+  if (isCalendarChangeHistoryRequest(originalLatest)) {
+    return {
+      kind: 'calendar',
+      calendarChangeHistory: true,
+      queryTerms: [],
+      firstToolName: CALENDAR_CHANGE_HISTORY_TOOL,
+      requiresThreadRead: false,
+      timeZone: options.timeZone,
+    };
+  }
   const latest = stripNegativePrivateWriteConstraints(originalLatest);
   const positiveLatest = positivePrivateReadText(originalLatest);
   const readOnlyBillingIntent =
@@ -4273,6 +4289,13 @@ export function nextRequiredReadTool(
   evidence: ReadonlyArray<ReadToolEvidence>,
 ): string | undefined {
   if (request.temporalIssue || request.scopeIssue) return undefined;
+  if (request.calendarChangeHistory) {
+    return evidence.some(
+      (row) => row.fromCurrentTask !== false && row.toolName === CALENDAR_CHANGE_HISTORY_TOOL,
+    )
+      ? undefined
+      : CALENDAR_CHANGE_HISTORY_TOOL;
+  }
   if (request.holidayLookup) return 'calendar.search_events';
   if (request.sourceReads) {
     const child = explicitSourceChild(request, evidence);
@@ -4832,6 +4855,7 @@ export function buildReadToolInput(
   evidence: ReadonlyArray<ReadToolEvidence>,
 ): Record<string, unknown> | null {
   if (request.temporalIssue || request.scopeIssue) return null;
+  if (request.calendarChangeHistory) return toolName === CALENDAR_CHANGE_HISTORY_TOOL ? {} : null;
   if (toolName === 'conversations.context') {
     if (request.sourceReads) {
       const child = explicitSourceChild(request, evidence);

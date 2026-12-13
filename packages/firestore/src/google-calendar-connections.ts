@@ -171,11 +171,10 @@ export async function readFirestoreCalendarDigest(
 ): Promise<CalendarDigestRead | null> {
   const { authority, erasureFence, row } = await readDigestContext(tx, store, ownerId);
   if (!authority) return null;
-  const state =
-    row && sameCalendarDigestAuthority(row.authority, authority)
-      ? row.state
-      : { baseline: [], changes: [] };
-  return { authority, erasureFence, state };
+  if (!row || !sameCalendarDigestAuthority(row.authority, authority)) {
+    return { authority, erasureFence, state: { baseline: [], changes: [] } };
+  }
+  return { authority, erasureFence, state: row.state, observedAt: row.observedAt.getTime() };
 }
 
 export async function readFirestoreEncounterCalendar(

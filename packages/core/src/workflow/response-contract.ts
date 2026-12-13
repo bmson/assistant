@@ -1,4 +1,8 @@
-import { sameCalendarOccurrence } from '@assistant/persistence';
+import {
+  CALENDAR_CHANGE_HISTORY_TOOL,
+  calendarChangeHistoryResult,
+  sameCalendarOccurrence,
+} from '@assistant/persistence';
 import { stripBackgroundNoticeEcho } from '../chat-card.js';
 import { communicationReceipt } from '../communication-receipt.js';
 import {
@@ -4676,6 +4680,50 @@ export function enforcePersonalReadResponse(
   evidence: ActionEvidence[],
   routingLimitation?: ReadRoutingLimitation,
 ): ResponseContractResult {
+  if (request.calendarChangeHistory) {
+    const row = currentSuccessfulEvidence(evidence).findLast(
+      (item) => item.toolName === CALENDAR_CHANGE_HISTORY_TOOL,
+    );
+    const result = calendarChangeHistoryResult.safeParse(row?.result);
+    if (!result.success || result.data.status !== 'observed') {
+      return {
+        text: 'I couldn’t check recent changes on your selected Google calendars because their saved change history is unavailable.',
+        blocked: true,
+        unsupported: ['calendar_read'],
+      };
+    }
+    const clock = new Intl.DateTimeFormat('en-US', {
+      timeZone: request.timeZone ?? 'UTC',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZoneName: 'short',
+    });
+    const formatInstant = (value: string) => clock.format(new Date(value));
+    const inlineText = (value: string) => value.replace(/[\\`*_~[\]<>]/gu, '\\$&');
+    const formatInterval = ({
+      start,
+      end,
+      location,
+    }: (typeof result.data.changes)[number]['previous']) =>
+      `${formatInstant(start)} to ${formatInstant(end)}${location ? ` at ${inlineText(location)}` : ''}`;
+    const checkedAt = formatInstant(result.data.observedAt);
+    const rows = result.data.changes.map(
+      ({ title, previous, current }) =>
+        `- **${inlineText(title)}**\n  - Before: ${formatInterval(previous)}\n  - After: ${current ? formatInterval(current) : 'Cancelled'}`,
+    );
+    const text = rows.length
+      ? [
+          `Here are the changes recorded for upcoming events on your selected Google calendars as of the saved check at ${checkedAt}:`,
+          rows.join('\n'),
+          result.data.truncated ? 'Only the 10 most recently observed changes are shown.' : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n')
+      : `The saved check at ${checkedAt} recorded no changes to upcoming events on your selected Google calendars.`;
+    return { text, blocked: false, unsupported: [] };
+  }
   if (request.billingAuditIssue)
     return {
       text: request.billingAuditIssue,

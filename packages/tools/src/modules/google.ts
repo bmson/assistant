@@ -1,5 +1,6 @@
 export * from '../applications.js';
 export * from '../google/calendar.js';
+export * from '../google/calendar-change-history.js';
 export * from '../google/calendar-connection.js';
 export * from '../google/client.js';
 export * from '../google/docs.js';
