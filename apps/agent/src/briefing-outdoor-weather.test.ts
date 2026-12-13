@@ -4,6 +4,10 @@ import { join } from 'node:path';
 import { pulseCardRating } from '@assistant/application/chat';
 import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import { updateSavedPlace } from '@assistant/application/saved-places';
+import {
+  proactivePublishingCostsView,
+  savedPulseDeliveriesView,
+} from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { executeTask, maybeFireWakeBrief, runDueSchedules } from '@assistant/core';
 import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
@@ -34,7 +38,9 @@ import {
   FirestoreOwnerContextRepository,
   FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
+  firestoreBriefingCostPublications,
   firestorePulseCardRatings,
+  firestoreSavedPulseDeliveryClaims,
   readFirestoreSavedBriefing,
   setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
@@ -48,6 +54,7 @@ import {
   type HomeWeatherSettings,
   type Records,
   type SavedPlacesRepository,
+  savedScheduledPublicationClaims,
   TOMORROW_CHECK_SCHEDULE,
   WEATHER_IMPACT_EVENING_SCHEDULE,
 } from '@assistant/persistence';
@@ -70,6 +77,7 @@ import {
   decodeRecord,
   encodeRecord,
   InstallationStore,
+  proactiveMomentDocumentId,
 } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import {
@@ -2106,6 +2114,80 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 ).map(({ key }) => key);
           const expected = retained ? [`weather-impact:evening:2026-11-20:${occurrence}`] : [];
           expect(await weatherReceipts()).toEqual(expected);
+          const store = state.store;
+          if (store) {
+            const asOf = new Date(Date.now() + 1);
+            const readWeather = async () => {
+              const [claims, publications] = await Promise.all([
+                firestoreSavedPulseDeliveryClaims(store)(agentId, asOf),
+                firestoreBriefingCostPublications(store)(agentId, asOf),
+              ]);
+              const activity = await savedPulseDeliveriesView(
+                async () => [...claims, ...savedScheduledPublicationClaims(publications)],
+                agentId,
+                asOf,
+              );
+              const costs = proactivePublishingCostsView([], publications);
+              return {
+                publication: publications.find(({ messageId }) => messageId === combinedKey),
+                delivery: activity.byKind.find(({ label }) => label === 'Weather impact'),
+                cost: costs.byKind.find(({ label }) => label === 'Weather impact'),
+                eveningCost: costs.evening,
+              };
+            };
+            const verified = await readWeather();
+            expect(verified.publication).toMatchObject({
+              kind: 'evening-look-ahead',
+              taskId: eveningTask,
+              messageId: combinedKey,
+            });
+            if (retained) {
+              expect(verified.delivery).toEqual({
+                label: 'Weather impact',
+                delivered: 1,
+                recordOnly: 0,
+              });
+              expect(verified.cost).toEqual({
+                label: 'Weather impact',
+                saved: 1,
+                shared: 1,
+                unknown: 0,
+              });
+              expect(verified.eveningCost).toMatchObject({ saved: 1, known: 1, provenZero: 1 });
+
+              const [key] = expected;
+              if (!key || !combinedKey) throw new Error('Missing exact evening weather receipt');
+              const receipt = store.doc(
+                'proactiveMoments',
+                proactiveMomentDocumentId(agentId, key),
+              );
+              const message = store.doc('messages', combinedKey);
+              const original = (await message.get()).data();
+              if (!original) throw new Error('Missing saved combined message');
+              const createdAt = decodeRecord<Date>(original.createdAt);
+              const decoyId = randomUUID();
+              const decoy = store.doc('messages', decoyId);
+              await decoy.set({ ...original, id: decoyId });
+              await message.update({ hiddenAt: createdAt });
+              expect(await readWeather()).toMatchObject({
+                delivery: { delivered: 0, recordOnly: 1 },
+                cost: undefined,
+              });
+              await decoy.delete();
+              await message.update({ hiddenAt: null });
+              await receipt.update({ deliveredAt: new Date(+createdAt - 1) });
+              expect(await readWeather()).toMatchObject({
+                delivery: { delivered: 0, recordOnly: 1 },
+                cost: undefined,
+                eveningCost: { saved: 1, known: 1, provenZero: 1 },
+              });
+              await receipt.update({ deliveredAt: createdAt });
+              expect(await readWeather()).toEqual(verified);
+            } else {
+              expect(verified.delivery).toBeUndefined();
+              expect(verified.cost).toBeUndefined();
+            }
+          }
           expect(JSON.stringify(eveningSaved.parts)).not.toContain(ADDRESS);
           expect(await runDueSchedules(repo, DISPLAY_ZONE, { now: new Date() })).toEqual([]);
           expect(await state.readFresh(eveningTask, combinedKey)).toEqual(eveningSaved);

@@ -262,6 +262,8 @@ export function briefingCostPublication(
   if (eveningKey && cards.length && hasEveningCommitmentCheck(task))
     return {
       ...base,
+      // Evening weather needs its exact nested item and an independent occurrence receipt.
+      cardKeys: base.cardKeys.filter((key) => !key.startsWith('weather-impact:evening:')),
       kind: 'evening-look-ahead',
       publicationKey: eveningKey,
       canonicalPublication: true,
@@ -296,6 +298,10 @@ export function savedScheduledCardClaims(
       const separator = momentKey.indexOf(':');
       if (separator < 0 || separator === momentKey.length - 1) return [];
       const cardKind = momentKey.slice(0, separator);
+      if (cardKind === 'weather-impact')
+        return kind === 'evening-look-ahead' && isEveningWeatherPublicationKey(momentKey)
+          ? [{ kind: cardKind, momentKey, hasSavedNotice: true }]
+          : [];
       if (cardKind === newsDigestKind)
         return kind === 'morning-briefing' && momentKey === newsDigestMomentKey(taskId)
           ? [{ kind: newsDigestKind, momentKey, hasSavedNotice: true }]
@@ -305,6 +311,10 @@ export function savedScheduledCardClaims(
         : [];
     });
   });
+}
+
+function isEveningWeatherPublicationKey(key: string): boolean {
+  return /^weather-impact:evening:\d{4}-\d{2}-\d{2}:[a-f0-9]{64}$/.test(key);
 }
 
 export function savedScheduledPublicationClaims(
