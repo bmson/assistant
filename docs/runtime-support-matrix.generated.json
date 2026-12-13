@@ -235,7 +235,7 @@
     },
     "apps/web/app/api/mobile/v1/chat/reminder-occurrence/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "e68c8688c70cce6acc6bec99e82cf479f9f05fdf64f4eb5a0e0bbdc3d3de2388"
+      "sha256": "8dfc4bf99900d4eae157126638e8088083678b704afcfc77f55580a7d30116c3"
     },
     "apps/web/app/api/mobile/v1/chat/route.ts": {
       "methods": ["POST"],

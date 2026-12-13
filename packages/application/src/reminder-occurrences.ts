@@ -8,6 +8,11 @@ import {
 export function reminderOccurrences(repository: ReminderOccurrenceActions, ownerId: string) {
   const owns = (target: ReminderOccurrenceTarget) => target.agentId === ownerId;
   return {
+    state(target: ReminderOccurrenceTarget) {
+      return owns(target)
+        ? (repository.state?.(target) ?? Promise.resolve(null))
+        : Promise.resolve(null);
+    },
     read(target: ReminderOccurrenceTarget, operationId: string) {
       if (
         !owns(target) ||
