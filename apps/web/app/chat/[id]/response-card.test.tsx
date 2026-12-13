@@ -2412,8 +2412,10 @@ describe('saved generated card clocks', () => {
     expect(html.match(/Nov 1, 2026, 1:30 AM GMT-8/g)).toHaveLength(2);
     expect(html).toContain('dateTime="2026-11-01T01:30-0800"');
     expect(html).toContain('>2026-11-26<');
-    expect(html).toContain('>2026-11-26T07:45:00<');
-    expect(html).toContain('>2026-11-26T07:45:00+25:00<');
+    expect(html).toContain('Time unavailable');
+    expect(html).not.toContain('>2026-11-26T07:45:00<');
+    expect(html).not.toContain('>2026-11-26T07:45:00+25:00<');
+    expect(html).not.toContain('title="2026-11-26T07:45:00Z"');
     expect(html).not.toContain('2026-11-27T07:45:00Z');
   });
 
@@ -2448,13 +2450,15 @@ describe('saved generated card clocks', () => {
     expect(html).toContain('Nov 1, 2026, 1:30 AM GMT-7');
     expect(html).toContain('Nov 1, 2026, 1:30 AM GMT-8');
     expect(html).toContain('>2026-11-26<');
-    expect(html).toContain('>2026-11-26T07:45:00<');
+    expect(html).toContain('Time unavailable');
+    expect(html).not.toContain('>2026-11-26T07:45:00<');
   });
 
-  it.each(['', 'Not/A_TimeZone'])('preserves source text when the owner zone is %s', (zone) => {
+  it.each(['', 'Not/A_TimeZone'])('withholds wall clocks when the owner zone is %s', (zone) => {
     const html = render(zone);
-    expect(html).toContain('>2026-11-26T07:45:00Z<');
-    expect(html).toContain('>2026-11-01T01:30-0800<');
+    expect(html).toContain('Time unavailable');
+    expect(html).not.toContain('>2026-11-26T07:45:00Z<');
+    expect(html).not.toContain('>2026-11-01T01:30-0800<');
     expect(html).not.toContain('<time');
     expect(html).not.toContain('Updated');
     expect(html).not.toContain('2026-11-27T07:45:00Z');

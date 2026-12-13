@@ -73,6 +73,7 @@ import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import { ConfirmCalendarEncounter } from '@/app/people/reconnect-encounter';
 import {
+  generatedCardFactLabel,
   ownerCardTimeLabel,
   savedAgendaClock,
   savedCardInstant,
@@ -2410,8 +2411,9 @@ function GeneratedCard({
   const privateValues = recs(spec?.facts)
     .filter(sensitiveFact)
     .map((item) => str(item.value));
-  const publicText = (value: unknown) =>
+  const scrubText = (value: unknown) =>
     publicCardText(str(value) || undefined, privateValues) ?? '';
+  const publicText = (value: unknown) => generatedCardFactLabel(scrubText(value), timeZone);
   const revealKey = (id: unknown) => {
     const item = facts.get(str(id));
     return generatedFactRevealKey(revision, str(item?.id), str(item?.value));
@@ -2521,31 +2523,28 @@ function GeneratedCard({
    * except an optional `reveal_sensitive` action the compiler often left off,
    * so the number the card existed for was simply not there.
    */
-  const shownValue = (id: unknown, className?: string) => {
+  const shownValue = (id: unknown, className?: string): ReactNode => {
     const item = fact(id);
     if (!item) return null;
     const text = str(item.value);
-    if (!sensitiveFact(item)) return publicText(text);
+    if (!sensitiveFact(item)) {
+      const safe = scrubText(text);
+      const label = generatedCardFactLabel(safe, timeZone);
+      return label !== safe && label !== 'Time unavailable' ? (
+        <time dateTime={safe.trim()}>{label}</time>
+      ) : (
+        label
+      );
+    }
     return (
       <SensitiveValue
         value={text}
+        displayValue={generatedCardFactLabel(text, timeZone)}
         label={publicText(item.label)}
         revealed={revealed.has(revealKey(item.id))}
         onToggle={() => toggleReveal(item.id)}
         className={className}
       />
-    );
-  };
-
-  const shownDateValue = (id: unknown, className?: string): ReactNode => {
-    const item = fact(id);
-    const raw = value(id);
-    const display = !sensitiveFact(item) && ownerCardTimeLabel(raw, timeZone);
-    if (!display) return shownValue(id, className);
-    return (
-      <time dateTime={raw} title={raw}>
-        {publicText(display)}
-      </time>
     );
   };
 
@@ -2701,7 +2700,7 @@ function GeneratedCard({
                 </span>
                 <p className="text-xs font-medium text-muted">{publicText(item.label) || 'Step'}</p>
                 <p className="mt-0.5 break-words text-sm font-medium text-strong [overflow-wrap:anywhere]">
-                  {shownDateValue(item.id, 'text-sm font-medium')}
+                  {shownValue(item.id, 'text-sm font-medium')}
                 </p>
               </li>
             );
@@ -2725,7 +2724,7 @@ function GeneratedCard({
                   {publicText(item.label) || 'Detail'}
                 </dt>
                 <dd className="mt-0.5 break-words text-sm font-medium text-strong [overflow-wrap:anywhere]">
-                  {shownDateValue(item.id, 'text-sm font-medium')}
+                  {shownValue(item.id, 'text-sm font-medium')}
                 </dd>
               </div>
             );
@@ -2774,7 +2773,7 @@ function GeneratedCard({
               {publicText(item.label) || 'Code'}
             </p>
             <p className="mt-1 break-all font-mono text-sm font-semibold tracking-[0.08em] text-strong">
-              {publicText(item.value)}
+              {publicCardText(str(item.value), privateValues)}
             </p>
             {block.format !== 'text' ? (
               <p className="mt-2 text-xs text-muted">
@@ -2807,7 +2806,7 @@ function GeneratedCard({
     if (type === 'note')
       return (
         <p key={blockKey} className="text-sm leading-6 text-muted">
-          {shownDateValue(block.factId)}
+          {shownValue(block.factId)}
         </p>
       );
     if (type === 'metrics') {
@@ -2817,7 +2816,7 @@ function GeneratedCard({
             <div key={id} className="min-w-0">
               <dt className="text-xs text-muted">{publicText(fact(id)?.label) || 'Metric'}</dt>
               <dd className="mt-1 break-words text-lg font-semibold tabular-nums text-strong">
-                {shownDateValue(id)}
+                {shownValue(id)}
               </dd>
             </div>
           ))}
@@ -2833,7 +2832,7 @@ function GeneratedCard({
               <p className="text-xs text-muted">From</p>
               <p className="break-words font-semibold text-strong">{shownValue(block.fromFact)}</p>
               {block.departFact ? (
-                <p className="mt-1 text-sm text-muted">{shownDateValue(block.departFact)}</p>
+                <p className="mt-1 text-sm text-muted">{shownValue(block.departFact)}</p>
               ) : null}
             </div>
             <span aria-hidden="true" className="text-muted">
@@ -2843,7 +2842,7 @@ function GeneratedCard({
               <p className="text-xs text-muted">To</p>
               <p className="break-words font-semibold text-strong">{shownValue(block.toFact)}</p>
               {block.arriveFact ? (
-                <p className="mt-1 text-sm text-muted">{shownDateValue(block.arriveFact)}</p>
+                <p className="mt-1 text-sm text-muted">{shownValue(block.arriveFact)}</p>
               ) : null}
             </div>
           </div>
@@ -2924,7 +2923,7 @@ function GeneratedCard({
           {block.labelFact ? (
             <p className="text-xs text-muted">{shownValue(block.labelFact)}</p>
           ) : null}
-          <p className="text-sm font-semibold text-strong">{shownDateValue(block.dateFact)}</p>
+          <p className="text-sm font-semibold text-strong">{shownValue(block.dateFact)}</p>
           <p className="text-xs text-muted">
             {instant === undefined
               ? 'Countdown unknown'
@@ -2966,7 +2965,7 @@ function GeneratedCard({
                       key={`${column}-${id}`}
                       className="border-b border-edge/50 py-2 pr-4 align-top text-strong"
                     >
-                      {shownDateValue(id)}
+                      {shownValue(id)}
                     </td>
                   ))}
                 </tr>

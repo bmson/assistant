@@ -147,14 +147,19 @@ extension GeneratedCardValue {
     /// A card as plain text for the share sheet: its title, then each fact on
     /// its own line with times on their own clocks. Sensitive facts stay out —
     /// sharing is not a way around their reveal control.
-    static func shareText(_ card: MessageResponseCard.GeneratedCard) -> String {
+    static func shareText(
+        _ card: MessageResponseCard.GeneratedCard, ownerTimeZoneID: String?, locale: Locale = .autoupdatingCurrent
+    ) -> String {
         let facts = card.facts
             .filter { !$0.sensitive }
             .map { fact in
-                let value = sourceDisplayInstant(fact.value) ?? fact.value
+                let value = factLabel(fact.value, ownerTimeZoneID: ownerTimeZoneID, locale: locale)
                 return "\(CardText.presentationLabel(fact.label)): \(value)"
             }
-        return ([card.title, card.subtitle].filter { !$0.isEmpty } + facts).joined(separator: "\n")
+        let headings = [card.title, card.subtitle].filter { !$0.isEmpty }.map {
+            factLabel($0, ownerTimeZoneID: ownerTimeZoneID, locale: locale)
+        }
+        return (headings + facts).joined(separator: "\n")
     }
 }
 

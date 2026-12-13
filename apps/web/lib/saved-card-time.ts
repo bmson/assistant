@@ -43,6 +43,16 @@ export function ownerCardTimeLabel(
   }
 }
 
+/** A stored clock is not display text when its instant or owner zone is unavailable. */
+export function generatedCardFactLabel(value: string, timeZone: string): string {
+  const text = value.trim();
+  return /^(?:\d{4}-\d{2}-\d{2}[Tt ]\d{2}:|\d{1,2}(?::\d{2}(?::\d{2})?)?\s*(?:[ap]m\s*)?(?:UTC|GMT)(?:[+-][\d:]+)?$)/iu.test(
+    text,
+  )
+    ? (ownerCardTimeLabel(text, timeZone) ?? 'Time unavailable')
+    : value;
+}
+
 export function savedSnoozeTimeLabel(
   value: string | null | undefined,
   timeZone?: string,

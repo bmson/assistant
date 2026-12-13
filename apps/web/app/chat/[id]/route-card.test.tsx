@@ -82,6 +82,27 @@ describe('route card', () => {
     },
   );
 
+  it.each([
+    ['2026-11-01T08:10:00Z', '2026-11-01T08:40:00Z', 'GMT-7'],
+    ['2026-11-01T09:10:00Z', '2026-11-01T09:40:00Z', 'GMT-8'],
+  ])('labels both endpoints within one repeated clock hour', (departAt, arriveAt, offset) => {
+    const html = renderToStaticMarkup(
+      <ResponseCards cards={[{ ...card, departAt, arriveAt }]} timeZone="America/Los_Angeles" />,
+    );
+    expect(html).toContain(`leave 1:10 AM ${offset}, arrive 1:40 AM ${offset}`);
+  });
+
+  it('withholds a timed route when the owner zone is missing', () => {
+    const departAt = '2026-11-26T07:45:00Z';
+    const arriveAt = '2026-11-26T08:15:00Z';
+    const html = renderToStaticMarkup(
+      <ResponseCards cards={[{ ...card, departAt, arriveAt }]} timeZone="" />,
+    );
+    expect(html).toContain('Time unavailable');
+    expect(html).not.toContain(departAt);
+    expect(html).not.toContain(arriveAt);
+  });
+
   it('drops a link that does not go to Apple Maps', () => {
     const html = renderToStaticMarkup(
       <ResponseCards cards={[{ ...card, mapsUrl: 'https://evil.example/' }]} timeZone="UTC" />,

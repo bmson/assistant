@@ -4463,7 +4463,7 @@ struct RichResponseCards: View {
         let sections = card.blockSections
         return VStack(alignment: .leading, spacing: CardStyle.blockSpacing) {
             HStack(alignment: .top, spacing: 8) {
-                Text(card.title).assistantTextStyle(.title)
+                Text(generatedFactLabel(card.title)).assistantTextStyle(.title)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: generatedSymbol(card.icon))
                     .font(.system(size: 20, weight: .regular))
@@ -4479,7 +4479,7 @@ struct RichResponseCards: View {
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             }
             if !card.subtitle.isEmpty {
-                Text(card.subtitle).assistantTextStyle(.supporting)
+                Text(generatedFactLabel(card.subtitle)).assistantTextStyle(.supporting)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             }
             ForEach(sections.preview) { block in
@@ -4525,11 +4525,11 @@ struct RichResponseCards: View {
                 .environment(\.cardActionSolo, tiles.count == 1)
             }
 
-            ShareLink(item: GeneratedCardValue.shareText(card)) {
+            ShareLink(item: GeneratedCardValue.shareText(card, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone)) {
                 Label("Share", systemImage: "square.and.arrow.up")
             }
             .buttonStyle(AssistantActionButtonStyle(kind: tiles.isEmpty ? .primary : .secondary, fillsWidth: tiles.isEmpty))
-            .accessibilityLabel("Share \(card.title)")
+            .accessibilityLabel("Share \(generatedFactLabel(card.title))")
             }
             .padding(.top, 24)
             .overlay(alignment: .top) { AssistantDivider().padding(.horizontal, -24) }
@@ -4538,7 +4538,7 @@ struct RichResponseCards: View {
         }
         .resultCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(SpeakableText.safeAccessibilityLabel(for: card))
+        .accessibilityLabel(generatedFactLabel(SpeakableText.safeAccessibilityLabel(for: card)))
     }
 
     @ViewBuilder
@@ -4580,9 +4580,9 @@ struct RichResponseCards: View {
             if let id = block.values["titleFact"]?.string, let fact = facts[id] {
                 VStack(alignment: .leading, spacing: CardStyle.labelSpacing) {
                     if fact.sensitive {
-                        SensitiveCardValue(fact: fact, prominent: true)
+                        SensitiveCardValue(fact: fact, prominent: true, displayValue: generatedFactLabel(fact.value))
                     } else {
-                        Text(fact.value)
+                        Text(generatedFactLabel(fact.value))
                             .font(.title2.weight(.bold))
                             .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                             .fixedSize(horizontal: false, vertical: true)
@@ -4591,9 +4591,9 @@ struct RichResponseCards: View {
                     if let subtitleId = block.values["subtitleFact"]?.string,
                        let subtitle = facts[subtitleId] {
                         if subtitle.sensitive {
-                            SensitiveCardValue(fact: subtitle)
+                            SensitiveCardValue(fact: subtitle, displayValue: generatedFactLabel(subtitle.value))
                         } else {
-                            Text(subtitle.value)
+                            Text(generatedFactLabel(subtitle.value))
                                 .font(CardStyle.body)
                                 .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                                 .fixedSize(horizontal: false, vertical: true)
@@ -4700,12 +4700,9 @@ struct RichResponseCards: View {
         if fact.sensitive {
             // It used to be a disclosure labeled "Reveal" — no idea what it was
             // about to reveal, and no way to put the number away again.
-            SensitiveCardValue(fact: fact, prominent: prominent)
+            SensitiveCardValue(fact: fact, prominent: prominent, displayValue: generatedFactLabel(fact.value))
         } else {
-            let ownerTime = GeneratedCardValue.displayInstant(
-                fact.value, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone
-            )
-            Text(ownerTime ?? fact.value)
+            Text(generatedFactLabel(fact.value))
                 .font(prominent ? .title3.weight(.semibold) : CardStyle.value)
                 .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
@@ -4718,10 +4715,14 @@ struct RichResponseCards: View {
         value: MessageResponseCard.GeneratedFact?
     ) -> some View {
         VStack(spacing: 4) {
-            Text(label?.value ?? "").assistantTextStyle(.supporting).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-            Text(value?.value ?? "").font(.title2.monospaced().weight(.bold))
+            Text(generatedFactLabel(label?.value ?? "")).assistantTextStyle(.supporting).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+            Text(generatedFactLabel(value?.value ?? "")).font(.title2.monospaced().weight(.bold))
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private func generatedFactLabel(_ value: String) -> String {
+        GeneratedCardValue.factLabel(value, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone)
     }
 
     private func generatedSymbol(_ icon: String) -> String {
@@ -5449,6 +5450,7 @@ struct SensitiveCardValue: View {
     var prominent = false
     /// The caption a `code` block puts above the value ("qr", "text").
     var format: String = ""
+    var displayValue: String? = nil
     @Environment(\.colorScheme) private var colorScheme
     @State private var revealed = false
 
@@ -5472,7 +5474,7 @@ struct SensitiveCardValue: View {
                     // A fixed mask neither leaks the identifier's length nor
                     // wraps a stray character into another line. Revealed
                     // values may wrap so no part of the real value is lost.
-                    Text(revealed ? fact.value : "••••••")
+                    Text(revealed ? (displayValue ?? fact.value) : "••••••")
                         .font(prominent ? .title3.monospaced().weight(.semibold) : .callout.monospaced())
                         .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                         .multilineTextAlignment(.leading)
@@ -5491,7 +5493,7 @@ struct SensitiveCardValue: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(revealed ? "Hide \(name)" : "Show \(name)")
-        .accessibilityValue(revealed ? fact.value : "Hidden")
+        .accessibilityValue(revealed ? (displayValue ?? fact.value) : "Hidden")
         .accessibilityAddTraits(revealed ? [.isSelected] : [])
     }
 }
