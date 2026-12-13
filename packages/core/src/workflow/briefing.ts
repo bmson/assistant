@@ -1961,7 +1961,7 @@ async function composeBriefing(
           .filter((source) => !rankedIds.includes(morningBirthdayKey(source)))
           .map((source) => ({
             ...birthdayReminderDisplay(source),
-            ...(source.stage === 'ship-ahead'
+            ...(source.stage === 'ship-ahead' || source.stage === 'order'
               ? { publishedMomentKey: morningBirthdayKey(source) }
               : {}),
           })),

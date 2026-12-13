@@ -17,7 +17,7 @@ import type { Transaction } from '@google-cloud/firestore';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { decodeRecord, type InstallationStore } from './store.js';
 
-export async function readFirestoreBirthdayGift(
+export function readFirestoreBirthdayGift(
   store: InstallationStore,
   tx: Transaction,
   agentId: string,
@@ -25,12 +25,41 @@ export async function readFirestoreBirthdayGift(
   now: Date,
   messageId?: string,
 ) {
+  return readGiftAuthority(store, tx, agentId, target, now, { messageId });
+}
+
+/** The caller must have verified the exact saved T−10 delivery independently. */
+export function readFirestoreBirthdayOrderFeedbackAuthority(
+  store: InstallationStore,
+  tx: Transaction,
+  agentId: string,
+  target: BirthdayGiftReference,
+  issuedAt: Date,
+  now: Date,
+) {
+  return readGiftAuthority(store, tx, agentId, target, now, { orderIssuedAt: issuedAt });
+}
+
+async function readGiftAuthority(
+  store: InstallationStore,
+  tx: Transaction,
+  agentId: string,
+  target: BirthdayGiftTarget,
+  now: Date,
+  scope: { messageId?: string } | { orderIssuedAt: Date },
+) {
+  const orderIssuedAt = 'orderIssuedAt' in scope ? scope.orderIssuedAt : undefined;
+  const messageId = 'messageId' in scope ? scope.messageId : undefined;
   const [owner, person, receipt] = await tx.getAll(
     store.doc('agents', agentId),
     store.doc('contacts', target.contactId),
-    store.doc('maintenanceCursors', birthdayGiftReceipt(agentId, target)),
+    // An order reminder is bound by its own delivery receipt, outside this reader.
+    ...(orderIssuedAt
+      ? []
+      : [store.doc('maintenanceCursors', birthdayGiftReceipt(agentId, target))]),
   );
-  if (messageId ? receipt?.get('cursor') !== messageId : receipt?.exists) return null;
+  if (!orderIssuedAt && (messageId ? receipt?.get('cursor') !== messageId : receipt?.exists))
+    return null;
   const timeZone = owner?.get('timezone');
   const name = person?.get('name');
   const contactOwner = person?.get('agentId');
@@ -45,7 +74,19 @@ export async function readFirestoreBirthdayGift(
   )
     return null;
   const today = giftLocalDay(now, timeZone);
-  if (messageId ? today < target.due || today >= target.birthday : today !== target.due)
+  if (
+    orderIssuedAt &&
+    (target.stage !== 'order' ||
+      !Number.isFinite(+orderIssuedAt) ||
+      orderIssuedAt > now ||
+      giftLocalDay(orderIssuedAt, timeZone) !== target.due)
+  )
+    return null;
+  if (
+    messageId || orderIssuedAt
+      ? today < target.due || today >= target.birthday
+      : today !== target.due
+  )
     return null;
   const rows = await tx.get(
     store

@@ -16,6 +16,7 @@ it('mounts reason ratings for only the exact saved source-backed Morning rows', 
   const school = `school-form-deadline:${'a'.repeat(64)}`;
   const rsvp = `rsvp-pending:first:${'b'.repeat(64)}`;
   const shipping = 'gift-ship-by:advance:00000000-0000-4000-8000-000000000003:2030-04-24';
+  const order = 'occasion-lead:gift-order:00000000-0000-4000-8000-000000000004:2030-04-25';
   const fixtures = [
     { type: 'attention', title: 'School deadlines', id: school },
     { type: 'attention', title: 'RSVP reminders', id: rsvp },
@@ -51,7 +52,10 @@ it('mounts reason ratings for only the exact saved source-backed Morning rows', 
               sections: fixtures.map(({ type, title, id }) => ({
                 type,
                 title,
-                items: [{ title, publishedMomentKey: id }],
+                items: (id === shipping ? [shipping, order] : [id]).map((publishedMomentKey) => ({
+                  title,
+                  publishedMomentKey,
+                })),
               })),
             },
           ]}
@@ -62,9 +66,9 @@ it('mounts reason ratings for only the exact saved source-backed Morning rows', 
     await mount('legacy');
     await mount('duplicate', [school, school]);
     expect(rate).not.toHaveBeenCalled();
-    await mount('issued', [school, rsvp, shipping]);
+    await mount('issued', [school, rsvp, shipping, order]);
     expect(rate.mock.calls).toEqual(
-      [school, rsvp, shipping].map((cardId) => [{ conversationId, messageId, cardId }]),
+      [school, rsvp, shipping, order].map((cardId) => [{ conversationId, messageId, cardId }]),
     );
     const row = [...container.querySelectorAll('li')].find(({ textContent }) =>
       textContent?.includes('RSVP reminders'),
