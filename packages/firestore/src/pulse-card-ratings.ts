@@ -1,4 +1,5 @@
 import {
+  commitmentSnoozeReceiptId,
   isPulseMailFeedbackReason,
   isScheduledCardRatingSource,
   matchesPulseRatingDelivery,
@@ -8,9 +9,9 @@ import {
   type PulseCardRatingTarget,
   planPulseCardRatingWithReason,
   pulseMailSource,
-  pulseRankingFeedback,
   type ReadPulseCardRatings,
   type Records,
+  readPulseRankingFeedback,
 } from '@assistant/persistence';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { readScheduledCardRatings, type ScheduledCardRatings } from './scheduled-card-ratings.js';
@@ -194,11 +195,7 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             !matchesPulseRatingDelivery(rating, moment, message)
           )
             return [];
-          const feedback =
-            source === 'pulse'
-              ? pulseRankingFeedback(rating, moment.kind, message, until)
-              : { kind: moment.kind, verdict: rating.verdict };
-          return feedback ? [{ feedback, chatId: message.conversationId }] : [];
+          return [{ rating, kind: moment.kind, message }];
         });
         const rated = await Promise.all(
           scheduled.map(async (binding, i) => {
@@ -213,15 +210,18 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
                 (!(card.ratedAt instanceof Date) || !(+card.ratedAt < +until))
               )
                 return [];
-              return [
-                { feedback: { kind, verdict: card.verdict }, chatId: message.conversationId },
-              ];
+              return [{ kind, verdict: card.verdict, chatId: message.conversationId }];
             });
           }),
         );
-        deliveries.push(...rated.flat());
-        if (!deliveries.length) return [];
-        const chatIds = [...new Set(deliveries.map(({ chatId }) => chatId))];
+        const scheduledFeedback = rated.flat();
+        const chatIds = [
+          ...new Set([
+            ...deliveries.map(({ message }) => message.conversationId),
+            ...scheduledFeedback.map(({ chatId }) => chatId),
+          ]),
+        ];
+        if (!chatIds.length) return [];
         const chats = await tx.getAll(...chatIds.map((id) => store.doc('conversations', id)));
         const owned = new Set(
           chatIds.filter((id, i) => {
@@ -233,7 +233,39 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             );
           }),
         );
-        return deliveries.flatMap(({ chatId, feedback }) => (owned.has(chatId) ? [feedback] : []));
+        const visible = deliveries.filter(({ message }) => owned.has(message.conversationId));
+        if (source !== 'pulse')
+          return [
+            ...visible.map(({ rating, kind }) => ({ kind, verdict: rating.verdict })),
+            ...scheduledFeedback.flatMap(({ chatId, kind, verdict }) =>
+              owned.has(chatId) ? [{ kind, verdict }] : [],
+            ),
+          ];
+        return readPulseRankingFeedback(visible, until, async (targets) => {
+          const ids = targets.map(({ id, operationId }) =>
+            commitmentSnoozeReceiptId(id, operationId),
+          );
+          const snapshots = await tx.getAll(
+            ...targets.map(({ id }) => store.doc('commitments', id)),
+            ...ids.map((id) => store.doc('commitmentSnoozeReceipts', id)),
+          );
+          const receipts = new Map<string, unknown>();
+          for (const [i, { id, operationId }] of targets.entries()) {
+            const source = snapshots[i];
+            const saved = snapshots[targets.length + i];
+            if (source?.get('id') !== id || source.get('agentId') !== agentId) continue;
+            if (!saved?.exists)
+              receipts.set(operationId, source.get('notificationSnoozeReceipts')?.[operationId]);
+            else if (
+              saved.get('id') === ids[i] &&
+              saved.get('agentId') === agentId &&
+              saved.get('commitmentId') === id &&
+              saved.get('operationId') === operationId
+            )
+              receipts.set(operationId, saved.get('receipt'));
+          }
+          return receipts;
+        });
       },
       { readOnly: true },
     );
