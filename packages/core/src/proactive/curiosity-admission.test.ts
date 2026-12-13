@@ -243,6 +243,21 @@ for (const backend of ['postgres', 'firestore'] as const) {
           },
         });
 
+        const saved = db
+          ? (await db.select().from(messages).where(eq(messages.id, admitted.messageId)))[0]
+          : (await store?.doc('messages', admitted.messageId).get())?.data();
+        expect(saved).toMatchObject({
+          id: admitted.messageId,
+          conversationId: admitted.conversationId,
+          role: 'assistant',
+          origin: 'assistant',
+          text: input.question,
+          parts: expect.arrayContaining([
+            { type: 'text', text: input.question },
+            { type: 'data-curiosity-notice', data: { id: admitted.messageId } },
+          ]),
+        });
+
         // Simulate a process restart: a new adapter instance sees the committed
         // intent and owns its first attempt. The callback is synthetic; no APNs
         // client or network is involved in this regression.

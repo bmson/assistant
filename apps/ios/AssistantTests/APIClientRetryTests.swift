@@ -9231,6 +9231,89 @@ extension APIClientRetryTests {
     }
 
     @MainActor
+    func testForwardedMailAndCuriosityOpenOnlyTheirExactSavedMessage() async throws {
+        let cases: [(kind: String, role: ChatRole, text: String)] = [
+            ("forwarded-mail", .user, "A forwarded library notice"),
+            ("graph-curiosity", .assistant, "Would you like to remember the library hours?"),
+        ]
+        let path = "/api/mobile/v1/chats/\(notificationSideID)"
+        let sibling = ChatMessage(id: notificationOtherID, role: .assistant, parts: [
+            .init(type: "text", text: "A newer unrelated message"),
+        ])
+        for item in cases {
+            let model = try await notificationModel()
+            model.present(.settings)
+            var parts: [MessagePart] = [.init(type: "text", text: item.text)]
+            if item.kind == "graph-curiosity" {
+                parts.append(.init(type: "data-curiosity-notice", data: .object([
+                    "id": .string(pulseNotificationMessageID),
+                ])))
+            }
+            let exact = ChatMessage(id: pulseNotificationMessageID, role: item.role, parts: parts)
+            func payload(owner: String) -> [AnyHashable: Any] {
+                [
+                    "route": "chat", "agentId": owner, "conversationId": notificationSideID,
+                    "messageId": exact.id, "messageKind": item.kind,
+                ]
+            }
+            func destination(owner: String) throws -> AssistantNotificationDestination {
+                try XCTUnwrap(NotificationManager.responseDestination(
+                    UNNotificationDefaultActionIdentifier,
+                    category: NotificationManager.updateCategory,
+                    userInfo: payload(owner: owner)
+                ))
+            }
+
+            StubURLProtocol.prime([])
+            await model.openNotificationDestination(try destination(owner: "foreign-owner"))
+            XCTAssertTrue(StubURLProtocol.attempts.isEmpty, item.kind)
+            XCTAssertEqual(model.presentedRoute, .settings)
+            XCTAssertEqual(model.conversationId, notificationPrimaryID)
+            XCTAssertNil(model.notificationMessageFocus)
+
+            var view = notificationConversation(notificationSideID, messages: [exact, sibling])
+            view.notificationMessageId = exact.id
+            view.notificationMessageOutsideWindow = true
+            let valid = try JSONEncoder().encode(view)
+            let current = try destination(owner: notificationOwner)
+            for _ in 0..<2 {
+                StubURLProtocol.prime([.success(status: 200, body: valid)])
+                await model.openNotificationDestination(current)
+                XCTAssertEqual(model.conversationId, notificationSideID)
+                XCTAssertEqual(model.messages.first?.id, exact.id)
+                XCTAssertEqual(model.messages.first?.text, item.text)
+                XCTAssertEqual(model.notificationMessageOutsideWindowID, exact.id)
+                XCTAssertEqual(model.notificationMessageFocus?.messageID, exact.id)
+                XCTAssertEqual(StubURLProtocol.attempts, ["GET"])
+                let url = try XCTUnwrap(StubURLProtocol.urls.first)
+                XCTAssertEqual(url.path, path)
+                let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+                XCTAssertEqual(query, [
+                    .init(name: "messageId", value: exact.id),
+                    .init(name: "messageKind", value: item.kind),
+                    .init(name: "agentId", value: notificationOwner),
+                ])
+                model.present(.settings)
+            }
+
+            var missing = notificationConversation(notificationSideID, messages: [sibling])
+            missing.notificationMessageId = sibling.id
+            let unavailable = [
+                (200, try JSONEncoder().encode(missing)),
+                (404, Data(#"{"error":"not_found"}"#.utf8)),
+            ]
+            for (status, body) in unavailable {
+                StubURLProtocol.prime([.success(status: status, body: body)])
+                await model.openNotificationDestination(current)
+                XCTAssertEqual(StubURLProtocol.attempts, ["GET"])
+                XCTAssertEqual(model.presentedRoute, .settings)
+                XCTAssertNil(model.notificationMessageFocus, item.kind)
+                XCTAssertFalse(model.errorMessage?.isEmpty ?? true)
+            }
+        }
+    }
+
+    @MainActor
     func testExactNotificationDetailsSurviveRoutingAndClearOnManualNavigation() async throws {
         let model = try await notificationModel()
         model.present(.settings)

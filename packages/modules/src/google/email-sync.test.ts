@@ -513,7 +513,7 @@ describe('forwarded-ingest owner alerts', () => {
     const stamp = `${Date.now()}`;
     const conversationIds: string[] = [];
     const run = async (importance: number, from = 'alice@example.com', notifyFails = false) => {
-      const notified: string[] = [];
+      const notified: Array<Parameters<EmailSyncDeps['notifyOwner']>[0]> = [];
       const deps = {
         config: {
           ASSISTANT_MODULES: ['google'] as never[],
@@ -538,9 +538,9 @@ describe('forwarded-ingest owner alerts', () => {
         },
         workspace: {},
         googleClient: { configured: () => false, api: async () => ({}) },
-        notifyOwner: async ({ text }: { text: string }) => {
+        notifyOwner: async (notice: Parameters<EmailSyncDeps['notifyOwner']>[0]) => {
           if (notifyFails) throw new Error('notifier down');
-          notified.push(text);
+          notified.push(notice);
         },
         observeInboundEmail: async () => {},
       } as unknown as EmailSyncDeps;
@@ -563,14 +563,26 @@ describe('forwarded-ingest owner alerts', () => {
         .from(emailIngest)
         .where(eq(emailIngest.channelMessageId, channelMessageId));
       if (row?.conversationId) conversationIds.push(row.conversationId);
-      return { outcome, notified };
+      const [saved] = await db
+        .select()
+        .from(messages)
+        .where(eq(messages.channelMessageId, channelMessageId));
+      return { outcome, notified, saved, channelMessageId };
     };
 
     try {
       const high = await run(5);
       expect(high.outcome).toBe('triaged');
       expect(high.notified).toHaveLength(1);
-      expect(high.notified[0]).toContain('alice@example.com');
+      expect(high.notified[0]?.text).toContain('alice@example.com');
+      expect(high.saved).toMatchObject({ role: 'user', channelMessageId: high.channelMessageId });
+      expect(high.saved?.text).toContain('Please pay the attached invoice by Friday.');
+      expect(high.notified[0]?.savedMessageTarget).toEqual({
+        kind: 'forwarded-mail',
+        agentId,
+        conversationId: high.saved?.conversationId,
+        messageId: high.saved?.id,
+      });
 
       const low = await run(2);
       expect(low.outcome).toBe('skipped');
