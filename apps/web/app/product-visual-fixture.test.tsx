@@ -1310,6 +1310,7 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
   vi.mocked(getActivityProactivePublications).mockResolvedValueOnce({
     deliveries: null,
     publishingCosts: null,
+    pulsePhoneOutcomes: null,
   });
   const { default: Page } = await import('./tasks/page');
   const html = renderToString(await Page({ searchParams: Promise.resolve({}) }));
