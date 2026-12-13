@@ -22,7 +22,7 @@ private struct FixtureArguments {
                       "noticing-healthy", "noticing-attention", "noticing-unavailable", "noticing-cap", "school-rhythm", "school-rhythm-screen",
                       "phone-health", "phone-health-late", "phone-health-window-only", "phone-health-render-settings",
                       "phone-health-render-early", "phone-health-render-late", "commitments", "reschedule", "reschedule-reopen", "derived-health", "derived-health-replay",
-                      "calendar-support"]
+                      "calendar-support", "saved-card-clock"]
         guard let scene = values["--fixture-case"], scenes.contains(scene),
               let theme = values["--fixture-theme"], ["light", "dark"].contains(theme),
               let text = values["--fixture-text-size"], ["default", "AX1", "AX5"].contains(text),
@@ -77,6 +77,93 @@ private struct InvoiceSnoozeFixtureView: View {
             .id(presentation)
             .environment(model)
         }
+    }
+}
+
+private struct SavedCardClockFixture: View {
+    @Environment(AppModel.self) private var model
+    @State private var page = Page.generated
+
+    private enum Page: String, CaseIterable {
+        case generated = "Generated"
+        case status = "Status"
+        case resource = "Resource"
+    }
+
+    private static let beforeMidnight = "2026-11-26T07:45:00Z"
+    private static let afterMidnight = "2026-11-26T08:15:00Z"
+
+    var body: some View {
+        VStack {
+            Text(model.bootstrap?.conversation.agentTimezone ?? "Unavailable")
+                .accessibilityIdentifier("fixture.clock.owner")
+            Text(NSTimeZone.default.identifier)
+                .accessibilityIdentifier("fixture.clock.device")
+            HStack(spacing: 16) {
+                ForEach(Page.allCases, id: \.self) { item in
+                    Button(item.rawValue) { page = item }
+                }
+            }
+            .buttonStyle(.bordered)
+            ScrollView {
+                MessageBubble(message: message, userPrompt: nil, isStreaming: false,
+                    openApprovals: {}, runForReal: nil, retry: nil, decideApproval: nil)
+                    .padding(.horizontal, 16)
+            }
+            .id(page)
+        }
+    }
+
+    private var message: ChatMessage {
+        let data: [String: JSONValue] = switch page {
+        case .generated:
+            [
+                "kind": .string("generated-card"), "id": .string("fixture-generated-clock"),
+                "spec": .object([
+                    "version": .number(1),
+                    "title": .string(Self.beforeMidnight),
+                    "sourceLabel": .string("Fictional saved source"),
+                    "accessibilityLabel": .string(Self.beforeMidnight),
+                    "facts": .array([
+                        fact("first-fold", "First train", "2026-11-01T08:30:00Z"),
+                        fact("second-fold", "Second train", "2026-11-01T09:30:00Z"),
+                        fact("private-clock", "Private boarding time", Self.afterMidnight, sensitive: true),
+                    ]),
+                    "blocks": .array([.object([
+                        "type": .string("timeline"),
+                        "factIds": .array([.string("first-fold"), .string("second-fold"), .string("private-clock")]),
+                    ])]),
+                ]),
+            ]
+        case .status:
+            [
+                "kind": .string("status"), "id": .string("fixture-status-clock"),
+                "title": .string("Fictional status"),
+                "details": .array([
+                    detail("Completed", Self.beforeMidnight),
+                    detail("Unzoned time", "07:45 UTC"),
+                ]),
+            ]
+        case .resource:
+            [
+                "kind": .string("resource"), "id": .string("fixture-resource-clock"),
+                "title": .string("Fictional resource"),
+                "details": .array([
+                    detail("Updated", Self.afterMidnight),
+                    detail("Civil date", "2026-11-26"),
+                ]),
+            ]
+        }
+        return ChatMessage(id: "fixture-saved-clock-\(page)", role: .assistant,
+            parts: [.init(type: "data-card", data: .object(data))])
+    }
+
+    private func fact(_ id: String, _ label: String, _ value: String, sensitive: Bool = false) -> JSONValue {
+        .object(["id": .string(id), "label": .string(label), "value": .string(value), "sensitive": .bool(sensitive)])
+    }
+
+    private func detail(_ label: String, _ value: String) -> JSONValue {
+        .object(["label": .string(label), "value": .string(value)])
     }
 }
 
@@ -202,6 +289,9 @@ private struct FixtureRoot: View {
                         openedCalendarURL = url
                         return .handled
                     })
+                } else if arguments.scene == "saved-card-clock", let model {
+                    SavedCardClockFixture()
+                        .environment(model)
                 } else if arguments.scene == "pulse-mail", let model {
                     ScrollView {
                         ForEach(model.messages) { message in
@@ -387,6 +477,9 @@ private struct FixtureRoot: View {
     @MainActor private func prepare() async {
         guard !ready, !failed else { return }
         if ["proactive", "calendar-support"].contains(arguments.scene) { ready = true; return }
+        if arguments.scene == "saved-card-clock" {
+            NSTimeZone.default = TimeZone(identifier: "Asia/Tokyo")!
+        }
         do {
             let suite = "assistant.fixture.\(arguments.nonce)"
             guard let store = UserDefaults(suiteName: suite) else { throw APIError.invalidResponse }
