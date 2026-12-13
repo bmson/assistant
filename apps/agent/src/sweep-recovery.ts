@@ -224,7 +224,9 @@ async function readCalendarRecovery(
       changes: observed.map((item) => ({
         ...item,
         title: titles.get(item.event),
-        alreadyDelivered: alreadyDelivered.has(item.moment),
+        alreadyDelivered:
+          alreadyDelivered.has(item.moment) ||
+          (item.legacyMoment !== undefined && alreadyDelivered.has(item.legacyMoment)),
       })),
     };
   } catch {

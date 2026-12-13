@@ -7,6 +7,7 @@ const HASH = /^[a-f0-9]{64}$/;
 export interface CalendarRecoveryObservation {
   event: string;
   moment: string;
+  legacyMoment?: string;
   matchingFact?: string;
   kind: 'cancelled' | 'moved';
   observedAt: number;
@@ -62,6 +63,8 @@ export function parseCalendarRecovery(
             (item.kind === 'cancelled' || item.kind === 'moved') &&
             typeof item.moment === 'string' &&
             HASH.test(item.moment) &&
+            (item.legacyMoment === undefined ||
+              (typeof item.legacyMoment === 'string' && HASH.test(item.legacyMoment))) &&
             typeof item.event === 'string' &&
             HASH.test(item.event) &&
             (item.matchingFact === undefined ||

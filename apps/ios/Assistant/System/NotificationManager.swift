@@ -310,6 +310,7 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     nonisolated static let reviewApprovalsAction = "ASSISTANT_REVIEW_APPROVALS"
     nonisolated static let shipmentCategory = "ASSISTANT_SHIPMENT"
     nonisolated static let reminderOccurrenceCategory = "ASSISTANT_REMINDER_OCCURRENCE"
+    nonisolated static let reminderFollowUpCategory = "ASSISTANT_REMINDER_FOLLOW_UP"
     nonisolated static let snoozeReminderOccurrenceAction = "ASSISTANT_REMINDER_OCCURRENCE_SNOOZE"
     nonisolated static let doneReminderOccurrenceAction = "ASSISTANT_REMINDER_OCCURRENCE_DONE"
     nonisolated static let shipmentSnoozeAction = "ASSISTANT_SHIPMENT_SNOOZE"
@@ -524,8 +525,13 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         _ actionIdentifier: String, category: String, userInfo: [AnyHashable: Any]
     ) -> AssistantNotificationDestination? {
         guard userInfo["reviewApprovalId"] == nil || category == approvalReviewCategory else { return nil }
-        if userInfo["reminderSnoozeOperationId"] != nil || userInfo["reminderDoneOperationId"] != nil {
+        let isReminderFollowUp = category == reminderFollowUpCategory
+        let isReminder = category == reminderOccurrenceCategory || isReminderFollowUp
+        if userInfo["reminderSnoozeOperationId"] != nil {
             guard category == reminderOccurrenceCategory else { return nil }
+        }
+        if userInfo["reminderDoneOperationId"] != nil {
+            guard isReminder else { return nil }
         }
         if category == invoiceSnoozeCategory || actionIdentifier == snoozeInvoiceAction ||
             userInfo["invoiceSnoozeCardId"] != nil || userInfo["invoiceSnoozeOperationId"] != nil {
@@ -552,11 +558,12 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             guard category != shipmentCategory else { return nil }
             break
         }
-        if category == reminderOccurrenceCategory ||
-           actionIdentifier == snoozeReminderOccurrenceAction || actionIdentifier == doneReminderOccurrenceAction {
-            guard category == reminderOccurrenceCategory, userInfo["approvalId"] == nil else { return nil }
+        if isReminder || actionIdentifier == snoozeReminderOccurrenceAction ||
+           actionIdentifier == doneReminderOccurrenceAction {
+            guard isReminder, userInfo["approvalId"] == nil else { return nil }
             switch actionIdentifier {
             case snoozeReminderOccurrenceAction:
+                guard !isReminderFollowUp else { return nil }
                 return AssistantNotificationDestination(userInfo: userInfo, reminderDecision: .snooze)
             case doneReminderOccurrenceAction:
                 return AssistantNotificationDestination(userInfo: userInfo, reminderDecision: .done)
@@ -706,6 +713,10 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             options: [.authenticationRequired, .foreground]
         )
         center.setNotificationCategories([
+            UNNotificationCategory(
+                identifier: Self.reminderFollowUpCategory, actions: [doneReminder],
+                intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: "Reminder", options: []
+            ),
             UNNotificationCategory(
                 identifier: Self.reminderOccurrenceCategory, actions: [snoozeReminder, doneReminder],
                 intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: "Reminder", options: []

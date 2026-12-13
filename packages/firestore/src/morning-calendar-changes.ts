@@ -1,9 +1,9 @@
 import {
+  calendarDigestPulseKeys,
   currentMorningCalendarChanges,
   isMorningCalendarChangeKey,
   MAX_MORNING_STACK_CARDS,
   momentReceiptId,
-  pastPulseCalendarChangeKeys,
   type Records,
   savedMorningStackParts,
   upcomingMorningCalendarChanges,
@@ -25,7 +25,7 @@ export async function readFirestoreMorningCalendarChanges(
   if (!digest) return [];
   const changes = upcomingMorningCalendarChanges(digest, at)
     .filter(({ key }) => !selectedKeys || selectedKeys.has(key))
-    .map((item) => ({ ...item, pulseKeys: pastPulseCalendarChangeKeys(item.change) }));
+    .map((item) => ({ ...item, pulseKeys: calendarDigestPulseKeys(item) }));
   const aliases = [...new Set(changes.flatMap(({ pulseKeys }) => pulseKeys))];
   const prior = new Set<string>();
   for (let offset = 0; offset < aliases.length; offset += 30) {

@@ -30,6 +30,8 @@ import {
   CALENDAR_CHANGE_HISTORY_TOOL,
   CALENDAR_DIGEST_LOOKAHEAD_MS,
   CALENDAR_DIGEST_PULSE_SCHEDULE,
+  calendarDigestInterrupts,
+  calendarDigestPulseKeys,
   currentMorningCalendarChanges,
   type GoogleCalendarConnectionState,
   type PulseNoticeInput,
@@ -42,6 +44,7 @@ import { LocalWorkspaceStore } from '@assistant/tools/workspace';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { postgresPulseRepository } from '../../../packages/core/src/proactive/pulse.js';
+import type { BriefingCalendarEvent } from '../../../packages/core/src/workflow/briefing.js';
 import { readFirestoreMorningCalendarChanges } from '../../../packages/firestore/src/morning-calendar-changes.js';
 import {
   decodeRecord,
@@ -349,6 +352,7 @@ describe('D2 through the normal schedule and code job', () => {
             scheduledAt: number,
             interruption?: {
               detail: string;
+              nearEvents?: BriefingCalendarEvent[];
               beforeAdmission?: (input: PulseNoticeInput) => Promise<void>;
             },
           ) => {
@@ -385,7 +389,7 @@ describe('D2 through the normal schedule and code job', () => {
                         timeMax: Date;
                       }) => {
                         expect(+timeMax - +timeMin).toBe(6 * 60 * minute);
-                        return { events: [], complete: true };
+                        return { events: interruption.nearEvents ?? [], complete: true };
                       },
                     }
                   : {}),
@@ -810,6 +814,73 @@ describe('D2 through the normal schedule and code job', () => {
                 readFirestoreMorningCalendarChanges(tx, firestore, id, nextMorning),
               ),
             ).toEqual([]);
+            const distinct = {
+              ...original,
+              occurrenceId: 'morning-repeat',
+              providerEventId: 'morning-repeat',
+            };
+            const distinctMoved = {
+              ...distinct,
+              revision: replacement.revision,
+              updatedAt: checkedAt + 2,
+              event: replacement.event,
+            };
+            const commitRevision = (observation: typeof distinct) =>
+              commit(id, {
+                authority: selected.authority,
+                erasureFence: selected.erasureFence,
+                revokedCalendarIds: [],
+                observedAt: observation.updatedAt,
+                occurrences: [observation],
+              });
+            expect(await commitRevision({ ...distinct, updatedAt: checkedAt + 1 })).toBe(true);
+            expect(await commitRevision(distinctMoved)).toBe(true);
+            const distinctDigest = await read(id);
+            if (!distinctDigest) throw new Error('Missing selected digest');
+            const exact = calendarDigestInterrupts(distinctDigest, new Date(checkedAt + 2)).find(
+              ({ change }) => change.occurrence.occurrenceId === distinct.occurrenceId,
+            );
+            if (!exact) throw new Error('Missing original exact revision');
+            const exactNoticeAt = new Date(checkedAt + 2);
+            const exactNotice = await pulse.admitNotice({
+              agentId: id,
+              now: exactNoticeAt,
+              observationFence: await pulse.observationFence(id),
+              pacing: {
+                gapSince: exactNoticeAt,
+                windowSince: new Date(checkedAt - 24 * 60 * minute),
+                dailyCap: 5,
+              },
+              moment: { kind: exact.kind, key: exact.momentKey, summary: 'Calendar changed.' },
+              notice: { text: 'Calendar changed.', extraParts: [] },
+              calendarDigestInterrupt: exact.witness,
+            });
+            expect(exactNotice.status).toBe('persisted');
+            const morning = () =>
+              firestore.db.runTransaction((tx) =>
+                readFirestoreMorningCalendarChanges(tx, firestore, id, nextMorning),
+              );
+            expect(await morning()).toEqual([]);
+            expect(
+              await commitRevision({ ...distinct, revision: 'returned', updatedAt: checkedAt + 3 }),
+            ).toBe(true);
+            expect(
+              await commitRevision({
+                ...distinctMoved,
+                revision: 'moved-again',
+                updatedAt: checkedAt + 4,
+              }),
+            ).toBe(true);
+            const repeatedDigest = await read(id);
+            if (!repeatedDigest) throw new Error('Missing repeated selected digest');
+            const revision = currentMorningCalendarChanges(repeatedDigest, nextMorning).find(
+              ({ change }) => change.occurrence.occurrenceId === distinct.occurrenceId,
+            );
+            if (!revision) throw new Error('Missing repeated Morning change');
+            expect(calendarDigestPulseKeys(revision)[0]).not.toBe(exact.momentKey);
+            expect(await morning()).toEqual([
+              { key: revision.key, startsAt: instant(replacementAt) },
+            ]);
           }
           // A later ordinary sequence uses the actual D2 scan, normal task
           // issuance, and the existing interrupt transaction on both stores.
@@ -864,7 +935,10 @@ describe('D2 through the normal schedule and code job', () => {
           interruptPartial = false;
           const movedTask = await run(start + 20 * minute, { detail: 'calendar-moved delivered' });
           const [movedNotice] = await messagesFor(movedTask);
-          const moveKey = `calendar-moved:${school}:${move.id}:${moved.start.dateTime}`;
+          const digestAfterMove = await read(id);
+          const moveKey =
+            digestAfterMove && calendarDigestInterrupts(digestAfterMove, new Date())[0]?.momentKey;
+          expect(moveKey).toMatch(/^calendar-moved:d2:[a-f0-9]{64}$/);
           expect(await messagesFor(movedTask)).toHaveLength(1);
           expect(movedNotice?.text).toContain('A selected Calendar event moved');
           expect(JSON.stringify(movedNotice?.parts)).toContain(moveKey);
@@ -926,6 +1000,100 @@ describe('D2 through the normal schedule and code job', () => {
           expect(withdrawnAtAdmission).toBe(true);
           expect(await messagesFor(revokedTask)).toEqual([]);
           expect((await receipts()).length).toBe(before.length + 2);
+          // Both readers see identical moves in the six-hour window. The
+          // revision receipt settles the ordinary snapshot exactly once.
+          const resume = start + 27 * 60 * minute;
+          const savedRevision = (await calendar.get(id))?.household?.revision;
+          expect(
+            await calendar.saveHousehold(id, sourceId, savedRevision ?? null, {
+              revision: randomUUID(),
+              choices: [{ id: school, purpose: 'school' }],
+            }),
+          ).toBe(true);
+          if (store)
+            await store.doc('schedules', schedule.id).update({ nextRunAt: new Date(resume) });
+          else
+            await db
+              .update(schedules)
+              .set({ nextRunAt: new Date(resume) })
+              .where(eq(schedules.id, schedule.id));
+
+          const near = (rows: ReturnType<typeof timed>[]): BriefingCalendarEvent[] =>
+            rows.map((row) => ({
+              calendar: 'Fixture Calendar',
+              calendarId: school,
+              eventId: row.id,
+              summary: row.summary,
+              status: row.status,
+              start: row.start.dateTime,
+              end: row.end.dateTime,
+              allDay: false,
+            }));
+          const reviewed = timed('repeat-move', 31, 'one', resume - minute);
+          const historical = timed('legacy-move', 31, 'one', resume - minute);
+          interruptEvents = [reviewed, historical];
+          await run(resume, { detail: 'no-candidates', nearEvents: near(interruptEvents) });
+
+          const legacyMove = timed(historical.id, 32, 'two', resume + minute);
+          const legacyKey = `calendar-moved:${school}:${historical.id}:${legacyMove.start.dateTime}`;
+          const prior = {
+            id: randomUUID(),
+            agentId: id,
+            kind: 'calendar-moved',
+            momentKey: legacyKey,
+            summary: 'Previously recorded destination.',
+            pinged: false,
+            deliveredAt: new Date(resume - 26 * 60 * minute),
+          };
+          if (store) await store.doc('proactiveMoments', prior.id).set(encodeRecord(prior));
+          else await db.insert(proactiveMoments).values(prior);
+          interruptEvents = [reviewed, legacyMove];
+          const suppressed = await run(resume + 10 * minute, {
+            detail: 'already-said',
+            nearEvents: near(interruptEvents),
+          });
+          expect(await messagesFor(suppressed)).toEqual([]);
+          const historicalCount = (await receipts()).length;
+          const revisionKeys: string[] = [];
+          for (const [offset, hours, revision] of [
+            [20, 32, 'two'],
+            [100, 31, 'three'],
+            [180, 32, 'four'],
+          ] as const) {
+            const tick = resume + offset * minute;
+            const revised = timed(reviewed.id, hours, revision, tick - 3 * minute);
+            interruptEvents = [revised, legacyMove];
+            const delivered = await run(tick, {
+              detail: 'calendar-moved delivered',
+              nearEvents: near(interruptEvents),
+            });
+            const digest = await read(id);
+            const candidates = digest ? calendarDigestInterrupts(digest, new Date()) : [];
+            const exact = candidates.find(
+              ({ change }) => change.occurrence.providerEventId === revised.id,
+            );
+            if (!exact) throw new Error('Missing exact selected revision');
+            revisionKeys.push(exact.momentKey);
+            const rows = await messagesFor(delivered);
+            expect(rows).toHaveLength(1);
+            expect(rows[0]?.text).toContain('Fictional private agenda details');
+            expect(JSON.stringify(rows[0]?.parts)).toContain(exact.momentKey);
+            expect(
+              (await receipts()).filter(({ momentKey }) => momentKey === exact.momentKey),
+            ).toHaveLength(1);
+            if (offset !== 180) {
+              const quietRetry = await run(tick + 70 * minute, {
+                detail: 'no-candidates',
+                nearEvents: near(interruptEvents),
+              });
+              expect(await messagesFor(quietRetry)).toEqual([]);
+            }
+          }
+          expect(new Set(revisionKeys).size).toBe(3);
+          expect((await receipts()).length).toBe(historicalCount + 3);
+          expect(
+            (await receipts()).filter(({ momentKey }) => momentKey === legacyKey),
+          ).toHaveLength(1);
         } finally {
           resolver.mockReset();
           resetQueueNotifierForTest();
