@@ -1,42 +1,19 @@
-import { createHash } from 'node:crypto';
 import {
   ownerLocalDay,
   type PulseNoticeOutcome,
   type PulseRenewalCheck,
   type PulseRenewalFence,
   type PulseRepository,
+  type RenewalFact,
   renewalDigestMomentKey,
-  renewalMomentKey,
+  renewalFact,
+  renewalFactRevision,
   type SignalRepository,
   type SubscriptionPriceChange,
+  weeklyRenewalMomentKey,
 } from '@assistant/persistence';
-import { z } from 'zod';
 
 const DAY_MS = 86_400_000;
-const renewalFact = z.object({
-  kind: z.literal('renewal'),
-  id: z.string().min(1).max(256),
-  agentId: z.string(),
-  issuer: z.string().trim().min(1).max(320),
-  subscriptionReference: z.string().trim().min(1).max(256),
-  renewalDate: z.iso.date().nullable(),
-  sourceRefs: z.tuple([z.object({ kind: z.literal('email'), id: z.string().min(1).max(256) })]),
-  at: z.iso.datetime({ precision: 3 }),
-  validFrom: z.iso.datetime({ precision: 3 }),
-  validTo: z.iso.datetime({ precision: 3 }).nullable(),
-  supersededBy: z.string().nullable(),
-  statementDate: z.iso.date().nullish(),
-  effectiveDate: z.iso.date().nullish(),
-  previousAmountMinor: z.number().int().nonnegative().nullish(),
-  newAmountMinor: z.number().int().nonnegative().nullish(),
-  amountChangeMinor: z.number().int().nullish(),
-  cadence: z.enum(['month', 'year']).nullish(),
-  currency: z
-    .string()
-    .regex(/^[A-Z]{3}$/)
-    .nullish(),
-});
-type RenewalFact = z.infer<typeof renewalFact>;
 
 type Owner = { agentId: string; timeZone: string };
 type RenewalQuery = { agentId: string; kind: 'renewal'; from: Date; to: Date; asOf: Date };
@@ -142,16 +119,11 @@ async function currentFacts(
     const group = groups.get(key) ?? new Map();
     // Keep the earliest readable source when the issuer repeats identical price terms.
     // Conflicting readable terms for one effective date remain ambiguous.
-    const terms = priceChange ? JSON.stringify(priceChange) : revisionOf(fact);
+    const terms = priceChange ? JSON.stringify(priceChange) : renewalFactRevision(fact);
     if (!group.has(terms)) group.set(terms, fact);
     groups.set(key, group);
   }
   return groups;
-}
-
-function revisionOf(fact: RenewalFact): string {
-  // Zod projected the compared fields in schema order. Database JSON field order is irrelevant.
-  return createHash('sha256').update(JSON.stringify(fact)).digest('hex');
 }
 
 async function resolveFence(reads: RenewalDigestReads, fact: RenewalFact) {
@@ -171,7 +143,7 @@ async function resolveFence(reads: RenewalDigestReads, fact: RenewalFact) {
     signalId: fact.id,
     sourceId: id,
     providerMessageId: source.providerMessageId,
-    revision: revisionOf(fact),
+    revision: renewalFactRevision(fact),
   };
   if (fact.renewalDate !== null) return { ...sourceFence, renewalDate: fact.renewalDate };
   const priceChange = priceChangeOf(fact);
@@ -200,7 +172,7 @@ export async function recheckRenewals(
     const group = groups.get(keys[index] ?? '');
     const [fact] = group?.values() ?? [];
     const resolved =
-      group?.size === 1 && fact && revisionOf(fact) === fence.revision
+      group?.size === 1 && fact && renewalFactRevision(fact) === fence.revision
         ? await resolveFence(reads, fact)
         : null;
     current.push(
@@ -227,7 +199,7 @@ export async function readWeeklyRenewals(reads: RenewalDigestReads, owner: Owner
     const fence = await resolveFence(reads, fact);
     if (!fence || fence.renewalDate === null) continue;
     items.push({
-      key: `renewal:weekly-t3:${renewalMomentKey(owner.agentId, fence).slice('renewal:'.length)}`,
+      key: weeklyRenewalMomentKey(owner.agentId, fence),
       title: `${fact.issuer} · ${fact.subscriptionReference}`,
       detail: `Renews on ${renewalDate}, in three days.`,
       source: { href: `https://mail.google.com/mail/u/0/#all/${fence.providerMessageId}` },

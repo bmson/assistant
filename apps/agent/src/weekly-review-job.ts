@@ -1077,6 +1077,22 @@ async function runWeeklyReview(
                   ]
                 : []),
             ],
+            ...(draft.renewals.length && currentRenewals?.grant && weeklySchedule
+              ? {
+                  weeklyRenewalRating: {
+                    task,
+                    grant: { scheduleId: weeklySchedule.id, revision: currentRenewals.grant },
+                    rows: draft.renewals.map(({ key, fence }) => ({
+                      cardId: key,
+                      source: {
+                        signalId: fence.signalId,
+                        sourceId: fence.sourceId,
+                        revision: fence.revision,
+                      },
+                    })),
+                  },
+                }
+              : {}),
             now: at,
           });
         }
