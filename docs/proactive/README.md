@@ -84,7 +84,7 @@ E4 invoice Snooze is in review for Firestore web Chat. The [saved-card action](t
 
 New ranked Morning Briefing cards on Firestore can each be rated. Not useful saves a private reason on the selected card. Activity counts eligible and rated cards by kind, including multiple cards in one briefing.
 
-Fired reminders in web Chat offer one-hour Snooze and Mark done. The card reopens the same saved decision as the lock-screen action, shows the wake time in the owner’s time zone, and leaves the recurring schedule intact.
+Fired reminders in web and iPhone Chat offer one-hour Snooze and Mark done. The card reopens the same saved decision as the lock-screen action, shows the wake time in the owner’s time zone, and leaves the recurring schedule intact.
 
 E4’s saved booking proposal opens a separate review for the personal primary calendar. The reviewed event keeps the saved title and start time, includes no attendees, and checks the booking revision again before creating the event.
 

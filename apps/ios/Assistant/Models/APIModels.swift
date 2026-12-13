@@ -3065,6 +3065,31 @@ struct SavedSecurityCardState: Decodable, Sendable {
     let status: Status
 }
 
+struct SavedReminderOccurrenceReadback: Decodable, Sendable {
+    typealias Decision = ReminderOccurrenceNotificationChoice.Decision
+
+    struct State: Decodable, Sendable {
+        enum Status: String, Decodable, Sendable {
+            case open, snoozed, done, unavailable
+            case followUpSent = "follow-up-sent"
+        }
+
+        let status: Status
+        let wakeAt: String?
+
+        func confirms(_ decision: Decision) -> Bool {
+            switch decision {
+            case .snooze: return status == .snoozed && wakeAt.flatMap(ISO8601DateFormatter.flexible) != nil
+            case .done: return status == .done
+            }
+        }
+    }
+
+    let state: State
+    let writesPaused: Bool
+    let confirmed: Bool
+}
+
 struct SavedCommitmentCardState: Decodable, Sendable {
     enum Status: String, Decodable, Sendable { case active, done, snoozed }
     let status: Status

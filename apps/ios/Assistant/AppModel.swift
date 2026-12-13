@@ -3628,6 +3628,44 @@ final class AppModel {
         return state
     }
 
+    func savedReminderOccurrence(
+        messageId: String, cardId: String, decision: SavedReminderOccurrenceReadback.Decision?
+    ) async throws -> SavedReminderOccurrenceReadback? {
+        func containsSavedCard() -> Bool {
+            messages.contains {
+                $0.id == messageId && $0.isDurableLogRow && $0.matchesNotificationCard(commitmentKey: cardId)
+            }
+        }
+        guard let client, let conversationId, let owner = bootstrap?.identity.id,
+              cardId.hasPrefix("reminder-fired:"), containsSavedCard() else {
+            throw CancellationError()
+        }
+        let version = connectionVersion
+        func isCurrent() -> Bool {
+            !Task.isCancelled && connectionIsCurrent(client, version: version) &&
+                self.conversationId == conversationId && bootstrap?.identity.id == owner && containsSavedCard()
+        }
+
+        let result: SavedReminderOccurrenceReadback?
+        do {
+            result = try await client.savedReminderOccurrence(conversationId: conversationId,
+                messageId: messageId, cardId: cardId, decision: decision)
+        } catch {
+            guard isCurrent(), !isRequestCancellation(error) else { throw CancellationError() }
+            guard let decision else { throw error }
+            // The write may have committed before its response was interrupted.
+            // Recover only by reading this card in the captured conversation.
+            let readback = try await client.savedReminderOccurrence(conversationId: conversationId,
+                messageId: messageId, cardId: cardId, decision: nil)
+            guard isCurrent() else { throw CancellationError() }
+            guard let saved = readback else { return nil }
+            return .init(state: saved.state, writesPaused: saved.writesPaused,
+                         confirmed: saved.state.confirms(decision))
+        }
+        guard isCurrent() else { throw CancellationError() }
+        return result
+    }
+
     func savedCommitmentCard(messageId: String, cardId: String,
                              action: CommitmentReminderDecision.Action?) async throws -> SavedCommitmentCardState? {
         guard let client, let conversationId, let owner = bootstrap?.identity.id,
