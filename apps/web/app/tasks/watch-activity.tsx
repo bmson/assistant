@@ -10,6 +10,12 @@ export function WatchActivity({ totals }: { totals: Totals }) {
     'sleep-window': 'Sleep window',
     'daily-cap': 'Daily cap',
   } as const;
+  const outcomes = {
+    acknowledged: 'acknowledged by Apple Push',
+    skipped: 'skipped at send time',
+    failed: 'failed at send time',
+    unknown: 'unknown',
+  } as const;
   return (
     <section aria-labelledby="watch-activity" className={`${cardShellClass} mt-6 p-4`}>
       <h2 id="watch-activity" className="text-base font-semibold text-strong">
@@ -19,7 +25,8 @@ export function WatchActivity({ totals }: { totals: Totals }) {
         <>
           <p className="mt-1 text-sm text-muted">
             Watch matches admitted in the last 24 hours. Phone holds reflect the latest saved
-            outcome for each visible Chat notice.
+            outcome for each visible Chat notice. Push results count each match once across devices.
+            Apple Push can confirm acceptance. Device display remains unverified.
           </p>
           <div className="mt-3 overflow-x-auto">
             <table className="w-full text-left text-sm tabular-nums">
@@ -30,10 +37,11 @@ export function WatchActivity({ totals }: { totals: Totals }) {
                   <th scope="col">Delivered in Chat</th>
                   <th scope="col">Chat unverified</th>
                   <th scope="col">Phone holds</th>
+                  <th scope="col">Push results</th>
                 </tr>
               </thead>
               <tbody>
-                {matches.map(({ kind, produced, delivered, holds }) => (
+                {matches.map(({ kind, produced, delivered, holds, push }) => (
                   <tr key={kind}>
                     <th scope="row" className="py-1 font-medium">
                       {kind === 'email' ? 'Email' : 'Website'}
@@ -50,6 +58,14 @@ export function WatchActivity({ totals }: { totals: Totals }) {
                             })
                             .join(', ')
                         : 'None recorded'}
+                    </td>
+                    <td>
+                      {Object.entries(outcomes)
+                        .flatMap(([outcome, label]) => {
+                          const count = push[outcome as keyof typeof push];
+                          return count ? [`${count} ${label}`] : [];
+                        })
+                        .join(' · ') || '—'}
                     </td>
                   </tr>
                 ))}

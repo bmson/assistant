@@ -9,6 +9,7 @@ import {
   FirestoreOwnerNoticeRepository,
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
+import { firestoreWatchActivity } from '@assistant/firestore/watch-activity';
 import { hasEffectiveNotificationDelivery, notificationDeliveryKey } from '@assistant/persistence';
 import { registerPortableOwnerNotifyTool, type ToolContext, ToolRegistry } from '@assistant/tools';
 import type { ApnsClient } from '@assistant/tools/modules/push';
@@ -81,6 +82,7 @@ async function fixture() {
     policy,
     devices: new FirestoreDeviceTokenRepository(store),
     outbox: new FirestoreNotificationOutboxRepository(store, agentId),
+    watchActivity: (asOf: Date) => firestoreWatchActivity(store, agentId, asOf),
     readLeg: async (deliveryKey: string) =>
       (
         await store
@@ -104,6 +106,7 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       devices,
       outbox,
       readLeg,
+      watchActivity,
       prepareEvening,
       savedEvening,
       close,
@@ -224,6 +227,13 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       expect(send.mock.calls[0]?.[0]).toMatchObject({
         data: { agentId, conversationId, messageId, messageKind: 'topic-watch' },
       });
+      const webOutcomes = async () =>
+        (await watchActivity(new Date(Date.now() + 1))).find(({ kind }) => kind === 'web');
+      expect(await webOutcomes()).toMatchObject({
+        produced: 1,
+        delivered: 1,
+        push: { acknowledged: 0, skipped: 0, failed: 0, unknown: 1 },
+      });
       // The unclassified control becomes due after the ambient retry.
       vi.setSystemTime(new Date('2026-08-25T21:59:46Z'));
       const legacy = { text: 'Synthetic unclassified notice', deliveryKey: 'd12:legacy' };
@@ -246,6 +256,11 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       });
       expect(send).toHaveBeenCalledTimes(2);
       expect(await readCard()).toBe(messageId);
+      expect(await webOutcomes()).toMatchObject({
+        produced: 1,
+        delivered: 1,
+        push: { acknowledged: 0, skipped: 1, failed: 0, unknown: 0 },
+      });
 
       await expect(
         phone.notifyOwner({
@@ -384,6 +399,11 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           messageId: morningMessageId,
           messageKind: 'topic-watch',
         },
+      });
+      expect(await webOutcomes()).toMatchObject({
+        produced: 2,
+        delivered: 2,
+        push: { acknowledged: 1, skipped: 1, failed: 0, unknown: 0 },
       });
       expect(await readCard()).toBe(messageId);
       expect(await readExpiry()).toBe(expiryTarget.messageId);
