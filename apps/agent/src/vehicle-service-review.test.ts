@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import {
+  proactivePublishingCostsView,
+  savedPulseDeliveriesView,
+} from '@assistant/application/tasks';
 import { loadConfig } from '@assistant/config';
 import { runDueSchedules } from '@assistant/core';
 import {
@@ -19,9 +23,12 @@ import {
   createFirestoreExecutionPersistence,
   decodeRecord,
   FirestoreScheduleRepository,
+  firestoreBriefingCostPublications,
+  firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
   type Records,
+  savedScheduledPublicationClaims,
   WEEKLY_REVIEW_SCHEDULE,
   WEEKLY_REVIEW_TEMPLATE_KEY,
 } from '@assistant/persistence';
@@ -320,6 +327,107 @@ describe('D9 vehicle-service Sunday review', () => {
               },
             },
           ]);
+          if (store) {
+            const firestore = store;
+            const messageId = first.messageId;
+            const key = cards[0]?.data?.id;
+            if (!key) throw new Error('Missing saved vehicle card key');
+            const asOf = new Date(+clock + 1);
+            async function readReport() {
+              const claims = await firestoreSavedPulseDeliveryClaims(firestore)(agentId, asOf);
+              const publications = await firestoreBriefingCostPublications(firestore)(
+                agentId,
+                asOf,
+              );
+              return {
+                delivered: await savedPulseDeliveriesView(
+                  async () => [...claims, ...savedScheduledPublicationClaims(publications)],
+                  agentId,
+                  asOf,
+                ),
+                costs: proactivePublishingCostsView(claims, publications),
+              };
+            }
+            const report = await readReport();
+            expect(report.delivered?.byKind).toContainEqual({
+              label: 'Vehicle maintenance',
+              delivered: 1,
+              recordOnly: 0,
+            });
+            expect(report.costs.byKind).toContainEqual({
+              label: 'Vehicle maintenance',
+              saved: 1,
+              shared: 1,
+              unknown: 0,
+            });
+            if (scenario === 'maintenance-due') {
+              const [vehicle] = (
+                await firestore
+                  .collection('proactiveMoments')
+                  .where('agentId', '==', agentId)
+                  .where('momentKey', '==', key)
+                  .get()
+              ).docs;
+              if (!vehicle) throw new Error('Missing vehicle receipt');
+              const original = vehicle.data();
+              expect(original.messageId).toBe(messageId);
+              const message = firestore.doc('messages', messageId);
+              const recordOnly = async () =>
+                expect((await readReport()).delivered?.byKind).toContainEqual({
+                  label: 'Vehicle maintenance',
+                  delivered: 0,
+                  recordOnly: 1,
+                });
+              await vehicle.ref.update({ messageId: randomUUID() });
+              try {
+                await recordOnly();
+              } finally {
+                await vehicle.ref.set(original);
+              }
+              await message.update({
+                parts: parts.map((part) =>
+                  part.data?.id === key
+                    ? { ...part, data: { ...part.data, kind: 'proactive-alert' } }
+                    : part,
+                ),
+              });
+              try {
+                await recordOnly();
+              } finally {
+                await message.update({ parts: rawParts });
+              }
+              const legacy = { ...original };
+              delete legacy.messageId;
+              const cursor = firestore.doc('maintenanceCursors', `weekly-review-v1:${agentId}`);
+              const current = (await cursor.get()).data();
+              if (!current) throw new Error('Missing current Weekly Review decision');
+              await vehicle.ref.set(legacy);
+              try {
+                expect((await readReport()).delivered?.byKind).toContainEqual({
+                  label: 'Vehicle maintenance',
+                  delivered: 1,
+                  recordOnly: 0,
+                });
+                await cursor.update({
+                  cursor: JSON.stringify({
+                    ...JSON.parse(current.cursor),
+                    messageId: randomUUID(),
+                  }),
+                });
+                await recordOnly();
+              } finally {
+                await cursor.set(current);
+                await vehicle.ref.set(original);
+              }
+              await message.update({ hiddenAt: clock });
+              try {
+                await recordOnly();
+              } finally {
+                await message.update({ hiddenAt: null });
+              }
+              expect(await readReport()).toEqual(report);
+            }
+          }
           if (scenario === 'maintenance-due') {
             const later = 'Service appointment: SYN-LATER at 2026-12-24T16:00:00Z.';
             await admit('SYN-CYCLE', 3, [], 23, 'booked', later);

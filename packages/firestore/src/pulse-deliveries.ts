@@ -19,6 +19,7 @@ import {
   schoolCareDeliveryReceiptName,
   shipmentDeliveryKind,
   shipmentNoticeKeys,
+  vehicleServiceKind,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
 import {
@@ -299,6 +300,8 @@ export function firestoreSavedPulseDeliveryClaims(
             }
 
             const { momentKey, kind } = moment;
+            // Weekly status cards require their exact publication and vehicle receipt.
+            if (kind === vehicleServiceKind) return { momentKey, kind, hasSavedNotice: false };
             if (kind === shipmentDeliveryKind) {
               shipmentClaims.add(momentKey);
               return { momentKey, kind, hasSavedNotice: shipments.has(momentKey) };
