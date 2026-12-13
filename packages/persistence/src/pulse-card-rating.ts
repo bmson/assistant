@@ -243,7 +243,8 @@ export function savedOrdinaryMorningCommitmentRatingRows(
     if (!Array.isArray(section?.items)) continue;
     for (const item of section.items) count(item?.commitmentAction?.cardId);
   }
-  const rows = section.items.flatMap((item) => {
+  const items: readonly ({ title?: unknown; commitmentAction?: unknown } | null)[] = section.items;
+  const rows = items.flatMap((item) => {
     if (typeof item?.title !== 'string' || !item.title.trim()) return [];
     const parsed = morningCommitmentRowAction.safeParse(item.commitmentAction);
     return parsed.success && counts.get(parsed.data.cardId) === 1 ? [parsed.data] : [];
