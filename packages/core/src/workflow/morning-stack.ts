@@ -7,6 +7,7 @@ import {
   briefingSchoolCareIsCurrent,
   briefingSchoolPickupIsCurrent,
   type CalendarBirthdaySource,
+  civilMidnight,
   type EveningWeatherEvidence,
   eligibleRankedPromise,
   type GroundedBill,
@@ -511,9 +512,11 @@ export function selectMorningStack(input: {
       },
     };
   });
+  // Date-only deadlines use the owner's civil boundary for ranking.
+  // Keep the original date in the card because the source supplied no time.
   const invitations = input.invitations.map((item) => {
     const { title, detail, meta, ...actions } = invitationReminderDisplay(item);
-    const due = item.deadline ? Date.parse(item.deadline) : Infinity;
+    const due = item.deadline ? civilMidnight(item.deadline, timeZone) : Infinity;
     // A qualifying first reminder has its own 48-hour urgency even when the
     // invitation has no confirmed deadline or the deadline is far away.
     const urgency =
@@ -548,18 +551,18 @@ export function selectMorningStack(input: {
   });
   const schoolDeadlines = input.schoolDeadlines.map((item) => {
     const { title, detail, date, precision, source } = schoolDeadlineDisplay(item);
-    const due = new Date(date);
+    const due = civilMidnight(date, timeZone);
     const candidate = moment(
       schoolDeadlineMomentKey(item),
       'school',
-      +due,
+      due,
       title,
       detail,
       '',
       timeZone,
       scoreMoment({
         consequence: 2,
-        urgency: horizonUrgency(due, now, 'digest'),
+        urgency: date === today ? 1 : horizonUrgency(new Date(due), now, 'digest'),
         confidence: 1,
         novelty: 1,
         preference: 1,
