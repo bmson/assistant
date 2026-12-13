@@ -15,11 +15,15 @@ it('separates record-only claims and deduplicates occurrences backed by Chat', a
     { momentKey: 'still-saved', kind: 'unknown-kind', hasSavedNotice: true },
     { momentKey: 'trip', kind: 'trip-pack', hasSavedNotice: true },
     { momentKey: 'thanksgiving', kind: 'thanksgiving-pack', hasSavedNotice: true },
+    { momentKey: 'school', kind: 'school-form-deadline', hasSavedNotice: false },
+    { momentKey: 'invitation', kind: 'rsvp-pending', hasSavedNotice: true },
   ];
   expect(await savedPulseDeliveriesView(async () => rows, 'owner', now)).toEqual({
-    delivered: 4,
-    recordOnly: 2,
+    delivered: 5,
+    recordOnly: 3,
     byKind: [
+      { label: 'School form deadlines', delivered: 0, recordOnly: 1 },
+      { label: 'RSVP reminders', delivered: 1, recordOnly: 0 },
       { label: 'Upcoming events', delivered: 1, recordOnly: 0 },
       { label: 'Thanksgiving plans', delivered: 1, recordOnly: 0 },
       { label: 'Trip plans', delivered: 1, recordOnly: 0 },

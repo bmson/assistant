@@ -31,6 +31,7 @@ import {
   createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
+  firestoreSavedPulseDeliveryClaims,
   readFirestoreSavedBriefing,
   setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
@@ -936,6 +937,42 @@ for (const driver of ['postgres', 'firestore'] as const) {
             kind: 'school-form-deadline',
             pinged: false,
           });
+          if (store) {
+            const asOf = new Date(+delivery.createdAt + 1);
+            const read = () => firestoreSavedPulseDeliveryClaims(store)(ownerId, asOf);
+            expect(await read()).toEqual(
+              expect.arrayContaining([
+                { kind: 'rsvp-pending', momentKey: inviteKey, hasSavedNotice: true },
+                { kind: 'school-form-deadline', momentKey: form.id, hasSavedNotice: true },
+              ]),
+            );
+            expect(schoolReceipt).toMatchObject({ messageId: delivery.id });
+            const invitationRef = store.doc(
+              'commitmentDigestMentions',
+              invitationReminderReceiptId(ownerId, inviteKey),
+            );
+            const schoolRef = store.doc(
+              'proactiveMoments',
+              proactiveMomentDocumentId(ownerId, form.id),
+            );
+            const saved = (await store.doc('messages', delivery.id).get()).data();
+            const decoyId = `briefing:${randomUUID()}`;
+            await store.doc('messages', decoyId).set({ ...saved, id: decoyId });
+            await Promise.all([
+              invitationRef.update({ messageId: decoyId }),
+              schoolRef.update({ messageId: decoyId }),
+            ]);
+            expect(await read()).toEqual(
+              expect.arrayContaining([
+                { kind: 'rsvp-pending', momentKey: inviteKey, hasSavedNotice: false },
+                { kind: 'school-form-deadline', momentKey: form.id, hasSavedNotice: false },
+              ]),
+            );
+            await Promise.all([
+              invitationRef.update({ messageId: delivery.id }),
+              schoolRef.update({ messageId: delivery.id }),
+            ]);
+          }
           const evidence = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
           if (evidence) {
             writeFileSync(
@@ -1002,6 +1039,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
             : store && (await readFirestoreSavedBriefing(store, ownerId, deadlineTaskId));
           if (!deadline || deadline.messageId === scope.messageId)
             throw new Error('Missing distinct saved deadline briefing');
+          if (store) {
+            expect(
+              await firestoreSavedPulseDeliveryClaims(store)(ownerId, new Date(+now + 1)),
+            ).toContainEqual({
+              kind: 'rsvp-pending',
+              momentKey: `rsvp-pending:deadline:${current.invitationIdentity}:2026-12-01`,
+              hasSavedNotice: true,
+            });
+          }
           const deadlineScope = { ...scope, messageId: deadline.messageId };
           expect(await readInvitationRsvp(restarted, ownerId, deadlineScope, false)).toEqual(
             readback,

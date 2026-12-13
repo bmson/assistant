@@ -1523,6 +1523,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             momentKey,
             agentId: this.agentId,
             kind: 'school-form-deadline',
+            messageId,
             summary:
               school?.slot === 'evening'
                 ? 'School form due tomorrow'

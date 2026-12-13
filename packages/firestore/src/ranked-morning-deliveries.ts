@@ -3,6 +3,7 @@ import {
   briefingMessageKey,
   commitmentDigestMomentKey,
   commitmentDueMomentKey,
+  INVITATION_REMINDER_LIMIT,
   MAX_MORNING_STACK_CARDS,
   momentReceiptId,
   ownerLocalDay,
@@ -56,8 +57,19 @@ type Child = {
 
 type BriefingPart = {
   type?: unknown;
-  data?: Child & { morningStackCount?: unknown; timeZone?: unknown };
+  data?: Child & { morningStackCount?: unknown; timeZone?: unknown; sections?: unknown };
 };
+
+function attentionOccurrenceKeys(sections: unknown, title: string): string[] {
+  if (!Array.isArray(sections)) return [];
+  return sections.flatMap((section) =>
+    section?.type === 'attention' && section.title === title && Array.isArray(section.items)
+      ? section.items.flatMap((item: { publishedMomentKey?: unknown } | null) =>
+          typeof item?.publishedMomentKey === 'string' ? [item.publishedMomentKey] : [],
+        )
+      : [],
+  );
+}
 
 export function rankedMorningStack(message: RankedMorningMessage) {
   if (
@@ -70,7 +82,8 @@ export function rankedMorningStack(message: RankedMorningMessage) {
   // Firestore omits the text part when there is no plain-text body.
   const offset = parts[0]?.type === 'text' ? 1 : 0;
   const envelope = parts[offset];
-  const count = envelope?.data?.morningStackCount;
+  const storedCount = envelope?.data?.morningStackCount;
+  const count = storedCount === undefined ? 0 : storedCount;
   const timeZone = envelope?.data?.timeZone;
   if (
     envelope?.type !== 'data-card' ||
@@ -98,10 +111,56 @@ export function rankedMorningStack(message: RankedMorningMessage) {
       ? [{ ...card, id: card.id }]
       : [];
   });
-  return cards.length === count ? { cards, timeZone } : null;
+  if (cards.length !== count) return null;
+  const invitationKeys = [
+    ...new Set([
+      ...cards.filter(({ category }) => category === 'invitation').map(({ id }) => id),
+      ...attentionOccurrenceKeys(envelope.data.sections, 'RSVP reminders'),
+    ]),
+  ].filter((key) =>
+    /^rsvp-pending:(?:first:[a-f0-9]{64}|deadline:[a-f0-9]{64}:\d{4}-\d{2}-\d{2})$/.test(key),
+  );
+  return {
+    cards,
+    timeZone,
+    invitationKeys: invitationKeys.length <= INVITATION_REMINDER_LIMIT ? invitationKeys : [],
+    schoolKeys: attentionOccurrenceKeys(envelope.data.sections, 'School deadlines'),
+  };
 }
 
 export type RankedMorningStack = NonNullable<ReturnType<typeof rankedMorningStack>>;
+
+export function savedSchoolDeadlineMatches(
+  message: RankedMorningMessage,
+  agentId: string,
+  momentKey: string,
+): boolean {
+  if (!message.taskId) return false;
+  if (/^school-form-deadline:[a-f0-9]{64}$/.test(momentKey)) {
+    const briefing = rankedMorningStack(message);
+    return (
+      !!briefing &&
+      (briefing.schoolKeys.includes(momentKey) ||
+        briefing.cards.some(({ id, category }) => id === momentKey && category === 'school'))
+    );
+  }
+  const eveningPrefix = `evening-look-ahead:combined:${agentId}:`;
+  return (
+    /^school-form-deadline:evening:[a-f0-9]{64}$/.test(momentKey) &&
+    message.id.startsWith(eveningPrefix) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(message.id.slice(eveningPrefix.length)) &&
+    Array.isArray(message.parts) &&
+    message.parts.some(
+      (part) =>
+        part?.type === 'data-card' &&
+        part.data?.kind === 'proactive-alert' &&
+        part.data.category === 'event' &&
+        typeof part.data.id === 'string' &&
+        part.data.id.startsWith('evening-school-deadline:') &&
+        part.data.publishedMomentKey === momentKey,
+    )
+  );
+}
 
 function weatherClaim(card: Child, key: string, at: Date, timeZone: string) {
   const match = /^weather-impact:morning:(\d{4}-\d{2}-\d{2}):([a-f0-9]{64})$/.exec(key);
@@ -147,7 +206,12 @@ export async function readRankedMorningDeliveryClaims(
   message: RankedMorningMessage,
   stack: RankedMorningStack,
 ): Promise<PulseDeliveryClaim[]> {
-  if (!message.taskId || !(message.createdAt instanceof Date) || !stack.cards.length) return [];
+  if (
+    !message.taskId ||
+    !(message.createdAt instanceof Date) ||
+    (!stack.cards.length && !stack.invitationKeys.length)
+  )
+    return [];
   const taskDoc = await tx.get(store.doc('tasks', message.taskId));
   const task = decodeRecord<Records['tasks'] | undefined>(taskDoc.data());
   if (
@@ -225,5 +289,12 @@ export async function readRankedMorningDeliveryClaims(
       return { kind, momentKey, hasSavedNotice };
     }),
   );
-  return claims.filter((claim) => claim !== null);
+  const invitations = await Promise.all(
+    stack.invitationKeys.map(async (momentKey) => ({
+      kind: 'rsvp-pending',
+      momentKey,
+      hasSavedNotice: await matchesSavedReceipt(momentKey),
+    })),
+  );
+  return [...claims.filter((claim) => claim !== null), ...invitations];
 }
