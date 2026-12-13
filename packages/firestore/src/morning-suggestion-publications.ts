@@ -1,0 +1,161 @@
+import {
+  briefingMessageKey,
+  isMorningSuggestionKind,
+  isScheduledMorningStackActivityTask,
+  type MorningSuggestionKind,
+  type Records,
+  type SuggestionRecord,
+  suggestionUuid,
+} from '@assistant/persistence';
+import type { Transaction } from '@google-cloud/firestore';
+import { decodeRecord, type InstallationStore } from './store.js';
+import { suggestionIdFor } from './suggestions.js';
+
+const maxSuggestions = 64;
+
+interface SuggestionPart {
+  type: 'suggestion';
+  suggestionId: string;
+  summary: string;
+  proposedAction: string;
+}
+
+export type MorningSuggestionRecord = SuggestionRecord & {
+  morningPublication?: { version: 1; kind: MorningSuggestionKind; messageId: string };
+};
+
+function suggestionPart(part: unknown): part is SuggestionPart {
+  if (!part || typeof part !== 'object') return false;
+  const value = part as Partial<SuggestionPart>;
+  return (
+    value.type === 'suggestion' &&
+    typeof value.suggestionId === 'string' &&
+    suggestionUuid.test(value.suggestionId) &&
+    typeof value.summary === 'string' &&
+    typeof value.proposedAction === 'string'
+  );
+}
+
+function ordinaryKind(row: SuggestionRecord): MorningSuggestionKind | null {
+  if (row.origin !== 'briefing' || typeof row.sourceRef !== 'string') return null;
+  if (row.bookingKey != null || row.bookingVersion != null || row.bookingCancellation != null) {
+    if (!/^[a-f0-9]{64}$/u.test(row.bookingKey ?? '') || !Number.isSafeInteger(row.bookingVersion))
+      return null;
+    const prefix = `booking:${row.bookingKey}:${row.bookingVersion}:`;
+    if (row.bookingCancellation)
+      return row.sourceRef.startsWith(`${prefix}cancel:`) &&
+        typeof row.bookingCancellation.calendarEventId === 'string' &&
+        row.bookingCancellation.calendarEventId &&
+        typeof row.bookingCancellation.bookingIdentity === 'string' &&
+        row.bookingCancellation.bookingIdentity
+        ? 'morning-cancellation-suggestion'
+        : null;
+    return row.sourceRef.startsWith(`${prefix}event_start:`) ? 'morning-booking-suggestion' : null;
+  }
+  return /^gmail:[A-Za-z0-9_-]{1,180}:payment_due:\d{4}-\d{2}-\d{2}/u.test(row.sourceRef)
+    ? 'morning-payment-suggestion'
+    : null;
+}
+
+function matchingKind(
+  part: SuggestionPart,
+  row: SuggestionRecord | undefined,
+  target: { agentId: string; conversationId: string; at: Date },
+) {
+  if (
+    !row ||
+    row.id !== part.suggestionId ||
+    row.agentId !== target.agentId ||
+    (row.conversationId != null && row.conversationId !== target.conversationId) ||
+    row.summary !== part.summary ||
+    row.proposedAction !== part.proposedAction ||
+    !(row.createdAt instanceof Date) ||
+    !(row.expiresAt instanceof Date) ||
+    !(row.createdAt <= target.at && target.at < row.expiresAt)
+  )
+    return null;
+  const kind = ordinaryKind(row);
+  return kind && row.id === suggestionIdFor(target.agentId, row.sourceRef) ? kind : null;
+}
+
+function countsBySuggestion(parts: readonly unknown[]) {
+  const counts = new Map<string, number>();
+  for (const part of parts) {
+    if (!part || typeof part !== 'object') continue;
+    const candidate = part as Partial<SuggestionPart>;
+    if (candidate.type === 'suggestion' && typeof candidate.suggestionId === 'string')
+      counts.set(candidate.suggestionId, (counts.get(candidate.suggestionId) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/** Called with the suggestions already locked and checked by the ordinary publication fence. */
+export function morningSuggestionPublicationBindings(
+  parts: readonly unknown[],
+  suggestions: ReadonlyMap<string, MorningSuggestionRecord>,
+  target: {
+    agentId: string;
+    conversationId: string;
+    messageId: string;
+    at: Date;
+  },
+) {
+  const counts = countsBySuggestion(parts);
+  if (counts.size > maxSuggestions || !suggestions.size) return [];
+  return parts.flatMap((part) => {
+    if (!suggestionPart(part) || counts.get(part.suggestionId) !== 1) return [];
+    const row = suggestions.get(part.suggestionId);
+    if (row?.status !== 'pending' || row.morningPublication !== undefined) return [];
+    const kind = matchingKind(part, row, target);
+    return kind
+      ? [
+          {
+            suggestionId: part.suggestionId,
+            morningPublication: { version: 1 as const, kind, messageId: target.messageId },
+          },
+        ]
+      : [];
+  });
+}
+
+/** The caller already verified visibility and ownership of the canonical Morning publication. */
+export async function savedMorningSuggestionKeys(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: Records['messages'],
+  task: Records['tasks'],
+) {
+  if (
+    !isScheduledMorningStackActivityTask(task) ||
+    message.id !== briefingMessageKey(task.id) ||
+    !Array.isArray(message.parts) ||
+    !(message.createdAt instanceof Date)
+  )
+    return [];
+  const counts = countsBySuggestion(message.parts);
+  if (counts.size > maxSuggestions) return [];
+  const matches = message.parts.filter(
+    (part): part is SuggestionPart => suggestionPart(part) && counts.get(part.suggestionId) === 1,
+  );
+  if (!matches.length) return [];
+  const snapshots = await tx.getAll(
+    ...matches.map(({ suggestionId }) => store.doc('suggestions', suggestionId)),
+  );
+  return matches.flatMap((part, index) => {
+    const row = decodeRecord<MorningSuggestionRecord | undefined>(snapshots[index]?.data());
+    const binding = row?.morningPublication;
+    return binding?.version === 1 &&
+      binding.messageId === message.id &&
+      isMorningSuggestionKind(binding.kind) &&
+      row &&
+      ['pending', 'snoozed', 'accepted', 'dismissed', 'expired'].includes(row.status) &&
+      matchingKind(part, row, {
+        agentId,
+        conversationId: message.conversationId,
+        at: message.createdAt,
+      }) === binding.kind
+      ? [`${binding.kind}:${part.suggestionId}`]
+      : [];
+  });
+}

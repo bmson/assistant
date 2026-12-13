@@ -216,6 +216,8 @@ Activity also counts one push outcome per saved Morning Briefing, including brie
 
 Activity counts a saved Weekly Review vehicle-maintenance card and a saved Evening travel conflict under their own kinds when the exact publication receipts match. Costs links each card to its parent review or look-ahead and shows shared publishing cost evidence.
 
+Activity counts booking, booking cancellation and payment reminder suggestions when their saved Firestore suggestion identifies the exact visible Morning Briefing. Each suggestion shares the briefing's recorded publishing cost. Dismissing a suggestion preserves its verified delivery.
+
 On Firestore, Activity groups new reminder holds under Scheduled reminders when the ambient policy checked the exact saved occurrence. The in-app reminder remains visible when quiet hours, the sleep window or the daily alert limit hold the phone alert. Older evaluations without that link stay in the unlinked count.
 
 The reminder push results show one outcome per saved reminder. Exact settled push receipts can confirm Apple Push acknowledgment, a send-time sleep-window skip, or another final skip or failure. Missing, ambiguous and legacy receipts without the saved reminder link remain unknown. Initial policy holds keep their own count.

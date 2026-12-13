@@ -17,6 +17,7 @@ import {
   readMorningBriefingPhoneOutcomes,
   type SavedMorningMessage,
 } from './morning-briefing-phone-outcomes.js';
+import { savedMorningSuggestionKeys } from './morning-suggestion-publications.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import {
   savedEveningConferenceKeys,
@@ -213,6 +214,10 @@ export function firestoreBriefingPublicationEvidence(
                     publication.publicationKey,
                   )
                 : [];
+            const suggestionKeys =
+              publication.kind === 'morning-briefing' && publication.canonicalPublication
+                ? await savedMorningSuggestionKeys(tx, store, agentId, message, task)
+                : [];
             const eveningEvidence =
               publication.kind === 'evening-look-ahead'
                 ? eveningNoModelDispatchEvidence(message.parts, task.id, task.externalEventId)
@@ -223,6 +228,7 @@ export function firestoreBriefingPublicationEvidence(
                 ...publication.cardKeys.filter((key) => !key.startsWith('conference-heads-up:')),
                 ...eveningWeatherKeys,
                 ...conferenceKeys,
+                ...suggestionKeys,
               ],
               noModelDispatch: publication.noModelDispatch || eveningEvidence === 'verified',
             };

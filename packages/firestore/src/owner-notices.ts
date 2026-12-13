@@ -98,6 +98,10 @@ import { firestoreEveningTravelRatingCurrent } from './leave-trips.js';
 import { messageRecord } from './messages.js';
 import { readFirestoreMorningCalendarChanges } from './morning-calendar-changes.js';
 import type { MorningSourceRatingProof } from './morning-source-ratings.js';
+import {
+  type MorningSuggestionRecord,
+  morningSuggestionPublicationBindings,
+} from './morning-suggestion-publications.js';
 import { readFirestoreNewsClaim } from './news-briefing.js';
 import { FirestoreOwnerAuthRepository } from './owner-auth.js';
 import {
@@ -1092,6 +1096,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           };
       }
       const inactiveSuggestionSourceRefs: string[] = [];
+      const ordinarySuggestions = new Map<string, MorningSuggestionRecord>();
       const pendingSuggestionWindows: Array<{
         sourceRef: string;
         expiresAt: Date;
@@ -1111,7 +1116,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           if (requiredRefs.includes(sourceRef)) inactiveSuggestionSourceRefs.push(sourceRef);
           continue;
         }
-        const suggestion = decodeRecord<Records['suggestions']>(snapshot.data());
+        const suggestion = decodeRecord<MorningSuggestionRecord>(snapshot.data());
         if (
           suggestion.agentId !== this.agentId ||
           documentKey(suggestion.id) !== snapshot.id ||
@@ -1130,6 +1135,8 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             expiresAt: expiresAtDate,
             snoozedUntil: snoozedUntilDate,
           });
+          if (suggestion.origin === 'briefing' && requiredRefs.includes(sourceRef))
+            ordinarySuggestions.set(suggestion.id, suggestion);
         }
       }
 
@@ -1485,18 +1492,19 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             slot: invitations.slot,
           });
       }
-      const ordinaryRatingTask =
-        (ordinaryCommitmentRatings.size || morningSourceRatings.size) &&
+      const ordinaryTask =
+        (ordinaryCommitmentRatings.size || morningSourceRatings.size || ordinarySuggestions.size) &&
         input.deduplicateBriefing &&
+        !input.evening &&
         input.taskId
           ? decodeRecord<Records['tasks'] | undefined>(
               (await tx.get(this.store.doc('tasks', input.taskId))).data(),
             )
           : undefined;
-      const ordinaryRatingTaskMatches =
-        ordinaryRatingTask?.id === input.taskId &&
-        ordinaryRatingTask?.agentId === this.agentId &&
-        isScheduledMorningStackActivityTask(ordinaryRatingTask);
+      const ordinaryTaskMatches =
+        ordinaryTask?.id === input.taskId &&
+        ordinaryTask?.agentId === this.agentId &&
+        isScheduledMorningStackActivityTask(ordinaryTask);
 
       const gift = input.birthdayGift;
       const verifiedGift = gift
@@ -1815,8 +1823,8 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
               input.taskId,
               noticeParts,
               publicationNow,
-              ordinaryRatingTaskMatches ? ordinaryCommitmentRatings : undefined,
-              ordinaryRatingTaskMatches ? morningSourceRatings : undefined,
+              ordinaryTaskMatches ? ordinaryCommitmentRatings : undefined,
+              ordinaryTaskMatches ? morningSourceRatings : undefined,
               eveningRatingTaskMatches ? combinedWeather : undefined,
               liveTravelRating,
             )
@@ -1828,6 +1836,16 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         extraParts: scheduledRatings?.parts ?? noticeParts,
         now: publicationNow,
       });
+      if (ordinaryTaskMatches) {
+        const bindings = morningSuggestionPublicationBindings(noticeParts, ordinarySuggestions, {
+          agentId: this.agentId,
+          conversationId,
+          messageId: message.id,
+          at: publicationNow,
+        });
+        for (const { suggestionId, morningPublication } of bindings)
+          tx.update(this.store.doc('suggestions', suggestionId), { morningPublication });
+      }
       if (scheduledRatings)
         tx.create(
           this.store.doc('pulseCardRatings', messageId),
