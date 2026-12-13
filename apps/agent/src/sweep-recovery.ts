@@ -14,6 +14,7 @@ import {
   FirestorePulseRepository,
   type InstallationStore,
 } from '@assistant/firestore';
+import type { OwnerNotifier } from '@assistant/modules';
 import {
   type CalendarRecoveryObservation,
   calendarRecoveryCursor,
@@ -227,6 +228,7 @@ async function publishRecovery(
   agentId: string,
   recovery: SweepRecovery,
   now: Date,
+  notify: OwnerNotifier['notifyOwner'] | undefined,
   load: (
     fence: string | null,
   ) => Promise<{ mail: Mail[]; bookings: Booking[]; calendar: CalendarDigestEvidence }>,
@@ -260,18 +262,39 @@ async function publishRecovery(
       ],
     },
   });
+  if (result.status === 'persisted') {
+    await notify?.({
+      text: 'Scheduled checks resumed. Your catch-up is ready in chat.',
+      conversationId: result.conversationId,
+      urgency: 'ambient',
+      deliveryKey: key,
+      // Recovery already uses Pulse's saved notice admission and read-only Review card.
+      savedMessageTarget: {
+        kind: 'pulse-review',
+        agentId,
+        conversationId: result.conversationId,
+        messageId: result.messageId,
+      },
+    });
+  }
   if (result.status !== 'persisted' && result.status !== 'already-said')
     throw new Error('Unexpected recovery notice admission result');
   return result;
 }
 
-export async function publishPostgresSweepRecovery(db: Db, recovery: SweepRecovery, now: Date) {
+export async function publishPostgresSweepRecovery(
+  db: Db,
+  recovery: SweepRecovery,
+  now: Date,
+  notify?: OwnerNotifier['notifyOwner'],
+) {
   const agentId = await assertPostgresInstallationOwner(db);
   return publishRecovery(
     createPostgresPulseAdmissionRepository(db),
     agentId,
     recovery,
     now,
+    notify,
     async (fence) => {
       const calendarRead = readCalendarRecovery(
         agentId,
@@ -333,9 +356,10 @@ export function publishFirestoreSweepRecovery(
   agentId: string,
   recovery: SweepRecovery,
   now: Date,
+  notify?: OwnerNotifier['notifyOwner'],
 ) {
   const pulse = new FirestorePulseRepository(store);
-  return publishRecovery(pulse, agentId, recovery, now, async (fence) => {
+  return publishRecovery(pulse, agentId, recovery, now, notify, async (fence) => {
     const calendarRead = readCalendarRecovery(agentId, recovery, fence, pulse, async () =>
       (await store.doc('maintenanceCursors', calendarRecoveryCursor(agentId)).get()).get('cursor'),
     );

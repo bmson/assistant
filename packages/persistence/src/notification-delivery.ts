@@ -78,6 +78,8 @@ export function isPulseReviewNotificationCard(card: {
       return card.id.startsWith('bill-due:');
     case 'commitment':
       return card.id.startsWith('situation-change:');
+    case 'activity':
+      return /^sweep-recovery:\d{1,16}$/.test(card.id);
     default:
       return false;
   }

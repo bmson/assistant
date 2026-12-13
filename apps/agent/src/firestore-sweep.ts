@@ -370,15 +370,8 @@ export async function runFirestoreSweep(
         deps.config.FIRESTORE_AGENT_ID,
         recovery,
         clock(),
+        (input) => deps.outOfBandNotifier.notifyOwner(input),
       );
-      if (notice.status === 'persisted') {
-        await deps.outOfBandNotifier.notifyOwner({
-          text: 'Scheduled checks resumed. Your catch-up is ready in chat.',
-          conversationId: notice.conversationId,
-          urgency: 'ambient',
-          deliveryKey: `sweep-recovery:${recovery.fromMs}`,
-        });
-      }
       await acknowledgeFirestoreSweepRecovery(store, recovery);
       return Number(notice.status === 'persisted');
     });
