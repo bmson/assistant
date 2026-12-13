@@ -26,6 +26,7 @@ import {
   planContactFieldImport,
   runConfirmedOwnerChatWrite,
   sameContactAliasName,
+  savedContactRelationshipLabel,
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import { assertConfiguredOwner } from './knowledge-graph-read.js';
@@ -419,13 +420,15 @@ export class FirestoreProfilePeopleCommandRepository
         ],
         name,
       );
+      const relationship =
+        request.command === 'update_person_identity' && request.relationship !== undefined
+          ? savedContactRelationshipLabel(request.relationship)
+          : undefined;
       if (
         current &&
         current.name === name &&
         JSON.stringify(current.aliases) === JSON.stringify(aliases) &&
-        (request.command !== 'update_person_identity' ||
-          request.relationship === undefined ||
-          current.relationship === request.relationship)
+        (relationship === undefined || current.relationship === relationship)
       ) {
         if (current.identityAuthority !== 'owner')
           tx.update(ref, { identityAuthority: 'owner', updatedAt: now });
@@ -443,9 +446,7 @@ export class FirestoreProfilePeopleCommandRepository
           name,
           aliases,
           identityAuthority: 'owner',
-          ...(request.command === 'update_person_identity' && request.relationship !== undefined
-            ? { relationship: request.relationship }
-            : {}),
+          ...(relationship !== undefined ? { relationship } : {}),
           updatedAt: now,
         });
       else

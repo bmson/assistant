@@ -12,7 +12,11 @@
  * "Since 2019", never "6 years" — the source never said which day.
  */
 
-import { type BirthdayDate, validBirthdayDate } from '@assistant/persistence';
+import {
+  type BirthdayDate,
+  canonicalHouseholdRole,
+  validBirthdayDate,
+} from '@assistant/persistence';
 
 /** Coarse buckets the directory groups by. Not stored; derived on read. */
 export type PersonGroup = 'family' | 'work' | 'friends' | 'other';
@@ -28,9 +32,9 @@ export const PERSON_GROUP_LABELS: Record<PersonGroup, string> = {
 
 /** A legacy owner label is only valid for the contact with owner trust. */
 export function personRelationshipLabel(contact: { relationship: string; trust: string }): string {
-  return contact.trust !== 'owner' && contact.relationship.trim().toLowerCase() === 'owner'
-    ? 'Needs review'
-    : contact.relationship;
+  const reserved = /^(?:owner|self)$/i.test(contact.relationship.trim());
+  if (reserved && contact.trust !== 'owner') return 'Needs review';
+  return canonicalHouseholdRole(contact.relationship) ?? contact.relationship;
 }
 
 /** A birthday occasion reduced to what the card needs. */
@@ -287,7 +291,6 @@ const GROUP_KEYWORDS: ReadonlyArray<readonly [PersonGroup, readonly string[]]> =
       'wife',
       'husband',
       'spouse',
-      'partner',
       'grandmother',
       'grandma',
       'grandfather',
@@ -312,6 +315,8 @@ const GROUP_KEYWORDS: ReadonlyArray<readonly [PersonGroup, readonly string[]]> =
   [
     'work',
     [
+      'business partner',
+      'work partner',
       'colleague',
       'coworker',
       'co-worker',
@@ -354,6 +359,7 @@ const GROUP_KEYWORDS: ReadonlyArray<readonly [PersonGroup, readonly string[]]> =
 export function derivePersonGroup(input: { relationship: string }): PersonGroup {
   const text = input.relationship.toLocaleLowerCase();
   if (!text.trim()) return 'other';
+  if (canonicalHouseholdRole(input.relationship)) return 'family';
   for (const [group, keywords] of GROUP_KEYWORDS) {
     if (keywords.some((keyword) => containsWord(text, keyword))) return group;
   }

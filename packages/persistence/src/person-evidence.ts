@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { normalizeContactAliases } from './contact-names.js';
+import { canonicalHouseholdRole } from './profile-contact-relationship.js';
 import type { Records } from './records.js';
 
 export interface PersonEvidenceProposal {
@@ -446,7 +447,8 @@ type Contact = Pick<
 >;
 
 const storedRelationship = (row: Contact) =>
-  normalizeMemoryRelationship(row.relationship) || key(row.relationship ?? '');
+  canonicalHouseholdRole(row.relationship ?? '') ??
+  (normalizeMemoryRelationship(row.relationship) || key(row.relationship ?? ''));
 const names = (row: Contact) => [row.name, ...(row.aliases ?? [])];
 const contactIdentifiers = (row: Contact) => [
   ...(row.emails ?? []).flatMap((email) =>

@@ -1,5 +1,6 @@
 import { normalizeContactAliases, normalizeContactName } from './contact-names.js';
 import type { OwnerChatWriteOperation, OwnerChatWriteReceipt } from './owner-chat-write.js';
+import { savedContactRelationshipLabel } from './profile-contact-relationship.js';
 
 export interface ContactAliasSnapshot {
   id: string;
@@ -109,10 +110,11 @@ export function contactEditProjection(
 ): ContactAliasEditResult & { patch?: ContactEditPatch } {
   const { id, name, aliases, relationship } = current;
   if ('relationship' in fields) {
-    const contact = { id, name, aliases, relationship: fields.relationship };
-    return fields.relationship === relationship
+    const label = savedContactRelationshipLabel(fields.relationship);
+    const contact = { id, name, aliases, relationship: label };
+    return label === relationship
       ? { outcome: 'unchanged', contact }
-      : { outcome: 'updated', contact, patch: { relationship: fields.relationship } };
+      : { outcome: 'updated', contact, patch: { relationship: label } };
   }
   if ('aliases' in fields) {
     if (contactAliasCollision(fields.aliases, others)) return { outcome: 'alias_collision' };

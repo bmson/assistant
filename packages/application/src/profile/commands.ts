@@ -37,6 +37,7 @@ import {
   type ProfileOccasionCommandRepository,
   type ProfilePeopleCommandRepository,
   type ProfilePeopleRemovalRepository,
+  savedContactRelationshipLabel,
   type TaskRepository,
   type VoiceSamplePurgeRepository,
   validBirthdayDate,
@@ -179,7 +180,7 @@ export async function updatePersonRelationship(
   contactId: string,
   relationship: string,
 ): Promise<void> {
-  const trimmed = relationship.trim().slice(0, 80);
+  const trimmed = savedContactRelationshipLabel(relationship).slice(0, 80);
   if (isProfilePeopleCommandRepository(store)) {
     await store.updateRelationship(contactId, trimmed);
     return;
@@ -259,7 +260,10 @@ export async function updatePersonIdentity(
       .map((alias) => alias.trim())
       .filter(Boolean);
     const normalizedAliases = normalizeContactAliases(aliases, normalizedName);
-    const normalizedRelationship = relationship?.trim().slice(0, 80);
+    const normalizedRelationship =
+      relationship === undefined
+        ? undefined
+        : savedContactRelationshipLabel(relationship).slice(0, 80);
     const result = isProfilePeopleCommandRepository(store)
       ? await store.updateIdentity(
           contactId,
@@ -522,7 +526,7 @@ export async function createPerson(
       );
       const contactId = await store.create({
         name,
-        relationship: input.relationship.trim().slice(0, 80),
+        relationship: savedContactRelationshipLabel(input.relationship).slice(0, 80),
         aliases,
       });
       return { contactId };
@@ -549,7 +553,12 @@ export async function createPerson(
   );
   const [row] = await db
     .insert(contacts)
-    .values({ name, relationship: input.relationship.trim().slice(0, 80), trust: 'known', aliases })
+    .values({
+      name,
+      relationship: savedContactRelationshipLabel(input.relationship).slice(0, 80),
+      trust: 'known',
+      aliases,
+    })
     .returning({ id: contacts.id });
   await compileOwnerCard(db);
   return { contactId: row?.id };

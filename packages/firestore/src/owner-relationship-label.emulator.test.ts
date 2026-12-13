@@ -42,7 +42,7 @@ describe.skipIf(!host)('owner relationship label on actual Firestore SDK', () =>
         notes: '',
         aliases: [],
         trust: 'known',
-        relationship: 'sister',
+        relationship: 'my sister',
         createdAt: now,
         updatedAt: now,
       });
@@ -95,7 +95,7 @@ describe.skipIf(!host)('owner relationship label on actual Firestore SDK', () =>
         aliases: [],
       };
       expect(await run(legacy)).toMatchObject({ authority: 'operation_receipt', outcome: 'saved' });
-      expect((await store.doc('contacts', contactId).get()).get('relationship')).toBe('sister');
+      expect((await store.doc('contacts', contactId).get()).get('relationship')).toBe('my sister');
       const renamed = await snapshot();
       expect(
         await run({
@@ -104,10 +104,10 @@ describe.skipIf(!host)('owner relationship label on actual Firestore SDK', () =>
           expectedContactRevision: renamed.revision,
           name: renamed.name,
           aliases: renamed.aliases,
-          relationship: 'friend',
+          relationship: ' the OWNER’S sister ',
         }),
       ).toMatchObject({ outcome: 'saved' });
-      expect((await store.doc('contacts', contactId).get()).get('relationship')).toBe('friend');
+      expect((await store.doc('contacts', contactId).get()).get('relationship')).toBe('sister');
       expect(
         await run({
           ...legacy,
@@ -116,7 +116,7 @@ describe.skipIf(!host)('owner relationship label on actual Firestore SDK', () =>
           relationship: 'wrong stale label',
         }),
       ).toMatchObject({ outcome: 'conflict' });
-      expect((await store.doc('contacts', contactId).get()).get('relationship')).toBe('friend');
+      expect((await store.doc('contacts', contactId).get()).get('relationship')).toBe('sister');
       const current = await snapshot();
       expect(
         await run({
