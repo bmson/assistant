@@ -3,6 +3,10 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { recordOwnerForegroundWithRepository } from '@assistant/application';
 import { pulseCardRating } from '@assistant/application/chat';
+import {
+  proactivePublishingCostsView,
+  savedPulseDeliveriesView,
+} from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { appleDirections, clearMapsTokenCache, mapKitCredentials } from '@assistant/core/maps';
 import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
@@ -23,6 +27,7 @@ import {
   FirestoreApplicationChatPersistence,
   FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
+  firestoreBriefingCostPublications,
   readFirestoreSavedBriefing,
 } from '@assistant/firestore';
 import { calendarModule } from '@assistant/modules';
@@ -35,6 +40,7 @@ import {
   ownerLocalDay,
   type Records,
   readBriefingWatchdogRecord,
+  savedScheduledPublicationClaims,
   TOMORROW_CHECK_SCHEDULE,
 } from '@assistant/persistence';
 import { householdHandoffCalendar } from '@assistant/tools/modules/google';
@@ -838,6 +844,45 @@ async function exercise(
           messageId: exact.saved.id,
           cardId: exactData.id,
         };
+        const asOf = new Date(+at + 1);
+        const readTravelReport = async () => {
+          const publications = await firestoreBriefingCostPublications(fs())(ownerId, asOf);
+          return {
+            delivered: await savedPulseDeliveriesView(
+              async () => savedScheduledPublicationClaims(publications),
+              ownerId,
+              asOf,
+            ),
+            costs: proactivePublishingCostsView([], publications),
+          };
+        };
+        const delivery = await readTravelReport();
+        expect(delivery.delivered?.byKind).toContainEqual({
+          label: 'Evening travel conflicts',
+          delivered: 1,
+          recordOnly: 0,
+        });
+        expect(delivery.costs.byKind).toContainEqual({
+          label: 'Evening travel conflicts',
+          saved: 1,
+          shared: 1,
+          unknown: 0,
+        });
+        const bindingRef = fs().doc('pulseCardRatings', exact.saved.id);
+        const binding = (await bindingRef.get()).data();
+        if (!Array.isArray(binding?.cards)) throw new Error('Missing Evening publication binding');
+        await bindingRef.update({
+          cards: binding.cards.map((card) =>
+            card?.cardId === exactData.id ? { ...card, eveningTravelGrantId: null } : card,
+          ),
+        });
+        try {
+          expect((await readTravelReport()).delivered?.byKind).not.toContainEqual(
+            expect.objectContaining({ label: 'Evening travel conflicts' }),
+          );
+        } finally {
+          await bindingRef.set(binding);
+        }
         const option = {
           expectedRevision: 0,
           operationId: randomUUID(),

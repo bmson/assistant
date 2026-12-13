@@ -214,6 +214,8 @@ Activity reports Apple Push acknowledgments, terminal skips or failures, and unk
 
 Activity also counts one push outcome per saved Morning Briefing, including briefings whose alert opens a shipment card. Older, absent or ambiguous outbox receipts remain unknown. The combined Evening Look-ahead stays in Chat.
 
+Activity counts a saved Weekly Review vehicle-maintenance card and a saved Evening travel conflict under their own kinds when the exact publication receipts match. Costs links each card to its parent review or look-ahead and shows shared publishing cost evidence.
+
 On Firestore, Activity groups new reminder holds under Scheduled reminders when the ambient policy checked the exact saved occurrence. The in-app reminder remains visible when quiet hours, the sleep window or the daily alert limit hold the phone alert. Older evaluations without that link stay in the unlinked count.
 
 The reminder push results show one outcome per saved reminder. Exact settled push receipts can confirm Apple Push acknowledgment, a send-time sleep-window skip, or another final skip or failure. Missing, ambiguous and legacy receipts without the saved reminder link remain unknown. Initial policy holds keep their own count.

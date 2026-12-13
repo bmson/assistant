@@ -1219,13 +1219,15 @@ async function runWeeklyReview(
             throw error;
           }
         }
-        for (const candidate of vehicle) {
-          const id = vehicleMomentId(agentId, candidate.key);
-          tx.create(store.doc('proactiveMoments', id), {
-            id,
-            ...vehicleMoment(agentId, candidate, at),
-          });
-        }
+        if (next.messageId)
+          for (const candidate of vehicle) {
+            const id = vehicleMomentId(agentId, candidate.key);
+            tx.create(store.doc('proactiveMoments', id), {
+              id,
+              ...vehicleMoment(agentId, candidate, at),
+              messageId: next.messageId,
+            });
+          }
         if (!renewalOnly)
           tx.set(cursorRef, { name: cursor, cursor: JSON.stringify(next), updatedAt: at });
         return next;

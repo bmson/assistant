@@ -101,6 +101,11 @@ export function weeklyRenewalMomentKey(
 
 export const weeklyRenewalRatingKind = 'weekly-renewal-reminder';
 export const weeklyRenewalSectionTitle = 'Renewing in three days';
+export const vehicleServiceKind = 'vehicle-service';
+
+export function isWeeklyVehicleServiceKey(key: unknown): key is string {
+  return typeof key === 'string' && /^vehicle-service:[a-f0-9]{64}$/u.test(key);
+}
 const weeklyReviewPublicationPart = 'data-weekly-review-publication';
 
 export function weeklyReviewPublicationWitness(

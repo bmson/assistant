@@ -622,9 +622,13 @@ vi.mock('@/lib/task-activity', () => ({
     deliveries: state.empty
       ? { delivered: 0, recordOnly: 0, byKind: [] }
       : {
-          delivered: 1,
+          delivered: 3,
           recordOnly: 0,
-          byKind: [{ label: 'Commitments due', delivered: 1, recordOnly: 0 }],
+          byKind: [
+            { label: 'Commitments due', delivered: 1, recordOnly: 0 },
+            { label: 'Vehicle maintenance', delivered: 1, recordOnly: 0 },
+            { label: 'Evening travel conflicts', delivered: 1, recordOnly: 0 },
+          ],
         },
   })),
   getActivityMorningStackCandidates: async () => [
@@ -1424,6 +1428,8 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   expect(text).toContain(
     'Evening commitments · 3 produced · 1 held (section limit) · 1 held (source changed before saving)',
   );
+  expect(text).toContain('Vehicle maintenance · 1 delivered');
+  expect(text).toContain('Evening travel conflicts · 1 delivered');
   expect(text).toContain('Email watch suggestions');
   expect(text).toContain('1 acknowledged by Apple Push · 1 skipped at send time · 1 unknown');
   expect(text).toContain('3 produced · 2 delivered in Chat · 1 dismissed');
