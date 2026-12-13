@@ -35,6 +35,16 @@ export function ProactivePublishingCosts({
           summary: 'monthly renewal digest',
           ...publishingCosts.renewals,
         },
+        {
+          label: 'Weekly reviews',
+          summary: 'weekly review',
+          ...publishingCosts.weeklyReviews,
+        },
+        {
+          label: 'Three-day renewal briefings',
+          summary: 'three-day renewal briefing',
+          ...publishingCosts.weekdayRenewals,
+        },
       ].filter(({ saved }) => saved > 0)
     : [];
   return (

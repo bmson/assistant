@@ -120,12 +120,16 @@ export function proactivePublishingCostsView(
   const reminders = empty();
   const pulseExecutions = empty();
   const renewals = empty();
+  const weeklyReviews = empty();
+  const weekdayRenewals = empty();
   const totalsByKind = {
     'morning-briefing': briefing,
     'evening-look-ahead': evening,
     'scheduled-reminder': reminders,
     'pulse-execution': pulseExecutions,
     renewal: renewals,
+    'weekly-review': weeklyReviews,
+    'weekly-renewal-lead': weekdayRenewals,
   };
   const sharedKeys = new Set<string>();
   for (const candidates of byOccurrence.values()) {
@@ -198,6 +202,8 @@ export function proactivePublishingCostsView(
     reminders,
     pulseExecutions,
     renewals,
+    weeklyReviews,
+    weekdayRenewals,
     byKind: [...byKind.entries()]
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([label, count]) => ({ label, ...count })),

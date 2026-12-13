@@ -87,7 +87,3 @@ export function retainWeeklyRenewals(
     );
   });
 }
-
-export function weeklyRenewalReceiptName(agentId: string, key: string) {
-  return `weekly-renewal-delivery:${agentId}:${key}`;
-}

@@ -1,3 +1,4 @@
+import { ownerLocalDay } from './nudge-policy.js';
 import type { Records } from './records.js';
 
 export const WEEKLY_REVIEW_SCHEDULE = {
@@ -57,4 +58,109 @@ export function weeklyRenewalGrantRevision(value: unknown): string | null {
   return typeof value === 'string' && /^weekly-renewals:v1:[a-f0-9-]{36}$/u.test(value)
     ? value
     : null;
+}
+
+export function weeklyRenewalReceiptName(agentId: string, key: string) {
+  return `weekly-renewal-delivery:${agentId}:${key}`;
+}
+
+export function isWeeklyRenewalMomentKey(key: unknown): key is string {
+  return typeof key === 'string' && /^renewal:weekly-t3:[a-f0-9]{64}$/.test(key);
+}
+
+export const weeklyRenewalSectionTitle = 'Renewing in three days';
+const weeklyReviewPublicationPart = 'data-weekly-review-publication';
+
+export function weeklyReviewPublicationWitness(
+  taskId: string,
+  occurrenceId: string,
+  renewalKeys: readonly string[],
+) {
+  return { type: weeklyReviewPublicationPart, data: { taskId, occurrenceId, renewalKeys } };
+}
+
+/** The code-only publisher writes this evidence in the same transaction as the notice. */
+export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']) {
+  const trigger = task.trigger as {
+    source?: unknown;
+    externalEventId?: unknown;
+    payload?: { job?: unknown; schedule?: unknown; scheduleId?: unknown; occurrenceId?: unknown };
+  } | null;
+  const payload = trigger?.payload;
+  const lead = payload?.schedule === WEEKLY_RENEWAL_LEAD_SCHEDULE.name;
+  const occurrenceId = task.externalEventId;
+  if (
+    task.type !== 'scheduled' ||
+    task.trust !== 'assistant' ||
+    trigger?.source !== 'schedule' ||
+    payload?.job !== WEEKLY_REVIEW_SCHEDULE.taskTemplate.job ||
+    (!lead && payload.schedule !== WEEKLY_REVIEW_SCHEDULE.name) ||
+    !occurrenceId ||
+    trigger.externalEventId !== occurrenceId ||
+    payload.occurrenceId !== occurrenceId ||
+    typeof payload.scheduleId !== 'string' ||
+    !payload.scheduleId ||
+    !Array.isArray(parts)
+  )
+    return null;
+  const prefix = `schedule:${payload.scheduleId}:`;
+  const dueAt = new Date(occurrenceId.slice(prefix.length));
+  if (
+    !occurrenceId.startsWith(prefix) ||
+    !Number.isFinite(+dueAt) ||
+    occurrenceId !== prefix + dueAt.toISOString()
+  )
+    return null;
+
+  const markers = parts.filter((part) => part?.type === weeklyReviewPublicationPart);
+  const witness = markers[0]?.data;
+  const keys: unknown = witness?.renewalKeys;
+  const cards = parts.filter(
+    (part) => part?.type === 'data-card' && part.data?.kind === 'briefing',
+  );
+  const card = cards[0]?.data;
+  if (
+    markers.length !== 1 ||
+    witness?.taskId !== task.id ||
+    witness.occurrenceId !== occurrenceId ||
+    !Array.isArray(keys) ||
+    keys.length > 7 ||
+    !keys.every(isWeeklyRenewalMomentKey) ||
+    new Set(keys).size !== keys.length ||
+    cards.length !== 1 ||
+    card?.review !== 'weekly' ||
+    typeof card.timeZone !== 'string' ||
+    !Array.isArray(card.sections)
+  )
+    return null;
+  let day: string;
+  try {
+    day = ownerLocalDay(card.timeZone, dueAt);
+  } catch {
+    return null;
+  }
+  const slot = new Date(`${day}T00:00:00Z`);
+  if (lead ? slot.getUTCDay() === 0 : slot.getUTCDay() !== 0) return null;
+  if (!lead) slot.setUTCDate(slot.getUTCDate() + 1);
+  const publicationKey = `${lead ? 'weekly-renewal' : 'weekly-review-v1'}:${task.agentId}:${slot.toISOString().slice(0, 10)}`;
+  if (card.id !== publicationKey || (lead && keys.length === 0)) return null;
+  const sections = card.sections.filter(
+    (section: { title?: string } | null) => section?.title === weeklyRenewalSectionTitle,
+  );
+  const [section] = sections;
+  if (
+    keys.length
+      ? sections.length !== 1 ||
+        section?.type !== 'upcoming' ||
+        !Array.isArray(section.items) ||
+        section.items.length !== keys.length
+      : sections.length !== 0
+  )
+    return null;
+
+  return {
+    kind: lead ? ('weekly-renewal-lead' as const) : ('weekly-review' as const),
+    publicationKey,
+    renewalKeys: keys,
+  };
 }
