@@ -1,9 +1,7 @@
 import {
-  birthdayGiftPartType,
   briefingMessageKey,
   commitmentDigestMomentKey,
   commitmentDueMomentKey,
-  giftThankYouPartType,
   INVITATION_REMINDER_LIMIT,
   isMorningCalendarChangeKey,
   isMorningCalendarFindingKey,
@@ -13,11 +11,11 @@ import {
   morningGiftThanksKey,
   ownerLocalDay,
   type PulseDeliveryClaim,
-  parseBirthdayGiftReference,
-  parseGiftThankYouReference,
   type Records,
   savedMorningStackParts,
   scheduledBriefingIdentity,
+  storedBirthdayGiftReference,
+  storedGiftThankYouReference,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
 import {
@@ -188,11 +186,8 @@ export async function readRankedMorningDeliveryClaims(
     return [];
 
   const at = message.createdAt;
-  const giftMarkers = Array.isArray(message.parts) ? message.parts : [];
-  const ideas = giftMarkers.filter((part) => part?.type === birthdayGiftPartType);
-  const arrivals = giftMarkers.filter((part) => part?.type === giftThankYouPartType);
-  const giftIdea = ideas.length === 1 ? parseBirthdayGiftReference(ideas[0]?.data) : null;
-  const giftThanks = arrivals.length === 1 ? parseGiftThankYouReference(arrivals[0]?.data) : null;
+  const giftIdea = storedBirthdayGiftReference(message.parts);
+  const giftThanks = storedGiftThankYouReference(message.parts);
   const giftIdeaKey = giftIdea && morningGiftIdeaKey(giftIdea);
   const giftThanksKey = giftThanks && morningGiftThanksKey(giftThanks);
   async function matchesSavedReceipt(momentKey: string) {
