@@ -4,9 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   getChatConversationView,
+  pulseCardRatingsView,
   recordOwnerForeground,
   recordOwnerForegroundWithRepository,
 } from '@assistant/application';
+import { pulseCardRating } from '@assistant/application/chat';
 import { loadConfig, parseAssistantModules, resetConfigForTest } from '@assistant/config';
 import { initializeG2Activation, readyG2Activation } from '@assistant/config/g2-activation';
 import { type ExecutorDeps, executeTask, runBriefing } from '@assistant/core';
@@ -37,10 +39,12 @@ import {
   createFirestoreExecutionPersistence,
   createFirestoreWeeklySignalAudit,
   FirestoreApplicationChatPersistence,
+  FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
   FirestoreSettingsRepository,
   firestoreBriefingCostPublications,
   firestoreDerivedHealth,
+  firestorePulseCardRatings,
   type InstallationStore,
   readFirestoreSavedBriefing,
 } from '@assistant/firestore';
@@ -57,6 +61,7 @@ import {
   type ReadBriefingCostPublications,
   readDerivedHealth,
   type ScheduleRepository,
+  savedMorningStackParts,
   savedScheduledPublicationClaims,
   weeklyAuditHash,
   writeDerivedHealthSummary,
@@ -664,6 +669,70 @@ async function exerciseRankedStack(fixture: Fixture) {
       task.id,
       calendarEvents.slice(0, 7).map((event) => event.summary),
     );
+    if (fixture.store) {
+      const store = fixture.store;
+      const saved = await fixture.getSaved(task.id);
+      if (!saved) throw new Error('No saved briefing for rating');
+      const stack = savedMorningStackParts(capped?.parts, task.id);
+      const [first, second] = stack?.cards ?? [];
+      if (!first || !second) throw new Error('No ranked cards for rating');
+      expect(stack?.cards.every(({ pulseRatingAvailable }) => pulseRatingAvailable)).toBe(true);
+      const chat = new FirestoreApplicationChatPersistence(store, agentId);
+      const repository = new FirestorePulseCardRatingRepository(store);
+      const target = {
+        conversationId: saved.conversationId,
+        messageId: saved.messageId,
+        cardId: first.id,
+      };
+      const neighbor = { ...target, cardId: second.id };
+      expect(await pulseCardRating(chat, repository, target)).toMatchObject({
+        receipt: { revision: 0, verdict: null },
+      });
+      const reasoned = {
+        expectedRevision: 0,
+        operationId: randomUUID(),
+        verdict: 'not_useful',
+        reason: 'already_knew',
+      } as const;
+      expect(
+        await pulseCardRating(chat, repository, target, { ...reasoned, reason: undefined }),
+      ).toBeNull();
+      const rated = await pulseCardRating(chat, repository, target, reasoned);
+      expect(rated).toMatchObject({
+        receipt: { revision: 1, verdict: 'not_useful' },
+        feedback: { operationId: reasoned.operationId, reason: reasoned.reason },
+        conflict: false,
+      });
+      expect(await pulseCardRating(chat, repository, target, reasoned)).toEqual(rated);
+      expect(await pulseCardRating(chat, repository, neighbor)).toMatchObject({
+        receipt: { revision: 0, verdict: null },
+      });
+      expect(
+        await pulseCardRating(chat, repository, neighbor, {
+          expectedRevision: 0,
+          operationId: randomUUID(),
+          verdict: 'useful',
+        }),
+      ).toMatchObject({ receipt: { revision: 1, verdict: 'useful' } });
+      expect(await pulseCardRating(chat, repository, target)).toEqual(rated);
+      expect(
+        await pulseCardRating(chat, repository, { ...target, cardId: 'morning-calendar:missing' }),
+      ).toBeNull();
+      expect(await repository.rating({ ...target, agentId: randomUUID() })).toBeNull();
+      expect(
+        await pulseCardRatingsView(firestorePulseCardRatings(store), agentId, new Date(+due + 1)),
+      ).toContainEqual({ label: 'Morning calendar cards', eligible: 7, rated: 2, useful: 1 });
+      const message = store.doc('messages', saved.messageId);
+      await message.update({ hiddenAt: due });
+      try {
+        expect(await pulseCardRating(chat, repository, target)).toBeNull();
+        expect(
+          await pulseCardRatingsView(firestorePulseCardRatings(store), agentId, new Date(+due + 1)),
+        ).not.toContainEqual(expect.objectContaining({ label: 'Morning calendar cards' }));
+      } finally {
+        await message.update({ hiddenAt: null });
+      }
+    }
     expect(JSON.stringify(capped)).toContain('Ranked event 2. Today');
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).not.toMatch(/Ranked event [78]/);

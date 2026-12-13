@@ -11,9 +11,12 @@ import {
   type Records,
 } from '@assistant/persistence';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
+import { type RankedMorningRatings, readRankedMorningRatings } from './ranked-morning-ratings.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
 
 export class FirestorePulseCardRatingRepository implements PulseCardRatingRepository {
+  readonly supportsRankedBriefings = true;
+
   constructor(readonly store: InstallationStore) {}
 
   rating(target: PulseCardRatingTarget, choice?: PulseCardRatingChoice) {
@@ -36,6 +39,38 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
           !delivery?.exists
         )
           return null;
+        if (delivery.get('source') === 'morning-stack') {
+          if (conversation.get('channel') !== 'chat') return null;
+          const binding = decodeRecord<RankedMorningRatings>(delivery.data());
+          const saved = decodeRecord<Records['messages']>(message.data());
+          const cards = await readRankedMorningRatings(tx, this.store, agentId, binding, saved);
+          const matched = cards.find(({ card }) => card.cardId === cardId);
+          if (
+            !matched ||
+            (choice?.verdict === 'not_useful' && !choice.reason && !matched.card.feedback)
+          )
+            return null;
+          if (choice) await assertPrivacyErasureInactiveInTransaction(tx, this.store, agentId);
+          const { card, index } = matched;
+          const { result, update, newFeedback } = planPulseCardRatingWithReason(
+            card,
+            choice,
+            card.feedback,
+            this.store.now(),
+          );
+          if (update || newFeedback)
+            tx.update(
+              ratingRef,
+              encodeRecord({
+                cards: binding.cards.map((row, position) =>
+                  position === index
+                    ? { ...row, ...update, ...(newFeedback ? { feedback: newFeedback } : {}) }
+                    : row,
+                ),
+              }),
+            );
+          return result;
+        }
         const rating = decodeRecord<PulseCardRating>(delivery.data());
         if (
           rating.agentId !== agentId ||
@@ -100,7 +135,15 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             .limit(limit),
         );
         if (snapshot.size >= limit) throw new Error('Pulse rating read exceeded its bound');
+        const ratedBriefings = snapshot.docs.flatMap((doc) => {
+          if (doc.get('source') !== 'morning-stack') return [];
+          const binding = decodeRecord<RankedMorningRatings>(doc.data());
+          return typeof binding.messageId === 'string' && doc.id === documentKey(binding.messageId)
+            ? [binding]
+            : [];
+        });
         const ratings = snapshot.docs.flatMap((doc) => {
+          if (doc.get('source') === 'morning-stack') return [];
           const rating = decodeRecord<PulseCardRating>(doc.data());
           return rating.agentId === agentId &&
             typeof rating.messageId === 'string' &&
@@ -111,14 +154,15 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             ? [rating]
             : [];
         });
-        if (ratings.length === 0) return [];
-
         const momentIds = new Set(ratings.map(({ momentId }) => momentId));
         if (momentIds.size !== ratings.length) throw new Error('Duplicate Pulse rating delivery');
-        const docs = await tx.getAll(
+        const refs = [
           ...ratings.map(({ momentId }) => store.doc('proactiveMoments', momentId)),
           ...ratings.map(({ messageId }) => store.doc('messages', messageId)),
-        );
+          ...ratedBriefings.map(({ messageId }) => store.doc('messages', messageId)),
+        ];
+        if (!refs.length) return [];
+        const docs = await tx.getAll(...refs);
         const deliveries = ratings.flatMap((rating, i) => {
           const momentDoc = docs[i];
           const messageDoc = docs[i + ratings.length];
@@ -143,7 +187,22 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             return [];
           return [{ kind: moment.kind, verdict: rating.verdict, chatId: message.conversationId }];
         });
-        if (deliveries.length === 0) return [];
+        const ranked = await Promise.all(
+          ratedBriefings.map(async (binding, i) => {
+            const message = decodeRecord<Records['messages'] | undefined>(
+              docs[2 * ratings.length + i]?.data(),
+            );
+            if (!message || !message.conversationId) return [];
+            const cards = await readRankedMorningRatings(tx, store, agentId, binding, message);
+            return cards.map(({ card, kind }) => ({
+              kind,
+              verdict: card.verdict,
+              chatId: message.conversationId,
+            }));
+          }),
+        );
+        deliveries.push(...ranked.flat());
+        if (!deliveries.length) return [];
         const chatIds = [...new Set(deliveries.map(({ chatId }) => chatId))];
         const chats = await tx.getAll(...chatIds.map((id) => store.doc('conversations', id)));
         const owned = new Set(

@@ -1,3 +1,4 @@
+import { savedMorningStackParts } from './notifications.js';
 import type { PulseMailFeedbackReason, PulseMailFeedbackReceipt } from './pulse-mail-feedback.js';
 import type { Records } from './records.js';
 
@@ -19,6 +20,10 @@ export const pulseRatingKinds = Object.keys(ratingCardCategories) as PulseRating
 export type PulseRatingKind = keyof typeof ratingCardCategories;
 export type PulseCardVerdict = 'useful' | 'not_useful';
 export type PulseCardRating = Records['pulseCardRatings'];
+export type PulseCardRatingState = Pick<
+  PulseCardRating,
+  'verdict' | 'revision' | 'operationId' | 'ratedAt'
+>;
 export type PulseCardRatingChoice = {
   verdict: PulseCardVerdict;
   expectedRevision: number;
@@ -39,6 +44,7 @@ export type PulseCardRatingResult = {
 };
 
 export interface PulseCardRatingRepository {
+  readonly supportsRankedBriefings?: true;
   rating(
     target: PulseCardRatingTarget,
     choice?: PulseCardRatingChoice,
@@ -51,6 +57,56 @@ export type ReadPulseCardRatings = (input: {
   until: Date;
   limit: number;
 }) => Promise<{ kind: string; verdict: PulseCardVerdict | null }[]>;
+
+const rankedCards = {
+  'morning-calendar': ['calendar', 'morning-calendar'],
+  'morning-calendar-birthday': ['occasion', 'morning-calendar-birthday'],
+  'delivery-today': ['email', 'delivery-today'],
+  'bill-due': ['email', 'bill-due'],
+  'morning-commitment': ['commitment', 'commitment-due'],
+  'morning-school-pickup': ['school', 'morning-school-pickup'],
+  'morning-school-care': ['school', 'morning-school-care'],
+  'school-form-deadline': ['school', 'school-form-deadline'],
+  'weather-impact': ['weather', 'weather-impact'],
+  'rsvp-pending': ['invitation', 'rsvp-pending'],
+  'morning-birthday': ['occasion', 'occasion-lead'],
+} as const;
+export const rankedMorningRatingKinds: ReadonlySet<string> = new Set([
+  ...Object.values(rankedCards).map(([, kind]) => kind),
+  'gift-ship-by',
+]);
+
+export function rankedMorningRatingCards(parts: unknown, taskId: string) {
+  const stack = savedMorningStackParts(parts, taskId);
+  if (!stack) return [];
+  const counts = new Map<string, number>();
+  for (const card of stack.cards) counts.set(card.id, (counts.get(card.id) ?? 0) + 1);
+  return stack.cards.flatMap((card, index) => {
+    const prefix = card.id.split(':', 1)[0] as keyof typeof rankedCards;
+    if (!Object.hasOwn(rankedCards, prefix)) return [];
+    const [category, kind] = rankedCards[prefix];
+    if (
+      counts.get(card.id) !== 1 ||
+      card.category !== category ||
+      typeof card.title !== 'string' ||
+      !card.title.trim() ||
+      card.id.length <= prefix.length + 1
+    )
+      return [];
+    const stage = card.occasionReminder?.stage;
+    return [
+      {
+        cardId: card.id,
+        kind:
+          prefix === 'morning-birthday' && (stage === 'ship' || stage === 'ship-ahead')
+            ? 'gift-ship-by'
+            : kind,
+        index: index + stack.firstCardIndex,
+        available: card.pulseRatingAvailable === true,
+      },
+    ];
+  });
+}
 
 export function isPulseRatingKind(kind: unknown): kind is PulseRatingKind {
   return pulseRatingKinds.some((candidate) => candidate === kind);
@@ -91,10 +147,10 @@ export function matchesPulseRatingDelivery(
 }
 
 export function planPulseCardRating(
-  current: PulseCardRating,
+  current: PulseCardRatingState,
   choice: PulseCardRatingChoice | undefined,
   now: Date,
-): { result: PulseCardRatingResult; update?: Partial<PulseCardRating> } {
+): { result: PulseCardRatingResult; update?: PulseCardRatingState } {
   const receipt = { verdict: current.verdict, revision: current.revision };
   if (!choice) return { result: { receipt, conflict: false } };
   if (choice.operationId === current.operationId)
@@ -117,13 +173,13 @@ export function planPulseCardRating(
 
 /** One private reason per delivery. Save the verdict and reason in the same transaction. */
 export function planPulseCardRatingWithReason(
-  current: PulseCardRating,
+  current: PulseCardRatingState,
   choice: PulseCardRatingChoice | undefined,
   feedback: PulseMailFeedbackReceipt | undefined,
   now: Date,
 ): {
   result: PulseCardRatingResult;
-  update?: Partial<PulseCardRating>;
+  update?: PulseCardRatingState;
   newFeedback?: PulseMailFeedbackReceipt;
 } {
   if (

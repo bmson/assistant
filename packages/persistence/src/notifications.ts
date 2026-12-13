@@ -68,6 +68,8 @@ type MorningStackPart = {
     id?: unknown;
     kind?: unknown;
     category?: unknown;
+    title?: unknown;
+    pulseRatingAvailable?: unknown;
     startsAt?: unknown;
     birthdaySource?: { calendarId?: unknown; eventId?: unknown; start?: unknown };
     weatherImpact?: { phase?: unknown; occurrence?: unknown };
@@ -112,7 +114,9 @@ export function savedMorningStackParts(parts: unknown, taskId: string) {
       ? [{ ...card, id: card.id }]
       : [];
   });
-  return cards.length === count ? { cards, timeZone, sections: envelope.data.sections } : null;
+  return cards.length === count
+    ? { cards, timeZone, sections: envelope.data.sections, firstCardIndex: offset + 1 }
+    : null;
 }
 
 export function validateMorningCalendarLeadKeys(input: OwnerNoticeDecisionFenceInput): string[] {

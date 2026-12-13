@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
+import { pulseCardRatingAction } from '../pulse-rating-actions';
 import { type InlineSuggestionPart, SuggestionCard } from './inline-suggestion';
 import { ResponseCards, responseCardPayloads } from './response-card';
 import { standaloneResponseCards } from './suggestion-context';
@@ -26,6 +27,81 @@ const directory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
 const conversationId = '00000000-0000-4000-8000-000000000001';
 
 type SavedRecord = { caseId: string; tick: string; kind: string; parts: unknown[] };
+
+it('sends the reason for only the selected card in a saved briefing', async () => {
+  const messageId = 'briefing:00000000-0000-4000-8000-000000000002';
+  const first = { conversationId, messageId, cardId: 'morning-calendar:first' };
+  const second = { ...first, cardId: 'morning-calendar:second' };
+  const rate = vi.mocked(pulseCardRatingAction);
+  rate.mockClear();
+  rate.mockImplementation(async (_, choice) => ({
+    receipt: { revision: choice ? 1 : 0, verdict: choice?.verdict ?? null },
+    conflict: false,
+    ...(choice?.reason
+      ? {
+          feedback: { reason: choice.reason, operationId: choice.operationId, savedAt: new Date() },
+        }
+      : {}),
+  }));
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const element = document.createElement('div');
+  const root = createRoot(element);
+  const cards = responseCardPayloads(
+    [first, second].map(({ cardId }) => ({
+      type: 'data-card',
+      data: {
+        id: cardId,
+        kind: 'proactive-alert',
+        category: 'calendar',
+        title: cardId,
+        pulseRatingAvailable: true,
+      },
+    })),
+  );
+  try {
+    await act(async () =>
+      root.render(
+        <ResponseCards
+          cards={cards}
+          conversationId={conversationId}
+          messageId={messageId}
+          timeZone="UTC"
+        />,
+      ),
+    );
+    expect(rate.mock.calls).toEqual([[first], [second]]);
+    const [button] = [...element.querySelectorAll('button')].filter(
+      (item) => item.textContent === 'Not useful',
+    );
+    expect(element.querySelectorAll('button[aria-pressed="false"]')).toHaveLength(4);
+    await act(async () => button?.click());
+    const reason = element.querySelector<HTMLSelectElement>('select[aria-label="Feedback reason"]');
+    if (!reason) throw new Error('Missing reason control');
+    await act(async () => {
+      reason.value = 'already_knew';
+      reason.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const submit = [...element.querySelectorAll('button')].find(
+      (item) => item.textContent === 'Save feedback',
+    );
+    await act(async () => submit?.click());
+    expect(rate).toHaveBeenLastCalledWith(first, {
+      expectedRevision: 0,
+      verdict: 'not_useful',
+      reason: 'already_knew',
+      operationId: expect.any(String),
+    });
+    expect(element.querySelectorAll('button[aria-pressed="true"]')).toHaveLength(1);
+    expect(element.textContent).toContain('Reason saved');
+  } finally {
+    await act(async () => root.unmount());
+    rate.mockImplementation(async () => ({
+      receipt: { revision: 0, verdict: null },
+      conflict: false,
+    }));
+    vi.unstubAllGlobals();
+  }
+});
 
 it.skipIf(!directory).each(['postgres', 'firestore'])(
   'measures the rendered controls in the fifteen saved %s cards',

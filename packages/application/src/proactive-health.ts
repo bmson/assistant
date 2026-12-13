@@ -29,7 +29,9 @@ import {
   isPulseCardVerdict,
   isPulseRatingKind,
   pulseRatingKinds,
+  rankedMorningRatingKinds,
 } from '@assistant/persistence';
+import { proactiveKindLabel } from './tasks/pulse-deliveries.js';
 
 /**
  * "Is the assistant actually able to notice anything?" as a view model.
@@ -274,11 +276,14 @@ export async function pulseCardRatingsView(
     });
     if (rows.length > PULSE_DELIVERY_READ_LIMIT) return null;
     const counts = new Map(
-      pulseRatingKinds.map((kind) => [kind, { eligible: 0, rated: 0, useful: 0 }]),
+      [...new Set([...pulseRatingKinds, ...rankedMorningRatingKinds])].map((kind) => [
+        kind,
+        { eligible: 0, rated: 0, useful: 0 },
+      ]),
     );
     for (const row of rows) {
       if (
-        !isPulseRatingKind(row.kind) ||
+        (!isPulseRatingKind(row.kind) && !rankedMorningRatingKinds.has(row.kind)) ||
         (row.verdict !== null && !isPulseCardVerdict(row.verdict))
       )
         return null;
@@ -290,7 +295,7 @@ export async function pulseCardRatingsView(
     }
     return [...counts].flatMap(([kind, count]) =>
       count.eligible > 0 || kind === 'event-lead' || kind === 'bill-due'
-        ? [{ label: pulseDeliveryLabels[kind], ...count }]
+        ? [{ label: proactiveKindLabel(kind), ...count }]
         : [],
     );
   } catch {

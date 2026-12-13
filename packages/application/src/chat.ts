@@ -304,12 +304,15 @@ export async function pulseCardRating(
   target: Omit<PulseCardRatingTarget, 'agentId'>,
   choice?: PulseCardRatingChoice,
 ) {
+  const messageId = target?.messageId;
   if (
     !target ||
     typeof target.conversationId !== 'string' ||
     !UUID_RE.test(target.conversationId) ||
-    typeof target.messageId !== 'string' ||
-    !UUID_RE.test(target.messageId) ||
+    typeof messageId !== 'string' ||
+    !UUID_RE.test(
+      repository.supportsRankedBriefings ? messageId.replace(/^briefing:/, '') : messageId,
+    ) ||
     typeof target.cardId !== 'string' ||
     !target.cardId ||
     target.cardId.length > 4096 ||
