@@ -6,6 +6,7 @@ import {
   type BriefingSchoolPickupPublication,
   briefingSchoolCareIsCurrent,
   briefingSchoolPickupIsCurrent,
+  type CalendarBirthdaySource,
   type EveningWeatherEvidence,
   eligibleRankedPromise,
   type GroundedBill,
@@ -14,6 +15,7 @@ import {
   inMomentHorizon,
   MAX_MORNING_STACK_CARDS,
   morningBirthdayKey,
+  morningCalendarBirthdayKey,
   morningPromiseRevision,
   ownerLocalDay,
   type Records,
@@ -182,15 +184,7 @@ export function birthdayReminderDisplay(source: BirthdayReminder) {
 export interface CalendarBirthdayItem {
   title: string;
   detail: string;
-  birthdaySource: { calendarId: string; eventId: string; start: string };
-}
-
-export function morningCalendarBirthdayKey({ birthdaySource }: CalendarBirthdayItem) {
-  const { calendarId, eventId, start } = birthdaySource;
-  const identity = createHash('sha256')
-    .update(JSON.stringify([calendarId, eventId, start]))
-    .digest('hex');
-  return `morning-calendar-birthday:${identity}`;
+  birthdaySource: CalendarBirthdaySource;
 }
 
 function birthdayMoment(
@@ -503,7 +497,7 @@ export function selectMorningStack(input: {
 
   const calendarBirthdays = input.calendarBirthdays.map((item) => {
     const candidate = birthdayMoment(
-      morningCalendarBirthdayKey(item),
+      morningCalendarBirthdayKey(item.birthdaySource),
       item,
       timeZone,
       'occasion-lead',

@@ -69,6 +69,7 @@ type MorningStackPart = {
     kind?: unknown;
     category?: unknown;
     startsAt?: unknown;
+    birthdaySource?: { calendarId?: unknown; eventId?: unknown; start?: unknown };
     weatherImpact?: { phase?: unknown; occurrence?: unknown };
     occasionReminder?: { stage?: unknown; occasionId?: unknown; occurrence?: unknown };
     morningStackCount?: unknown;

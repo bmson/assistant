@@ -65,6 +65,7 @@ import {
   type InvitationReminderSlot,
   inMomentHorizon,
   morningBirthdayKey,
+  morningCalendarBirthdayKey,
   type OwnerNoticeDecisionFenceResult,
   parseSignal,
   resolveBookingLocalDateTime,
@@ -147,7 +148,6 @@ import {
   type CalendarBirthdayItem,
   invitationReminderDisplay,
   MORNING_STACK_TARGET,
-  morningCalendarBirthdayKey,
   morningCommitmentKey,
   morningSchoolCareKey,
   morningSchoolPickupKey,
@@ -1945,7 +1945,7 @@ async function composeBriefing(
           .map(birthdayReminderDisplay),
         ...(includeBirthdayReminders
           ? calendarBirthdays.filter(
-              (item) => !rankedIds.includes(morningCalendarBirthdayKey(item)),
+              (item) => !rankedIds.includes(morningCalendarBirthdayKey(item.birthdaySource)),
             )
           : []),
         ...life.occasions,

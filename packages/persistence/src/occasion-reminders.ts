@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { confirmedBirthday } from './family-occasion-review.js';
 import type { Records } from './records.js';
 
@@ -25,6 +26,16 @@ export interface BirthdayReminder {
   due: string;
   stage: 'order' | 'ship-ahead' | 'ship' | 'prepare' | 'wish';
   shipBy?: string;
+}
+
+export const morningCalendarBirthdayKind = 'morning-calendar-birthday';
+export type CalendarBirthdaySource = { calendarId: string; eventId: string; start: string };
+
+export function morningCalendarBirthdayKey({ calendarId, eventId, start }: CalendarBirthdaySource) {
+  const identity = createHash('sha256')
+    .update(JSON.stringify([calendarId, eventId, start]))
+    .digest('hex');
+  return `${morningCalendarBirthdayKind}:${identity}`;
 }
 
 const dayMs = 86_400_000;

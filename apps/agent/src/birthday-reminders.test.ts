@@ -20,12 +20,15 @@ import {
   createFirestoreExecutionPersistence,
   FirestoreProfileOccasionCommandRepository,
   FirestoreScheduleRepository,
+  firestoreBriefingCostPublications,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
   DAILY_BRIEFING,
   momentReceiptId,
   type Records,
+  savedMorningStackParts,
+  savedScheduledCardClaims,
   shippingLeadRevision,
 } from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
@@ -753,6 +756,47 @@ for (const driver of ['postgres', 'firestore'] as const) {
         });
         expect(await read(mixed.outcome.messageId)).toEqual(mixedMessage);
         expect(notifyOwner).toHaveBeenCalledTimes(pushesAfterMixed);
+
+        if (store) {
+          const birthday = {
+            calendarId: 'synthetic-occasions',
+            eventId: 'calendar-only-birthday',
+            summary: 'Calendar Fixture’s birthday',
+            status: 'confirmed',
+            allDay: true,
+            start: '2031-01-17',
+            end: '2031-01-18',
+            calendar: 'Synthetic occasions',
+          } as const;
+          calendarReader = async () => ({ complete: true, events: [birthday] });
+          const task = await fire('2031-01-17T15:45:00Z');
+          const publication = await brief(task);
+          expect(publication).toMatchObject({ delivered: true, morningStackCount: 1 });
+          if (publication.outcome?.kind !== 'delivered')
+            throw new Error('Missing Calendar birthday');
+          const notice = await read(publication.outcome.messageId);
+          const card = savedMorningStackParts(notice?.parts, task.id)?.cards[0];
+          if (!card) throw new Error('Missing ranked Calendar birthday');
+          expect(card).toMatchObject({
+            title: birthday.summary,
+            birthdaySource: {
+              calendarId: birthday.calendarId,
+              eventId: birthday.eventId,
+              start: birthday.start,
+            },
+          });
+          const publications = () =>
+            firestoreBriefingCostPublications(store)(agentId, new Date(+now + 1));
+          const [saved] = await publications();
+          expect(saved).toMatchObject({ messageId: notice?.id, taskId: task.id });
+          const expected = [
+            { kind: 'morning-calendar-birthday', momentKey: card.id, hasSavedNotice: true },
+          ];
+          expect(savedScheduledCardClaims(await publications())).toEqual(expected);
+          expect((await brief(task)).outcome).toEqual(publication.outcome);
+          expect(await taskMessages(task.id)).toEqual([notice?.id]);
+          expect(savedScheduledCardClaims(await publications())).toEqual(expected);
+        }
 
         console.log(
           'D6_SAVED_CARDS',

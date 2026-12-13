@@ -1,6 +1,8 @@
 import { briefingMessageKey, savedBriefingMatches, scheduledBriefingIdentity } from './briefing.js';
 import type { CostEvidence } from './cost-evidence.js';
 import { hasEveningCommitmentCheck } from './evening-look-ahead.js';
+import { savedMorningStackParts } from './notifications.js';
+import { morningCalendarBirthdayKey, morningCalendarBirthdayKind } from './occasion-reminders.js';
 import type { PulseDeliveryClaim } from './pulse-deliveries.js';
 import type { Records } from './records.js';
 
@@ -140,14 +142,34 @@ export function briefingCostPublication(
     ],
     taskDone: task.status === 'done',
   };
-  if (morning && scheduledBriefingIdentity(task) && savedBriefingMatches(message, task.id))
+  if (morning && scheduledBriefingIdentity(task) && savedBriefingMatches(message, task.id)) {
+    const ranked = savedMorningStackParts(message.parts, task.id);
+    const birthdays = new Set(
+      ranked?.cards.flatMap(({ id, category, birthdaySource }) => {
+        const { calendarId, eventId, start } = birthdaySource ?? {};
+        return category === 'occasion' &&
+          typeof calendarId === 'string' &&
+          calendarId.trim() &&
+          typeof eventId === 'string' &&
+          eventId.trim() &&
+          typeof start === 'string' &&
+          /^\d{4}-\d{2}-\d{2}$/.test(start) &&
+          id === morningCalendarBirthdayKey({ calendarId, eventId, start })
+          ? [id]
+          : [];
+      }),
+    );
     return {
       ...base,
+      cardKeys: base.cardKeys.filter(
+        (key) => !key.startsWith(`${morningCalendarBirthdayKind}:`) || birthdays.has(key),
+      ),
       kind: 'morning-briefing',
       publicationKey: morningKey,
       canonicalPublication: message.id === morningKey || message.channelMessageId === morningKey,
       noModelDispatch: morning.modelDispatch === briefingModelNotDispatched,
     };
+  }
   if (eveningKey && cards.length && hasEveningCommitmentCheck(task))
     return {
       ...base,
@@ -160,7 +182,7 @@ export function briefingCostPublication(
 }
 
 const publicationOnlyCardKinds = {
-  'morning-briefing': ['morning-calendar'],
+  'morning-briefing': ['morning-calendar', morningCalendarBirthdayKind],
   'evening-look-ahead': [
     'evening-calendar',
     'evening-calendar-conflict',
