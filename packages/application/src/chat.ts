@@ -701,7 +701,7 @@ async function projectPrivateBriefingCards(
         : null;
       const thanksItem = arrival
         ? {
-            title: `Thank $personName(arrival.name)for the gift`,
+            title: `Thank ${personName(arrival.name)} for the gift`,
             detail:
               arrivalRef && 'emailSignalId' in arrivalRef
                 ? 'Based on the arrival you confirmed by email.'
@@ -1274,7 +1274,7 @@ async function readSavedNotificationMessage(
       : undefined;
   }
   if (target.kind === 'answer-ready') {
-    return row.taskId && row.channelMessageId === `task-final:$row.taskId` && row.text.trim()
+    return row.taskId && row.channelMessageId === `task-final:${row.taskId}` && row.text.trim()
       ? row
       : undefined;
   }
@@ -1283,9 +1283,9 @@ async function readSavedNotificationMessage(
     if (typeof key !== 'string' || !matchesSavedNoticeText(row.parts, row.text)) return;
     const matches =
       target.kind === 'mission-report'
-        ? Boolean(row.taskId && key.startsWith(`mission:$row.taskId:`))
+        ? Boolean(row.taskId && key.startsWith(`mission:${row.taskId}:`))
         : key.startsWith('application-watch-expired:') ||
-          Boolean(row.taskId && key.startsWith(`application-confirmation-notice:$row.taskId:`));
+          Boolean(row.taskId && key.startsWith(`application-confirmation-notice:${row.taskId}:`));
     return matches ? row : undefined;
   }
   return hasSavedNotificationCard(row, target.kind) ? row : undefined;
