@@ -3,7 +3,7 @@
   "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
   "runtimeSources": {
     "packages/config/src/index.ts": "b11c59c79d5737d982666d36f84000e4eef67b8801e98b3ef32ef580beca7b6c",
-    "apps/agent/src/deps.ts": "7381bc7411e4afc491057ab0c61ac1503698fc0be77686e27f73d920006f34ae",
+    "apps/agent/src/deps.ts": "05dbc91b959eeb42545d93ee3449d3acdc47c9be0cdb4769d4cc356c71e2d805",
     "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
     "apps/web/lib/server.ts": "903f32e021b74a7907170efc990c047695444517e8a1e48233344a86c01d9233",
     "apps/web/proxy.ts": "6b3bac552867776b15aa85882f009341fc6943c9602312907e8f3de6f440748d",
@@ -195,7 +195,7 @@
     },
     "apps/web/app/api/mobile/v1/cards/[id]/route.ts": {
       "methods": ["POST"],
-      "sha256": "1ec351665a67cbc99a943ec26d6e4189adec37c9a1517d125acb5f96ce357b81"
+      "sha256": "5ae76ad99ce436431c306a56a844f0cbae08de34bc641ee6ffc20fd34d451324"
     },
     "apps/web/app/api/mobile/v1/cards/route.ts": {
       "methods": ["GET"],
