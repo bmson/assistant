@@ -1338,6 +1338,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 },
               },
               startsAt: new Date(+clock + 2.5 * 3_600_000).toISOString(),
+              grantId: randomUUID(),
               sources: conflictEvents(),
               stillCurrent: async () => true,
             }),

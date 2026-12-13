@@ -257,6 +257,7 @@ const eveningCards = {
   'evening-calendar': ['event', 'evening-calendar'],
   'evening-calendar-conflict': ['event', 'evening-calendar-conflict'],
   'evening-care': ['event', 'evening-care'],
+  'conference-heads-up': ['event', 'conference-heads-up'],
   'evening-commitment': ['commitment', 'evening-commitment'],
   'evening-delivery': ['event', 'evening-delivery'],
   'evening-school-closure': ['event', 'evening-school-closure'],
@@ -352,6 +353,8 @@ export function scheduledRatingCards(
       if (card.category !== category || card.id.length <= prefix.length + 1) return [];
       kind = cardKind;
     }
+    if (kind === 'conference-heads-up' && !/^conference-heads-up:[a-f0-9]{64}$/.test(card.id))
+      return [];
     return [
       { cardId: card.id as string, kind, index, available: card.pulseRatingAvailable === true },
     ];

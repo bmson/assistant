@@ -17,6 +17,7 @@ export type HouseholdTravelReviewReader = (input: {
   };
   /** Starts when the approved trip must arrive. */
   startsAt: string;
+  grantId: string;
   sources: readonly { calendarId?: string; eventId?: string; start: string }[];
   stillCurrent(): Promise<boolean>;
 } | null>;

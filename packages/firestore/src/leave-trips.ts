@@ -11,7 +11,7 @@ import {
   savedPlaceRecord,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
-import { privacyErasureGeneration } from './privacy-erasure.js';
+import { privacyErasureGeneration, privacyErasureIsActive } from './privacy-erasure.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
 export async function readFirestoreLeaveTrip(
@@ -53,6 +53,27 @@ export async function firestoreLeaveTripAuthority(
         throw new Error('Saved place identity mismatch');
       return details ? [{ id, revision, details }] : [];
     }),
+  );
+}
+
+export async function firestoreEveningTravelRatingCurrent(
+  store: InstallationStore,
+  tx: Transaction,
+  agentId: string,
+  grantId: string,
+) {
+  const erasure = await tx.get(store.doc('privacyErasureJobs', agentId));
+  if (
+    erasure.exists &&
+    (erasure.get('agentId') !== agentId || privacyErasureIsActive(erasure.get('status')))
+  )
+    return false;
+  const current = await readFirestoreLeaveTrip(store, tx, agentId);
+  return Boolean(
+    current &&
+      current.plan.grantId === grantId &&
+      ['checking', 'scheduled', 'held', 'missed', 'published'].includes(current.status) &&
+      (await firestoreLeaveTripAuthority(store, tx, agentId, current.plan)),
   );
 }
 
