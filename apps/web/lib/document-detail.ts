@@ -7,7 +7,7 @@ import {
   decodeDocumentChunkOffsetCursor,
   normalizeDocumentChunkPageOptions,
 } from '@assistant/persistence';
-import { getApplication, getFirestoreInstallationStore } from '@/lib/server';
+import { getFirestoreInstallationStore } from '@/lib/server';
 
 export function documentPageOptionsFromUrl(
   url: string,
@@ -39,15 +39,12 @@ export function documentPageOptionsFromUrl(
 export async function readConfiguredDocument(id: string, options: DocumentChunkPageOptions) {
   const config = loadConfig();
   if (!isModuleEnabled(config, 'documents')) throw new Error('Documents module is disabled');
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    return new FirestoreDocumentReadRepository(
-      getFirestoreInstallationStore(),
-      config.FIRESTORE_AGENT_ID,
-    ).get(config.FIRESTORE_AGENT_ID, id, options);
-  }
-  return getApplication().getDocument(id, options);
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  return new FirestoreDocumentReadRepository(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+  ).get(config.FIRESTORE_AGENT_ID, id, options);
 }
 
 export function documentDetailErrorResponse(error: unknown): Response {
