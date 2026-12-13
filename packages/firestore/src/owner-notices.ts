@@ -364,6 +364,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
     input: {
       id: string;
       text: string;
+      textPart?: string;
       taskId?: string;
       extraParts: readonly unknown[];
       now: Date;
@@ -416,6 +417,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         : (renewals ?? school);
     if (ratings)
       tx.create(this.store.doc('pulseCardRatings', input.id), encodeRecord(ratings.binding));
+    const textPart = input.textPart ?? input.text;
     const message = messageRecord(
       {
         conversationId: destination.row.id,
@@ -423,7 +425,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         role: 'assistant',
         origin: 'assistant',
         parts: [
-          ...(input.text ? [{ type: 'text', text: input.text }] : []),
+          ...(textPart ? [{ type: 'text', text: textPart }] : []),
           ...(ratings?.parts ?? input.extraParts),
         ],
         text: input.text,

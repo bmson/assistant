@@ -43,6 +43,7 @@ import { googleModule, installModules, type OwnerNotifier } from '@assistant/mod
 import {
   DAILY_BRIEFING,
   embeddingModelId,
+  isMonthlyRenewalRatingCardId,
   PROACTIVE_AWARENESS_SCHEDULE,
   RENEWAL_DIGEST_MESSAGE_PART,
   RENEWAL_DIGEST_SCHEDULE,
@@ -531,6 +532,109 @@ describe('monthly and weekly renewals through the scheduler', () => {
           expect(january?.text).toContain(
             `Stated price change: $12.00 USD to $15.00 USD per year\n\nEffective date not stated.\n\n[Open price change email](https://mail.google.com/mail/u/0/#all/${priceMail})`,
           );
+          if (store && january) {
+            const cards = Array.isArray(january.parts)
+              ? january.parts.filter((part) => part?.type === 'data-card').map(({ data }) => data)
+              : [];
+            expect(cards).toHaveLength(3);
+            expect(cards.every((card) => isMonthlyRenewalRatingCardId(card.id))).toBe(true);
+            expect(cards.map(({ source }) => source.href)).toEqual(
+              [priceMail, firstMail, secondMail].map(
+                (id) => `https://mail.google.com/mail/u/0/#all/${id}`,
+              ),
+            );
+            const rate = new FirestorePulseCardRatingRepository(store);
+            const chat = new FirestoreApplicationChatPersistence(store, agentId);
+            const target = (cardId: string) => ({
+              agentId,
+              conversationId: january.conversationId,
+              messageId: january.id,
+              cardId,
+            });
+            const firstTarget = target(cards[1].id);
+            const neighbor = target(cards[2].id);
+            const unrated = { receipt: { revision: 0, verdict: null }, conflict: false };
+            const choice = {
+              verdict: 'not_useful',
+              reason: 'already_knew',
+              operationId: randomUUID(),
+              expectedRevision: 0,
+            } as const;
+            expect(await pulseCardRating(chat, rate, firstTarget)).toEqual(unrated);
+            expect(
+              await pulseCardRating(chat, rate, firstTarget, { ...choice, reason: undefined }),
+            ).toBeNull();
+            expect(await rate.rating({ ...firstTarget, agentId: randomUUID() }, choice)).toBeNull();
+            expect(
+              await pulseCardRating(
+                chat,
+                rate,
+                target(`renewal:weekly-t3:${'a'.repeat(64)}`),
+                choice,
+              ),
+            ).toBeNull();
+            const saved = await pulseCardRating(chat, rate, firstTarget, choice);
+            expect(saved).toMatchObject({
+              receipt: { revision: 1, verdict: 'not_useful' },
+              feedback: { operationId: choice.operationId, reason: 'already_knew' },
+            });
+            expect(await pulseCardRating(chat, rate, firstTarget, choice)).toEqual(saved);
+            expect(await pulseCardRating(chat, rate, firstTarget)).toEqual(saved);
+            expect(await pulseCardRating(chat, rate, neighbor)).toEqual(unrated);
+            expect(await readDigest()).toEqual(januaryDigest);
+
+            const source = await item(firstMail, '2026-01-21');
+            const sourceRef = store.doc('messages', source.sourceId);
+            await sourceRef.update({ hiddenAt: now });
+            try {
+              expect(await pulseCardRating(chat, rate, firstTarget, choice)).toBeNull();
+              expect(await pulseCardRating(chat, rate, neighbor)).toEqual(unrated);
+            } finally {
+              await sourceRef.update({ hiddenAt: null });
+            }
+            const neighboringSource = await item(secondMail, '2026-01-29');
+            const neighboringRef = store.doc('messages', neighboringSource.sourceId);
+            await neighboringRef.update({ hiddenAt: now });
+            try {
+              expect(await pulseCardRating(chat, rate, firstTarget)).toEqual(saved);
+              expect(await pulseCardRating(chat, rate, neighbor)).toBeNull();
+            } finally {
+              await neighboringRef.update({ hiddenAt: null });
+            }
+            const originalParts = january.parts;
+            if (!Array.isArray(originalParts)) throw new Error('Missing saved monthly parts');
+            const notice = store.doc('messages', january.id);
+            await notice.update({
+              parts: originalParts.map((part) =>
+                part?.type === 'data-card' && part.data?.id === neighbor.cardId
+                  ? { ...part, data: { ...part.data, id: firstTarget.cardId } }
+                  : part,
+              ),
+            });
+            try {
+              expect(await pulseCardRating(chat, rate, firstTarget)).toBeNull();
+            } finally {
+              await notice.update({ parts: originalParts });
+            }
+            const monthly = await scheduleRepo.getByName(agentId, RENEWAL_DIGEST_SCHEDULE.name);
+            if (!monthly) throw new Error('Missing monthly rating schedule');
+            const consent = store.doc('schedules', monthly.id);
+            await consent.update({ enabled: false });
+            try {
+              expect(await pulseCardRating(chat, rate, firstTarget)).toBeNull();
+              expect(await pulseCardRating(chat, rate, neighbor)).toBeNull();
+            } finally {
+              await consent.update({ enabled: true });
+            }
+            expect(await pulseCardRating(chat, rate, firstTarget)).toEqual(saved);
+            const activity = await firestorePulseCardRatings(store)({
+              agentId,
+              since: new Date(+now - 1),
+              until: new Date(+now + 1),
+              limit: 20,
+            });
+            expect(activity).toContainEqual({ kind: 'monthly-renewal', verdict: 'not_useful' });
+          }
           for (const control of controls) expect(january?.text).not.toContain(control);
           expect(await sweep()).toBe(0);
           // The former producer resumed here and wrote a second message.

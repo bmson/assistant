@@ -18,6 +18,7 @@ import { commitmentDueMomentKey } from './pulse.js';
 import type { PulseMailFeedbackReason, PulseMailFeedbackReceipt } from './pulse-mail-feedback.js';
 import { savedPulseMailSnoozedAt } from './pulse-mail-resolution.js';
 import type { Records } from './records.js';
+import { monthlyRenewalRatingKind } from './renewal-schedule.js';
 import { weeklyRenewalRatingKind } from './weekly-review.js';
 
 const ratingCardCategories = {
@@ -274,6 +275,7 @@ export const scheduledRatingKinds: ReadonlySet<string> = new Set([
   'school-day-change',
   'break-coverage',
   weeklyRenewalRatingKind,
+  monthlyRenewalRatingKind,
 ]);
 
 const scheduledRatingSources = [
@@ -283,6 +285,7 @@ const scheduledRatingSources = [
   'school-care-lead',
   'weekly-review',
   'weekly-renewal',
+  'monthly-renewal',
 ] as const;
 export type ScheduledCardRatingSource = (typeof scheduledRatingSources)[number];
 
@@ -310,7 +313,13 @@ export function scheduledRatingCards(
     const news = savedMorningNewsSection(parts, taskId);
     return news ? [...ranked, { ...news, kind: newsDigestKind }] : ranked;
   }
-  if (source === 'weekly-renewal' || source === 'weekly-review' || !Array.isArray(parts)) return [];
+  if (
+    source === 'weekly-renewal' ||
+    source === 'weekly-review' ||
+    source === 'monthly-renewal' ||
+    !Array.isArray(parts)
+  )
+    return [];
   const counts = new Map<string, number>();
   for (const part of parts) {
     if (part?.type === 'data-card' && typeof part.data?.id === 'string') {
