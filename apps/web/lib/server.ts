@@ -64,13 +64,10 @@ import {
   createCardFormAdmissionService,
   createChatConversation,
   createEstimatedCostApprovalService,
-  createMcpConnection,
   decideApproval,
-  deleteApprovalPolicy,
   deleteAssistantSkill,
   deleteDocument,
   deleteImportedSource,
-  deleteMcpConnection,
   deleteReminder,
   dismissAnomalyRecord,
   dismissImprovementProposal,
@@ -78,14 +75,11 @@ import {
   downloadArtifact,
   downloadArtifactWithLookup,
   editAssistantSkill,
-  exportLongTermMemoryData,
-  forgetLongTermMemory,
   getChatConversationView,
   getCostsDashboard,
   getDocument,
   getDocumentsOverview,
   getImportOverview,
-  getMcpConnection,
   getPrimaryConversationId,
   getProactiveHealth,
   getProfileOverview,
@@ -118,17 +112,11 @@ import {
   resolveOwnerCommitment,
   restoreChatConversation,
   reviewImportedSource,
-  saveMcpDiscovery,
-  setApprovalPolicyEnabled,
   setAssistantSkillDeprecated,
-  setMcpConnectionEnabled,
-  setRecurringJobEnabled,
   snoozeOwnerCommitment,
   startWorkspaceImport,
   suspendAnomalyRecord,
   unhideChatMessage,
-  updateAssistantSettings,
-  updateNotificationPrefs,
   uploadDocument,
   uploadImport,
   waitForChatUpdates,
@@ -1239,33 +1227,6 @@ function createApplication(options: { profileMemory?: ProfileMemoryCommandPersis
     },
   });
   const workspace = getWorkspace();
-  const refreshMcpConnection = async (connectionId: string) => {
-    const checkOAuth = async () => {
-      const ownerId = await assertPostgresInstallationOwner(db);
-      const [row] = await db
-        .select({
-          enabled: mcpConnections.enabled,
-          endpoint: mcpConnections.endpoint,
-          oauthState: sql<unknown>`to_jsonb(${mcpConnections})->'oauth_state'`,
-        })
-        .from(mcpConnections)
-        .where(and(eq(mcpConnections.id, connectionId), eq(mcpConnections.agentId, ownerId)))
-        .limit(1);
-      return row?.enabled &&
-        !allowsManualMcpCredential(row.oauthState, { ownerId, connectionId }, row.endpoint)
-        ? oauthManagedRefresh(connectionId)
-        : null;
-    };
-    const current = await getMcpConnection(db, connectionId);
-    if (!current) return (await checkOAuth()) ?? { error: 'MCP connection not found.' };
-    const discovery = await inspectMcpConnection(current.endpoint, {
-      bearerTokenEncrypted: current.bearerTokenEncrypted,
-    });
-    if (!(await saveMcpDiscovery(db, connectionId, discovery))) {
-      return (await checkOAuth()) ?? { error: 'MCP connection not found.' };
-    }
-    return { connectionId, ...discovery };
-  };
   return {
     ...memoryCommands,
     listAnomalies: () => listAnomalies(db),
@@ -1285,33 +1246,11 @@ function createApplication(options: { profileMemory?: ProfileMemoryCommandPersis
     setSkillDeprecated: (id: string, deprecated: boolean) =>
       setAssistantSkillDeprecated(db, id, deprecated),
     listMcpConnections: () => listMcpConnections(db),
-    addMcpConnection: async (input: { name: string; endpoint: string; bearerToken?: string }) => {
-      const created = await createMcpConnection(db, input);
-      if (!created.connectionId) return created;
-      return refreshMcpConnection(created.connectionId);
-    },
-    refreshMcpConnection,
-    setMcpConnectionEnabled: async (id: string, enabled: boolean) => {
-      if (!(await setMcpConnectionEnabled(db, id, enabled)))
-        return { error: 'MCP connection not found.' };
-      return enabled ? refreshMcpConnection(id) : { connectionId: id, status: 'disabled' as const };
-    },
-    deleteMcpConnection: (id: string) => deleteMcpConnection(db, id),
     getSettings: () => getSettingsOverview(db),
     getProfileOverview: () => getProfileOverview(db),
     getCostsDashboard: () => getCostsDashboard(db),
     getProactiveHealth: () => getProactiveHealth(db),
-    updateSettings: (input: { timezone: string; locale: string; signature: string }) =>
-      updateAssistantSettings(db, input),
-    updateNotificationPrefs: (input: {
-      quietStart: string;
-      quietEnd: string;
-      ambientDailyCap: string;
-    }) => updateNotificationPrefs(db, input),
-    setScheduleEnabled: (id: string, enabled: boolean) => setRecurringJobEnabled(db, id, enabled),
     deleteReminder: (id: string) => deleteReminder(db, id),
-    setPolicyEnabled: (id: string, enabled: boolean) => setApprovalPolicyEnabled(db, id, enabled),
-    deletePolicy: (id: string) => deleteApprovalPolicy(db, id),
     getDocuments: () => getDocumentsOverview(db),
     getWorkspacePage: (input: WorkspacePageRequest) => queryPostgresWorkspacePage(db, input),
     getDocument: (id: string, options?: Parameters<typeof getDocument>[2]) =>
@@ -1320,8 +1259,6 @@ function createApplication(options: { profileMemory?: ProfileMemoryCommandPersis
     uploadDocument: (input: { name: string; title?: string; mime?: string; bytes: Buffer }) =>
       uploadDocument(db, workspace, input),
     downloadArtifact: (path: string) => downloadArtifact(db, workspace, path),
-    exportLongTermMemoryData: () => exportLongTermMemoryData(db),
-    forgetLongTermMemory: () => forgetLongTermMemory(db, workspace),
     getImports: (input?: {
       sourceCursor?: string | null;
       filesCursor?: string | null;

@@ -20,9 +20,9 @@ vi.mock('@assistant/firestore', async (importOriginal) => ({
   },
 }));
 vi.mock('@/lib/server', () => ({
-  getApplication: () => ({ forgetLongTermMemory: mocks.forget }),
   getWorkspace: () => ({}),
 }));
+vi.mock('@/lib/memory-erasure', () => ({ forgetOwnerLongTermMemory: mocks.forget }));
 vi.mock('@/mobile-auth', () => ({
   isMobileAuthed: mocks.auth,
   mobileJson: (body: unknown, init?: ResponseInit) => Response.json(body, init),

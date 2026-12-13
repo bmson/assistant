@@ -1,18 +1,14 @@
 import { forgetLongTermMemoryWithRepository } from '@assistant/application/profile';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import { FirestorePrivacyErasureRepository } from '@assistant/firestore';
-import { getApplication, getFirestoreInstallationStore, getWorkspace } from '@/lib/server';
+import { getFirestoreInstallationStore, getWorkspace } from '@/lib/server';
 
 /**
- * Irreversibly erase the owner's long-term recall and voice data with the
- * configured driver. Web and mobile share this so neither can skip a check.
+ * Irreversibly erase the owner's long-term recall and voice data. Web and
+ * mobile share the same configuration checks and durable erasure job.
  */
 export async function forgetOwnerLongTermMemory(): Promise<void> {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER !== 'firestore') {
-    await getApplication().forgetLongTermMemory();
-    return;
-  }
   const problems = validateAgentPersistenceConfig(config);
   if (config.FILES_DRIVER === 'gcs' && !config.WORKSPACE_BUCKET.trim())
     problems.push('WORKSPACE_BUCKET is required for Firestore memory erasure');
