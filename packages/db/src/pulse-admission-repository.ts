@@ -14,6 +14,7 @@ import {
   isPulseRatingCard,
   leaveTripAdmissionCurrent,
   leaveTripMomentPrefix,
+  leaveTripPhonePublicationWitness,
   leaveTripSupersedesFixedLead,
   PULSE_TRIP_PROPOSAL_HISTORY_LIMIT,
   type PulseRenewalRecheck,
@@ -531,6 +532,7 @@ export function createPostgresPulseAdmissionRepository(
         const parts: unknown[] = [
           { type: 'text', text: notice.text },
           ...notice.extraParts,
+          ...(publishedTrip ? [leaveTripPhonePublicationWitness(publishedTrip)] : []),
           ...(resolutionPart ? [resolutionPart] : []),
         ];
         let suggestionCreated = false;

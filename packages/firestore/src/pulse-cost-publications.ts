@@ -137,6 +137,16 @@ export async function firestorePulseCostPublications(
         const task = message.taskId ? tasks.get(message.taskId) : undefined;
         if (!renewal || !task || !scheduledExecution(task, agentId, renewal))
           claims.push({ momentKey: moment.momentKey, kind: moment.kind, hasSavedNotice: true });
+        if (moment.kind === 'leave-by') {
+          if (includePhoneOutcomes) {
+            const target = pulsePhoneTarget(
+              { momentKey: moment.momentKey, kind: moment.kind },
+              message,
+            );
+            if (target) phoneTargets.push(target);
+          }
+          continue;
+        }
         if (!task || !scheduledExecution(task, agentId, renewal) || !task.externalEventId) continue;
         if (renewal) {
           const witness = renewalNoModelDispatchEvidence(
