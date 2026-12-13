@@ -144,13 +144,29 @@ it('uses the current single-day revision and withholds cancellations, incomplete
   }
 });
 
-it('distinguishes a complete empty school response from ambiguity, inaccessibility and outage', async () => {
+it('only treats visible attributable dismissal evidence as a provider contradiction', async () => {
   const record = schoolRecord(randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID());
+  const visible = {
+    id: 'visible-dismissal',
+    status: 'confirmed',
+    etag: '"fixture"',
+    summary: 'School-wide early dismissal — pickup 1:00 PM',
+    start: { date: schoolDate },
+    end: { date: '2026-11-24' },
+  };
   const api = vi
     .fn()
     .mockResolvedValueOnce({ items: [] })
+    .mockResolvedValueOnce({
+      items: [
+        { id: 'anonymous-tombstone', status: 'cancelled' },
+        { id: 'unrelated-tombstone', status: 'cancelled', summary: 'Library event' },
+        { ...visible, visibility: 'private' },
+      ],
+    })
+    .mockResolvedValueOnce({ items: [{ ...visible, status: 'cancelled' }] })
+    .mockResolvedValueOnce({ items: [visible, { id: visible.id, status: 'cancelled' }] })
     .mockResolvedValueOnce({ items: [], nextPageToken: 'unseen' })
-    .mockResolvedValueOnce({ items: [{ id: 'withdrawn', status: 'cancelled' }] })
     .mockRejectedValueOnce(
       new GoogleApiError(403, 'Fixture access denied', 'https://www.googleapis.com'),
     )
@@ -166,6 +182,8 @@ it('distinguishes a complete empty school response from ambiguity, inaccessibili
       async () => {},
     );
   expect(await read()).toEqual({ state: 'absent' });
+  expect(await read()).toEqual({ state: 'absent' });
+  expect(await read()).toEqual({ state: 'blocked' });
   expect(await read()).toEqual({ state: 'blocked' });
   expect(await read()).toEqual({ state: 'blocked' });
   expect(await read()).toEqual({ state: 'blocked' });

@@ -172,15 +172,14 @@ async function readSchoolDismissalWindow(
   const cancelled = new Set(
     events.filter(({ status }) => status === 'cancelled').map(({ id }) => id),
   );
-  const dismissalNotices = events.filter(({ summary }) =>
-    /\bearly dismissal\b/i.test(summary ?? ''),
+  const dismissalNotices = events.filter(
+    ({ summary, visibility }) =>
+      visibility !== 'private' &&
+      visibility !== 'confidential' &&
+      /\bearly dismissal\b/i.test(summary ?? ''),
   );
   const notices = dismissalNotices.filter(
-    ({ id, status, visibility }) =>
-      status !== 'cancelled' &&
-      !cancelled.has(id) &&
-      visibility !== 'private' &&
-      visibility !== 'confidential',
+    ({ id, status }) => status !== 'cancelled' && !cancelled.has(id),
   );
   const occurrences: SchoolDismissalEvidence['occurrences'][number][] = [];
   let pickup: string | undefined;
@@ -188,15 +187,8 @@ async function readSchoolDismissalWindow(
     const appliesToDay = ({ start, end }: (typeof events)[number]) =>
       !start?.date || !end?.date || (start.date <= date && date < end.date);
     const matches = notices.filter(appliesToDay);
-    if (singleDay && !matches.length) {
-      const unclassifiedCancellation = events.some(
-        (event) => event.status === 'cancelled' && !event.summary && appliesToDay(event),
-      );
-      return {
-        state:
-          unclassifiedCancellation || dismissalNotices.some(appliesToDay) ? 'blocked' : 'absent',
-      };
-    }
+    if (singleDay && !matches.length)
+      return { state: dismissalNotices.some(appliesToDay) ? 'blocked' : 'absent' };
     const [event] = matches;
     if (
       matches.length !== 1 ||

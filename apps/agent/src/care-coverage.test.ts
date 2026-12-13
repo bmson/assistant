@@ -1497,14 +1497,23 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 })),
               },
             );
-            if (!adjusted.settings) throw new Error('Missing owner adjustment');
+            const adjustedSettings = adjusted.settings;
+            if (!adjustedSettings) throw new Error('Missing owner adjustment');
             pages.push(
               new GoogleApiError(
                 503,
                 'Synthetic school events unavailable',
                 'https://www.googleapis.com',
               ),
-              { items: [] },
+              {
+                items: [
+                  { id: 'unrelated-tombstone', status: 'cancelled' },
+                  notice({
+                    visibility: 'private',
+                    summary: 'School-wide early dismissal — pickup 2:00 PM',
+                  }),
+                ],
+              },
             );
             expect(await executeTask(morningExecutor, ownerAdjustedTask)).toMatchObject({
               outcome: 'done',
@@ -1600,7 +1609,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                         adjusted.revision,
                         adjusted.authorityRevision,
                         {
-                          ...adjusted.settings,
+                          ...adjustedSettings,
                           adjustments: [],
                         },
                       );
