@@ -11,6 +11,7 @@ import {
   getTaskDetailWithRepository,
   listActivityWithRepository,
   proactivePublishingCostsView,
+  pulseCandidateActivityView,
   raiseTaskBudgetWithRepository,
   restoreActivityWithRepository,
   retryActivityWithRepository,
@@ -29,6 +30,7 @@ import {
   firestorePulseCardRatings,
   firestorePulsePhoneHoldClaims,
   firestoreSavedPulseDeliveryClaims,
+  readFirestorePulseActivity,
 } from '@assistant/firestore';
 import { firestoreWatchActivity } from '@assistant/firestore/watch-activity';
 import type {
@@ -206,6 +208,18 @@ export async function getActivityProactivePublications(asOf: Date) {
     };
   } catch {
     return { deliveries: null, publishingCosts: null };
+  }
+}
+
+export async function getActivityPulseCandidates(asOf: Date) {
+  try {
+    const { id } = await getAgentIdentity();
+    if (!id) return null;
+    return pulseCandidateActivityView(
+      await readFirestorePulseActivity(getFirestoreInstallationStore(), id, asOf),
+    );
+  } catch {
+    return null;
   }
 }
 

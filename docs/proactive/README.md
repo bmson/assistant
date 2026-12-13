@@ -185,7 +185,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar sharing](g4-household-consent.md); confirmed care in review        |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | Weekly audit and ranked miss stages. Authorized operating week remains open  |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Activity and cost readbacks landed. More delivery kinds in review.     |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Pulse candidates and hold reasons in Activity.                         |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
 
 H3 Activity verifies ranked Morning Briefing weather, commitment and invoice deliveries from the saved card and its occurrence evidence. On Firestore, ranked birthday reminders, school pickup changes and care plans count as delivered when their receipts name the exact saved briefing. RSVP reminders and new school-form notices use the exact saved occurrence, including RSVP and school forms in briefing sections and next-day school forms in Evening Look-ahead. A card without the required receipt remains record-only. The briefing retains its publication cost.

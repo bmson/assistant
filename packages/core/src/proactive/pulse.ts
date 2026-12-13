@@ -36,12 +36,14 @@ import {
   MOMENT_HORIZON_HOURS,
   type MomentFactors,
   momentHorizonEnd,
+  momentReceiptId,
   notificationDeliveryKey,
   ownerLocalDay,
   PULSE_BILL_DISCOVERY_LIMIT,
   PULSE_TRIP_BOOKING_SCAN_LIMIT,
   type PulseBookingSourceFence,
   type PulseCalendarSnapshot,
+  type PulseCandidateObservation,
   type PulseCommitment,
   type PulseEmailSourceFence,
   type PulseMail,
@@ -50,6 +52,7 @@ import {
   practiceChangeFromMail,
   pulseBillDueThrough,
   pulseBillMailCandidate,
+  pulseCandidateLimit,
   pulseDailyCap,
   pulseMailCandidatePool,
   type PulseMomentKind as RoutinePulseMomentKind,
@@ -262,6 +265,7 @@ export interface PulseMoment {
 export interface PulseResult {
   /** Candidates found, before the one-at-a-time rule. */
   candidates: number;
+  candidateObservations?: PulseCandidateObservation[];
   delivered: PulseMomentKind | null;
   pinged: boolean;
   suggested: boolean;
@@ -351,6 +355,7 @@ export async function persistNextPulseMoment(
     fenceFixedLeaveLead?: boolean;
     unverifiedAuditKeys?: Set<string>;
     awarenessScheduleId?: string;
+    onDecision?: (candidate: PulseMoment, outcome: PulseNoticeOutcome['status']) => void;
   },
 ): Promise<{
   moment: PulseMoment | null;
@@ -384,7 +389,11 @@ export async function persistNextPulseMoment(
   const alreadySaidKeys: string[] = [];
   const disabledKeys: string[] = [];
   const ranked = [...input.candidates]
-    .filter((candidate) => !(candidate.legacyMomentKeys ?? []).some((key) => saidLeadKeys.has(key)))
+    .filter((candidate) => {
+      const alreadySaid = candidate.legacyMomentKeys?.some((key) => saidLeadKeys.has(key));
+      if (alreadySaid) input.onDecision?.(candidate, 'already-said');
+      return !alreadySaid;
+    })
     .flatMap((moment): PulseMoment[] => {
       if (ranking) {
         const said = saidLeadKeys.has(moment.key);
@@ -396,6 +405,8 @@ export async function persistNextPulseMoment(
         const frameworkScore = pulseFrameworkScore(moment, said ? 0 : 1, disabled ? 0 : 1);
         if (said) alreadySaidKeys.push(moment.key);
         if (disabled) disabledKeys.push(moment.key);
+        if (said) input.onDecision?.(moment, 'already-said');
+        else if (disabled) input.onDecision?.(moment, 'kind-disabled');
         return frameworkScore > 0 ? [{ ...moment, frameworkScore }] : [];
       }
       // Older callers can supply just the event-lead history; final admission still checks each preference and receipt.
@@ -512,6 +523,7 @@ export async function persistNextPulseMoment(
           }
         : {}),
     });
+    input.onDecision?.(moment, notice.status);
     if (notice.status === 'persisted')
       return { moment, notice, alreadySaidKeys, disabledKeys, heldBy: null };
     if (notice.status === 'stale-source' || notice.status === 'permission-revoked') {
@@ -1574,6 +1586,7 @@ export async function runPulse(
     dailyCap?: number;
     agentId?: string;
     awarenessScheduleId?: string;
+    recordCandidateActivity?: boolean;
   } = {},
 ): Promise<PulseResult> {
   const { db } = deps;
@@ -1945,6 +1958,11 @@ export async function runPulse(
     // The ledger, message and inert proposal are one atomic admission. A
     // rejected write leaves the candidate eligible for retry.
     const unverifiedAuditKeys = deps.weeklyCommitmentObserver ? new Set<string>() : undefined;
+    const candidateIdentity = ({ kind, key }: PulseMoment) => JSON.stringify([kind, key]);
+    const decisions =
+      opts.recordCandidateActivity && opts.taskId
+        ? new Map<string, PulseNoticeOutcome['status']>()
+        : undefined;
     const { moment, notice, alreadySaidKeys, disabledKeys, heldBy } = await persistNextPulseMoment(
       store,
       {
@@ -1956,6 +1974,15 @@ export async function runPulse(
           : candidates.map(({ urgency: _urgency, relevance: _relevance, ...moment }) => moment),
         rankingDedupeV2,
         unverifiedAuditKeys,
+        ...(decisions
+          ? {
+              onDecision: (candidate, outcome) => {
+                const identity = candidateIdentity(candidate);
+                // Retain a successful admission if a compatibility candidate shared its key.
+                if (decisions.get(identity) !== 'persisted') decisions.set(identity, outcome);
+              },
+            }
+          : {}),
         eventLeadPreference: preferenceBeforeDecision,
         awarenessScheduleId: opts.awarenessScheduleId,
         ...(fenceFixedLeaveLead ? { fenceFixedLeaveLead } : {}),
@@ -1964,6 +1991,25 @@ export async function runPulse(
         ...(opts.taskId ? { taskId: opts.taskId } : {}),
       },
     );
+    if (decisions) {
+      const unique = new Map(
+        candidates.map((candidate) => [candidateIdentity(candidate), candidate]),
+      );
+      if (unique.size <= pulseCandidateLimit) {
+        result.candidateObservations = [...unique].flatMap(([identity, candidate]) => {
+          const outcome = decisions.get(identity);
+          return outcome === 'already-said'
+            ? []
+            : [
+                {
+                  key: momentReceiptId(agent.id, candidate.key),
+                  kind: candidate.kind,
+                  hold: outcome === undefined || outcome === 'persisted' ? null : outcome,
+                },
+              ];
+        });
+      }
+    }
     // Reconcile only the bounded candidates encountered in this run; do not
     // load an ever-growing history of all calendar moment keys on every diff.
     for (const key of alreadySaidKeys) acknowledgedCalendarKeys.add(key);

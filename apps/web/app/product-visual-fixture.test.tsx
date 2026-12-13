@@ -612,6 +612,11 @@ vi.mock('@/lib/task-activity', () => ({
           byKind: [{ label: 'Commitments due', delivered: 1, recordOnly: 0 }],
         },
   })),
+  getActivityPulseCandidates: async () =>
+    state.empty
+      ? []
+      : [{ label: 'Commitments due', produced: 2, held: [{ label: 'Kind turned off', count: 1 }] }],
+  getActivityWatchTelemetry: async () => [],
   getActivityPulsePhoneHolds: async () => ({ total: 0, byKind: [] }),
   getActivityPulseCardRatings: async () => [],
   getActivityPlanReviewDismissals: async () =>
@@ -1262,6 +1267,18 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
   const html = renderToString(await Page({ searchParams: Promise.resolve({}) }));
   expect(html).toContain('Pulse delivery counts are unavailable.');
   expect(html).not.toContain('0 saved Chat deliveries');
+});
+
+it('shows Pulse candidate holds separately from saved cards in Activity', async () => {
+  state.path = '/tasks';
+  state.empty = false;
+  state.firestore = true;
+  const { default: Page } = await import('./tasks/page');
+  const html = renderToString(await Page({ searchParams: Promise.resolve({}) }));
+  expect(html).toContain('Pulse candidates');
+  expect(html).toContain('produced');
+  expect(html.replaceAll('<!-- -->', '')).toContain('1 held (Kind turned off)');
+  expect(html).toContain('Phone alerts held');
 });
 
 function visualInstallationStore() {

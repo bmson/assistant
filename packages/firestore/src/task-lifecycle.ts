@@ -14,9 +14,11 @@ import {
   activityDiagnosticDeduplicationKey,
   activityRetriesExhaustedDiagnostic,
   isActivityDiagnosticJob,
+  isScheduledPulseActivityTask,
   missionTaskTerminalReport,
   newTaskRecord,
   normalizeTaskBudget,
+  pulseActivityEvidence,
   pulseCompletionFor,
   recordTaskActivityDiagnostic,
   redactTerminalArrivalTask,
@@ -346,6 +348,17 @@ export class FirestoreTaskRepository
         const recordedAt = existing.get('updatedAt')?.toMillis?.();
         if (typeof recordedAt !== 'number' || recordedAt <= now.getTime()) tx.set(ref, pulse);
       }
+      const pulseActivity =
+        typeof task !== 'string' &&
+        outcome.status === 'done' &&
+        outcome.pulseCandidates?.length &&
+        isScheduledPulseActivityTask(row)
+          ? pulseActivityEvidence.safeParse({
+              version: 1,
+              recordedAt: now,
+              candidates: outcome.pulseCandidates,
+            })
+          : null;
       if (watchdog) tx.set(watchdog.ref, watchdog.data);
       tx.update(
         taskRef,
@@ -358,6 +371,7 @@ export class FirestoreTaskRepository
           attempt: 0,
           updatedAt: now,
           ...(arrivalRedaction ?? {}),
+          ...(pulseActivity?.success ? { pulseActivity: pulseActivity.data } : {}),
         }),
       );
       if (missionRef && eligibleMission && !isMission && !TERMINAL.has(eligibleMission.status)) {

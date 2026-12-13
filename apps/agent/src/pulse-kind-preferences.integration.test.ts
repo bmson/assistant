@@ -2,9 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { createSettingsFacade } from '@assistant/application/settings';
 import { resetConfigForTest } from '@assistant/config';
 import { type ExecutorDeps, executeTask } from '@assistant/core';
+import { runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
   createFirestoreExecutionPersistence,
   createFirestoreSettingsPersistence,
+  FirestoreScheduleRepository,
+  readFirestorePulseActivity,
 } from '@assistant/firestore';
 import {
   billDueMomentKey,
@@ -12,6 +15,7 @@ import {
   extractBillEmailEvidence,
   extractPracticeChangeMail,
   notificationLeg,
+  PULSE_SCHEDULE,
   type PulseRepository,
   type Records,
 } from '@assistant/persistence';
@@ -57,6 +61,7 @@ async function fixture() {
         },
       },
     ) as ExecutorDeps['db'],
+    store,
     agentId,
     close: () => disposeStore(store),
     settings: createFirestoreSettingsPersistence(store, agentId),
@@ -169,6 +174,15 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       );
       const observedAdmissions: Array<{ kind: string; outcome: string; momentId?: string }> = [];
       const evidence = [];
+      const schedule = new FirestoreScheduleRepository(f.store);
+      await schedule.ensure({
+        agentId,
+        name: PULSE_SCHEDULE,
+        enabled: true,
+        cron: '0 * * * *',
+        nextRunAt: new Date('2026-08-26T16:00:00Z'),
+        taskTemplate: { type: 'scheduled', job: 'pulse.check' },
+      });
       for (const stage of [
         {
           name: 'on',
@@ -258,14 +272,12 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
             events: [{ ...event, status: 'cancelled' }],
           }),
         };
-        const { task } = await f.execution.tasks.createTask({
-          agentId,
-          type: 'scheduled',
-          trust: 'assistant',
-          trigger: { source: 'schedule', payload: { job: 'pulse.check' } },
-        });
         vi.useFakeTimers({ toFake: ['Date'], now });
+        let taskId: string;
         try {
+          const [fired] = await runScheduleBatch(schedule, timezone, { now });
+          if (!fired || fired.schedule !== PULSE_SCHEDULE) throw new Error('Missing Pulse firing');
+          taskId = fired.taskId;
           if (stage.reason === 'daily-cap') {
             await facade.updateDailyAlertLimit(agentId, 1);
             // Consume the owner's local-day phone allowance independently of Pulse admission.
@@ -275,13 +287,41 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
               deliveryKey: 'e5-cap-seed',
             });
           }
-          const result = await executeTask(deps, task.id);
+          const result = await executeTask(deps, taskId);
           expect(result.outcome).toBe('done');
           expect(result.detail).toContain(stage.expected ?? 'kind-disabled');
+          expect((await executeTask(deps, taskId)).outcome).toBe('not_claimable');
         } finally {
           vi.useRealTimers();
         }
-        const notices = await f.readNotices(task.id);
+        const observations = await readFirestorePulseActivity(f.store, agentId, new Date(+now + 1));
+        const sameRun = observations.filter(({ recordedAt }) => +recordedAt === +now);
+        const expectedHold =
+          stage.name === 'in-flight-off' || stage.name === 'still-off' ? 'kind-disabled' : null;
+        expect(sameRun).toEqual([
+          {
+            version: 1,
+            recordedAt: now,
+            candidates: expect.arrayContaining([
+              {
+                key: expect.stringMatching(/^[0-9a-f]{64}$/u),
+                kind: 'calendar-cancelled',
+                hold: expectedHold,
+              },
+              ...(stage.name === 'in-flight-off'
+                ? [
+                    {
+                      key: expect.stringMatching(/^[0-9a-f]{64}$/u),
+                      kind: 'commitment-due',
+                      hold: null,
+                    },
+                  ]
+                : []),
+            ]),
+          },
+        ]);
+        expect(sameRun[0]?.candidates).toHaveLength(stage.name === 'in-flight-off' ? 2 : 1);
+        const notices = await f.readNotices(taskId);
         expect(notices).toHaveLength(stage.expected ? 1 : 0);
         const pings = await f.readPings();
         const admitted = observedAdmissions.at(-1);
@@ -315,7 +355,8 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         expect(await cancellation()).toBe(!['in-flight-off', 'still-off'].includes(stage.name));
         evidence.push({
           stage: stage.name,
-          taskId: task.id,
+          taskId,
+          observations: sameRun,
           notices,
           ping,
           delivery: await notifyOwner.mock.results[call]?.value,

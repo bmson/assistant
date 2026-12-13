@@ -17,6 +17,7 @@ import { getEmailObligationRepository } from '@/lib/server';
 import {
   getActivityPlanReviewDismissals,
   getActivityProactivePublications,
+  getActivityPulseCandidates,
   getActivityPulseCardRatings,
   getActivityPulsePhoneHolds,
   getActivityWatchTelemetry,
@@ -107,6 +108,7 @@ export default async function TasksPage({
     { items: rows, archivedCount },
     planReview,
     proactivePublications,
+    pulseCandidates,
     pulsePhoneHolds,
     pulseCardRatings,
     watchActivity,
@@ -114,6 +116,7 @@ export default async function TasksPage({
     listTaskActivity({ archived, filter }),
     showPulseActivity ? getActivityPlanReviewDismissals(now) : null,
     showPulseActivity ? getActivityProactivePublications(now) : null,
+    showPulseActivity ? getActivityPulseCandidates(now) : null,
     showPulseActivity ? getActivityPulsePhoneHolds(now) : null,
     showPulseActivity ? getActivityPulseCardRatings(now) : null,
     showWatchActivity ? getActivityWatchTelemetry(now) : null,
@@ -221,6 +224,38 @@ export default async function TasksPage({
               ) : null}
             </>
           )}
+          <section aria-labelledby="pulse-candidates" className="mt-4 border-t border-edge pt-4">
+            <h3 id="pulse-candidates" className="font-semibold text-strong">
+              Pulse candidates
+            </h3>
+            {pulseCandidates ? (
+              <>
+                <p className="mt-1 text-sm text-muted">
+                  Unique candidates from recorded checks in the last 24 hours. Holds show the last
+                  recorded reason before publication. Another check may have delivered the card.
+                </p>
+                {pulseCandidates.length ? (
+                  <ul className="mt-3 grid gap-1 text-sm text-strong sm:grid-cols-2">
+                    {pulseCandidates.map(({ label, produced, held }) => (
+                      <li key={label}>
+                        {label} · {produced} produced
+                        {held.map(({ label: reason, count }) => (
+                          <span key={reason}>
+                            {' '}
+                            · {count} held ({reason})
+                          </span>
+                        ))}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-1 text-sm text-muted">No candidate observations recorded.</p>
+                )}
+              </>
+            ) : (
+              <p className="mt-1 text-sm text-muted">Pulse candidate counts are unavailable.</p>
+            )}
+          </section>
           <section aria-labelledby="pulse-phone-holds" className="mt-4 border-t border-edge pt-4">
             <h3 id="pulse-phone-holds" className="font-semibold text-strong">
               Phone alerts held

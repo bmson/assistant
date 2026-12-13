@@ -188,6 +188,7 @@ export { FirestoreProfilePeopleCommandRepository } from './profile-people-comman
 export { FirestoreProfilePeopleReadRepository } from './profile-people-read.js';
 export { FirestoreProfilePeopleRemovalRepository } from './profile-people-removal.js';
 export { FirestorePulseRepository } from './pulse.js';
+export * from './pulse-activity.js';
 export * from './pulse-card-ratings.js';
 export * from './pulse-deliveries.js';
 export { FirestorePulseMailFeedbackRepository } from './pulse-mail-feedback.js';
