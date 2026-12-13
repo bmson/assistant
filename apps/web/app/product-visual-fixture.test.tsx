@@ -536,7 +536,7 @@ vi.mock('@assistant/application/costs', async () => {
   const { classifyDailyBudgetHolds } = await vi.importActual<
     typeof import('@assistant/application/costs')
   >('@assistant/application/costs');
-  return { classifyDailyBudgetHolds, getCostsDashboard: async () => data().costs };
+  return { classifyDailyBudgetHolds };
 });
 vi.mock('@assistant/application/provider-billing', async () => {
   const actual = await vi.importActual<
@@ -586,12 +586,20 @@ vi.mock('@assistant/firestore', () => ({
   }),
   readPrivacyErasureFence: async () => null,
   assertPrivacyErasureFenceUnchanged: async () => {},
+  getFirestoreMobileCosts: async () => data().costs,
   FirestoreGoalReadRepository: class {},
   FirestoreImportOverviewRepository: class {},
   FirestoreProfileMemoryHubRepository: class {},
 }));
 vi.mock('@assistant/application/tasks', () => ({
   terminalTaskStatuses: ['done', 'failed', 'cancelled'],
+}));
+vi.mock('@/lib/proactive-publication-evidence', () => ({
+  readFirestoreProactivePublicationEvidence: async () => ({
+    publications: null,
+    pulseClaims: [],
+    missingKinds: [],
+  }),
 }));
 vi.mock('@/lib/task-activity', () => ({
   listTaskActivity: async () => data().activity,
@@ -1003,7 +1011,7 @@ it.each(fixtureStates)(
     state.empty = page.empty;
     state.path = page.route.split('?')[0];
     state.search = new URLSearchParams(page.query ?? {}).toString();
-    state.firestore = page.productName === 'memory-read-only';
+    state.firestore = page.productName === 'memory-read-only' || page.productName === 'costs';
     state.chatState = page.chatState ?? null;
     state.costScenario = page.costMode ?? null;
     state.repairState = page.repairState ?? null;
@@ -1069,13 +1077,17 @@ it.each(fixtureStates)(
       expect(html).toContain('$0.0004');
       expect(html).toContain('Latest usage is not a completeness guarantee.');
       expect(html).toContain('Stale snapshot; usage for this key may include other apps.');
-      expect(html).toContain('2026-10-21T03:00:00Z');
-      expect(html.replaceAll(/<!--.*?-->/g, '')).toContain('Latest usage 2026-10-20T00:00:00Z');
+      expect(html.replaceAll(/<!--.*?-->/g, '')).toContain(
+        'Latest export: Oct 20, 2026, 8:00 PM GMT-7',
+      );
+      expect(html.replaceAll(/<!--.*?-->/g, '')).toContain(
+        'Latest usage: Oct 19, 2026, 5:00 PM GMT-7',
+      );
       expect(html).toContain('In Google Cloud report');
       expect(html).toContain('Their amounts are not combined');
       expect(html).toContain('-$3.00');
       expect(html).toContain('Run rate assumes similar use; not an invoice forecast.');
-      expect(html).toContain('Coverage sources and gaps');
+      expect(html).toContain('Cost sources and usage breakdown');
     }
     if (page.productName === 'costs' && page.costMode === 'gcp-unconfigured') {
       expect(html).toContain(
@@ -1084,7 +1096,7 @@ it.each(fixtureStates)(
       expect(html).toContain('Open Google Cloud Billing');
       expect(html).toContain('Export setup steps and guide');
       expect(html).toContain('Missing costs are unknown, not zero.');
-      expect(html).toContain('Coverage sources and gaps');
+      expect(html).toContain('Cost sources and usage breakdown');
     }
     if (page.productName === 'saved-note') {
       expect(html).toContain(savedNoteContent);
@@ -1220,6 +1232,7 @@ it('accounts for all 37 source routes and asserts the legacy person redirect', a
 it('keeps unavailable Pulse delivery data separate from zero in Activity', async () => {
   state.path = '/tasks';
   state.empty = true;
+  state.firestore = false;
   const { getActivityProactivePublications } = await import('@/lib/task-activity');
   vi.mocked(getActivityProactivePublications).mockResolvedValueOnce({
     deliveries: null,
