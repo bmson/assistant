@@ -106,6 +106,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
     .skipIf(driver === 'Firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
     .each([
       'timely',
+      'timely-covered',
       'missed',
       'unknown',
       'lead-unknown',
@@ -1625,7 +1626,11 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
           const earlyCursor = `school-care-lead-v1:${ownerId}`;
           const readLead = () => readPublication('School break coverage', earlyCursor);
           const sunday = new Date('2026-11-23T02:00:00Z');
-          if (leadCase === 'timely' || leadCase === 'lead-unknown') {
+          if (
+            leadCase === 'timely' ||
+            leadCase === 'timely-covered' ||
+            leadCase === 'lead-unknown'
+          ) {
             clockAt(leadAt);
             const runs = await runDueSchedules(scheduleRepository, timeZone, { now: leadAt });
             expect(runs).toHaveLength(1);
@@ -1728,6 +1733,72 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             expect(lead.cursor.delivered).toContain(fridayGapKey);
             expect(await readCursor(receipt)).toBe(message?.id);
 
+            const reminderAt = new Date('2026-11-20T16:00:00Z');
+            const reminderCursor = `school-care-reminder-v1:${ownerId}`;
+            const readReminder = () =>
+              readPublication('School break care reminder', reminderCursor);
+            const fridayReminderKey = createHash('sha256')
+              .update(
+                JSON.stringify([
+                  'school-care-reminder',
+                  childId,
+                  new Date(start).toISOString(),
+                  new Date(end).toISOString(),
+                ]),
+              )
+              .digest('hex');
+            const reminderReceipt = `school-care-delivery:${ownerId}:${fridayReminderKey}`;
+            const runCareLead = async (at: Date) => {
+              clockAt(at);
+              const runs = await runDueSchedules(scheduleRepository, timeZone, { now: at });
+              const run = runs.find(({ schedule }) => schedule === CARE_LEAD_SCHEDULE.name);
+              if (!run) throw new Error('Expected the morning lead schedule to fire');
+              const task = await persistence.executionContext.getTask(ownerId, run.taskId);
+              if (!task) throw new Error('Expected the saved morning lead task');
+              const executor = executorDeps(weeklyRuntime, () => at);
+              await executeTask(executor, task.id);
+              return { executor, task };
+            };
+            const day = 24 * 60 * 60_000;
+            await runCareLead(new Date(+reminderAt - day));
+            expect((await readReminder()).summaries).toEqual([]);
+            expect(await readCursor(reminderReceipt)).toBeNull();
+            if (leadCase === 'timely-covered') {
+              const covered = complete.map((entry) =>
+                entry.date === friday ? { ...entry, ownerCare: hours } : entry,
+              );
+              await savePlan(covered);
+            }
+            const reminderRun = await runCareLead(reminderAt);
+            expect(reminderRun.task.externalEventId).toMatch(/:2026-11-20T16:00:00\.000Z$/u);
+            const reminder = await readReminder();
+            if (leadCase === 'timely-covered') {
+              expect(reminder.summaries).toEqual([]);
+              expect(await readCursor(reminderReceipt)).toBeNull();
+            } else {
+              expect(reminder.summaries).toHaveLength(1);
+              const [followUp] = reminder.summaries;
+              expect(followUp?.id).not.toBe(message?.id);
+              expect(followUp?.taskId).toBe(reminderRun.task.id);
+              expect(followUp?.createdAt.toISOString()).toBe(reminderAt.toISOString());
+              expect(followUp?.text).toMatch(
+                /Care coverage needed.*Fri, Nov 27.*9:00 AM.*5:00 PM/u,
+              );
+              expect(followUp?.text).not.toContain('School closed.');
+              expect(reminder.cursor).toMatchObject({
+                messageId: followUp?.id,
+                delivered: [fridayReminderKey],
+              });
+              expect(await readCursor(reminderReceipt)).toBe(followUp?.id);
+            }
+            await reminderRun.executor.weeklyReviewJob?.(reminderRun.task);
+            expect(await readReminder()).toEqual(reminder);
+            await runCareLead(new Date(+reminderAt + day));
+            expect((await readReminder()).summaries).toEqual(reminder.summaries);
+            expect(await readLead()).toMatchObject({ summaries: lead.summaries });
+            expect(await readCursor(receipt)).toBe(message?.id);
+            if (leadCase === 'timely-covered') return;
+
             clockAt(sunday);
             const due = await runDueSchedules(scheduleRepository, timeZone, { now: sunday });
             const sundayRun = due.find(({ schedule }) => schedule === WEEKLY_REVIEW_SCHEDULE.name);
@@ -1740,8 +1811,9 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             const sundayReadback = await readPublication();
             expect(sundayReadback.summaries).toEqual([]);
             expect(sundayReadback.cursor).toMatchObject({ week: weekStart, messageId: null });
-            expect(await readLead()).toEqual(lead);
+            expect((await readLead()).summaries).toEqual(lead.summaries);
             expect(await readCursor(receipt)).toBe(message?.id);
+            expect(await readCursor(reminderReceipt)).toBe(reminder.summaries[0]?.id);
             expect(await carePlans.read(ownerId, childId, weekStart)).toMatchObject({
               revision: confirmed.revision,
               days: complete,
