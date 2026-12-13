@@ -77,19 +77,15 @@ export async function renewalDigestJob(deps: AgentDeps, task: TaskRow, now: Date
           timeZone: timezone,
         });
       // Older or resumed executions have no complete no-dispatch witness.
-      const firstExecution =
-        task.externalEventId &&
-        task.leaseToken &&
+      const noModelDispatch =
         task.queueGeneration === 0 &&
         task.attempt === 0 &&
         task.reclaimCount === 0 &&
         task.plan === null &&
-        task.state &&
+        task.state !== null &&
         typeof task.state === 'object' &&
         !Array.isArray(task.state) &&
-        Object.keys(task.state).length === 0
-          ? { taskId: task.id, leaseToken: task.leaseToken, occurrenceId: task.externalEventId }
-          : undefined;
+        Object.keys(task.state).length === 0;
       const admission = new FirestorePulseRepository(
         store,
         (tx, current, fence, at) =>
@@ -104,7 +100,14 @@ export async function renewalDigestJob(deps: AgentDeps, task: TaskRow, now: Date
             fence,
             at,
           ),
-        firstExecution,
+        task.externalEventId && task.leaseToken
+          ? {
+              taskId: task.id,
+              leaseToken: task.leaseToken,
+              occurrenceId: task.externalEventId,
+              noModelDispatch,
+            }
+          : undefined,
       );
       return runRenewalDigest(
         {

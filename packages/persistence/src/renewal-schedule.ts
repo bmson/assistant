@@ -11,6 +11,11 @@ export const RENEWAL_DIGEST_SCHEDULE = {
 } as const;
 
 export const RENEWAL_DIGEST_MESSAGE_PART = 'data-renewal-digest';
+export const monthlyRenewalRatingKind = 'monthly-renewal';
+
+export function isMonthlyRenewalRatingCardId(id: unknown): id is string {
+  return typeof id === 'string' && /^renewal:monthly-rating:[a-f0-9]{64}$/u.test(id);
+}
 
 export const RENEWAL_DIGEST_TEMPLATE_KEY = 'assistant.schedule.renewal-digest';
 

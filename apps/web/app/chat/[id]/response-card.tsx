@@ -1902,6 +1902,14 @@ function ProactiveAlertCard({
       {messageId && str(data.id).startsWith('bill-due:')
         ? sourceMessageLink({ href: data.billSourceURL }, 'Open bill email')
         : null}
+      {messageId &&
+      category === 'email' &&
+      /^renewal:monthly-rating:[a-f0-9]{64}$/u.test(str(data.id))
+        ? sourceMessageLink(
+            data.source,
+            data.urgencyLabel === 'Price change' ? 'Open price change email' : 'Open renewal email',
+          )
+        : null}
       {paymentPage ? (
         <div className="mt-3">
           <CardLink href={paymentPage.url} label={`Open payment page at ${paymentPage.host}`} />
