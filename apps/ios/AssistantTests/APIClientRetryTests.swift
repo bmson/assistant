@@ -9112,6 +9112,122 @@ extension APIClientRetryTests {
         ))
     }
 
+    func testInvoiceNotificationRequiresAnExactPulseCategoryAndTypedSnooze() throws {
+        let owner = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        let cardID = "bill-due:" + String(repeating: "a", count: 64)
+        let operation = UUID()
+        var payload: [AnyHashable: Any] = [
+            "route": "chat", "agentId": owner, "conversationId": notificationSideID,
+            "messageId": pulseNotificationMessageID, "messageKind": "pulse-review",
+            "invoiceSnoozeCardId": cardID, "invoiceSnoozeOperationId": operation.uuidString,
+        ]
+        let category = NotificationManager.invoiceSnoozeCategory
+        let open = try XCTUnwrap(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier, category: category, userInfo: payload
+        ))
+        XCTAssertEqual(open.messageID, pulseNotificationMessageID)
+        XCTAssertEqual(open.invoiceCardID, cardID)
+        XCTAssertNil(open.invoiceSnoozeChoice)
+        XCTAssertEqual(open, NotificationManager.responseDestination(
+            NotificationManager.reviewPulseAction, category: category, userInfo: payload
+        ))
+        let selected = try XCTUnwrap(NotificationManager.responseDestination(
+            NotificationManager.snoozeInvoiceAction, category: category, userInfo: payload
+        ))
+        XCTAssertEqual(selected.invoiceSnoozeChoice?.operationID, operation)
+        XCTAssertEqual(selected.invoiceSnoozeChoice?.cardID, cardID)
+        XCTAssertTrue(selected.belongsTo(ownerID: owner))
+        XCTAssertFalse(selected.belongsTo(ownerID: UUID().uuidString.lowercased()))
+        XCTAssertNil(NotificationManager.responseDestination(
+            NotificationManager.snoozeInvoiceAction, category: NotificationManager.pulseReviewCategory, userInfo: payload
+        ))
+        XCTAssertNil(NotificationManager.responseDestination(
+            NotificationManager.shipmentDoneAction, category: category, userInfo: payload
+        ))
+        payload["shipmentMessageId"] = pulseNotificationSiblingID
+        XCTAssertNil(NotificationManager.responseDestination(
+            NotificationManager.snoozeInvoiceAction, category: category, userInfo: payload
+        ))
+        payload["shipmentMessageId"] = nil
+        payload["invoiceSnoozeCardId"] = "../wrong-card"
+        XCTAssertNil(NotificationManager.responseDestination(
+            NotificationManager.snoozeInvoiceAction, category: category, userInfo: payload
+        ))
+    }
+
+    @MainActor
+    func testInvoiceNotificationRecoversLostWriteAndNeverAdoptsALaterReceipt() async throws {
+        let owner = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        let cardID = "bill-due:" + String(repeating: "a", count: 64)
+        let operation = UUID()
+        var payload: [AnyHashable: Any] = [
+            "route": "chat", "agentId": owner, "conversationId": notificationSideID,
+            "messageId": pulseNotificationMessageID, "messageKind": "pulse-review",
+            "invoiceSnoozeCardId": cardID, "invoiceSnoozeOperationId": operation.uuidString,
+        ]
+        let center = UNUserNotificationCenter.current()
+        let previousDelegate = center.delegate
+        let manager = NotificationManager(center: center)
+        defer { center.delegate = previousDelegate }
+        let category = NotificationManager.invoiceSnoozeCategory
+        let action = NotificationManager.snoozeInvoiceAction
+        await manager.handleResponse(actionIdentifier: action, userInfo: payload, category: category)
+        let selection = try XCTUnwrap(manager.pendingDestination)
+        let model = AppModel(apiClient: makeClient())
+        model.scenePhaseDidChange(.background)
+        StubURLProtocol.prime([], paths: [
+            "/api/mobile/v1/bootstrap": [.success(status: 200, body: try notificationBootstrap(owner: owner))],
+            "/api/mobile/v1/overview": [.success(status: 401, body: Data())],
+        ])
+        await model.refreshAll(reportFailure: false)
+
+        func receipt(_ status: String, version: Int, operationID: UUID? = nil) throws -> StubURLProtocol.Outcome {
+            .success(status: 200, body: try JSONSerialization.data(withJSONObject: [
+                "status": status, "version": version, "operationId": operationID?.uuidString as Any? ?? NSNull(),
+                "snoozedUntil": status == "snoozed" ? "2030-01-01T12:00:00.000Z" as Any : NSNull(),
+                "canSnooze": status == "active",
+            ]))
+        }
+        let saved = try receipt("snoozed", version: 1, operationID: operation)
+        StubURLProtocol.prime([try receipt("active", version: 0), .failure(URLError(.networkConnectionLost)), saved])
+        await model.openNotificationDestination(selection)
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET", "POST", "GET"])
+        XCTAssertEqual(model.notificationDeliveryFeedback, "Invoice snoozed for 1 day.")
+        let scope = [
+            URLQueryItem(name: "conversationId", value: notificationSideID),
+            URLQueryItem(name: "messageId", value: pulseNotificationMessageID),
+            URLQueryItem(name: "cardId", value: cardID),
+        ]
+        for url in StubURLProtocol.urls {
+            XCTAssertEqual(url.path, "/api/mobile/v1/chat/delivery-notice")
+            XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems, scope)
+        }
+        let posted = try XCTUnwrap(StubURLProtocol.bodies.dropFirst().first)
+        let decision = try XCTUnwrap(JSONSerialization.jsonObject(with: posted) as? [String: Any])
+        XCTAssertEqual(decision["decision"] as? String, "snooze")
+        XCTAssertEqual(decision["expectedVersion"] as? Int, 0)
+        XCTAssertEqual(decision["operationId"] as? String, operation.uuidString)
+
+        StubURLProtocol.prime([saved])
+        await model.openNotificationDestination(selection)
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET"])
+        StubURLProtocol.prime([try receipt("active", version: 1, operationID: UUID())])
+        await model.openNotificationDestination(selection)
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET"])
+        XCTAssertEqual(model.notificationDeliveryFeedback, "This invoice notice has changed. Open the saved card to see its state.")
+
+        StubURLProtocol.prime([.success(status: 404, body: Data())])
+        await model.openNotificationDestination(selection)
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET"])
+        XCTAssertEqual(model.notificationDeliveryFeedback, "This invoice notice is no longer available.")
+
+        payload["agentId"] = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        let foreign = try XCTUnwrap(NotificationManager.responseDestination(action, category: category, userInfo: payload))
+        StubURLProtocol.prime([])
+        await model.openNotificationDestination(foreign)
+        XCTAssertTrue(StubURLProtocol.attempts.isEmpty)
+    }
+
     func testShipmentDefaultResponseSharesTheSavedTargetAndLeavesGenericOpenAlone() throws {
         let messageID = "briefing:\(pulseNotificationMessageID)"
         let cardID = "delivery-today:gmail:fictional"

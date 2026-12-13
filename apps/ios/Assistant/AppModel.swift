@@ -1148,8 +1148,19 @@ final class AppModel {
                 return
             }
             if let choice = destination.shipmentChoice, let conversationID = destination.conversationID {
-                await applyShipmentNotification(
-                    choice, conversationID: conversationID, ownerID: bootstrap.identity.id, client: client,
+                await applyDeliveryNoticeNotification(
+                    messageID: choice.target.messageID, cardID: choice.target.cardID,
+                    action: choice.action, operationID: choice.operationID, invoice: false,
+                    conversationID: conversationID, ownerID: bootstrap.identity.id, client: client,
+                    navigationVersion: version
+                )
+                continue
+            }
+            if let choice = destination.invoiceSnoozeChoice, let conversationID = destination.conversationID {
+                await applyDeliveryNoticeNotification(
+                    messageID: choice.messageID, cardID: choice.cardID,
+                    action: .snooze, operationID: choice.operationID, invoice: true,
+                    conversationID: conversationID, ownerID: bootstrap.identity.id, client: client,
                     navigationVersion: version
                 )
                 continue
@@ -1468,6 +1479,11 @@ final class AppModel {
         case .pulseReview:
             return view.notificationMessageId == message.id && message.role == .assistant &&
                 message.parts.contains { part in
+                    if let invoiceCardID = destination.invoiceCardID {
+                        guard part.type == "data-card", case let .object(data) = part.data else { return false }
+                        return data["kind"]?.string == "proactive-alert" && data["category"]?.string == "email" &&
+                            data["id"]?.string == invoiceCardID
+                    }
                     if case .proactiveAlert? = MessageResponseCard(part: part) { return true }
                     return false
                 }
@@ -1481,11 +1497,12 @@ final class AppModel {
         }
     }
 
-    private func applyShipmentNotification(
-        _ selection: ShipmentNotificationChoice, conversationID: String, ownerID: String,
-        client: APIClient, navigationVersion: Int
+    private func applyDeliveryNoticeNotification(
+        messageID: String, cardID: String, action: DeliveryNoticeChoice.Decision, operationID: UUID,
+        invoice: Bool, conversationID: String, ownerID: String, client: APIClient, navigationVersion: Int
     ) async {
-        let target = selection.target
+        let subject = invoice ? "invoice" : "delivery"
+        let failure = invoice ? "The invoice snooze couldn’t be confirmed." : "The delivery change couldn’t be confirmed."
         let connection = connectionVersion
         func isCurrent() -> Bool {
             connectionIsCurrent(client, version: connection)
@@ -1493,15 +1510,16 @@ final class AppModel {
                 && notificationNavigationVersion == navigationVersion
         }
         func read() async throws -> DeliveryNoticeState? {
-            try await client.deliveryNotice(conversationId: conversationID, messageId: target.messageID,
-                                            cardId: target.cardID, choice: nil)
+            try await client.deliveryNotice(conversationId: conversationID, messageId: messageID,
+                                            cardId: cardID, choice: nil)
         }
         func report(_ state: DeliveryNoticeState) {
-            switch (selection.action, state.status) {
-            case (.snooze, .snoozed): notificationDeliveryFeedback = "Delivery snoozed for 30 minutes."
-            case (.snooze, _): notificationDeliveryFeedback = "This delivery’s snooze has ended."
+            switch (action, state.status) {
+            case (.snooze, .snoozed):
+                notificationDeliveryFeedback = invoice ? "Invoice snoozed for 1 day." : "Delivery snoozed for 30 minutes."
+            case (.snooze, _): notificationDeliveryFeedback = "This \(subject)’s snooze has ended."
             case (.done, .done): notificationDeliveryFeedback = "Delivery marked Done."
-            case (.done, _): notificationDeliveryFeedback = "The delivery change couldn’t be confirmed."
+            case (.done, _): notificationDeliveryFeedback = failure
             }
         }
 
@@ -1509,36 +1527,36 @@ final class AppModel {
             let current = try await read()
             guard isCurrent() else { return }
             guard let current else {
-                notificationDeliveryFeedback = "This delivery notice is no longer available."
+                notificationDeliveryFeedback = "This \(subject) notice is no longer available."
                 return
             }
-            if current.operationId == selection.operationID, current.version == 1 {
+            if current.operationId == operationID, current.version == 1 {
                 report(current)
                 return
             }
             // This category is emitted only for a newly published card. An old
             // notification must never adopt a later version read from the card.
             guard current.version == 0, current.status == .active,
-                  selection.action != .snooze || current.canSnooze else {
-                notificationDeliveryFeedback = "This delivery notice has changed. Open the saved card to see its state."
+                  action != .snooze || current.canSnooze else {
+                notificationDeliveryFeedback = "This \(subject) notice has changed. Open the saved card to see its state."
                 return
             }
-            let choice = DeliveryNoticeChoice(decision: selection.action, expectedVersion: 0, operationId: selection.operationID)
+            let choice = DeliveryNoticeChoice(decision: action, expectedVersion: 0, operationId: operationID)
             // A lost mutation response may still mean the server saved it.
             // Reconcile once through the authenticated read for this target.
-            _ = try? await client.deliveryNotice(conversationId: conversationID, messageId: target.messageID,
-                                                cardId: target.cardID, choice: choice)
+            _ = try? await client.deliveryNotice(conversationId: conversationID, messageId: messageID,
+                                                cardId: cardID, choice: choice)
             guard isCurrent() else { return }
             let saved = try await read()
             guard isCurrent() else { return }
-            if let saved, saved.operationId == selection.operationID, saved.version == 1 {
+            if let saved, saved.operationId == operationID, saved.version == 1 {
                 report(saved)
             } else {
-                notificationDeliveryFeedback = "The delivery change couldn’t be confirmed."
+                notificationDeliveryFeedback = failure
             }
         } catch {
             guard isCurrent(), !isRequestCancellation(error) else { return }
-            notificationDeliveryFeedback = "The delivery change couldn’t be confirmed."
+            notificationDeliveryFeedback = failure
         }
     }
 

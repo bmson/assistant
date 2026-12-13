@@ -785,14 +785,24 @@ describe('frozen proactive replay', () => {
           const billConversation = billTarget.conversationId;
           const openBill = (savedMessageTarget = billTarget, conversationId = billConversation) =>
             getChatConversationView(billChat, conversationId, { now: clock, savedMessageTarget });
-          expect(JSON.parse(billPayload)).toMatchObject({
-            aps: { category: 'ASSISTANT_PULSE_REVIEW' },
+          const billNotification = JSON.parse(billPayload);
+          const invoiceCardId = `bill-due:${invoice.fact.identity}`;
+          expect(billNotification).toMatchObject({
+            aps: { category: store ? 'ASSISTANT_INVOICE_SNOOZE' : 'ASSISTANT_PULSE_REVIEW' },
             route: 'chat',
             agentId,
             conversationId: billConversation,
             messageId: billTarget.messageId,
             messageKind: 'pulse-review',
           });
+          if (store) {
+            expect(billNotification).toMatchObject({
+              invoiceSnoozeCardId: invoiceCardId,
+              invoiceSnoozeOperationId: expect.stringMatching(/^[0-9a-f-]{36}$/u),
+            });
+          } else {
+            expect(billNotification).not.toHaveProperty('invoiceSnoozeOperationId');
+          }
           const openedBill = await openBill();
           expect(openedBill?.notificationMessageId).toBe(billTarget.messageId);
           const reopenedBill = await openBill();
@@ -870,9 +880,12 @@ describe('frozen proactive replay', () => {
             const scope = {
               conversationId: billConversation,
               messageId: billTarget.messageId,
-              cardId: `bill-due:${invoice.fact.identity}`,
+              cardId: invoiceCardId,
             };
-            const choice = { operationId: randomUUID(), expectedVersion: 0 };
+            const choice = {
+              operationId: billNotification.invoiceSnoozeOperationId,
+              expectedVersion: 0,
+            };
             const saved = await firestoreBillNotice(store, agentId, scope, choice);
             expect(saved).toMatchObject({ status: 'snoozed', version: 1, receipt: choice });
             expect(await firestoreBillNotice(store, agentId, scope, choice)).toEqual(saved);

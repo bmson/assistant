@@ -63,6 +63,12 @@ struct ShipmentNotificationChoice: Equatable, Sendable {
     }
 }
 
+struct InvoiceNotificationChoice: Equatable, Sendable {
+    let messageID: String
+    let cardID: String
+    let operationID: UUID
+}
+
 struct CallCheckinNotificationTarget: Equatable, Sendable {
     let callID: String
     let checkinID: String
@@ -88,10 +94,12 @@ struct AssistantNotificationDestination: Equatable, Sendable {
 
     let shipmentChoice: ShipmentNotificationChoice?
     let shipmentCardID: String?
+    let invoiceCardID: String?
+    let invoiceSnoozeChoice: InvoiceNotificationChoice?
 
     init?(userInfo: [AnyHashable: Any], commitmentAction: CommitmentReminderDecision.Action? = nil, resolveMail: Bool = false, snoozeMail: Bool = false,
           shipmentChoice: ShipmentNotificationChoice? = nil, shipmentOpen: ShipmentNotificationTarget? = nil,
-          reminderDecision: ReminderOccurrenceNotificationChoice.Decision? = nil) {
+          reminderDecision: ReminderOccurrenceNotificationChoice.Decision? = nil, snoozeInvoice: Bool = false) {
         guard let rawRoute = userInfo["route"] as? String,
               let route = AssistantRoute(rawValue: rawRoute) else { return nil }
         self.snoozeMail = snoozeMail
@@ -158,6 +166,29 @@ struct AssistantNotificationDestination: Equatable, Sendable {
             messageKind = kind
         } else {
             messageKind = nil
+        }
+        if userInfo["invoiceSnoozeCardId"] != nil || userInfo["invoiceSnoozeOperationId"] != nil {
+            guard route == .chat, Self.uuid(userInfo["agentId"]) != nil, conversationID != nil,
+                  messageKind == .pulseReview, let message = Self.uuid(userInfo["messageId"]),
+                  let card = userInfo["invoiceSnoozeCardId"] as? String,
+                  card.range(of: #"\Abill-due:[0-9a-f]{64}\z"#,
+                             options: .regularExpression) != nil,
+                  let operation = userInfo["invoiceSnoozeOperationId"] as? String,
+                  let operationID = UUID(uuidString: operation),
+                  userInfo["shipmentMessageId"] == nil, userInfo["shipmentCardId"] == nil,
+                  userInfo["commitmentMessageId"] == nil, userInfo["commitmentId"] == nil,
+                  userInfo["commitmentDueAt"] == nil, userInfo["mailResolutionVersion"] == nil,
+                  userInfo["approvalId"] == nil, userInfo["snoozeOperationId"] == nil,
+                  userInfo["doneOperationId"] == nil, !resolveMail, !snoozeMail,
+                  commitmentAction == nil, shipmentChoice == nil, shipmentOpen == nil,
+                  reminderDecision == nil else { return nil }
+            invoiceCardID = card
+            invoiceSnoozeChoice = snoozeInvoice
+                ? InvoiceNotificationChoice(messageID: message, cardID: card, operationID: operationID) : nil
+        } else {
+            guard !snoozeInvoice else { return nil }
+            invoiceCardID = nil
+            invoiceSnoozeChoice = nil
         }
         self.shipmentChoice = shipmentChoice
         shipmentCardID = shipmentOpen?.cardID
@@ -284,6 +315,8 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
     nonisolated static let shipmentSnoozeAction = "ASSISTANT_SHIPMENT_SNOOZE"
     nonisolated static let shipmentDoneAction = "ASSISTANT_SHIPMENT_DONE"
     nonisolated static let pulseReviewCategory = "ASSISTANT_PULSE_REVIEW"
+    nonisolated static let invoiceSnoozeCategory = "ASSISTANT_INVOICE_SNOOZE"
+    nonisolated static let snoozeInvoiceAction = "ASSISTANT_SNOOZE_INVOICE"
     nonisolated static let reviewPulseAction = "ASSISTANT_REVIEW_PULSE_CARD"
     nonisolated static let approveAction = "ASSISTANT_APPROVE"
     nonisolated static let denyAction = "ASSISTANT_DENY"
@@ -494,6 +527,17 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         if userInfo["reminderSnoozeOperationId"] != nil || userInfo["reminderDoneOperationId"] != nil {
             guard category == reminderOccurrenceCategory else { return nil }
         }
+        if category == invoiceSnoozeCategory || actionIdentifier == snoozeInvoiceAction ||
+            userInfo["invoiceSnoozeCardId"] != nil || userInfo["invoiceSnoozeOperationId"] != nil {
+            guard category == invoiceSnoozeCategory,
+                  actionIdentifier == snoozeInvoiceAction || actionIdentifier == reviewPulseAction ||
+                      actionIdentifier == UNNotificationDefaultActionIdentifier,
+                  let destination = AssistantNotificationDestination(
+                      userInfo: userInfo, snoozeInvoice: actionIdentifier == snoozeInvoiceAction
+                  ),
+                  destination.invoiceCardID != nil else { return nil }
+            return destination
+        }
         switch actionIdentifier {
         case shipmentSnoozeAction, shipmentDoneAction:
             guard category == shipmentCategory,
@@ -587,7 +631,7 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             guard actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
         }
         if destination.messageID != nil, destination.commitmentDecision == nil, destination.reminderChoice == nil,
-           actionIdentifier != UNNotificationDefaultActionIdentifier {
+           destination.invoiceSnoozeChoice == nil, actionIdentifier != UNNotificationDefaultActionIdentifier {
             return
         }
 
@@ -646,6 +690,10 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
         let snoozeMail = UNNotificationAction(
             identifier: Self.snoozeMailAction, title: "Snooze for 1 day", options: [.authenticationRequired, .foreground]
         )
+        let snoozeInvoice = UNNotificationAction(
+            identifier: Self.snoozeInvoiceAction, title: "Snooze invoice for 1 day",
+            options: [.authenticationRequired, .foreground]
+        )
         let reviewApprovals = UNNotificationAction(
             identifier: Self.reviewApprovalsAction, title: "Review approvals", options: [.authenticationRequired, .foreground]
         )
@@ -674,6 +722,13 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
                 actions: [reviewPulseCard],
                 intentIdentifiers: [],
                 hiddenPreviewsBodyPlaceholder: "Assistant update",
+                options: []
+            ),
+            UNNotificationCategory(
+                identifier: Self.invoiceSnoozeCategory,
+                actions: [reviewPulseCard, snoozeInvoice],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "Invoice reminder",
                 options: []
             ),
             UNNotificationCategory(

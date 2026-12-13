@@ -2,6 +2,7 @@ import {
   type NotificationOutboxLeg,
   type NotificationOutboxRepository,
   notificationDeliveryKey,
+  pulseNoticeMessageId,
   WATCHDOG_OUTAGE_TEXT,
 } from '@assistant/persistence';
 import { AmbiguousApnsDeliveryError, type ApnsClient } from '@assistant/tools/modules/push';
@@ -248,6 +249,68 @@ describe('push navigation identity', () => {
         data: { route: 'chat', agentId: 'owner', conversationId },
       }),
     );
+  });
+
+  it('offers stable invoice Snooze only for the exact saved Pulse invoice target', async () => {
+    const { deps, send } = channel();
+    const agentId = '00000000-0000-4000-8000-000000000004';
+    deps.owner = async () => ({ id: agentId, name: 'Ada' });
+    const cardId = `bill-due:${'a'.repeat(64)}`;
+    const savedMessageTarget = {
+      kind: 'pulse-review' as const,
+      agentId,
+      conversationId,
+      messageId: pulseNoticeMessageId(agentId, cardId),
+      invoiceSnoozeCardId: cardId,
+    };
+    const input = { text: 'Invoice SYN-104 is due.', conversationId, savedMessageTarget };
+    await notifyOwnerByPush(deps, input);
+    await notifyOwnerByPush(deps, { ...input, deliveryKey: 'invoice-reconstructed-fixture-key' });
+    const [first, second] = send.mock.calls.map(([request]) => request);
+    expect(first).toMatchObject({
+      category: 'ASSISTANT_INVOICE_SNOOZE',
+      data: {
+        route: 'chat',
+        agentId,
+        conversationId,
+        messageId: savedMessageTarget.messageId,
+        messageKind: 'pulse-review',
+        invoiceSnoozeCardId: cardId,
+      },
+    });
+    expect(first?.data).toEqual(second?.data);
+    expect(first?.data?.invoiceSnoozeOperationId).toMatch(
+      /^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-8[a-f0-9]{3}-[a-f0-9]{12}$/,
+    );
+    expect(first?.data).not.toHaveProperty('doneOperationId');
+    for (const [index, changed] of [
+      { invoiceSnoozeCardId: undefined },
+      { invoiceSnoozeCardId: `bill-due:${'b'.repeat(64)}` },
+      { invoiceSnoozeCardId: 'delivery-today:gmail:fictional' },
+    ].entries()) {
+      await notifyOwnerByPush(deps, {
+        ...input,
+        deliveryKey: `generic-invoice-${index}`,
+        savedMessageTarget: { ...savedMessageTarget, ...changed },
+      });
+      const generic = send.mock.lastCall?.[0];
+      expect(generic?.category).toBe('ASSISTANT_PULSE_REVIEW');
+      expect(generic?.data?.messageId).toBe(savedMessageTarget.messageId);
+      expect(generic?.data).not.toHaveProperty('invoiceSnoozeOperationId');
+      expect(generic?.data).not.toHaveProperty('invoiceSnoozeCardId');
+    }
+    expect(
+      (
+        await notifyOwnerByPush(deps, {
+          ...input,
+          deliveryKey: 'foreign-invoice-fixture',
+          savedMessageTarget: { ...savedMessageTarget, agentId: taskId },
+        })
+      ).legs,
+    ).toEqual([
+      { channel: 'push', status: 'skipped', reason: 'saved-message-destination-invalid' },
+    ]);
+    expect(send).toHaveBeenCalledTimes(5);
   });
 
   it('preserves the exact Pulse mail destination through a push outbox retry', async () => {
