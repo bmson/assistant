@@ -13,9 +13,7 @@ export function personNoteRecoveryPartition(input: {
   ownerEmail: string | undefined;
   ownerId: string | null;
   formSessionScope: unknown;
-  persistenceDriver: 'postgres' | 'firestore';
   workspaceId: string;
-  databaseUrl: string;
   firestoreProject: string;
   firestoreDatabaseId: string;
 }): string | null {
@@ -27,36 +25,18 @@ export function personNoteRecoveryPartition(input: {
     !ownerId ||
     !UUID.test(ownerId) ||
     !isValidFormSessionScope(input.formSessionScope) ||
-    !input.workspaceId
+    !input.workspaceId ||
+    !input.firestoreProject ||
+    !input.firestoreDatabaseId
   )
     return null;
 
-  let serverScope: readonly string[];
-  if (input.persistenceDriver === 'firestore') {
-    if (!input.firestoreProject || !input.firestoreDatabaseId) return null;
-    serverScope = [
-      'firestore',
-      input.firestoreProject,
-      input.firestoreDatabaseId,
-      input.workspaceId,
-    ];
-  } else {
-    try {
-      const database = new URL(input.databaseUrl);
-      if (!['postgres:', 'postgresql:'].includes(database.protocol)) return null;
-      serverScope = [
-        'postgres',
-        database.protocol,
-        database.hostname.toLowerCase(),
-        database.port,
-        database.pathname,
-        input.workspaceId,
-      ];
-    } catch {
-      return null;
-    }
-  }
-
+  const serverScope = [
+    'firestore',
+    input.firestoreProject,
+    input.firestoreDatabaseId,
+    input.workspaceId,
+  ];
   return createHmac('sha256', input.authSecret)
     .update(JSON.stringify([email, ownerId.toLowerCase(), input.formSessionScope, serverScope]))
     .digest('hex');

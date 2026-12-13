@@ -292,6 +292,26 @@ describe.skipIf(!localEmulator)('Firestore costs page with PostgreSQL offline', 
     expect(mocks.costService).not.toHaveBeenCalled();
   });
 
+  it('rejects reads and cap writes under a legacy persistence configuration', async () => {
+    const policy = store.doc('coordination', 'budget-policy');
+    const before = (await policy.get()).data();
+    const form = new FormData();
+    form.set('daily', '20');
+    vi.stubEnv('PERSISTENCE_DRIVER', 'postgres');
+    resetConfigForTest();
+    try {
+      await expect(page.default()).rejects.toThrow('The Costs console requires Firestore');
+      await expect(actions.updateCaps(form)).rejects.toThrow(
+        'The Costs console requires Firestore',
+      );
+      expect(mocks.db).not.toHaveBeenCalled();
+      expect((await policy.get()).data()).toEqual(before);
+    } finally {
+      vi.stubEnv('PERSISTENCE_DRIVER', 'firestore');
+      resetConfigForTest();
+    }
+  });
+
   it('refuses a configured owner absent from the installation', async () => {
     vi.stubEnv('FIRESTORE_AGENT_ID', foreignAgentId);
     resetConfigForTest();

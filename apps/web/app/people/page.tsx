@@ -1,8 +1,4 @@
-import {
-  listPeopleDirectory,
-  matchesPersonSearch,
-  type PersonSummary,
-} from '@assistant/application/people';
+import { matchesPersonSearch, type PersonSummary } from '@assistant/application/people';
 import {
   birthdayLabel,
   PERSON_GROUP_LABELS,
@@ -33,14 +29,7 @@ import { memoryNoteReturnTo } from '@/lib/memory-note-context';
 import { ownerEditorAvailability } from '@/lib/owner-editor-availability';
 import { buildOwnerEditorView } from '@/lib/owner-editor-view';
 import { readPeopleLastContactLabels } from '@/lib/people-last-contact';
-import {
-  assertPostgresInstallationOwner,
-  createPostgresProfilePeopleReadRepository,
-  getFirestoreInstallationStore,
-  getRelationshipCadence,
-  readPostgresOwnerEditorViewInputs,
-  withPostgresMemoryBrowseRead,
-} from '@/lib/server';
+import { getFirestoreInstallationStore, getRelationshipCadence } from '@/lib/server';
 import {
   Badge,
   btn,
@@ -68,41 +57,7 @@ async function loadPeopleDirectory(
   editor: OwnerEditorControlsProps | null;
 }> {
   const config = loadConfig();
-  const enabled =
-    !config.ASSISTANT_RELEASE_WRITES_PAUSED &&
-    !config.RESTORE_REHEARSAL &&
-    !(config.PERSISTENCE_DRIVER !== 'firestore' && config.POSTGRES_SOURCE_WRITES_FENCED);
-  if (config.PERSISTENCE_DRIVER !== 'firestore')
-    return withPostgresMemoryBrowseRead(async (db) => {
-      const ownerId = await assertPostgresInstallationOwner(db);
-      const data = await listPeopleDirectory(db, { now, browseOnly: true });
-      // A failed PostgreSQL statement aborts the leased transaction unless the
-      // optional lookup is rolled back to a savepoint before the final fence check.
-      const self = await db
-        .transaction((tx) =>
-          createPostgresProfilePeopleReadRepository(
-            tx as unknown as typeof db,
-            ownerId,
-          ).getOwnerContact(),
-        )
-        .catch(() => null);
-      let editor: OwnerEditorControlsProps | null = null;
-      if (enabled && formSessionScope && config.AUTH_SECRET) {
-        try {
-          const inputs = await readPostgresOwnerEditorViewInputs(db, {});
-          if (inputs)
-            editor = buildOwnerEditorView({
-              ...inputs,
-              enabled,
-              formSessionScope,
-              secret: config.AUTH_SECRET,
-            });
-        } catch {
-          /* Editor availability never substitutes an empty browse result. */
-        }
-      }
-      return { data, self, editor };
-    });
+  const enabled = !config.ASSISTANT_RELEASE_WRITES_PAUSED && !config.RESTORE_REHEARSAL;
   const problems = validateAgentPersistenceConfig(config);
   if (problems.length) throw new Error(problems.join('; '));
   const store = getFirestoreInstallationStore();

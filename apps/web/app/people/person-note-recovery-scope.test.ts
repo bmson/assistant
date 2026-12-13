@@ -6,11 +6,9 @@ const base = {
   ownerEmail: 'owner@example.test',
   ownerId: '11111111-1111-4111-8111-111111111111',
   formSessionScope: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-  persistenceDriver: 'postgres' as const,
   workspaceId: 'test-workspace',
-  databaseUrl: 'postgres://user:password@db.example.test:5432/assistant',
-  firestoreProject: '',
-  firestoreDatabaseId: '',
+  firestoreProject: 'project-a',
+  firestoreDatabaseId: 'database-a',
 };
 
 describe('person-note recovery partition', () => {
@@ -21,8 +19,8 @@ describe('person-note recovery partition', () => {
     expect(withoutGrant).toBe(withGrant);
     expect(withGrant).toMatch(/^[a-f0-9]{64}$/);
     expect(withGrant).not.toContain(base.ownerEmail);
-    expect(withGrant).not.toContain('db.example.test');
-    expect(withGrant).not.toContain('password');
+    expect(withGrant).not.toContain(base.firestoreProject);
+    expect(withGrant).not.toContain(base.firestoreDatabaseId);
   });
 
   it.each([
@@ -30,7 +28,8 @@ describe('person-note recovery partition', () => {
     { ownerId: '22222222-2222-4222-8222-222222222222' },
     { formSessionScope: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' },
     { workspaceId: 'other-workspace' },
-    { databaseUrl: 'postgres://user:password@other.example.test:5432/assistant' },
+    { firestoreProject: 'project-b' },
+    { firestoreDatabaseId: 'database-b' },
   ])('isolates a changed owner/server/session scope (%s)', (change) => {
     expect(personNoteRecoveryPartition({ ...base, ...change })).not.toBe(
       personNoteRecoveryPartition(base),
@@ -40,22 +39,13 @@ describe('person-note recovery partition', () => {
   it('fails closed if the current authenticated owner/server/session scope is unverified', () => {
     expect(personNoteRecoveryPartition({ ...base, ownerId: null })).toBeNull();
     expect(personNoteRecoveryPartition({ ...base, formSessionScope: null })).toBeNull();
-    expect(personNoteRecoveryPartition({ ...base, databaseUrl: '' })).toBeNull();
+    expect(personNoteRecoveryPartition({ ...base, firestoreProject: '' })).toBeNull();
     expect(personNoteRecoveryPartition({ ...base, authSecret: undefined })).toBeNull();
   });
 
-  it('changes the partition when the Firestore project/database server changes', () => {
-    const firestore = {
-      ...base,
-      persistenceDriver: 'firestore' as const,
-      firestoreProject: 'project-a',
-      firestoreDatabaseId: 'database-a',
-    };
-    expect(personNoteRecoveryPartition(firestore)).not.toBe(
-      personNoteRecoveryPartition({ ...firestore, firestoreProject: 'project-b' }),
-    );
-    expect(personNoteRecoveryPartition(firestore)).not.toBe(
-      personNoteRecoveryPartition({ ...firestore, firestoreDatabaseId: 'database-b' }),
+  it('keeps the existing Firestore partition across this retirement', () => {
+    expect(personNoteRecoveryPartition(base)).toBe(
+      '593c0ec83e7851bd13ff1965efc04b767884177a3a105384741022322ed6a228',
     );
   });
 });

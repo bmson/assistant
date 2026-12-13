@@ -5,12 +5,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   owner: vi.fn(),
+  mobileOwner: vi.fn(),
   application: vi.fn(),
   store: vi.fn(),
   workspaceDelete: vi.fn(),
   revalidate: vi.fn(),
 }));
 vi.mock('@/auth', () => ({ requireOwner: mocks.owner }));
+vi.mock('@/mobile-auth', () => ({
+  isMobileAuthed: mocks.mobileOwner,
+  mobileJson: (body: unknown, init?: ResponseInit) => Response.json(body, init),
+  mobileUnauthorized: () => Response.json({ error: 'unauthorized' }, { status: 401 }),
+}));
 vi.mock('@/lib/server', () => ({
   getApplication: mocks.application,
   getFirestoreInstallationStore: mocks.store,
@@ -46,6 +52,7 @@ describe.skipIf(!localEmulator)('Firestore web memory erasure with PostgreSQL of
     resetConfigForTest();
     store = createInstallationStore({ projectId: 'demo-assistant-test', installationId });
     mocks.owner.mockReset().mockResolvedValue({ user: { email: 'owner@example.test' } });
+    mocks.mobileOwner.mockReset().mockResolvedValue(true);
     mocks.application.mockReset().mockImplementation(() => {
       throw new Error('PostgreSQL application is unreachable');
     });
@@ -90,7 +97,7 @@ describe.skipIf(!localEmulator)('Firestore web memory erasure with PostgreSQL of
     expect(mocks.application).not.toHaveBeenCalled();
   });
 
-  it('keeps asset cleanup durable and resumes after a failed delete', async () => {
+  it('resumes the same asset cleanup from mobile after a failed web delete', async () => {
     await store.doc('importSources', 'voice-import').set({
       id: 'voice-import',
       agentId,
@@ -103,9 +110,10 @@ describe.skipIf(!localEmulator)('Firestore web memory erasure with PostgreSQL of
       'asset temporarily unavailable',
     );
     expect((await store.doc('memories', 'owner-memory').get()).exists).toBe(false);
-    expect((await store.doc('privacyErasureJobs', agentId).get()).get('status')).toBe(
-      'content-erased',
-    );
+    const job = store.doc('privacyErasureJobs', agentId);
+    const interrupted = await job.get();
+    expect(interrupted.get('status')).toBe('content-erased');
+    expect(interrupted.get('generation')).toEqual(expect.any(String));
     const pendingAssets = await store
       .collection('privacyErasureAssets')
       .where('agentId', '==', agentId)
@@ -113,13 +121,33 @@ describe.skipIf(!localEmulator)('Firestore web memory erasure with PostgreSQL of
     expect(pendingAssets.size).toBe(1);
     expect(pendingAssets.docs[0]?.get('workspacePath')).toBe('import/voice/private.wav');
 
-    await expect(action.forgetLongTermMemoryAction()).resolves.toBeUndefined();
+    const { POST } = await import('../api/mobile/v1/memory/profile/route.js');
+    const post = (confirm?: string) =>
+      POST(
+        new Request('http://localhost/api/mobile/v1/memory/profile', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'forget-all', confirm }),
+        }),
+      );
+    mocks.mobileOwner.mockResolvedValueOnce(false);
+    expect((await post('forget-all')).status).toBe(401);
+    expect((await post()).status).toBe(400);
+    expect(mocks.workspaceDelete).toHaveBeenCalledTimes(1);
+    expect((await job.get()).get('status')).toBe('content-erased');
+
+    const confirmed = await post('forget-all');
+    expect(confirmed.status).toBe(200);
+    await expect(confirmed.json()).resolves.toEqual({ ok: true });
     expect(mocks.workspaceDelete).toHaveBeenCalledTimes(2);
     expect(mocks.workspaceDelete).toHaveBeenCalledWith('import/voice/private.wav');
     expect(
       (await store.collection('privacyErasureAssets').where('agentId', '==', agentId).get()).empty,
     ).toBe(true);
-    expect((await store.doc('privacyErasureJobs', agentId).get()).get('status')).toBe('complete');
+    expect((await job.get()).data()).toMatchObject({
+      status: 'complete',
+      generation: interrupted.get('generation'),
+    });
     expect((await store.doc('memoryTombstones', `hash-${agentId}`).get()).exists).toBe(true);
     expect(mocks.application).not.toHaveBeenCalled();
   }, 30_000);

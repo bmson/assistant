@@ -6,42 +6,16 @@ import { NextRequest } from 'next/server';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { listFirestorePeopleDirectory } from '@/lib/firestore-people';
-import { assertAllocatedTestTarget } from '../../../../scripts/test-target.js';
 
 const mocks = vi.hoisted(() => ({
   owner: vi.fn(),
   db: vi.fn(),
-  beforePostgresSelfRead:
-    vi.fn<
-      (
-        db: Parameters<typeof import('@/lib/server').createPostgresProfilePeopleReadRepository>[0],
-      ) => Promise<void>
-    >(),
-  pgBrowse: vi.fn<typeof import('@/lib/server').withPostgresMemoryBrowseRead>(() => {
-    throw new Error('Unexpected PostgreSQL browse fallback');
-  }),
 }));
 vi.mock('@/auth', () => ({ requireOwner: mocks.owner }));
-vi.mock('@/lib/server', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/server')>();
-  return {
-    ...actual,
-    getDb: mocks.db,
-    withPostgresMemoryBrowseRead: mocks.pgBrowse,
-    createPostgresProfilePeopleReadRepository: (
-      ...args: Parameters<typeof actual.createPostgresProfilePeopleReadRepository>
-    ) => {
-      const reads = actual.createPostgresProfilePeopleReadRepository(...args);
-      return {
-        ...reads,
-        async getOwnerContact() {
-          await mocks.beforePostgresSelfRead(args[0]);
-          return reads.getOwnerContact();
-        },
-      };
-    },
-  };
-});
+vi.mock('@/lib/server', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/server')>()),
+  getDb: mocks.db,
+}));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), unstable_cache: (run: unknown) => run }));
 // The client controls call useRouter, which needs a mounted App Router.
 vi.mock('next/navigation', async (importOriginal) => ({
@@ -220,7 +194,7 @@ describe.skipIf(!localEmulator)('Firestore people directory with PostgreSQL offl
     const html = renderToStaticMarkup(await page.default(params()));
     expect(mocks.owner).toHaveBeenCalled();
     expect(mocks.db).not.toHaveBeenCalled();
-    expect(mocks.pgBrowse).not.toHaveBeenCalled();
+    expect(mocks.db).not.toHaveBeenCalled();
     expect(html).not.toContain('Add person');
     expect(html).toContain('Coming up');
     expect(html).toContain('Anna Example');
@@ -274,7 +248,7 @@ describe.skipIf(!localEmulator)('Firestore people directory with PostgreSQL offl
     expect(html).toContain('Grace Example');
     expect(html).toContain(`href="/people/${result.contactId}"`);
     expect(mocks.db).not.toHaveBeenCalled();
-    expect(mocks.pgBrowse).not.toHaveBeenCalled();
+    expect(mocks.db).not.toHaveBeenCalled();
   });
 
   it('searches names, relationships, and places', async () => {
@@ -304,7 +278,7 @@ describe.skipIf(!localEmulator)('Firestore people directory with PostgreSQL offl
     const html = renderToStaticMarkup(await page.default(params('Anna & Bob')));
     expect(mocks.owner).toHaveBeenCalledTimes(ownerChecks + 1);
     expect(mocks.db).not.toHaveBeenCalled();
-    expect(mocks.pgBrowse).not.toHaveBeenCalled();
+    expect(mocks.db).not.toHaveBeenCalled();
     expect(html).toContain('role="alert"');
     expect(html).toContain('Could not load this view. Your search is preserved.');
     expect(html).toContain('href="/people?q=Anna%20%26%20Bob"');
@@ -350,81 +324,3 @@ describe.skipIf(!localEmulator)('Firestore people directory with PostgreSQL offl
     }
   });
 });
-
-it.skipIf(!process.env.ASSISTANT_TEST_TARGET_TOKEN)(
-  'opens the verified private self entry on PostgreSQL without making it a contact target',
-  async () => {
-    const databaseUrl = process.env.DATABASE_URL;
-    assertAllocatedTestTarget({
-      databaseUrl,
-      testDatabaseUrl: process.env.TEST_DATABASE_URL,
-      token: process.env.ASSISTANT_TEST_TARGET_TOKEN,
-      kind: 'standard',
-    });
-    vi.stubEnv('PERSISTENCE_DRIVER', 'postgres');
-    resetConfigForTest();
-    const server = await vi.importActual<typeof import('@/lib/server')>('@/lib/server');
-    mocks.owner.mockResolvedValue({ user: { email: 'owner@example.test' } });
-    mocks.db.mockImplementation(server.getDb);
-    mocks.pgBrowse.mockImplementation(server.withPostgresMemoryBrowseRead);
-    try {
-      const canonical = await server.withPostgresMemoryBrowseRead(async (db) =>
-        server
-          .createPostgresProfilePeopleReadRepository(
-            db,
-            await server.assertPostgresInstallationOwner(db),
-          )
-          .getOwnerContact(),
-      );
-      if (!canonical) throw new Error('Missing seeded canonical owner');
-      const { default: people } = await import('./page.js');
-      const { default: dossier } = await import('./[id]/page');
-      const html = renderToStaticMarkup(await people({ searchParams: Promise.resolve({}) }));
-      expect(html).toContain(`href="/people/${canonical.id}?self=1"`);
-      expect(html).not.toContain(`href="/people/${canonical.id}"`);
-      const self = await dossier({
-        params: Promise.resolve({ id: canonical.id }),
-        searchParams: Promise.resolve({ self: '1' }),
-      });
-      const detail = renderToStaticMarkup(self);
-      expect(detail).toContain(canonical.name);
-      expect(detail).not.toContain('Edit details');
-      const { createPersonAction, updateContactIdentityAction } = await import(
-        '@/app/profile/actions'
-      );
-      expect(
-        await updateContactIdentityAction(
-          canonical.id,
-          'Renamed fixture',
-          '',
-          canonical.identityRevision ?? undefined,
-          'friend',
-        ),
-      ).toMatchObject({ code: 'not_found' });
-      const otherPerson = await createPersonAction({
-        name: 'C4 ordinary directory fixture',
-        relationship: 'friend',
-        aliases: '',
-      });
-      expect(otherPerson.contactId).toEqual(expect.any(String));
-      mocks.beforePostgresSelfRead.mockImplementationOnce(async (tx) => {
-        await tx.execute('select 1 / 0');
-      });
-      const recovered = renderToStaticMarkup(await people({ searchParams: Promise.resolve({}) }));
-      expect(recovered).toContain('C4 ordinary directory fixture');
-      expect(recovered).not.toContain('?self=1');
-      expect(recovered).not.toContain('Could not load this view');
-    } finally {
-      try {
-        await server.getDb().$client.end();
-      } finally {
-        mocks.owner.mockReset();
-        mocks.db.mockReset();
-        mocks.pgBrowse.mockReset();
-        mocks.beforePostgresSelfRead.mockReset();
-        vi.unstubAllEnvs();
-        resetConfigForTest();
-      }
-    }
-  },
-);
