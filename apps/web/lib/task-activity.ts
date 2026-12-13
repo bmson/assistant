@@ -29,7 +29,7 @@ import { loadConfig } from '@assistant/config';
 import {
   FirestoreTaskActivityCommandRepository,
   FirestoreTaskActivityRepository,
-  firestoreGeneratedMailCardDismissals,
+  firestoreGeneratedMailCardActivity,
   firestorePlanReviewDismissals,
   firestorePulseCardRatings,
   firestorePulsePhoneHoldClaims,
@@ -183,7 +183,7 @@ export async function getActivityPlanReviewDismissals(asOf: Date) {
         ),
       ),
       firestoreScheduledSuggestionDismissals(store)(id, asOf).catch(() => null),
-      firestoreGeneratedMailCardDismissals(store)(id, asOf).catch(() => null),
+      firestoreGeneratedMailCardActivity(store, id, asOf).catch(() => null),
     ]);
     const scheduledKinds =
       scheduled?.map(({ kind, ...counts }) => ({

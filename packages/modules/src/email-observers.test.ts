@@ -369,7 +369,10 @@ describe('durable email observer module runner', () => {
     const result = await drainEmailObservers(services, 'owner-1', { now });
 
     expect(methods.failEmailObserver).toHaveBeenCalledWith(
-      expect.objectContaining({ outcome: 'budget_blocked', errorCode: 'observer_budget_blocked' }),
+      expect.objectContaining({
+        outcome: 'budget_blocked',
+        errorCode: 'email_observer_budget_blocked',
+      }),
     );
     expect(methods.prepareEmailObserver).not.toHaveBeenCalled();
     expect(handler.apply).not.toHaveBeenCalled();

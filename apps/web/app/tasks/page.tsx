@@ -487,15 +487,27 @@ export default async function TasksPage({
             ),
           )}
           {planReview?.mailCards ? (
-            <p className="mt-1 text-sm text-muted">
-              {planReview.mailCards.eligible
-                ? `${planReview.mailCards.label} · ${planReview.mailCards.dismissed} of ${planReview.mailCards.eligible} dismissed`
-                : 'Saved email cards · No verified deliveries in the last 24 hours.'}
-            </p>
+            <div className="mt-3 text-sm">
+              <h3 className="font-medium text-strong">{planReview.mailCards.label}</h3>
+              <p className="mt-1 text-muted">
+                {planReview.mailCards.produced === null
+                  ? 'Card creation counts are unavailable.'
+                  : `${planReview.mailCards.produced} created in Cards`}{' '}
+                · {planReview.mailCards.eligible} verified Chat notices ·{' '}
+                {planReview.mailCards.dismissed} dismissed
+              </p>
+              {planReview.mailCards.observer ? (
+                <p className="mt-1 text-muted">
+                  Email card work · {planReview.mailCards.observer.observerCap} held by the daily
+                  work limit · {planReview.mailCards.observer.modelBudget} held by the model budget
+                  · {planReview.mailCards.observer.unresolved} without a settled outcome
+                </p>
+              ) : (
+                <p className="mt-1 text-muted">Email card work counts are unavailable.</p>
+              )}
+            </div>
           ) : planReview?.mailCards === null ? (
-            <p className="mt-1 text-sm text-muted">
-              Saved email card dismissal counts are unavailable.
-            </p>
+            <p className="mt-1 text-sm text-muted">Saved email card counts are unavailable.</p>
           ) : null}
           {planReview?.scheduledKinds === null ? (
             <p className="mt-1 text-sm text-muted">

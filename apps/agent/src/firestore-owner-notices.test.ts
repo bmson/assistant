@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   createFirestoreExecutionPersistence,
   createInstallationStore,
+  firestoreGeneratedMailCardActivity,
   firestoreGeneratedMailCardDismissals,
 } from '@assistant/firestore';
 import {
@@ -14,8 +15,11 @@ import {
   notificationLeg,
   notificationOutboxDeliveryKey,
 } from '@assistant/persistence';
+import type { GoogleClient } from '@assistant/tools';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { firestoreEmailIngestId } from '../../../packages/firestore/src/email-ingest-id.js';
+import { drainEmailObservers } from '../../../packages/modules/src/email-observers.js';
+import { googleDurableEmailObservers } from '../../../packages/modules/src/google/durable-email-observers.js';
 import { applyPreparedEmailCard } from '../../../packages/modules/src/google/email-cards.js';
 import { type AgentDeps, agentServices } from './deps.js';
 
@@ -74,6 +78,8 @@ describe.skipIf(!localEmulator)(
       const notifier = agentServices(deps).ownerNotifier;
       const read = () =>
         firestoreGeneratedMailCardDismissals(cardStore)(owner, new Date(Date.now() + 1_000));
+      const readActivity = (agentId = owner) =>
+        firestoreGeneratedMailCardActivity(cardStore, agentId, new Date(Date.now() + 1_000));
       const zero = { eligible: 0, dismissed: 0 };
       const eligible = { eligible: 1, dismissed: 0 };
       const dismissed = { eligible: 1, dismissed: 1 };
@@ -91,7 +97,7 @@ describe.skipIf(!localEmulator)(
         actions: [],
         refreshable: false,
       };
-      async function work(fingerprint: string) {
+      async function work(fingerprint: string, status: 'prepared' | 'pending' = 'prepared') {
         const channelMessageId = `gmail:${randomUUID()}`;
         const sourceId = emailObserverSourceId(owner, channelMessageId);
         const workId = emailObserverWorkId(owner, channelMessageId, 'google.email-card', 1);
@@ -100,8 +106,8 @@ describe.skipIf(!localEmulator)(
           sourceId,
           messageId: null,
           from: 'room@example.test',
-          subject: 'Fixture reservation',
-          body: 'Fixture room reservation for October 9.',
+          subject: 'Fixture reservation confirmation',
+          body: 'Reservation code: SYN123\nCheck-in: October 9\nCheck-out: October 12\nRoom: 12',
           contentTrust: 'known',
           authenticated: true,
           origin: null,
@@ -109,6 +115,7 @@ describe.skipIf(!localEmulator)(
           sourceVerification: 'authenticated',
           hasExternalOrUnknown: false,
         };
+        const now = new Date();
         const claim = {
           id: workId,
           agentId: owner,
@@ -117,9 +124,12 @@ describe.skipIf(!localEmulator)(
           sourceKind: 'automated_source',
           observerKey: 'google.email-card',
           observerVersion: 1,
+          workClass: 'paid_ambiguous',
           claimToken: randomUUID(),
           claimGeneration: 1,
           privacyGeneration: null,
+          createdAt: now,
+          updatedAt: now,
         } as EmailObserverClaim;
         const prepared = {
           kind: 'generated-card',
@@ -140,6 +150,9 @@ describe.skipIf(!localEmulator)(
             admittedSourceKind: 'automated_source',
             ingestMode: 'direct',
             authenticated: true,
+            fromEmail: source.from,
+            subject: source.subject,
+            contentTrust: 'known',
           }),
           bodyRef.set({
             id: sourceId,
@@ -151,9 +164,14 @@ describe.skipIf(!localEmulator)(
           }),
           workRef.set({
             ...claim,
-            status: 'prepared',
-            preparedResult: prepared,
-            leaseExpiresAt: new Date(Date.now() + 60_000),
+            status,
+            attemptCount: status === 'prepared' ? 1 : 0,
+            claimToken: status === 'prepared' ? claim.claimToken : null,
+            preparedResult: status === 'prepared' ? prepared : null,
+            leaseExpiresAt: status === 'prepared' ? new Date(Date.now() + 60_000) : null,
+            budgetReserved: false,
+            budgetKey: null,
+            budgetWindowStart: null,
           }),
         ]);
         return {
@@ -163,13 +181,13 @@ describe.skipIf(!localEmulator)(
           bodyRef,
           workRef,
           ingestRef,
-          publish: () =>
+          publish: (notifyOwner = notifier.notifyOwner) =>
             applyPreparedEmailCard(
               {
                 router: deps.router,
                 generatedCards: worker.generatedCards,
                 notifications: worker.notifications,
-                notifyOwner: notifier.notifyOwner,
+                notifyOwner,
               },
               source,
               claim,
@@ -203,6 +221,7 @@ describe.skipIf(!localEmulator)(
         expect(await (await work(manualFingerprint)).publish()).toBe('complete');
         expect(await worker.generatedCards.dismiss(owner, manualId)).toBe(true);
         expect(await read()).toEqual(zero);
+        expect(await readActivity()).toMatchObject({ produced: 0, ...zero });
         expect(
           (await cardStore.doc('generatedCards', manual.card.id).get()).get('emailPublication'),
         ).toBeUndefined();
@@ -221,9 +240,22 @@ describe.skipIf(!localEmulator)(
             expect(await read()).toEqual(eligible);
             return complete(completion);
           });
-        expect(await current.publish()).toBe('complete');
+        expect(
+          await current.publish(async (input) => {
+            expect(input.generatedMailCardNotice?.data).toEqual({ cardId: id, revisionId });
+            const committed = await cardStore.doc('generatedCards', id).get();
+            expect(committed.get('emailPublication')).toMatchObject({
+              firstRevisionId: revisionId,
+              observerWorkId: current.claim.id,
+              sourceId: current.source.sourceId,
+            });
+            expect(await readActivity()).toMatchObject({ produced: 1, ...zero });
+            return notifier.notifyOwner(input);
+          }),
+        ).toBe('complete');
         expect(settle).toHaveBeenCalledOnce();
         expect(await read()).toEqual(eligible);
+        expect(await readActivity()).toMatchObject({ produced: 1, ...eligible });
         const ownerKey = notificationOutboxDeliveryKey(
           owner,
           generatedMailCardDeliveryKey(owner, current.source.sourceId),
@@ -259,6 +291,7 @@ describe.skipIf(!localEmulator)(
         ).toEqual(now);
         expect(await worker.generatedCards.get(owner, id)).toBeNull();
         expect(await read()).toEqual(dismissed);
+        expect(await readActivity()).toMatchObject({ produced: 1, ...dismissed });
 
         expect(await (await work('c'.repeat(64))).publish()).toBe('complete');
         expect(await worker.generatedCards.get(owner, id)).toBeNull();
@@ -286,6 +319,7 @@ describe.skipIf(!localEmulator)(
         await copiedMessage.set({ ...(await message.get()).data(), id: copyId });
         await message.update({ hiddenAt: now });
         expect(await read()).toEqual(zero);
+        expect(await readActivity()).toMatchObject({ produced: 1, ...zero });
         await message.update({ hiddenAt: null });
         await copiedMessage.delete();
         const admission = (await current.ingestRef.get()).data();
@@ -305,6 +339,52 @@ describe.skipIf(!localEmulator)(
         expect(await read()).toEqual(dismissed);
         await current.bodyRef.delete();
         expect(await read()).toEqual(zero);
+        expect(await readActivity()).toMatchObject({ produced: 0, ...zero });
+
+        const handlers = googleDurableEmailObservers({} as GoogleClient).filter(
+          ({ identity }) => identity.key === 'google.email-card',
+        );
+        const model = vi.fn(async () => ({ ok: false, attempts: [], decision: { mode: 'park' } }));
+        const drain = (limit: number) =>
+          drainEmailObservers(
+            {
+              ...agentServices(deps),
+              config: { GENERATIVE_CARDS_ENABLED: true, EMAIL_OBSERVER_MAX_PAID_PER_DAY: limit },
+              durableEmailObservers: handlers,
+              router: { object: model },
+              operationalReady: async () => true,
+            } as never,
+            owner,
+          );
+        const capped = await work('d'.repeat(64), 'pending');
+        expect(await drain(0)).toMatchObject({ skippedBudget: 1, claimed: 0 });
+        expect(model).not.toHaveBeenCalled();
+        expect((await capped.workRef.get()).get('status')).toBe('skipped_budget');
+        const budgetHeld = await work('e'.repeat(64), 'pending');
+        expect(await drain(20)).toMatchObject({ skippedBudget: 1, claimed: 1 });
+        expect(model).toHaveBeenCalledOnce();
+        expect((await budgetHeld.workRef.get()).data()).toMatchObject({
+          status: 'retryable_failed',
+          lastErrorCode: 'email_observer_budget_blocked',
+        });
+        const pendingWork = await work('f'.repeat(64), 'pending');
+        const ambiguous = await work('0'.repeat(64), 'pending');
+        await ambiguous.workRef.update({ status: 'unknown', lastErrorCode: 'observer_threw' });
+        const report = await readActivity();
+        expect(report).toMatchObject({
+          produced: 0,
+          ...zero,
+          observer: { observerCap: 1, modelBudget: 1 },
+        });
+        await Promise.all([pendingWork.bodyRef.delete(), ambiguous.bodyRef.delete()]);
+        expect((await readActivity()).observer?.unresolved).toBe(
+          (report.observer?.unresolved ?? 0) - 2,
+        );
+        expect(await readActivity(randomUUID())).toMatchObject({
+          produced: 0,
+          ...zero,
+          observer: { observerCap: 0, modelBudget: 0, unresolved: 0 },
+        });
         console.log('H3_GENERATED_MAIL_CARD_DISMISSAL', id, revisionId, messageId);
       } finally {
         await cardStore.db.recursiveDelete(cardStore.root);
