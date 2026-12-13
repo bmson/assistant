@@ -14,8 +14,6 @@ const authState = vi.hoisted(() => ({
   cookie: vi.fn(),
   device: vi.fn(),
   deviceIdentity: vi.fn(),
-  postgresOwner: vi.fn(),
-  database: vi.fn(),
   validatePersistence: vi.fn(),
 }));
 vi.mock('@assistant/config', () => ({
@@ -26,10 +24,6 @@ vi.mock('./auth', () => ({ isAuthed: authState.cookie }));
 vi.mock('./lib/owner-auth/runtime', () => ({
   verifyOwnerDeviceToken: authState.device,
   ownerAuthService: () => ({ verifyDeviceToken: authState.deviceIdentity }),
-}));
-vi.mock('./lib/server', () => ({
-  getDb: authState.database,
-  assertPostgresInstallationOwner: authState.postgresOwner,
 }));
 
 import { clearMobileAccessTokenCache } from './lib/mobile-access-token';
@@ -47,8 +41,6 @@ beforeEach(() => {
   authState.cookie.mockReset().mockResolvedValue(false);
   authState.device.mockReset().mockResolvedValue(false);
   authState.deviceIdentity.mockReset().mockResolvedValue(null);
-  authState.postgresOwner.mockReset().mockResolvedValue('postgres-owner');
-  authState.database.mockReset().mockReturnValue({ kind: 'fixture-db' });
   authState.validatePersistence.mockReset().mockReturnValue([]);
   authState.config.OWNER_AUTH_MODE = 'google';
   authState.config.MOBILE_API_TOKEN = 'startup-token';
@@ -255,7 +247,6 @@ describe('typed bearer authentication and owner resolution', () => {
     expect(await authenticateMobileOwner(invalidBearerAndCookie)).toBeNull();
     expect(authState.cookie).not.toHaveBeenCalled();
     expect(authState.validatePersistence).not.toHaveBeenCalled();
-    expect(authState.database).not.toHaveBeenCalled();
   });
 
   it('resolves Firestore owner from validated server config and ignores a request owner field', async () => {
@@ -269,34 +260,33 @@ describe('typed bearer authentication and owner resolution', () => {
     expect(authState.validatePersistence).toHaveBeenCalledWith(authState.config);
   });
 
-  it('resolves Postgres owner only after bearer authentication', async () => {
+  it('resolves no owner outside Firestore, even after bearer authentication', async () => {
     authState.config.PERSISTENCE_DRIVER = 'postgres';
-    const resolved = await authenticateMobileOwner(request('Bearer startup-token'));
-    expect(resolved).toEqual({
-      principal: { kind: 'configured_installation_bearer' },
-      ownerId: 'postgres-owner',
+    expect(await authenticateMobileOwner(request('Bearer startup-token'))).toBeNull();
+    expect(await resolveMobileOwner({ kind: 'configured_installation_bearer' })).toEqual({
+      ok: false,
+      reason: 'unavailable',
     });
-    expect(authState.database).toHaveBeenCalledTimes(1);
-    expect(authState.postgresOwner).toHaveBeenCalledWith({ kind: 'fixture-db' });
   });
 
   it('distinguishes owner-resolution unavailability from invalid bearer while preserving the wrapper', async () => {
     const principal = { kind: 'configured_installation_bearer' } as const;
-    authState.config.PERSISTENCE_DRIVER = 'postgres';
-    authState.postgresOwner.mockRejectedValue(new Error('private database diagnostic'));
+    authState.validatePersistence.mockImplementation(() => {
+      throw new Error('private configuration diagnostic');
+    });
 
     expect(await resolveMobileOwner(principal)).toEqual({ ok: false, reason: 'unavailable' });
     expect(await authenticateMobileOwner(request('Bearer startup-token'))).toBeNull();
     expect(await authenticateMobileBearer(request('Bearer invalid'))).toBeNull();
-    expect(authState.postgresOwner).toHaveBeenCalledTimes(2);
+    expect(authState.validatePersistence).toHaveBeenCalledTimes(2);
   });
 
-  it('fails closed for invalid Firestore configuration and owner-resolution errors', async () => {
+  it('fails closed for invalid Firestore configuration and a missing installation owner', async () => {
     authState.validatePersistence.mockReturnValue(['missing installation owner']);
     expect(await authenticateMobileOwner(request('Bearer startup-token'))).toBeNull();
 
-    authState.config.PERSISTENCE_DRIVER = 'postgres';
-    authState.postgresOwner.mockRejectedValue(new Error('ambiguous owner'));
+    authState.validatePersistence.mockReturnValue([]);
+    authState.config.FIRESTORE_AGENT_ID = '';
     expect(await authenticateMobileOwner(request('Bearer startup-token'))).toBeNull();
   });
 });

@@ -1,10 +1,6 @@
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import { isAuthed } from '@/auth';
-import {
-  assertPostgresInstallationOwner,
-  getDb,
-  getEstimatedCostApprovalService,
-} from '@/lib/server';
+import { getEstimatedCostApprovalService } from '@/lib/server';
 import { isMobileAuthed } from '@/mobile-auth';
 import { handleEstimatedCostHttp } from './estimated-cost-http';
 
@@ -27,17 +23,15 @@ export function estimatedCostHandler(
     actor: async () => {
       const config = loadConfig();
       if (!config.ASSISTANT_WORKSPACE_ID) throw new Error('Installation unavailable');
-      if (config.PERSISTENCE_DRIVER === 'firestore') {
-        if (validateAgentPersistenceConfig(config).length || !config.FIRESTORE_AGENT_ID)
-          throw new Error('Owner unavailable');
-        return {
-          installationId: config.ASSISTANT_WORKSPACE_ID,
-          ownerId: config.FIRESTORE_AGENT_ID,
-        };
-      }
+      if (
+        config.PERSISTENCE_DRIVER !== 'firestore' ||
+        validateAgentPersistenceConfig(config).length ||
+        !config.FIRESTORE_AGENT_ID
+      )
+        throw new Error('Owner unavailable');
       return {
         installationId: config.ASSISTANT_WORKSPACE_ID,
-        ownerId: await assertPostgresInstallationOwner(getDb()),
+        ownerId: config.FIRESTORE_AGENT_ID,
       };
     },
     service: getEstimatedCostApprovalService,
