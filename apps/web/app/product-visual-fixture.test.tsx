@@ -644,7 +644,19 @@ vi.mock('@/lib/task-activity', () => ({
       : { saved: 5, acknowledged: 2, sleepWindowSkipped: 1, failedOrSkipped: 0, unknown: 2 },
   getActivityPulseCardRatings: async () => [],
   getActivityPlanReviewDismissals: async () =>
-    state.empty ? { eligible: 0, dismissed: 0 } : { eligible: 2, dismissed: 1 },
+    state.empty
+      ? { eligible: 0, dismissed: 0 }
+      : {
+          eligible: 2,
+          dismissed: 1,
+          mailCards: {
+            label: 'Saved email cards',
+            produced: 3,
+            eligible: 2,
+            dismissed: 1,
+            observer: { observerCap: 1, modelBudget: 2, unresolved: 4 },
+          },
+        },
   getTaskActivityDetail: async () => data().task,
 }));
 vi.mock('@/lib/workspace-reviews', () => ({
@@ -1389,6 +1401,10 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   expect(text).toContain('$0.017000 model cost per priced suggestion');
   expect(text).toContain('1 with unknown model cost');
   expect(html).toContain('Phone alerts held');
+  expect(text).toContain('3 created in Cards · 2 verified Chat notices · 1 dismissed');
+  expect(text).toContain(
+    '1 held by the daily work limit · 2 held by the model budget · 4 without a settled outcome',
+  );
 });
 
 function visualInstallationStore() {
