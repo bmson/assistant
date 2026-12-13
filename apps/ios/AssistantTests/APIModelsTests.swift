@@ -2523,6 +2523,35 @@ final class APIModelsTests: XCTestCase {
         XCTAssertTrue(try card(markers: [""]).weeklyRenewalRatingIDs.isEmpty)
     }
 
+    func testMorningSourceFeedbackMatchesOnlyExactSavedRows() throws {
+        let school = "school-form-deadline:" + String(repeating: "a", count: 64)
+        let rsvp = "rsvp-pending:first:" + String(repeating: "b", count: 64)
+        let shipping = "gift-ship-by:advance:40d70cba-a79c-4d4c-ba1b-62fda185a8bd:2030-02-12"
+        func section(_ kind: String, _ title: String, _ key: String) -> JSONValue {
+            .object([
+                "type": .string(kind), "title": .string(title),
+                "items": .array([.object(["title": .string(title), "publishedMomentKey": .string(key)])]),
+            ])
+        }
+        let schoolSection = section("attention", "School deadlines", school)
+        let sections = [
+            schoolSection,
+            section("attention", "RSVP reminders", rsvp),
+            section("upcoming", "People and important dates", shipping),
+        ]
+        func parsed(_ markers: [String], _ sections: [JSONValue]) throws -> MessageResponseCard.BriefingCard {
+            try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
+                "id": .string("briefing-40d70cba-a79c-4d4c-ba1b-62fda185a8bd"),
+                "morningSourceRatingIds": .array(markers.map(JSONValue.string)),
+                "sections": .array(sections),
+            ]))
+        }
+        XCTAssertEqual(try parsed([school, rsvp, shipping], sections).morningSourceRatingIDs, [school, rsvp, shipping])
+        XCTAssertTrue(try parsed([], sections).morningSourceRatingIDs.isEmpty)
+        XCTAssertTrue(try parsed([school], sections + [schoolSection]).morningSourceRatingIDs.isEmpty)
+        XCTAssertTrue(try parsed([shipping], [section("attention", "Needs you", shipping)]).morningSourceRatingIDs.isEmpty)
+    }
+
     func testWeeklyReviewUsesBriefingPresentation() throws {
         let data: [String: JSONValue] = [
             "kind": .string("briefing"),

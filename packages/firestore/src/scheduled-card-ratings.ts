@@ -30,6 +30,12 @@ import type { Transaction } from '@google-cloud/firestore';
 import { readFirestoreBirthdayGift } from './birthday-gift-idea.js';
 import { readFirestoreGiftThankYou } from './gift-thank-you.js';
 import { resolveFirestoreMorningCalendarChanges } from './morning-calendar-changes.js';
+import {
+  liveMorningSourceRatingKeys,
+  type MorningSourceRatingProof,
+  morningSourceRatingEnvelope,
+  savedMorningSourceRatingRows,
+} from './morning-source-ratings.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
 import { decodeRecord, type InstallationStore } from './store.js';
 import {
@@ -42,6 +48,7 @@ type ScheduledRating = PulseCardRatingState & {
   cardId: string;
   feedback?: PulseMailFeedbackReceipt;
   ordinaryCommitmentRevision?: string;
+  morningSourceProof?: MorningSourceRatingProof;
   weeklyRenewalSource?: WeeklyRenewalRatingSource;
 };
 
@@ -68,6 +75,7 @@ export function prepareScheduledCardRatings(
   parts: readonly unknown[],
   deliveredAt: Date,
   ordinaryProofs?: ReadonlyMap<string, OrdinaryCommitmentRatingProof>,
+  sourceProofs?: ReadonlyMap<string, MorningSourceRatingProof>,
 ) {
   const selected = scheduledRatingCards(source, parts, taskId);
   const envelope =
@@ -78,7 +86,13 @@ export function prepareScheduledCardRatings(
       ? [{ cardId, ordinaryCommitmentRevision: proof.sourceRevision }]
       : [];
   });
-  if (!selected.length && !ordinary.length) return null;
+  const sourceEnvelope =
+    source === 'morning-stack' ? morningSourceRatingEnvelope(parts, taskId) : null;
+  const sources = (sourceEnvelope?.rows ?? []).flatMap(({ cardId, kind }) => {
+    const proof = sourceProofs?.get(cardId);
+    return proof?.kind === kind ? [{ cardId, morningSourceProof: proof }] : [];
+  });
+  if (!selected.length && !ordinary.length && !sources.length) return null;
   const targets = new Map(selected.map((card) => [card.index, card]));
   const binding: ScheduledCardRatings = {
     source,
@@ -86,7 +100,7 @@ export function prepareScheduledCardRatings(
     messageId,
     taskId,
     deliveredAt,
-    cards: [...selected.map(({ cardId }) => ({ cardId })), ...ordinary].map((card) => ({
+    cards: [...selected.map(({ cardId }) => ({ cardId })), ...ordinary, ...sources].map((card) => ({
       ...card,
       verdict: null,
       revision: 0,
@@ -98,7 +112,7 @@ export function prepareScheduledCardRatings(
     binding,
     parts: parts.map((part, index) => {
       const target = targets.get(index);
-      if (!target && envelope?.index !== index) return part;
+      if (!target && envelope?.index !== index && sourceEnvelope?.index !== index) return part;
       const cardPart = part as { type: string; data: Record<string, unknown> };
       const data = { ...cardPart.data };
       if (target?.kind === newsDigestKind) data.newsDigestRatingId = target.cardId;
@@ -107,6 +121,10 @@ export function prepareScheduledCardRatings(
         delete data.ordinaryCommitmentRatingIds;
         if (ordinary.length)
           data.ordinaryCommitmentRatingIds = ordinary.map(({ cardId }) => cardId);
+      }
+      if (sourceEnvelope?.index === index) {
+        delete data.morningSourceRatingIds;
+        if (sources.length) data.morningSourceRatingIds = sources.map(({ cardId }) => cardId);
       }
       return { ...cardPart, data };
     }),
@@ -261,11 +279,14 @@ export async function readScheduledCardRatings(
   )
     return [];
 
+  const sources =
+    binding.source === 'morning-stack' ? savedMorningSourceRatingRows(message.parts, task.id) : [];
   const weekly =
     binding.source === 'weekly-renewal' ? savedWeeklyRenewalRatingCards(message.parts, task) : null;
   const selected = [
     ...primary,
     ...ordinary.map(({ cardId }) => ({ cardId, kind: 'commitment-due', ordinary: true as const })),
+    ...sources.map(({ cardId, kind }) => ({ cardId, kind, ordinarySource: true as const })),
     ...(weekly?.cards ?? []),
   ];
   if (binding.cards.length !== selected.length || !selected.length) return [];
@@ -371,6 +392,20 @@ export async function readScheduledCardRatings(
         )
       : null;
 
+  const liveSources =
+    includeOrdinary && isCanonicalMorning && sources.length
+      ? await liveMorningSourceRatingKeys(
+          tx,
+          store,
+          agentId,
+          message,
+          sources.map((row, index) => ({
+            row,
+            proof: binding.cards[primary.length + ordinary.length + index]?.morningSourceProof,
+          })),
+        )
+      : null;
+
   return selected.flatMap((entry, index) => {
     const { cardId, kind } = entry;
     const isOrdinaryCommitment = 'ordinary' in entry;
@@ -379,6 +414,7 @@ export async function readScheduledCardRatings(
       card?.cardId !== cardId ||
       (kind === newsDigestKind && !isCanonicalMorning) ||
       (isOrdinaryCommitment && !liveOrdinary?.has(cardId)) ||
+      ('ordinarySource' in entry && !liveSources?.has(cardId)) ||
       (binding.source === 'weekly-renewal' && !liveWeekly?.has(cardId)) ||
       (kind === 'change-digest' && !liveChanges.has(cardId)) ||
       (kind === 'conflict-proposal' && !savedConflicts.has(cardId)) ||

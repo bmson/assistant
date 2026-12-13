@@ -371,6 +371,7 @@ export function listSection(
       ...(item.source ? { source: item.source } : {}),
       ...(item.birthdaySource ? { birthdaySource: item.birthdaySource } : {}),
       ...(item.commitmentAction ? { commitmentAction: item.commitmentAction } : {}),
+      ...(item.publishedMomentKey ? { publishedMomentKey: item.publishedMomentKey } : {}),
     }))
     .filter((item) => item.title);
   return kept.length ? { type, title, items: kept } : undefined;

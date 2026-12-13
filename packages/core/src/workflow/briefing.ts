@@ -1959,7 +1959,12 @@ async function composeBriefing(
         ...reminders
           .filter(() => includeBirthdayReminders)
           .filter((source) => !rankedIds.includes(morningBirthdayKey(source)))
-          .map(birthdayReminderDisplay),
+          .map((source) => ({
+            ...birthdayReminderDisplay(source),
+            ...(source.stage === 'ship-ahead'
+              ? { publishedMomentKey: morningBirthdayKey(source) }
+              : {}),
+          })),
         ...(includeBirthdayReminders
           ? calendarBirthdays.filter(
               (item) => !rankedIds.includes(morningCalendarBirthdayKey(item.birthdaySource)),
