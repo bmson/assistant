@@ -10,6 +10,9 @@
       "name": "Household School Forms Fixture",
       "logoUrl": "https://assistant.example.invalid/logo.png"
     },
+    "httpOptions": {
+      "authorizationHeader": "SYSTEM_ID_TOKEN"
+    },
     "gmail": {
       "contextualTriggers": [
         {

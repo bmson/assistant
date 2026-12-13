@@ -5,9 +5,11 @@ import {
   createBriefingWatchdogRecord,
   DAILY_BRIEFING,
   evaluateBriefingWatchdog,
+  type MorningStackCandidateCounts,
   type Records,
   readBriefingWatchdogRecord,
   savedBriefingMatches,
+  savedMorningStackActivity,
   savedMorningStackCount,
   shouldReplaceBriefingWatchdog,
 } from '@assistant/persistence';
@@ -53,6 +55,7 @@ export async function readFirestoreSavedBriefing(
   conversationId: string;
   createdAt: Date;
   morningStackCount?: number;
+  morningStackActivity?: MorningStackCandidateCounts;
 } | null> {
   const ref = store.doc('messages', expectedMessageId ?? briefingMessageKey(taskId));
   const snapshot = await (tx ? tx.get(ref) : ref.get());
@@ -93,6 +96,7 @@ export async function readFirestoreSavedBriefing(
     conversationId: message.conversationId,
     createdAt: message.createdAt,
     morningStackCount: savedMorningStackCount(message.parts),
+    morningStackActivity: savedMorningStackActivity(message.parts, taskId),
   };
 }
 

@@ -1,4 +1,7 @@
-import { savedMorningStackParts } from './notifications.js';
+import { morningGiftIdeaKey, storedBirthdayGiftReference } from './birthday-gift-idea.js';
+import { isMorningCalendarChangeKey } from './calendar-change-digest.js';
+import { morningGiftThanksKey, storedGiftThankYouReference } from './gift-thank-you.js';
+import { isMorningCalendarFindingKey, savedMorningStackParts } from './notifications.js';
 import type { PulseMailFeedbackReason, PulseMailFeedbackReceipt } from './pulse-mail-feedback.js';
 import type { Records } from './records.js';
 
@@ -60,6 +63,9 @@ export type ReadPulseCardRatings = (input: {
 
 const rankedCards = {
   'morning-calendar': ['calendar', 'morning-calendar'],
+  'morning-calendar-conflict': ['event', 'conflict-proposal'],
+  'conflict-proposal': ['event', 'conflict-proposal'],
+  'change-digest': ['event', 'change-digest'],
   'morning-calendar-birthday': ['occasion', 'morning-calendar-birthday'],
   'delivery-today': ['email', 'delivery-today'],
   'bill-due': ['email', 'bill-due'],
@@ -70,6 +76,8 @@ const rankedCards = {
   'weather-impact': ['weather', 'weather-impact'],
   'rsvp-pending': ['invitation', 'rsvp-pending'],
   'morning-birthday': ['occasion', 'occasion-lead'],
+  'morning-gift-idea': ['occasion', 'occasion-lead'],
+  'morning-gift-thanks': ['occasion', 'thank-you'],
 } as const;
 export const rankedMorningRatingKinds: ReadonlySet<string> = new Set([
   ...Object.values(rankedCards).map(([, kind]) => kind),
@@ -79,6 +87,10 @@ export const rankedMorningRatingKinds: ReadonlySet<string> = new Set([
 export function rankedMorningRatingCards(parts: unknown, taskId: string) {
   const stack = savedMorningStackParts(parts, taskId);
   if (!stack) return [];
+  const gift = storedBirthdayGiftReference(parts);
+  const thanks = storedGiftThankYouReference(parts);
+  const giftKey = gift && morningGiftIdeaKey(gift);
+  const thanksKey = thanks && morningGiftThanksKey(thanks);
   const counts = new Map<string, number>();
   for (const card of stack.cards) counts.set(card.id, (counts.get(card.id) ?? 0) + 1);
   return stack.cards.flatMap((card, index) => {
@@ -90,7 +102,11 @@ export function rankedMorningRatingCards(parts: unknown, taskId: string) {
       card.category !== category ||
       typeof card.title !== 'string' ||
       !card.title.trim() ||
-      card.id.length <= prefix.length + 1
+      card.id.length <= prefix.length + 1 ||
+      (kind === 'conflict-proposal' && !isMorningCalendarFindingKey(card.id)) ||
+      (kind === 'change-digest' && !isMorningCalendarChangeKey(card.id)) ||
+      (prefix === 'morning-gift-idea' && giftKey !== card.id) ||
+      (prefix === 'morning-gift-thanks' && thanksKey !== card.id)
     )
       return [];
     const stage = card.occasionReminder?.stage;

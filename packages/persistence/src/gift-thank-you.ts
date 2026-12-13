@@ -23,6 +23,12 @@ export function parseGiftThankYouReference(value: unknown) {
   return parsed.success ? parsed.data : null;
 }
 
+export function storedGiftThankYouReference(parts: unknown): GiftThankYouReference | null {
+  if (!Array.isArray(parts)) return null;
+  const matches = parts.filter((part) => part?.type === giftThankYouPartType);
+  return matches.length === 1 ? parseGiftThankYouReference(matches[0]?.data) : null;
+}
+
 export const giftArrivalSearchStart = (now: Date) => new Date(+now - 5 * dayMs);
 
 export function giftThankYouIsDue(reference: GiftThankYouReference, now: Date, timeZone: string) {

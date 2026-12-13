@@ -159,6 +159,49 @@ describe('notification chat read', () => {
     expect(await open()).toBeNull();
   });
 
+  it.each([
+    ['answer-ready', 'task-final:', ''],
+    ['mission-report', 'mission:', ':review'],
+    ['application-notice', 'application-confirmation-notice:', ':review'],
+  ] as const)(
+    'opens the saved %s only for the exact publishing task',
+    async (kind, prefix, suffix) => {
+      const messageId = '00000000-0000-4000-8000-000000000041';
+      const agentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const text = 'A fictional update is ready.';
+      const saved = row(messageId, text, [{ type: 'text', text }], '2026-12-01T09:00:00Z');
+      saved.channelMessageId = `${prefix}${saved.taskId}${suffix}`;
+
+      const { store } = hydrationStore();
+      const listMessagesByIds = vi.fn().mockResolvedValue([saved]);
+      Object.assign(store, {
+        getConversation: vi.fn().mockResolvedValue({ id: saved.conversationId, isPrimary: false }),
+        markConversationRead: vi.fn(),
+        listMessages: vi.fn().mockResolvedValue({ messages: [], hasMore: false }),
+        listMessagesByIds,
+        countActiveTasks: vi.fn().mockResolvedValue(0),
+        listEnabledModels: vi.fn().mockResolvedValue([]),
+      });
+      const open = () =>
+        getChatConversationView(store, saved.conversationId, {
+          savedMessageTarget: { kind, messageId, agentId, conversationId: saved.conversationId },
+        });
+      const opened = await open();
+      expect(opened?.notificationMessageId).toBe(messageId);
+      expect(opened?.messages.map(({ id, parts }) => ({ id, parts }))).toEqual([
+        { id: messageId, parts: [{ type: 'text', text }] },
+      ]);
+
+      listMessagesByIds
+        .mockResolvedValueOnce([{ ...saved, taskId: '00000000-0000-4000-8000-000000000042' }])
+        .mockResolvedValueOnce([{ ...saved, channelMessageId: `${prefix}$row.taskId${suffix}` }])
+        .mockResolvedValueOnce([]);
+      expect(await open()).toBeNull();
+      expect(await open()).toBeNull();
+      expect(await open()).toBeNull();
+    },
+  );
+
   it('does not open a gift-only briefing after its private suggestion becomes unavailable', async () => {
     const messageId = '00000000-0000-4000-8000-000000000041';
     const agentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';

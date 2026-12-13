@@ -82,7 +82,7 @@ E7’s Open items view shows commitments explicitly linked by the owner from Ope
 
 E4 invoice Snooze is in review for Firestore web Chat. The [saved-card action](target-design.md) defers a current invoice notice without changing payment state. Saved invoice cards can also open an explicitly declared payment page on the authenticated issuer's own HTTPS host.
 
-New ranked Morning Briefing cards, fired reminders and individual Evening Look-ahead alert cards on Firestore can each be rated. Not useful saves a private reason on the selected card. Activity counts eligible and rated cards by kind, including multiple cards in one briefing.
+New ranked Morning Briefing cards, fired reminders and individual Evening Look-ahead alert cards on Firestore can each be rated. Not useful saves a private reason on the selected card. Activity counts eligible and rated cards by kind, including multiple cards in one briefing. Ranked gift ideas and thank-you cards also support feedback while their saved sources remain available.
 
 Fired reminders in web and iPhone Chat offer one-hour Snooze and Mark done. The card reopens the same saved decision as the lock-screen action, shows the wake time in the owner’s time zone, and leaves the recurring schedule intact.
 
@@ -166,7 +166,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked Calendar changes and conflicts. [Wake](g2-derived-health.md)          |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics, monthly digest; weekly renewal lead in review              |
-| E4  | Card actions                                                           | 3     | M    | —          | in review (saved actions, feedback and issuer payment pages)                 |
+| E4  | Card actions                                                           | 3     | M    | —          | Saved actions, issuer links and ranked Calendar feedback.                    |
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | iPhone quiet hours and daily alert limit, with routine Pulse kinds in review |
 | E6  | Internal notices out of the owner's chats                              | 3     | S    | A4         | in progress (Activity diagnostics and Calendar owner notices)                |
 | E7  | Per-person and per-day views                                           | 4     | M    | C6         | Person agenda, confirmed occasions and iPhone Today view                     |
@@ -182,11 +182,13 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | in review · cross-topic owner answers and scheduled briefings                |
 | G2  | Health data minimization                                               | 4     | M    | —          | in review ([synthetic privacy checks](g2-derived-health.md))                 |
 | G3  | Permissions live in policy, not memory                                 | 5     | S    | —          | open · owner-only note review and reviewed removal in review                 |
-| G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar sharing](g4-household-consent.md); confirmed care in review        |
+| G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar](g4-household-consent.md) and [Mail](g4-household-mail.md) consent |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | Weekly audit and ranked miss stages. Authorized operating week remains open  |
 | H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Pulse candidates and hold reasons in Activity.                         |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
+
+Activity shows candidate counts for scheduled Morning Stack briefings separately from Pulse. It records which kinds were considered, which hit the briefing limit and which fell below the ranking threshold. Saved briefings retain these counts for retries.
 
 H3 Activity verifies ranked Morning Briefing weather, commitment and invoice deliveries from the saved card and its occurrence evidence. On Firestore, ranked birthday reminders, school pickup changes and care plans count as delivered when their receipts name the exact saved briefing. RSVP reminders and new school-form notices use the exact saved occurrence, including RSVP and school forms in briefing sections and next-day school forms in Evening Look-ahead. A card without the required receipt remains record-only. The briefing retains its publication cost.
 

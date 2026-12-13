@@ -10,6 +10,7 @@ import {
   getActivityStatusWithRepository,
   getTaskDetailWithRepository,
   listActivityWithRepository,
+  morningStackCandidateActivityView,
   proactivePublishingCostsView,
   pulseCandidateActivityView,
   raiseTaskBudgetWithRepository,
@@ -30,6 +31,7 @@ import {
   firestorePulseCardRatings,
   firestorePulsePhoneHoldClaims,
   firestoreSavedPulseDeliveryClaims,
+  readFirestoreMorningStackActivity,
   readFirestorePulseActivity,
 } from '@assistant/firestore';
 import { firestoreWatchActivity } from '@assistant/firestore/watch-activity';
@@ -208,6 +210,20 @@ export async function getActivityProactivePublications(asOf: Date) {
     };
   } catch {
     return { deliveries: null, publishingCosts: null };
+  }
+}
+
+export async function getActivityMorningStackCandidates(asOf: Date) {
+  try {
+    const { id } = await getAgentIdentity();
+    if (!id) return null;
+    return morningStackCandidateActivityView(
+      (await readFirestoreMorningStackActivity(getFirestoreInstallationStore(), id, asOf)).map(
+        ({ counts }) => counts,
+      ),
+    );
+  } catch {
+    return null;
   }
 }
 

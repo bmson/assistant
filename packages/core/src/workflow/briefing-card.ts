@@ -1,4 +1,4 @@
-import type { NewsBriefingStory } from '@assistant/persistence';
+import type { MorningStackCandidateCounts, NewsBriefingStory } from '@assistant/persistence';
 import {
   collapseWhitespace,
   ownerDate,
@@ -96,6 +96,7 @@ export interface BriefingCard {
   timeZone: string;
   lead: string;
   morningStackCount?: number;
+  morningStackActivity?: MorningStackCandidateCounts;
   sections: BriefingSection[];
 }
 

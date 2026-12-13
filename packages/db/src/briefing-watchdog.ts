@@ -4,8 +4,10 @@ import {
   createBriefingWatchdogRecord,
   DAILY_BRIEFING,
   evaluateBriefingWatchdog,
+  type MorningStackCandidateCounts,
   readBriefingWatchdogRecord,
   savedBriefingMatches,
+  savedMorningStackActivity,
   savedMorningStackCount,
   shouldReplaceBriefingWatchdog,
 } from '@assistant/persistence';
@@ -49,6 +51,7 @@ export async function readPostgresSavedBriefing(
   conversationId: string;
   createdAt: Date;
   morningStackCount?: number;
+  morningStackActivity?: MorningStackCandidateCounts;
 } | null> {
   const rows = await db
     .select({ message: messages })
@@ -72,6 +75,7 @@ export async function readPostgresSavedBriefing(
         conversationId: message.conversationId,
         createdAt: message.createdAt,
         morningStackCount: savedMorningStackCount(message.parts),
+        morningStackActivity: savedMorningStackActivity(message.parts, taskId),
       }
     : null;
 }

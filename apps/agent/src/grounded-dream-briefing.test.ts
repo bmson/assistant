@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { getChatConversationView } from '@assistant/application/chat';
+import { getChatConversationView, pulseCardRating } from '@assistant/application/chat';
 import { profileMemoryCommands } from '@assistant/application/profile';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { type ExecutorDeps, executeTask, runBriefing } from '@assistant/core';
@@ -31,7 +31,9 @@ import {
   createFirestoreProfileMemoryCommandPersistence,
   embeddingSpaceKey,
   FirestoreApplicationChatPersistence,
+  FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
+  firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
@@ -1203,6 +1205,30 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               momentKey: finding.id,
               hasSavedNotice: true,
             });
+            expect(finding.pulseRatingAvailable).toBe(true);
+            const repository = new FirestorePulseCardRatingRepository(store);
+            const target = { ...rankedConflict.receipt, cardId: finding.id };
+            const choice = {
+              operationId: randomUUID(),
+              expectedRevision: 0,
+              verdict: 'not_useful',
+              reason: 'already_knew',
+            } as const;
+            const rated = await pulseCardRating(chat, repository, target, choice);
+            expect(rated).toMatchObject({
+              receipt: { verdict: 'not_useful', revision: 1 },
+              feedback: { operationId: choice.operationId, reason: choice.reason },
+              conflict: false,
+            });
+            expect(await pulseCardRating(chat, repository, target, choice)).toEqual(rated);
+            const originalLedger = ledger.data();
+            if (!originalLedger) throw new Error('Missing conflict receipt for feedback');
+            await ledger.ref.delete();
+            try {
+              expect(await pulseCardRating(chat, repository, target)).toBeNull();
+            } finally {
+              await ledger.ref.set(originalLedger);
+            }
           }
 
           setClock('2027-01-30T15:45:00Z');
@@ -1429,6 +1455,55 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             expect(visible).toContain('Cancelled · Example class');
             expect(visible).toContain('New fixture hall');
             expect(visible).not.toMatch(/Near appointment|Already shown change/);
+            const [changedCard, neighbor] = cards.filter(({ id }) =>
+              id.startsWith('change-digest:'),
+            );
+            if (!changedCard || !neighbor) throw new Error('Missing rated change and neighbor');
+            for (const card of [changedCard, neighbor]) {
+              expect(card.pulseRatingAvailable).toBe(true);
+              expect((await viewSaved())?.parts).toEqual(
+                expect.arrayContaining([
+                  expect.objectContaining({
+                    data: expect.objectContaining({ id: card.id, pulseRatingAvailable: true }),
+                  }),
+                ]),
+              );
+            }
+            const repository = new FirestorePulseCardRatingRepository(store);
+            const target = { ...ranked.receipt, cardId: changedCard.id };
+            const choice = {
+              operationId: randomUUID(),
+              expectedRevision: 0,
+              verdict: 'not_useful',
+              reason: 'already_knew',
+            } as const;
+            expect(
+              await repository.rating({ ...target, agentId: randomUUID() }, choice),
+            ).toBeNull();
+            const rating = await pulseCardRating(chat, repository, target, choice);
+            expect(rating).toMatchObject({
+              receipt: { verdict: 'not_useful', revision: 1 },
+              feedback: { operationId: choice.operationId, reason: choice.reason },
+              conflict: false,
+            });
+            expect(await pulseCardRating(chat, repository, target)).toEqual(rating);
+            expect(await pulseCardRating(chat, repository, target, choice)).toEqual(rating);
+            expect(
+              await pulseCardRating(chat, repository, { ...target, cardId: neighbor.id }),
+            ).toMatchObject({ receipt: { verdict: null, revision: 0 } });
+            expect(
+              (
+                await firestorePulseCardRatings(store)({
+                  agentId,
+                  since: new Date(+clock - 1000),
+                  until: new Date(+clock + 1),
+                  limit: 100,
+                })
+              ).filter(({ kind }) => kind === 'change-digest'),
+            ).toEqual([
+              { kind: 'change-digest', verdict: 'not_useful' },
+              { kind: 'change-digest', verdict: null },
+            ]);
             for (const key of changeKeys)
               expect(
                 (
@@ -1499,6 +1574,8 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             });
             expect(selectionWithdrawn).toBe(true);
             expect(withdrawn.receipt).toBeNull();
+            expect(await pulseCardRating(chat, repository, target)).toBeNull();
+            expect(await pulseCardRating(chat, repository, target, choice)).toBeNull();
             expect(JSON.stringify(await viewSaved()) ?? '').not.toMatch(
               /Example class|Example practice|New fixture hall/,
             );

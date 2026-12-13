@@ -652,6 +652,7 @@ export async function runCodeJobPhase(
       briefingOutcome: outcome.briefingOutcome,
       pulseCompleted: outcome.pulseCompleted,
       pulseCandidates: outcome.pulseCandidates,
+      morningStackActivity: outcome.morningStackActivity,
     });
     if (!completed) return LOST_LEASE;
     return { outcome: 'done', detail: outcome.summary.slice(0, 200) };

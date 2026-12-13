@@ -76,17 +76,26 @@ export async function respondToHouseholdSchoolAddon(
 ): Promise<Response> {
   const reply = (data: unknown, status = 200) => Response.json(data, { status, headers: noStore });
   const notify = (text: string) => reply({ renderActions: { action: { notification: { text } } } });
-  const bearer = request.headers.get('authorization')?.match(/^Bearer ([^ ]+)$/u)?.[1];
-  if (!token.safeParse(bearer).success) return reply({}, 401);
+  const claim = async (idToken: string, audience: string) => {
+    try {
+      return await verify(idToken, audience);
+    } catch {
+      return undefined;
+    }
+  };
+  const bearer = token.safeParse(
+    request.headers.get('authorization')?.match(/^Bearer ([^ ]+)$/u)?.[1],
+  );
+  if (!bearer.success) return reply({}, 401);
+  const caller = await claim(bearer.data, endpoint);
+  if (caller?.email_verified !== true || caller.email !== config.serviceAccount)
+    return reply({}, 401);
   try {
-    const caller = await verify(bearer ?? '', endpoint);
-    if (caller?.email_verified !== true || caller.email !== config.serviceAccount)
-      return reply({}, 401);
     const input = await readBoundedJson(request, 24 * 1024, 5_000);
     if (!input.ok) return reply({}, input.status);
     const event = eventShape.parse(input.value);
     const { userIdToken, userOAuthToken } = event.authorizationEventObject;
-    const user = identity.safeParse(await verify(userIdToken, config.clientId));
+    const user = identity.safeParse(await claim(userIdToken, config.clientId));
     if (!user.success) return reply({}, 401);
     const account = { subject: user.data.sub, email: user.data.email };
     const { messageId, accessToken } = event.gmail;

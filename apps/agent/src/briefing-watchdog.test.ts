@@ -46,6 +46,7 @@ import {
   firestoreDerivedHealth,
   firestorePulseCardRatings,
   type InstallationStore,
+  readFirestoreMorningStackActivity,
   readFirestoreSavedBriefing,
 } from '@assistant/firestore';
 import {
@@ -61,6 +62,7 @@ import {
   type ReadBriefingCostPublications,
   readDerivedHealth,
   type ScheduleRepository,
+  savedMorningStackActivity,
   savedMorningStackParts,
   savedScheduledPublicationClaims,
   weeklyAuditHash,
@@ -669,8 +671,16 @@ async function exerciseRankedStack(fixture: Fixture) {
       task.id,
       calendarEvents.slice(0, 7).map((event) => event.summary),
     );
+    const activity = [{ kind: 'morning-calendar', produced: 9, capacityHeld: 2, scoreHeld: 0 }];
+    expect(savedMorningStackActivity(capped?.parts, task.id)).toEqual(activity);
     if (fixture.store) {
       const store = fixture.store;
+      const asOf = new Date(+clock + 1);
+      expect(await readFirestoreMorningStackActivity(store, agentId, asOf)).toEqual([
+        { version: 1, recordedAt: clock, counts: activity },
+      ]);
+      expect(await readFirestoreMorningStackActivity(store, randomUUID(), asOf)).toEqual([]);
+      expect(await readFirestoreMorningStackActivity(store, agentId, clock)).toEqual([]);
       const saved = await fixture.getSaved(task.id);
       if (!saved) throw new Error('No saved briefing for rating');
       const stack = savedMorningStackParts(capped?.parts, task.id);
@@ -744,7 +754,11 @@ async function exerciseRankedStack(fixture: Fixture) {
         taskId: task.id,
         trigger: task.trigger,
       }),
-    ).toMatchObject({ outcome: { kind: 'delivered', messageId: capped?.id }, pinged: false });
+    ).toMatchObject({
+      outcome: { kind: 'delivered', messageId: capped?.id },
+      morningStackActivity: activity,
+      pinged: false,
+    });
     expect(ping.mock.calls).toHaveLength(attempts);
     expect(await fixture.countSaved(task.id)).toBe(1);
 

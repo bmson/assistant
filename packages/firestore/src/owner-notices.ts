@@ -1572,6 +1572,17 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         : !eveningKey && input.deduplicateBriefing
           ? 'morning-stack'
           : null;
+      const noticeParts = [
+        ...(input.extraParts ?? []),
+        ...(gift ? [birthdayGiftPart(gift)] : []),
+        ...(giftProposal && createdGiftProposal
+          ? [birthdayGiftPlanSuggestionPart(createdGiftProposal.id, giftProposal)]
+          : []),
+        ...(thanks ? [giftThankYouPart(thanks)] : []),
+        ...(handoff && createdHandoff
+          ? [householdHandoffNoticePart(handoff, createdHandoff.id)]
+          : []),
+      ];
       const scheduledRatings =
         ratingSource && input.taskId
           ? prepareScheduledCardRatings(
@@ -1579,7 +1590,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
               this.agentId,
               messageId,
               input.taskId,
-              input.extraParts ?? [],
+              noticeParts,
               publicationNow,
             )
           : null;
@@ -1587,17 +1598,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         id: messageId,
         text: input.text,
         ...(input.taskId ? { taskId: input.taskId } : {}),
-        extraParts: [
-          ...(scheduledRatings?.parts ?? input.extraParts ?? []),
-          ...(gift ? [birthdayGiftPart(gift)] : []),
-          ...(giftProposal && createdGiftProposal
-            ? [birthdayGiftPlanSuggestionPart(createdGiftProposal.id, giftProposal)]
-            : []),
-          ...(thanks ? [giftThankYouPart(thanks)] : []),
-          ...(handoff && createdHandoff
-            ? [householdHandoffNoticePart(handoff, createdHandoff.id)]
-            : []),
-        ],
+        extraParts: scheduledRatings?.parts ?? noticeParts,
         now: publicationNow,
       });
       if (scheduledRatings)

@@ -3,15 +3,25 @@ import {
   briefingMessageKey,
   isPulseCardVerdict,
   isPulseMailFeedbackReason,
+  momentReceiptId,
+  morningGiftIdeaKey,
+  morningGiftThanksKey,
   type PulseCardRatingState,
   type PulseMailFeedbackReceipt,
   type Records,
   reminderDeliveryReceiptKey,
   type ScheduledCardRatingSource,
+  sameBirthdayGift,
   scheduledBriefingIdentity,
   scheduledRatingCards,
+  storedBirthdayGiftReference,
+  storedGiftThankYouReference,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
+import { readFirestoreBirthdayGift } from './birthday-gift-idea.js';
+import { readFirestoreGiftThankYou } from './gift-thank-you.js';
+import { resolveFirestoreMorningCalendarChanges } from './morning-calendar-changes.js';
+import { privacyErasureIsActive } from './privacy-erasure.js';
 import { decodeRecord, type InstallationStore } from './store.js';
 
 type ScheduledRating = PulseCardRatingState & {
@@ -61,6 +71,40 @@ export function prepareScheduledCardRatings(
       return { ...cardPart, data: { ...cardPart.data, pulseRatingAvailable: true } };
     }),
   };
+}
+
+async function liveGiftRatingKeys(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: Records['messages'],
+  keys: readonly string[],
+) {
+  const idea = storedBirthdayGiftReference(message.parts);
+  const thanks = storedGiftThankYouReference(message.parts);
+  const ideaKey = idea && morningGiftIdeaKey(idea);
+  const thanksKey = thanks && morningGiftThanksKey(thanks);
+  const readIdea = idea && ideaKey && keys.includes(ideaKey);
+  const readThanks = thanks && thanksKey && keys.includes(thanksKey);
+  const live = new Set<string>();
+  if (!readIdea && !readThanks) return live;
+
+  const erasure = await tx.get(store.doc('privacyErasureJobs', agentId));
+  if (
+    erasure.exists &&
+    (erasure.get('agentId') !== agentId || privacyErasureIsActive(erasure.get('status')))
+  )
+    return live;
+
+  const now = store.now();
+  const [currentIdea, currentThanks] = await Promise.all([
+    readIdea ? readFirestoreBirthdayGift(store, tx, agentId, idea, now, message.id) : null,
+    readThanks ? readFirestoreGiftThankYou(store, tx, agentId, now, thanks, message.id) : null,
+  ]);
+  if (idea && ideaKey && currentIdea && sameBirthdayGift(currentIdea.reference, idea))
+    live.add(ideaKey);
+  if (thanksKey && currentThanks) live.add(thanksKey);
+  return live;
 }
 
 export async function readScheduledCardRatings(
@@ -136,10 +180,61 @@ export async function readScheduledCardRatings(
       return [];
   }
 
+  const changes = selected.flatMap(({ cardId, kind }) =>
+    kind === 'change-digest' ? [cardId] : [],
+  );
+  const liveChanges = new Set(
+    changes.length
+      ? (
+          await resolveFirestoreMorningCalendarChanges(
+            store,
+            agentId,
+            message.id,
+            changes,
+            store.now(),
+            tx,
+          )
+        ).map(({ key }) => key)
+      : [],
+  );
+  const conflicts = selected.flatMap(({ cardId, kind }) =>
+    kind === 'conflict-proposal' ? [{ cardId, id: momentReceiptId(agentId, cardId) }] : [],
+  );
+  const receipts = conflicts.length
+    ? await tx.getAll(...conflicts.map(({ id }) => store.doc('commitmentDigestMentions', id)))
+    : [];
+  const savedConflicts = new Set(
+    conflicts.flatMap(({ cardId, id }, index) => {
+      const row = decodeRecord<Records['commitmentDigestMentions'] | undefined>(
+        receipts[index]?.data(),
+      );
+      return row?.id === id &&
+        row.agentId === agentId &&
+        row.momentKey === cardId &&
+        row.messageId === message.id &&
+        row.deliveredAt instanceof Date &&
+        +row.deliveredAt === +binding.deliveredAt
+        ? [cardId]
+        : [];
+    }),
+  );
+
+  const giftKeys = selected.flatMap(({ cardId }) =>
+    cardId.startsWith('morning-gift-idea:') || cardId.startsWith('morning-gift-thanks:')
+      ? [cardId]
+      : [],
+  );
+  const liveGifts = giftKeys.length
+    ? await liveGiftRatingKeys(tx, store, agentId, message, giftKeys)
+    : null;
+
   return selected.flatMap(({ cardId, kind }, index) => {
     const card = binding.cards[index];
     if (
       card?.cardId !== cardId ||
+      (kind === 'change-digest' && !liveChanges.has(cardId)) ||
+      (kind === 'conflict-proposal' && !savedConflicts.has(cardId)) ||
+      (giftKeys.includes(cardId) && !liveGifts?.has(cardId)) ||
       (card.verdict !== null && !isPulseCardVerdict(card.verdict)) ||
       !Number.isSafeInteger(card.revision) ||
       card.revision < 0 ||
