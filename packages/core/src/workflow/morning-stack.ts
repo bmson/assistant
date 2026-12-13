@@ -9,6 +9,7 @@ import {
   briefingSchoolPickupIsCurrent,
   type CalendarBirthdaySource,
   civilMidnight,
+  commitmentCardBinding,
   type EveningWeatherEvidence,
   eligibleRankedPromise,
   type GiftThankYouReference,
@@ -388,27 +389,42 @@ export function selectMorningStack(input: {
     const dueToday = ownerLocalDay(timeZone, row.dueAt) === today;
     if (!dueToday && !inMomentHorizon(row.dueAt, now, 'digest')) return [];
     const due = row.dueAt.toISOString();
-    return [
-      moment(
-        'commitment-due',
-        morningCommitmentKey(row),
-        'commitment',
-        input.promiseNomination === morningPromiseRevision(row) ? -1 : row.dueAt.getTime(),
-        text(row.title),
-        `An open commitment due ${ownerDateTime(due, timeZone, now)}.`,
-        text(row.nextAction),
-        timeZone,
-        scoreEligibleMoment('commitment-due', {
-          urgency: row.dueAt <= now ? 1 : horizonUrgency(row.dueAt, now, 'digest'),
-          confidence: Number(row.confidence),
-          novelty: 1,
-          preference: 1,
-        }),
-      ),
-    ].map((candidate) => {
-      if (!dueToday) candidate.part.data.urgencyLabel = 'Upcoming';
-      return candidate;
+    const revision = row.updatedAt;
+    const action = commitmentCardBinding.safeParse({
+      id: row.id,
+      dueAt: due,
+      expectedUpdatedAt:
+        revision instanceof Date && Number.isFinite(+revision) ? revision.toISOString() : undefined,
     });
+    const candidate = moment(
+      'commitment-due',
+      morningCommitmentKey(row),
+      'commitment',
+      input.promiseNomination === morningPromiseRevision(row) ? -1 : row.dueAt.getTime(),
+      text(row.title),
+      `An open commitment due ${ownerDateTime(due, timeZone, now)}.`,
+      text(row.nextAction),
+      timeZone,
+      scoreEligibleMoment('commitment-due', {
+        urgency: row.dueAt <= now ? 1 : horizonUrgency(row.dueAt, now, 'digest'),
+        confidence: Number(row.confidence),
+        novelty: 1,
+        preference: 1,
+      }),
+    );
+    return [
+      {
+        ...candidate,
+        part: {
+          ...candidate.part,
+          data: {
+            ...candidate.part.data,
+            urgencyLabel: dueToday ? candidate.part.data.urgencyLabel : 'Upcoming',
+            ...(action.success ? { dueAt: due, commitmentAction: action.data } : {}),
+          },
+        },
+      },
+    ];
   });
   const calendar = input.calendar.filter(
     ({ event }) =>

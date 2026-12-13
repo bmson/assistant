@@ -371,7 +371,8 @@ struct MessageBubble: View {
                     proactiveMailSources: proactiveMailSources,
                     billPaymentPages: billPaymentPages,
                     securityReviewCardIds: securityReviewCardIds,
-                    pulseRatingCardIDs: pulseRatingCardIDs
+                    pulseRatingCardIDs: pulseRatingCardIDs,
+                    savedCommitmentActionCardIDs: message.savedCommitmentActionCardIDs
                 )
             }
 
@@ -3030,6 +3031,7 @@ struct RichResponseCards: View {
     let billPaymentPages: [String: SavedBillPaymentPage]
     let securityReviewCardIds: Set<String>
     let pulseRatingCardIDs: Set<String>
+    let savedCommitmentActionCardIDs: Set<String>
 
     init(cards: [MessageResponseCard], onSend: ((String) -> Void)? = nil,
          onRefresh: ((String, String?) async -> String?)? = nil,
@@ -3041,7 +3043,7 @@ struct RichResponseCards: View {
          invitationRsvpOpenApprovals: (() -> Void)? = nil,
          proactiveMailSources: [String: ProactiveMailSource] = [:],
          billPaymentPages: [String: SavedBillPaymentPage] = [:], securityReviewCardIds: Set<String> = [],
-         pulseRatingCardIDs: Set<String> = []) {
+         pulseRatingCardIDs: Set<String> = [], savedCommitmentActionCardIDs: Set<String> = []) {
         self.cards = cards
         self.onSend = onSend
         self.onRefresh = onRefresh
@@ -3055,6 +3057,7 @@ struct RichResponseCards: View {
         self.billPaymentPages = billPaymentPages
         self.securityReviewCardIds = securityReviewCardIds
         self.pulseRatingCardIDs = pulseRatingCardIDs
+        self.savedCommitmentActionCardIDs = savedCommitmentActionCardIDs
     }
 
     @Environment(\.shipmentNotificationScroll) private var shipmentNotificationScroll
@@ -4459,8 +4462,7 @@ struct RichResponseCards: View {
                 }
                 .id("\(messageId)/\(id)")
             }
-            if let messageId = savedMessageId, let model,
-               id.hasPrefix("evening-commitment:") || id.hasPrefix("commitment-due:") {
+            if let messageId = savedMessageId, let model, savedCommitmentActionCardIDs.contains(id) {
                 SavedCommitmentCardAction(ownerTimeZone: ownerZone) { action in
                     try await model.savedCommitmentCard(messageId: messageId, cardId: id, action: action)
                 }

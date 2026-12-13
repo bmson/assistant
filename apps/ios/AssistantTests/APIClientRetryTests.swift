@@ -9493,6 +9493,76 @@ extension APIClientRetryTests {
         }
     }
 
+    @MainActor
+    func testSavedMorningCommitmentUsesItsExactCardAndReopensTheSnoozeReceipt() async throws {
+        let model = try await notificationModel()
+        let messageId = notificationOtherID
+        let commitmentId = notificationPrimaryID
+        let dueAt = "2037-05-03T19:00:00.000Z"
+        let expectedUpdatedAt = "2037-05-02T19:00:00.000Z"
+        let cardId = "morning-commitment:\(commitmentId):2124990000000"
+        let oldCardId = "morning-commitment:\(notificationSideID):2124990000000"
+        let message = ChatMessage(id: messageId, role: .assistant, parts: [
+            .init(type: "data-card", data: .object([
+                "kind": .string("proactive-alert"), "category": .string("commitment"),
+                "id": .string(cardId), "title": .string("Return the fictional toolkit"),
+                "dueAt": .string(dueAt), "commitmentAction": .object([
+                    "id": .string(commitmentId), "dueAt": .string(dueAt),
+                    "expectedUpdatedAt": .string(expectedUpdatedAt),
+                ]),
+            ])),
+            .init(type: "data-card", data: .object([
+                "kind": .string("proactive-alert"), "category": .string("commitment"),
+                "id": .string(oldCardId), "title": .string("An older saved card without a binding"),
+            ])),
+        ])
+        XCTAssertEqual(message.savedCommitmentActionCardIDs, [cardId])
+        let conversation = notificationConversation(notificationSideID, messages: [message])
+        StubURLProtocol.prime([.success(status: 200, body: try JSONEncoder().encode(conversation))])
+        let opened = await model.openConversation(id: notificationSideID)
+        XCTAssertTrue(opened)
+
+        let wakeAt = "2037-05-03T13:00:00.000Z"
+        let active = Data(#"{"status":"active","canSnooze":true}"#.utf8)
+        let snoozed = Data("""
+            {"status":"snoozed","receipt":{"id":"\(commitmentId)","dueAt":"\(dueAt)",
+            "expectedUpdatedAt":"\(expectedUpdatedAt)","operationId":"\(notificationSideID)",
+            "status":"snoozed","snoozedUntil":"\(wakeAt)"}}
+            """.utf8)
+        StubURLProtocol.prime([
+            .success(status: 200, body: active),
+            .success(status: 200, body: snoozed),
+            .success(status: 200, body: snoozed),
+        ])
+        let before = try await model.savedCommitmentCard(messageId: messageId, cardId: cardId, action: nil)
+        XCTAssertEqual(before?.canSnooze, true)
+        let changed = try await model.savedCommitmentCard(messageId: messageId, cardId: cardId, action: .snooze)
+        XCTAssertEqual(changed?.receipt?.snoozedUntil, wakeAt)
+        let reopened = try await model.savedCommitmentCard(messageId: messageId, cardId: cardId, action: nil)
+        XCTAssertEqual(reopened?.receipt?.operationId, changed?.receipt?.operationId)
+        XCTAssertEqual(reopened?.receipt?.snoozedUntil, wakeAt)
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET", "POST", "GET"])
+        for (method, url, _, body) in StubURLProtocol.requests {
+            XCTAssertEqual(url.path, "/api/mobile/v1/chat/commitment-card")
+            XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems, [
+                URLQueryItem(name: "conversationId", value: notificationSideID),
+                URLQueryItem(name: "messageId", value: messageId),
+                URLQueryItem(name: "cardId", value: cardId),
+            ])
+            if method == "POST" {
+                XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: body), ["action": "snooze"])
+            }
+        }
+
+        StubURLProtocol.prime([])
+        do {
+            _ = try await model.savedCommitmentCard(messageId: messageId, cardId: oldCardId, action: .resolve)
+            XCTFail("A Morning card without its saved binding must not be mutable")
+        } catch is CancellationError {
+            XCTAssertTrue(StubURLProtocol.attempts.isEmpty)
+        }
+    }
+
     func testApprovalAndReminderNotificationShapesAreMutuallyExclusive() throws {
         let approvalCategory = NotificationManager.approvalReviewCategory
         let reminderCategory = NotificationManager.reminderOccurrenceCategory

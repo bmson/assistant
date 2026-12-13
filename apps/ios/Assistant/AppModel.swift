@@ -3668,15 +3668,17 @@ final class AppModel {
 
     func savedCommitmentCard(messageId: String, cardId: String,
                              action: CommitmentReminderDecision.Action?) async throws -> SavedCommitmentCardState? {
-        guard let client, let conversationId, let owner = bootstrap?.identity.id,
-              messages.contains(where: { $0.id == messageId && $0.isDurableLogRow }) else {
-            throw CancellationError()
+        func containsSavedCard() -> Bool {
+            messages.contains { $0.id == messageId && $0.savedCommitmentActionCardIDs.contains(cardId) }
         }
+        guard let client, let conversationId, let owner = bootstrap?.identity.id,
+              containsSavedCard() else { throw CancellationError() }
         let version = connectionVersion
         let state = try await client.savedCommitmentCard(conversationId: conversationId,
             messageId: messageId, cardId: cardId, action: action)
-        guard connectionIsCurrent(client, version: version), self.conversationId == conversationId,
-              bootstrap?.identity.id == owner else { throw CancellationError() }
+        guard !Task.isCancelled, connectionIsCurrent(client, version: version),
+              self.conversationId == conversationId, bootstrap?.identity.id == owner,
+              containsSavedCard() else { throw CancellationError() }
         return state
     }
 

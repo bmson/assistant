@@ -18,14 +18,18 @@ it.each([
     readbackLabel: 'Reminder snoozed until',
   },
 ])(
-  'reopens $savedStatus after losing the save response and preserves the other card',
+  'reopens the Morning commitment $savedStatus receipt without reposting',
   async ({ action, savedStatus, payload, readbackLabel }) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     let status = 'active';
     const conversationId = '00000000-0000-4000-8000-000000000001';
     const messageId = 'briefing:00000000-0000-4000-8000-000000000002';
-    const id = 'evening-commitment:00000000-0000-4000-8000-000000000003:2037-05-03';
-    const dueAt = '2037-05-03T19:00:00.000Z';
+    const binding = {
+      id: '00000000-0000-4000-8000-000000000003',
+      dueAt: '2037-05-03T19:00:00.000Z',
+      expectedUpdatedAt: '2037-05-02T19:00:00.000Z',
+    };
+    const id = `morning-commitment:${binding.id}:${Date.parse(binding.dueAt)}`;
     const fetchFixture = vi.fn(async (url: string, options?: RequestInit) => {
       const request = new URL(url, 'http://localhost');
       expect(request.pathname).toBe('/api/mobile/v1/chat/commitment-card');
@@ -62,8 +66,8 @@ it.each([
                 category: 'commitment',
                 title: 'Finish the fictional form',
                 id,
-                dueAt,
-                commitmentAction: {},
+                dueAt: binding.dueAt,
+                commitmentAction: binding,
               },
               {
                 kind: 'proactive-alert',
