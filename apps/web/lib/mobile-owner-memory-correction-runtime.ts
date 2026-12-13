@@ -17,7 +17,7 @@ import type { MobileOwnerMemoryCorrectionBackend } from './mobile-owner-memory-c
 import { createMobileOwnerMemoryCorrectionHandlers } from './mobile-owner-memory-correction';
 import {
   getFirestoreInstallationStore,
-  getRouter,
+  getFirestoreOwnerEditorEmbedding,
   loadOwnerMemoryCorrectionAuthorizationState,
 } from './server';
 
@@ -78,7 +78,10 @@ export async function handleMobileOwnerMemoryCorrectionRequest(
             scope.ownerId,
             parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
           ),
-          router: getRouter(),
+          router: {
+            embeddingSpace: () => getFirestoreOwnerEditorEmbedding().embeddingSpace(),
+            embed: (texts) => getFirestoreOwnerEditorEmbedding().embed(texts),
+          },
         }),
       );
       return run({
