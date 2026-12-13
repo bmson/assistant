@@ -86,7 +86,7 @@ New ranked Morning Briefing cards, fired reminders and individual Evening Look-a
 
 New Firestore school break lead and reminder cards offer private feedback on the exact closure or confirmed coverage gap. Feedback follows the saved occurrence and remains available while the source permissions and any contributing care plan are current.
 
-Fired reminders in web and iPhone Chat offer one-hour Snooze and Mark done. The card reopens the same saved decision as the lock-screen action, shows the wake time in the owner’s time zone, and leaves the recurring schedule intact.
+Fired reminders in web and iPhone Chat offer one-hour Snooze and Mark done. A fired Snooze follow-up opens its own saved reminder and offers Mark reminder done. Its receipt belongs to the follow-up. The original card keeps its Snooze receipt and the recurring schedule stays intact.
 
 Morning commitment cards and eligible commitments in the ordinary Morning list support Snooze and Mark done. A saved Snooze keeps its original wake on retry. The card offers review when it can no longer verify the current commitment revision. Newly saved ordinary Morning commitment rows on Firestore also offer private usefulness feedback while their original evidence remains visible, including after Snooze or Done. Those votes appear under Commitments due in Activity and are excluded from ranked preferences. Newly saved school form deadlines, RSVP reminders and confirmed advance birthday shipping and gift-order rows in the ordinary Morning list also support private feedback on the exact item. Gift-order feedback stays available while the original confirmed birthday and gift preference authorize the saved reminder.
 
@@ -174,7 +174,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | iPhone quiet hours and daily alert limit, with routine Pulse kinds in review |
 | E6  | Internal notices out of the owner's chats                              | 3     | S    | A4         | in progress (Activity diagnostics and Calendar owner notices)                |
 | E7  | Per-person and per-day views                                           | 4     | M    | C6         | Person agenda, confirmed occasions and iPhone Today view                     |
-| E8  | Actionable push notifications                                          | 4     | M    | E4         | in review (exact saved recovery and invoice Snooze targets)                  |
+| E8  | Actionable push notifications                                          | 4     | M    | E4         | in review (exact saved targets and reminder follow-up Done)                  |
 | E9  | More shows only meaningful automations                                 | 3     | S    | A10        | in review (native Automations list)                                          |
 | F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | in review (owner-confirmed People and saved-note corrections)                |
 | F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in review (includes saved Calendar changes in ordinary chat)                 |

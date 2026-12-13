@@ -9833,6 +9833,64 @@ extension APIClientRetryTests {
     }
 
     @MainActor
+    func testFiredReminderFollowUpOpensExactlyAndRecoversOnlyItsDoneReceipt() async throws {
+        let owner = "00000000-0000-4000-8000-000000000040"
+        let category = NotificationManager.reminderFollowUpCategory
+        let action = NotificationManager.doneReminderOccurrenceAction
+        let messageId = notificationOtherID
+        let operation = "reminder-occurrence:" + String(repeating: "d", count: 64)
+        let payload: [AnyHashable: Any] = [
+            "route": "chat", "agentId": owner, "conversationId": notificationSideID,
+            "messageId": messageId, "messageKind": "reminder", "reminderDoneOperationId": operation,
+        ]
+        let open = try XCTUnwrap(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier, category: category, userInfo: payload
+        ))
+        XCTAssertEqual(open.messageKind, .reminder)
+        XCTAssertEqual(open.messageID, messageId)
+        XCTAssertNil(open.reminderChoice)
+        XCTAssertNil(NotificationManager.responseDestination(
+            NotificationManager.snoozeReminderOccurrenceAction, category: category, userInfo: payload
+        ))
+        for key in ["reminderSnoozeOperationId", "approvalId", "invoiceSnoozeCardId"] {
+            var mixed = payload
+            mixed[key] = operation
+            XCTAssertNil(NotificationManager.responseDestination(action, category: category, userInfo: mixed))
+        }
+
+        let destination = try XCTUnwrap(NotificationManager.responseDestination(
+            action, category: category, userInfo: payload
+        ))
+        XCTAssertEqual(destination.reminderChoice?.operationID, operation)
+        let model = AppModel(apiClient: makeClient())
+        model.scenePhaseDidChange(.background)
+        StubURLProtocol.primeBootstrap(try notificationBootstrap(owner: owner))
+        await model.refreshAll(reportFailure: false)
+        _ = try XCTUnwrap(model.bootstrap)
+        let saved = Data("""
+            {"decision":"done","operationId":"\(operation)","wakeAt":null}
+            """.utf8)
+        StubURLProtocol.prime([.failure(URLError(.networkConnectionLost)), .success(status: 200, body: saved)])
+        await model.openNotificationDestination(destination)
+        XCTAssertEqual(model.notificationReminderFeedback, "Reminder marked done.")
+        XCTAssertEqual(StubURLProtocol.attempts, ["POST", "GET"])
+
+        let requests = StubURLProtocol.requests
+        XCTAssertEqual(requests.map { $0.1.path }, Array(repeating: "/api/mobile/v1/chat/reminder-occurrence", count: 2))
+        let first = try XCTUnwrap(requests.first)
+        let last = try XCTUnwrap(requests.last)
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: first.3),
+                       ["decision": "done", "operationId": operation])
+        let base = [
+            URLQueryItem(name: "conversationId", value: notificationSideID),
+            URLQueryItem(name: "messageId", value: messageId),
+        ]
+        XCTAssertEqual(URLComponents(url: first.1, resolvingAgainstBaseURL: false)?.queryItems, base)
+        XCTAssertEqual(URLComponents(url: last.1, resolvingAgainstBaseURL: false)?.queryItems,
+                       base + [.init(name: "operationId", value: operation)])
+    }
+
+    @MainActor
     func testTargetlessPushesKeepTheirSignedInDestinations() async throws {
         let model = try await notificationModel()
         let owner = ["agentId": notificationOwner]

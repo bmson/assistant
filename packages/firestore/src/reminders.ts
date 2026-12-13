@@ -23,6 +23,14 @@ import { decodeRecord, encodeRecord, type InstallationStore } from './store.js';
 
 export { reminderDeliveryReceiptKey };
 
+type FirestoreReminderDelivery = {
+  agentId: string;
+  reminderId: string;
+  occurrenceId: string;
+  lease: TaskLease;
+  message: AppendMessageInput;
+};
+
 /** Cancellation and durable delivery serialize on the same schedule document. */
 export class FirestoreReminderRepository implements ReminderRepository {
   readonly kind = 'reminder-repository' as const;
@@ -87,13 +95,11 @@ export class FirestoreReminderRepository implements ReminderRepository {
    * This deliberately accepts data, not a callback. External delivery needs a separately
    * fenced outbox consumer; transaction retries must never send mail or push themselves.
    */
-  async deliver(input: {
-    agentId: string;
-    reminderId: string;
-    occurrenceId: string;
-    lease: TaskLease;
-    message: AppendMessageInput;
-  }): Promise<string | null> {
+  async deliver(input: FirestoreReminderDelivery): Promise<string | null> {
+    return (await this.deliverOccurrence(input))?.messageId ?? null;
+  }
+
+  async deliverOccurrence(input: FirestoreReminderDelivery) {
     if (
       input.message.taskId !== input.lease.id ||
       input.message.role !== 'assistant' ||
@@ -142,7 +148,8 @@ export class FirestoreReminderRepository implements ReminderRepository {
         return null;
       const template = reminderScheduleTemplate(row.taskTemplate);
       let messageInput = input.message;
-      if (row.name.startsWith(SNOOZED_REMINDER_SCHEDULE_PREFIX)) {
+      const snoozedFollowUp = row.name.startsWith(SNOOZED_REMINDER_SCHEDULE_PREFIX);
+      if (snoozedFollowUp) {
         if (
           typeof template.snoozedReminderMessageId !== 'string' ||
           typeof template.snoozedReminderSourceScheduleId !== 'string'
@@ -197,7 +204,7 @@ export class FirestoreReminderRepository implements ReminderRepository {
           : {}),
       });
       tx.update(conversation.ref, { updatedAt: now });
-      return messageId;
+      return { messageId, snoozedFollowUp };
     });
   }
 }
@@ -221,7 +228,7 @@ export class FirestoreReminderDeliveryRepository implements ReminderDeliveryRepo
       throw new Error('Reminder delivery is outside the configured Firestore agent');
     const conversationId =
       input.conversationId ?? (await this.notices.notificationsConversationId());
-    const messageId = await this.reminders.deliver({
+    const outcome = await this.reminders.deliverOccurrence({
       agentId: input.agentId,
       reminderId: input.reminderId,
       occurrenceId: input.occurrenceId,
@@ -235,11 +242,18 @@ export class FirestoreReminderDeliveryRepository implements ReminderDeliveryRepo
         text: input.text,
       },
     });
-    if (!messageId) return { delivered: false };
+    if (!outcome) return { delivered: false };
+    const { messageId, snoozedFollowUp } = outcome;
     const message = await this.store.doc('messages', messageId).get();
     const text: unknown = message.get('text');
     return message.get('hiddenAt') === null && typeof text === 'string'
-      ? { delivered: true, conversationId, messageId, text }
+      ? {
+          delivered: true,
+          conversationId,
+          messageId,
+          text,
+          ...(snoozedFollowUp ? { snoozedFollowUp: true } : {}),
+        }
       : { delivered: false };
   }
 }

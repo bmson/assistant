@@ -136,6 +136,7 @@ const PULSE_REVIEW_CATEGORY = 'ASSISTANT_PULSE_REVIEW';
 const INVOICE_SNOOZE_CATEGORY = 'ASSISTANT_INVOICE_SNOOZE';
 const SHIPMENT_CATEGORY = 'ASSISTANT_SHIPMENT';
 const REMINDER_OCCURRENCE_CATEGORY = 'ASSISTANT_REMINDER_OCCURRENCE';
+const REMINDER_FOLLOW_UP_CATEGORY = 'ASSISTANT_REMINDER_FOLLOW_UP';
 const WATCHDOG_BODY = 'Scheduled checks need attention. Open Assistant for details.';
 const ANSWER_READY_TTL_MS = 15 * 60_000;
 const ANSWER_READY_MAX_ATTEMPTS = 3;
@@ -607,10 +608,17 @@ export async function notifyOwnerByPush(
   const reminderActions =
     savedMessage?.kind === 'reminder' && savedMessage.reminderOccurrenceActions
       ? {
-          reminderSnoozeOperationId: reminderOccurrenceOperation(savedMessage, 'snooze'),
+          ...(savedMessage.reminderOccurrenceActions === true
+            ? { reminderSnoozeOperationId: reminderOccurrenceOperation(savedMessage, 'snooze') }
+            : {}),
           reminderDoneOperationId: reminderOccurrenceOperation(savedMessage, 'done'),
         }
       : undefined;
+  const reminderCategory = reminderActions
+    ? savedMessage?.reminderOccurrenceActions === 'done-only'
+      ? REMINDER_FOLLOW_UP_CATEGORY
+      : REMINDER_OCCURRENCE_CATEGORY
+    : undefined;
   const conversationId = savedMessage?.conversationId ?? input.conversationId;
   const resolutionVersion = pulseMailTarget?.resolutionVersion;
   if (
@@ -655,13 +663,12 @@ export async function notifyOwnerByPush(
             ? COMMITMENT_CATEGORY
             : resolutionVersion !== undefined
               ? PULSE_MAIL_RESOLUTION_CATEGORY
-              : reminderActions
-                ? REMINDER_OCCURRENCE_CATEGORY
-                : invoiceActions
+              : (reminderCategory ??
+                (invoiceActions
                   ? INVOICE_SNOOZE_CATEGORY
                   : savedMessage?.kind === 'pulse-review'
                     ? PULSE_REVIEW_CATEGORY
-                    : UPDATE_CATEGORY,
+                    : UPDATE_CATEGORY)),
       data: {
         ...(savedCard
           ? { route: 'cards', agentId: agent.id, savedCardId: savedCard.cardId }

@@ -1,4 +1,5 @@
 import {
+  firedReminderFollowUpSource,
   type Records,
   type ReminderOccurrenceActions,
   type ReminderOccurrenceChoice,
@@ -37,7 +38,7 @@ export function firestoreReminderOccurrenceActions(
     return { ref, message: decodeRecord<Records['messages']>(saved.data()) };
   }
 
-  async function readSource(
+  async function readDelivery(
     tx: Transaction,
     target: ReminderOccurrenceTarget,
     message: Records['messages'],
@@ -65,8 +66,42 @@ export function firestoreReminderOccurrenceActions(
       delivery.get('occurrenceId') !== payload.occurrenceId
     )
       return null;
-    const schedule = decodeRecord<Records['schedules']>(scheduleDoc.data());
-    const source = reminderOccurrenceSource(target, message, task, schedule);
+    return { schedule: decodeRecord<Records['schedules']>(scheduleDoc.data()), task };
+  }
+
+  async function readSource(
+    tx: Transaction,
+    target: ReminderOccurrenceTarget,
+    message: Records['messages'],
+    allowFollowUp = false,
+  ) {
+    const delivery = await readDelivery(tx, target, message);
+    if (!delivery) return null;
+    const { task, schedule } = delivery;
+    if (!allowFollowUp || !schedule.name.startsWith(SNOOZED_REMINDER_SCHEDULE_PREFIX)) {
+      const source = reminderOccurrenceSource(target, message, task, schedule);
+      return source ? { schedule, source } : null;
+    }
+    const { snoozedReminderMessageId } = reminderScheduleTemplate(schedule.taskTemplate);
+    if (typeof snoozedReminderMessageId !== 'string') return null;
+    const parentTarget = {
+      agentId: target.agentId,
+      conversationId: target.conversationId,
+      messageId: snoozedReminderMessageId,
+    };
+    const parent = await readMessage(tx, parentTarget);
+    if (!parent) return null;
+    const original = await readDelivery(tx, parentTarget, parent.message);
+    if (!original) return null;
+    const source = firedReminderFollowUpSource(
+      target,
+      message,
+      task,
+      schedule,
+      parent.message,
+      original.task,
+      original.schedule,
+    );
     return source ? { schedule, source } : null;
   }
 
@@ -104,7 +139,7 @@ export function firestoreReminderOccurrenceActions(
       const { message, ref: messageRef } = saved;
       const retained = retainedReminderOccurrenceReceipt(target, message, operationId);
       if (retained || !choice) return retained;
-      const current = await readSource(tx, target, message);
+      const current = await readSource(tx, target, message, choice.decision === 'done');
       if (!current) return null;
       const { schedule, source } = current;
 
@@ -112,6 +147,10 @@ export function firestoreReminderOccurrenceActions(
       const childId = reminderFollowUpScheduleId(target);
       const result = stageReminderOccurrenceDecision(source, target, choice, now, childId);
       if (!result?.parts) return result?.receipt ?? null;
+      if (source.doneOnly) {
+        tx.update(messageRef, encodeRecord({ parts: result.parts }));
+        return result.receipt;
+      }
       const ref = store.doc('schedules', childId);
       const child = snoozedReminderSchedule(
         target,

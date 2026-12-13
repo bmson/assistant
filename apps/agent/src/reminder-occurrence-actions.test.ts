@@ -304,12 +304,70 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const [woke] = await due();
         if (!woke) throw new Error('Expected one successful follow-up');
         await runTask(woke.taskId);
-        expect(JSON.parse(pushes.at(-1) ?? '{}')).toMatchObject({
-          aps: { category: 'ASSISTANT_UPDATE', alert: { body: text } },
+        const followUp = notifications.at(-1)?.savedMessageTarget;
+        if (!followUp) throw new Error('Missing exact follow-up target');
+        const followUpDone = choice(followUp, 'done');
+        const followUpPayload = JSON.parse(pushes.at(-1) ?? '{}');
+        expect(followUp.messageId).not.toBe(b.target.messageId);
+        expect(followUpPayload).toMatchObject({
+          aps: { category: 'ASSISTANT_REMINDER_FOLLOW_UP', alert: { body: text } },
+          agentId: owner,
+          conversationId: chat.id,
+          messageId: followUp.messageId,
+          messageKind: 'reminder',
+          reminderDoneOperationId: followUpDone.operationId,
         });
+        expect(followUpPayload).not.toHaveProperty('reminderSnoozeOperationId');
+        const deliveredFollowUp = await readSchedule(reminderFollowUpScheduleId(b.target));
+        expect(await readMessage(followUp.messageId)).toMatchObject({
+          taskId: woke.taskId,
+          text,
+        });
+        expect(await actions.read(followUp, followUpDone.operationId)).toBeNull();
+        expect(await actions.decide(followUp, choice(followUp, 'snooze'))).toBeNull();
+        expect(await actions.decide(followUp, choice(b.target, 'done'))).toBeNull();
+        expect(
+          await actions.decide({ ...followUp, conversationId: randomUUID() }, followUpDone),
+        ).toBeNull();
+        expect(
+          await actions.decide({ ...followUp, agentId: randomUUID() }, followUpDone),
+        ).toBeNull();
+        expect(
+          await actions.decide({ ...followUp, cardId: `reminder-fired:${a.taskId}` }, followUpDone),
+        ).toBeNull();
         expect(await actions.decide(b.target, choice(b.target, 'done'))).toBeNull();
         if (store) expect(await actions.state(b.target)).toEqual({ status: 'follow-up-sent' });
         expect(await actions.read(b.target, bSnooze.operationId)).toEqual(later);
+        const parentBeforeDone = await readMessage(b.target.messageId);
+        const setParentVisibility = async (hiddenAt: Date | null) => {
+          if (db)
+            await db.update(messages).set({ hiddenAt }).where(eq(messages.id, b.target.messageId));
+          else await firestore().doc('messages', b.target.messageId).update({ hiddenAt });
+        };
+        await setParentVisibility(now);
+        expect(await actions.decide(followUp, followUpDone)).toBeNull();
+        await setParentVisibility(null);
+
+        const [childDone, replayed] = await Promise.all([
+          actions.decide(followUp, followUpDone),
+          actions.decide(followUp, followUpDone),
+        ]);
+        expect(childDone).toMatchObject({
+          ...followUpDone,
+          wakeAt: null,
+          followUpScheduleId: null,
+        });
+        expect(replayed).toEqual(childDone);
+        expect(await actions.read(followUp, followUpDone.operationId)).toEqual(childDone);
+        expect(await actions.read(b.target, followUpDone.operationId)).toBeNull();
+        expect(await readMessage(b.target.messageId)).toEqual(parentBeforeDone);
+        expect(await readSchedule(b.schedule.id)).toEqual(b.after);
+        expect(await readSchedule(reminderFollowUpScheduleId(b.target))).toEqual(deliveredFollowUp);
+        expect(await readSchedule(reminderFollowUpScheduleId(followUp))).toBeUndefined();
+        if (store) {
+          expect(await actions.state(b.target)).toEqual({ status: 'follow-up-sent' });
+          expect(await actions.state(followUp)).toEqual({ status: 'done' });
+        }
         if (sql && process.env.FIRESTORE_EMULATOR_HOST) {
           const imported = emulatorStore(() => now);
           try {
@@ -332,6 +390,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
             await expect(
               firestoreReminderOccurrenceActions(imported).read(b.target, bSnooze.operationId),
             ).resolves.toEqual(later);
+            await expect(
+              firestoreReminderOccurrenceActions(imported).read(followUp, followUpDone.operationId),
+            ).resolves.toEqual(childDone);
             expect((await imported.collection('reminderDeliveries').get()).size).toBe(0);
           } finally {
             await disposeStore(imported);

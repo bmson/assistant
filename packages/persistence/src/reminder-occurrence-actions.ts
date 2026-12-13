@@ -117,7 +117,7 @@ export function retainedReminderOccurrenceReceipt(
     : null;
 }
 
-export function reminderOccurrenceSource(
+function reminderOccurrenceMatchesTask(
   target: ReminderOccurrenceTarget,
   message: Records['messages'],
   task: Records['tasks'],
@@ -126,14 +126,25 @@ export function reminderOccurrenceSource(
   const payload = (
     task.trigger as { payload?: { scheduleId?: string; occurrenceId?: string } } | null
   )?.payload;
+  return (
+    schedule.agentId === target.agentId &&
+    task.agentId === target.agentId &&
+    message.taskId === task.id &&
+    Boolean(payload?.occurrenceId) &&
+    task.externalEventId === payload?.occurrenceId &&
+    payload?.scheduleId === schedule.id
+  );
+}
+
+export function reminderOccurrenceSource(
+  target: ReminderOccurrenceTarget,
+  message: Records['messages'],
+  task: Records['tasks'],
+  schedule: Records['schedules'],
+) {
   const template = reminderScheduleTemplate(schedule.taskTemplate);
   if (
-    schedule.agentId !== target.agentId ||
-    task.agentId !== target.agentId ||
-    message.taskId !== task.id ||
-    !payload?.occurrenceId ||
-    task.externalEventId !== payload.occurrenceId ||
-    payload.scheduleId !== schedule.id ||
+    !reminderOccurrenceMatchesTask(target, message, task, schedule) ||
     !schedule.name.startsWith(REMINDER_SCHEDULE_PREFIX) ||
     schedule.name.startsWith(SNOOZED_REMINDER_SCHEDULE_PREFIX) ||
     !['once', 'recurring'].includes(template.reminderKind ?? '') ||
@@ -141,7 +152,52 @@ export function reminderOccurrenceSource(
   )
     return null;
   const card = savedReminderOccurrenceCard(target, message);
-  return card ? { ...card, cancelled: Boolean(template.reminderCancelledAt) } : null;
+  return card
+    ? { ...card, cancelled: Boolean(template.reminderCancelledAt), doneOnly: false }
+    : null;
+}
+
+export function firedReminderFollowUpSource(
+  target: ReminderOccurrenceTarget,
+  message: Records['messages'],
+  task: Records['tasks'],
+  schedule: Records['schedules'],
+  parent: Records['messages'],
+  parentTask: Records['tasks'],
+  original: Records['schedules'],
+) {
+  if (
+    !reminderOccurrenceMatchesTask(target, message, task, schedule) ||
+    message.text !== parent.text
+  )
+    return null;
+  const parentTarget = {
+    agentId: target.agentId,
+    conversationId: target.conversationId,
+    messageId: parent.id,
+  };
+  const template = reminderScheduleTemplate(schedule.taskTemplate);
+  const source = reminderOccurrenceSource(parentTarget, parent, parentTask, original);
+  const snooze = source?.receipts.snooze;
+  if (
+    !source ||
+    source.cancelled ||
+    source.receipts.done ||
+    !snooze?.wakeAt ||
+    template.reminderKind !== 'once' ||
+    !template.reminderDeliveredAt ||
+    template.reminderCancelledAt ||
+    template.conversationId !== target.conversationId ||
+    template.snoozedReminderMessageId !== parent.id ||
+    template.snoozedReminderSourceScheduleId !== original.id ||
+    template.reminderFirstFiresAt !== snooze.wakeAt ||
+    schedule.name !== `${SNOOZED_REMINDER_SCHEDULE_PREFIX}${parent.id}` ||
+    schedule.id !== snooze.followUpScheduleId ||
+    task.externalEventId !== `schedule:${schedule.id}:${snooze.wakeAt}`
+  )
+    return null;
+  const card = savedReminderOccurrenceCard(target, message);
+  return card && !card.receipts.snooze ? { ...card, cancelled: false, doneOnly: true } : null;
 }
 
 export function stageReminderOccurrenceDecision(
@@ -151,7 +207,11 @@ export function stageReminderOccurrenceDecision(
   now: Date,
   followUpScheduleId: string,
 ) {
-  if (choice.operationId !== reminderOccurrenceOperation(target, choice.decision)) return null;
+  if (
+    choice.operationId !== reminderOccurrenceOperation(target, choice.decision) ||
+    (source.doneOnly && choice.decision !== 'done')
+  )
+    return null;
   const prior = source.receipts[choice.decision];
   if (prior) return { receipt: prior };
   if (

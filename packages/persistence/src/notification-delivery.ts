@@ -91,7 +91,7 @@ export interface SavedMessageNotificationTarget {
   agentId: string;
   conversationId: string;
   messageId: string;
-  reminderOccurrenceActions?: true;
+  reminderOccurrenceActions?: true | 'done-only';
   /** Only an active version-zero invoice in this saved Pulse review can carry Snooze. */
   invoiceSnoozeCardId?: string;
 }
