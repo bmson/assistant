@@ -3,6 +3,7 @@ export interface CuriosityQuestionInput {
   key: string;
   question: string;
   taskId?: string;
+  noModelDispatch?: true;
   now: Date;
   observationFence: string | null;
 }

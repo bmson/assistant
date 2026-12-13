@@ -1272,6 +1272,37 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
   expect(html).not.toContain('0 saved Chat deliveries');
 });
 
+it('renders proven zero and separately retains curiosity questions without task evidence', async () => {
+  const { proactivePublishingCostsView } = await vi.importActual<
+    typeof import('@assistant/application/tasks')
+  >('@assistant/application/tasks');
+  const { ProactivePublishingCosts } = await import('./tasks/proactive-publications');
+  const saved = {
+    kind: 'curiosity',
+    publicationKey: 'curiosity:recorded',
+    messageId: 'recorded',
+    taskId: 'scheduled',
+    cardKeys: [],
+    canonicalPublication: true,
+    taskDone: true,
+    noModelDispatch: true,
+    events: [],
+    attempts: [],
+  } as const;
+  const costs = proactivePublishingCostsView(
+    [{ kind: 'curiosity', momentKey: 'curiosity:older', hasSavedNotice: true }],
+    [{ ...saved, cardKeys: [], events: [], attempts: [] }],
+  );
+  const html = renderToString(<ProactivePublishingCosts publishingCosts={costs} />).replaceAll(
+    '<!-- -->',
+    '',
+  );
+  expect(html).toContain('Curiosity questions');
+  expect(html).toContain('Curiosity questions without task evidence');
+  expect(html).toContain('$0.000000');
+  expect(html).toContain('1 with no model dispatch');
+});
+
 it('shows Pulse candidate holds separately from saved cards in Activity', async () => {
   state.path = '/tasks';
   state.empty = false;

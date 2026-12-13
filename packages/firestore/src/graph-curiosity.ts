@@ -11,6 +11,7 @@ import type {
 import {
   curiosityDeliveryKey,
   curiosityMessageId,
+  curiosityNoticePart,
   curiosityNudgeChannel,
   curiosityNudgePingId,
   insideQuietHours,
@@ -343,7 +344,9 @@ export class FirestoreGraphCuriosityRepository implements GraphCuriosityReposito
         id: messageId,
         text: input.question,
         taskId: input.taskId,
-        extraParts: [{ type: 'data-curiosity-notice', data: { id: messageId } }],
+        extraParts: [
+          curiosityNoticePart(messageId, input.noModelDispatch ? input.taskId : undefined),
+        ],
         now: input.now,
       });
       return {

@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./curiosity-cost-publications": "./src/curiosity-cost-publications.ts",
     "./pulse-cost-publications": "./src/pulse-cost-publications.ts",
     "./reminder-cost-publications": "./src/reminder-cost-publications.ts",
     "./skill-library": "./src/skill-library.ts",

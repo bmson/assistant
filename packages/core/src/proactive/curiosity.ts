@@ -75,7 +75,7 @@ export async function runCuriosity(
       question: gap.question,
       now,
       observationFence,
-      ...(opts.taskId ? { taskId: opts.taskId } : {}),
+      ...(opts.taskId ? { taskId: opts.taskId, noModelDispatch: true as const } : {}),
     };
     const admitted = portable
       ? await portable.graph.admitQuestion(input)

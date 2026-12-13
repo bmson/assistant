@@ -41,6 +41,18 @@ export function pushDeviceKey(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
+const curiosityNoticeType = 'data-curiosity-notice';
+
+export function curiosityNoticePart(id: string, noModelDispatchTaskId?: string) {
+  return {
+    type: curiosityNoticeType,
+    data: {
+      id,
+      ...(noModelDispatchTaskId ? { noModelDispatchTaskId } : {}),
+    },
+  };
+}
+
 export const curiosityPublicationKind = 'curiosity';
 
 export function curiosityPublication(
@@ -50,11 +62,12 @@ export function curiosityPublication(
 ) {
   if (!key || message.id !== curiosityMessageId(agentId, key) || !Array.isArray(message.parts))
     return null;
-  const markers = message.parts.filter((part) => part?.type === 'data-curiosity-notice');
+  const markers = message.parts.filter((part) => part?.type === curiosityNoticeType);
   if (markers.length !== 1 || markers[0].data?.id !== message.id) return null;
   return {
     momentKey: `curiosity:${message.id}`,
     kind: curiosityPublicationKind,
+    noModelDispatchTaskId: markers[0].data.noModelDispatchTaskId as unknown,
     policyId: curiosityNudgePingId(agentId, curiosityNudgeChannel(curiosityDeliveryKey(key))),
   };
 }

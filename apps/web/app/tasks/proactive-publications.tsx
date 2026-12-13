@@ -45,6 +45,11 @@ export function ProactivePublishingCosts({
           summary: 'three-day renewal briefing',
           ...publishingCosts.weekdayRenewals,
         },
+        {
+          label: 'Curiosity questions',
+          summary: 'curiosity question',
+          ...publishingCosts.curiosity,
+        },
       ].filter(({ saved }) => saved > 0)
     : [];
   return (

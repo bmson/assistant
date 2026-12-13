@@ -61,6 +61,7 @@ export * from './cost-policy.js';
 export {
   curiosityDeliveryKey,
   curiosityMessageId,
+  curiosityNoticePart,
   curiosityNudgeChannel,
   curiosityNudgePingId,
   curiosityPublication,
