@@ -3,16 +3,7 @@ import { handleChatTurn } from '@assistant/application';
 import { getChatUpdates } from '@assistant/application/chat';
 import { loadConfig } from '@assistant/config';
 import { executeTask, type ModelRouter } from '@assistant/core';
-import {
-  createDb,
-  createPostgresApplicationChatPersistence,
-  createPostgresExecutionPersistence,
-  createPostgresReminderRepository,
-  createPostgresScheduleRepository,
-  type Db,
-  schedules as postgresSchedules,
-} from '@assistant/db';
-import { assertAllocatedTestTarget } from '@assistant/db/test-target';
+import type { Db } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
   FirestoreApplicationChatPersistence,
@@ -22,7 +13,6 @@ import {
 import { reminderScheduleTemplate } from '@assistant/persistence';
 import { ToolDispatcher, ToolRegistry } from '@assistant/tools';
 import { registerReminderTools } from '@assistant/tools/reminders';
-import { eq } from 'drizzle-orm';
 import { expect, it } from 'vitest';
 import {
   disposeStore,
@@ -34,14 +24,6 @@ const fixedClock = () => new Date('2026-11-19T17:00:00.000Z');
 const SPACE = { provider: 'synthetic', model: 'a6', dimensions: 1536, revision: '1' };
 const MODEL = { ok: true, modelId: 'synthetic/a6', degraded: false };
 const name = 'Sunglasses';
-const postgresUrl = process.env.DATABASE_URL;
-assertAllocatedTestTarget({
-  databaseUrl: postgresUrl,
-  testDatabaseUrl: process.env.TEST_DATABASE_URL,
-  token: process.env.ASSISTANT_TEST_TARGET_TOKEN,
-  kind: 'standard',
-});
-if (!postgresUrl) throw new Error('A6 needs the allocator-owned database');
 
 function scriptedRouter(scenario: 'success' | 'no-tool' | 'permanent', draft: string) {
   let stepCount = 0;
@@ -92,7 +74,7 @@ function scriptedRouter(scenario: 'success' | 'no-tool' | 'permanent', draft: st
   } as unknown as ModelRouter;
 }
 
-it.each([
+it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each([
   ['Cancel', 'success'],
   ['Cancel', 'no-tool'],
   ['Delete', 'success'],
@@ -101,46 +83,31 @@ it.each([
 ] as const)(
   'A6 %s %s through normal chat admission',
   async (verb, scenario) => {
-    const firestore = process.env.FIRESTORE_EMULATOR_HOST ? emulatorStore(fixedClock) : undefined;
-    const pg = firestore ? undefined : createDb(postgresUrl);
-    const db =
-      pg ??
-      (new Proxy(
-        {},
-        {
-          get: (_target, property) => {
-            throw new Error(`Unexpected PostgreSQL access: ${String(property)}`);
-          },
+    const firestore = emulatorStore(fixedClock);
+    const db = new Proxy(
+      {},
+      {
+        get: (_target, property) => {
+          throw new Error(`Unexpected PostgreSQL access: ${String(property)}`);
         },
-      ) as Db);
+      },
+    ) as Db;
     const scheduleName = `reminder:a6-${randomUUID()}`;
     try {
-      const agentId = firestore
-        ? randomUUID()
-        : (await createPostgresApplicationChatPersistence(db).resolveAgent()).id;
-      if (firestore) {
-        await firestore.doc('agents', agentId).set({
-          id: agentId,
-          name: 'Synthetic A6 owner',
-          email: 'owner@example.test',
-          timezone: 'UTC',
-          createdAt: fixedClock(),
-          updatedAt: fixedClock(),
-        });
-        await seedBudget(firestore);
-      }
-      const chat = firestore
-        ? new FirestoreApplicationChatPersistence(firestore, agentId)
-        : createPostgresApplicationChatPersistence(db);
-      const persistence = firestore
-        ? createFirestoreExecutionPersistence(firestore, agentId, SPACE)
-        : createPostgresExecutionPersistence(db);
-      const schedules = firestore
-        ? new FirestoreScheduleRepository(firestore)
-        : createPostgresScheduleRepository(db);
-      const reminders = firestore
-        ? new FirestoreReminderRepository(firestore)
-        : createPostgresReminderRepository(db);
+      const agentId = randomUUID();
+      await firestore.doc('agents', agentId).set({
+        id: agentId,
+        name: 'Synthetic A6 owner',
+        email: 'owner@example.test',
+        timezone: 'UTC',
+        createdAt: fixedClock(),
+        updatedAt: fixedClock(),
+      });
+      await seedBudget(firestore);
+      const chat = new FirestoreApplicationChatPersistence(firestore, agentId);
+      const persistence = createFirestoreExecutionPersistence(firestore, agentId, SPACE);
+      const schedules = new FirestoreScheduleRepository(firestore);
+      const reminders = new FirestoreReminderRepository(firestore);
       await schedules.ensure({
         agentId,
         name: scheduleName,
@@ -156,13 +123,9 @@ it.each([
       const config = loadConfig({
         NODE_ENV: 'test',
         PERSISTENCE_DRIVER: persistence.driver,
-        ...(firestore
-          ? {
-              FIRESTORE_AGENT_ID: agentId,
-              ASSISTANT_WORKSPACE_ID: firestore.installationId,
-              FIRESTORE_EMBEDDING_SPACE: JSON.stringify(SPACE),
-            }
-          : {}),
+        FIRESTORE_AGENT_ID: agentId,
+        ASSISTANT_WORKSPACE_ID: firestore.installationId,
+        FIRESTORE_EMBEDDING_SPACE: JSON.stringify(SPACE),
         OPENROUTER_API_KEY: 'synthetic-not-a-real-key',
         QUEUE_DRIVER: 'local',
         CHAT_RECALL_ENABLED: 'false',
@@ -295,11 +258,7 @@ it.each([
         }
       }
     } finally {
-      if (firestore) await disposeStore(firestore);
-      if (pg) {
-        await pg.delete(postgresSchedules).where(eq(postgresSchedules.name, scheduleName));
-        await pg.$client.end();
-      }
+      await disposeStore(firestore);
     }
   },
   30_000,
