@@ -17,13 +17,10 @@ import {
   weeklyAuditHash,
   weeklyCollectorDefinition,
   weeklyRenewalGrantKey,
+  weeklyRenewalReceiptName,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
-import {
-  firestoreWeeklyRenewals,
-  type WeeklyRenewal,
-  weeklyRenewalReceiptName,
-} from './weekly-renewal-reminders.js';
+import { firestoreWeeklyRenewals, type WeeklyRenewal } from './weekly-renewal-reminders.js';
 
 type Task = Records['tasks'];
 type Result = Extract<WeeklySignalEvidence, { kind: 'renewal-lead-result' }>;

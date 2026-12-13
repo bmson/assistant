@@ -57,6 +57,9 @@ import {
   WEEKLY_RENEWAL_LEAD_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
   weeklyRenewalGrantKey,
+  weeklyRenewalReceiptName,
+  weeklyRenewalSectionTitle,
+  weeklyReviewPublicationWitness,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
@@ -84,7 +87,6 @@ import {
   postgresWeeklyRenewals,
   retainWeeklyRenewals,
   type WeeklyRenewal,
-  weeklyRenewalReceiptName,
 } from './weekly-renewal-reminders.js';
 import {
   firestoreVehicleCards,
@@ -726,7 +728,7 @@ export async function weeklyReviewJob(
           ? [
               {
                 type: 'upcoming',
-                title: 'Renewing in three days',
+                title: weeklyRenewalSectionTitle,
                 items: currentRenewals.map(({ title, detail, source }) => ({
                   title,
                   detail,
@@ -1014,7 +1016,19 @@ export async function weeklyReviewJob(
             id: next.messageId,
             text,
             taskId: task.id,
-            extraParts: [...parts, ...vehicle.map(serviceCard)],
+            extraParts: [
+              ...parts,
+              ...vehicle.map(serviceCard),
+              ...(!lead
+                ? [
+                    weeklyReviewPublicationWitness(
+                      task.id,
+                      occurrenceId,
+                      draft.renewals.map(({ key }) => key),
+                    ),
+                  ]
+                : []),
+            ],
             now: at,
           });
         }

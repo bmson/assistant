@@ -7,6 +7,8 @@ import {
   pulseDeliveryWindowStart,
   type ReadBriefingCostPublications,
   type Records,
+  savedWeeklyReviewEvidence,
+  weeklyRenewalReceiptName,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
@@ -31,6 +33,7 @@ export function firestoreBriefingCostPublications(
               'parts',
               'hiddenAt',
               'channelMessageId',
+              'createdAt',
             )
             .limit(briefingCostMessageReadLimit + 1),
         );
@@ -72,8 +75,37 @@ export function firestoreBriefingCostPublications(
             )
               return null;
             const task = decodeRecord<Records['tasks']>(taskDoc.data());
-            const publication =
-              task.id === message.taskId ? briefingCostPublication(message, task, agentId) : null;
+            if (task.id !== message.taskId || task.agentId !== agentId) return null;
+            const weekly = savedWeeklyReviewEvidence(message.parts, task);
+            if (weekly && message.createdAt instanceof Date) {
+              const names = weekly.renewalKeys.map((key) => weeklyRenewalReceiptName(agentId, key));
+              const receipts = names.length
+                ? await tx.getAll(...names.map((name) => store.doc('maintenanceCursors', name)))
+                : [];
+              const cardKeys = weekly.renewalKeys.filter((_, index) => {
+                const receipt = receipts[index];
+                const cursor = decodeRecord<Records['maintenanceCursors'] | undefined>(
+                  receipt?.data(),
+                );
+                return (
+                  cursor?.name === names[index] &&
+                  cursor?.cursor === message.id &&
+                  cursor.updatedAt instanceof Date &&
+                  +cursor.updatedAt === +message.createdAt
+                );
+              });
+              return readFirestorePublicationCosts(tx, store, {
+                kind: weekly.kind,
+                publicationKey: weekly.publicationKey,
+                messageId: message.id,
+                taskId: task.id,
+                cardKeys,
+                canonicalPublication: true,
+                noModelDispatch: true,
+                taskDone: task.status === 'done',
+              });
+            }
+            const publication = briefingCostPublication(message, task, agentId);
             if (!publication) return null;
             const eveningEvidence =
               publication.kind === 'evening-look-ahead'

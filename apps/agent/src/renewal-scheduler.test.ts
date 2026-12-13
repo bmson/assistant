@@ -30,6 +30,7 @@ import {
   FirestoreModelRoutingRepository,
   FirestoreScheduleRepository,
   FirestoreWorkspaceImprovementRepository,
+  firestoreBriefingCostPublications,
   firestoreSavedPulseDeliveryClaims,
   firestoreWeeklyRenewalSettings,
 } from '@assistant/firestore';
@@ -42,6 +43,7 @@ import {
   RENEWAL_DIGEST_MESSAGE_PART,
   RENEWAL_DIGEST_SCHEDULE,
   type Records,
+  savedScheduledPublicationClaims,
   WEATHER_IMPACT_EVENING_SCHEDULE,
   WEEKLY_RECONNECT_SCHEDULE,
   WEEKLY_RENEWAL_AUDIT,
@@ -51,6 +53,7 @@ import {
   weeklyCollectorDefinition,
   weeklyRenewalGrantKey,
   weeklyRenewalGrantRevision,
+  weeklyRenewalReceiptName,
 } from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { eq } from 'drizzle-orm';
@@ -707,6 +710,58 @@ describe('monthly and weekly renewals through the scheduler', () => {
               expect.objectContaining({ cursor: weekday?.id }),
             ]),
           );
+          if (store) {
+            for (const [task, notice, kind, at] of [
+              [sunday, sundayNotice, 'weekly-review', '2026-01-19T02:00:00.001Z'],
+              [monday, recovery, 'weekly-review', '2026-01-26T16:00:00.001Z'],
+              [exact, weekday, 'weekly-renewal-lead', '2026-01-29T02:00:00.001Z'],
+            ] as const) {
+              if (!notice) throw new Error('Missing saved weekly reminder');
+              const prefix = `weekly-renewal-delivery:${agentId}:`;
+              const receipt = weeklyReceipts.find(({ cursor }) => cursor === notice.id);
+              if (!receipt) throw new Error('Missing saved weekly receipt');
+              const momentKey = receipt.name.slice(prefix.length);
+              const publications = await firestoreBriefingCostPublications(store)(
+                agentId,
+                new Date(at),
+              );
+              const exactPublication = publications.find(({ taskId }) => taskId === task.id);
+              expect(exactPublication).toMatchObject({
+                kind,
+                messageId: notice.id,
+                noModelDispatch: true,
+                cardKeys: [momentKey],
+              });
+              if (!exactPublication) throw new Error('Missing verified weekly publication');
+              expect(savedScheduledPublicationClaims([exactPublication])).toEqual([
+                { kind, momentKey: exactPublication.publicationKey, hasSavedNotice: true },
+                { kind: 'weekly-renewal-reminder', momentKey, hasSavedNotice: true },
+              ]);
+              const costs = proactivePublishingCostsView([], [exactPublication]);
+              expect(costs.byKind).toEqual([
+                { label: 'Three-day renewal reminders', saved: 1, shared: 1, unknown: 0 },
+              ]);
+              if (task.id === exact.id) {
+                expect(costs.weekdayRenewals).toMatchObject({ saved: 1, known: 1, provenZero: 1 });
+                const ref = store.doc(
+                  'maintenanceCursors',
+                  weeklyRenewalReceiptName(agentId, momentKey),
+                );
+                await ref.update({ cursor: recovery?.id });
+                try {
+                  const mismatched = await firestoreBriefingCostPublications(store)(
+                    agentId,
+                    new Date(at),
+                  );
+                  expect(
+                    mismatched.find(({ messageId }) => messageId === notice.id)?.cardKeys,
+                  ).toEqual([]);
+                } finally {
+                  await ref.update({ cursor: notice.id });
+                }
+              }
+            }
+          }
           expect(await readDigest()).toEqual(januaryDigest);
           expect(await scheduleRepo.setOwnerEnabled(agentId, weekly.id, false)).toBe(true);
           const supplemental = await scheduleRepo.getByName(agentId, supplementalName);
