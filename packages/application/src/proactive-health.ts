@@ -181,6 +181,11 @@ const phoneHoldLabels = {
   'daily-cap': 'Daily alert limit',
 } as const;
 
+const phoneHoldKindLabels = {
+  ...pulseDeliveryLabels,
+  'scheduled-reminder': 'Scheduled reminders',
+};
+
 export async function pulsePhoneHoldsView(
   read: ReadPulsePhoneHoldClaims,
   agentId: string,
@@ -226,7 +231,7 @@ export async function pulsePhoneHoldsView(
         continue;
       }
       kindsByKey.set(moment.momentKey, moment.kind);
-      const kind = Object.hasOwn(pulseDeliveryLabels, moment.kind) ? moment.kind : 'other';
+      const kind = Object.hasOwn(phoneHoldKindLabels, moment.kind) ? moment.kind : 'other';
       const byReason = counts.get(kind) ?? { 'quiet-hours': 0, 'sleep-window': 0, 'daily-cap': 0 };
       byReason[reason]++;
       counts.set(kind, byReason);
@@ -238,7 +243,7 @@ export async function pulsePhoneHoldsView(
     return {
       total: kindsByKey.size,
       ...(unlinked.length ? { unlinked } : {}),
-      byKind: Object.entries(pulseDeliveryLabels).flatMap(([kind, label]) => {
+      byKind: Object.entries(phoneHoldKindLabels).flatMap(([kind, label]) => {
         const byReason = counts.get(kind);
         if (!byReason) return [];
         return [

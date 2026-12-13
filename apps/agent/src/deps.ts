@@ -684,6 +684,11 @@ export function policyGatedOutOfBand(
         ...(input.pulseMomentId && input.deliveryKey?.startsWith('pulse-notice:')
           ? { pulseOrigin: { momentId: input.pulseMomentId, deliveryKey: input.deliveryKey } }
           : {}),
+        ...(input.savedMessageTarget?.kind === 'reminder' &&
+        input.taskId &&
+        input.conversationId === input.savedMessageTarget.conversationId
+          ? { reminderOrigin: { ...input.savedMessageTarget, taskId: input.taskId } }
+          : {}),
         ...(input.deliveryKey?.startsWith('curiosity-notice:')
           ? { channel: curiosityNudgeChannel(input.deliveryKey) }
           : {}),

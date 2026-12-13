@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { pulseCardRatingsView } from '@assistant/application/proactive-health';
+import { pulseCardRatingsView, pulsePhoneHoldsView } from '@assistant/application/proactive-health';
 import { reminderOccurrences } from '@assistant/application/reminder-occurrences';
 import { claimTask, runDueSchedules } from '@assistant/core';
 import {
@@ -18,6 +18,7 @@ import {
   FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
   firestorePulseCardRatings,
+  firestorePulsePhoneHoldClaims,
   firestoreReminderOccurrenceActions,
 } from '@assistant/firestore';
 import {
@@ -34,6 +35,7 @@ import { disposeStore, emulatorStore } from '../../../packages/firestore/src/tes
 import { importWorkspaceBundle } from '../../../packages/firestore/src/workspace-migration.js';
 import { notifyOwnerByPush } from '../../../packages/modules/src/push/channel.js';
 import { capturePush, replayAmbientSleepAdmission } from './capture-push.fixture.js';
+import { policyGatedOutOfBand } from './deps.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 const hour = 3_600_000;
@@ -113,7 +115,6 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const notifyOwner: NonNullable<Parameters<typeof runCodeJob>[0]['notifyOwner']> = async (
           input,
         ) => {
-          notifications.push(input);
           const outcome = await notifyOwnerByPush(
             {
               owner: async () => ({ id: owner, name: 'Fictional owner', timezone: 'UTC' }),
@@ -135,13 +136,23 @@ for (const driver of ['postgres', 'firestore'] as const) {
           return outcome;
         };
         const runtime = { db: (db ?? {}) as Db, router: {} as never, persistence, notifyOwner };
-        const runTask = async (taskId: string) => {
+        const runTask = async (taskId: string, notify = notifyOwner) => {
           const task = await claimTask(persistence.tasks, taskId);
           if (!task) throw new Error('Missing scheduled task lease');
-          return runCodeJob(runtime, 'reminder.notify', task);
+          return runCodeJob(
+            {
+              ...runtime,
+              notifyOwner: (input) => {
+                notifications.push(input);
+                return notify(input);
+              },
+            },
+            'reminder.notify',
+            task,
+          );
         };
         const due = () => runDueSchedules(scheduler, 'UTC', { now, isJobEnabled: () => true });
-        async function parent() {
+        async function parent(notify = notifyOwner) {
           const schedule = await scheduler.ensure({
             agentId: owner,
             name: `reminder:test-${randomUUID()}`,
@@ -157,7 +168,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           });
           const [tick] = await due();
           if (!tick) throw new Error('Expected original scheduled occurrence');
-          await runTask(tick.taskId);
+          await runTask(tick.taskId, notify);
           const target = notifications.at(-1)?.savedMessageTarget;
           if (!target?.reminderOccurrenceActions)
             throw new Error('Expected committed actionable notification');
@@ -372,6 +383,63 @@ for (const driver of ['postgres', 'firestore'] as const) {
           await actions.decide(completed.target, choice(completed.target, 'snooze')),
         ).toBeNull();
         expect(await readSchedule(reminderFollowUpScheduleId(completed.target))).toBeUndefined();
+
+        if (store) {
+          if (!persistence.nudgePolicy) throw new Error('Missing notification policy');
+          const notifier = policyGatedOutOfBand(
+            persistence.nudgePolicy,
+            async () => ({ id: owner, timezone: 'UTC' }),
+            {
+              notifyOwner: (input) =>
+                notifyOwner({ ...input, conversationId: input.conversationId ?? null }),
+              notifyApprovals: async () => {},
+            },
+          );
+          const holds = (agentId = owner) =>
+            pulsePhoneHoldsView(firestorePulsePhoneHoldClaims(store), agentId, new Date(+now + 1));
+          const prefs = store.doc('notificationPrefs', owner);
+          const pushed = pushes.length;
+          await prefs.set({ agentId: owner, quietStartMin: 0, quietEndMin: 1439 });
+          const quiet = await parent(notifier.notifyOwner);
+          expect(await readMessage(quiet.target.messageId)).toMatchObject({ taskId: quiet.taskId });
+          const original = notifications.at(-1);
+          if (!original) throw new Error('Missing reminder notification request');
+          expect(await notifier.notifyOwner(original)).toEqual({
+            legs: [{ channel: 'out-of-band', status: 'held', reason: 'quiet-hours' }],
+          });
+          await prefs.set({ agentId: owner, ambientDailyCap: 0 });
+          const capped = await parent(notifier.notifyOwner);
+          expect(await readMessage(capped.target.messageId)).toMatchObject({
+            taskId: capped.taskId,
+          });
+          await prefs.set({ agentId: owner, sleepStartMin: 12 * 60, sleepEndMin: 6 * 60 });
+          const sleeping = await parent(notifier.notifyOwner);
+          expect(await readMessage(sleeping.target.messageId)).toMatchObject({
+            taskId: sleeping.taskId,
+          });
+          expect(pushes).toHaveLength(pushed);
+          await prefs.delete();
+          await parent(notifier.notifyOwner);
+          expect(pushes).toHaveLength(pushed + 1);
+          expect(await holds()).toEqual({
+            total: 3,
+            byKind: [
+              {
+                label: 'Scheduled reminders',
+                reasons: [
+                  { label: 'Quiet hours', count: 1 },
+                  { label: 'Sleep window', count: 1 },
+                  { label: 'Daily alert limit', count: 1 },
+                ],
+              },
+            ],
+          });
+          expect(await holds(randomUUID())).toEqual({ total: 0, byKind: [] });
+          await store.doc('messages', quiet.target.messageId).update({ hiddenAt: now });
+          await store.doc('messages', capped.target.messageId).delete();
+          await store.doc('messages', sleeping.target.messageId).delete();
+          expect(await holds()).toEqual({ total: 0, byKind: [] });
+        }
       } finally {
         vi.useRealTimers();
         if (sql) await sql.close();

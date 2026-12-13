@@ -18,7 +18,12 @@ import {
   watchdogHoldOutboxKey,
 } from '@assistant/persistence';
 import { isEmulatorClosedTransaction } from './emulator-transaction.js';
+import { readReminderPingReceipt } from './reminder-cost-publications.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
+
+export type FirestoreProactivePing = Records['proactivePings'] & {
+  reminderReceiptId?: string | null;
+};
 
 function optionalMinutes(value: unknown): number | null {
   if (value === null || value === undefined) return null;
@@ -183,6 +188,11 @@ export class FirestoreNudgePolicyRepository implements NudgePolicyRepository {
             }
           }
 
+          const reminderReceiptId =
+            !decision.deliver && decision.reason && !pulseMomentId && opts.reminderOrigin
+              ? await readReminderPingReceipt(tx, this.store, agent.id, opts.reminderOrigin)
+              : null;
+
           // All reads precede writes; the callback has no external side effects.
           if (midnight)
             tx.set(this.store.doc('coordination', `ambient-pings:${agent.id}`), {
@@ -201,6 +211,7 @@ export class FirestoreNudgePolicyRepository implements NudgePolicyRepository {
               delivered: decision.deliver,
               reason: decision.reason ?? null,
               ...(pulseMomentId ? { pulseMomentId } : {}),
+              ...(reminderReceiptId ? { reminderReceiptId } : {}),
               // The evaluation's own clock, as in PostgreSQL: a caller pinning
               // `now` lands its row inside the day it judged.
               createdAt: now,
