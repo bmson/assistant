@@ -2,6 +2,7 @@
 
 import type { PulseMailFeedbackReason } from '@assistant/persistence';
 import { useEffect, useRef, useState } from 'react';
+import { savedSnoozeTimeLabel } from '@/lib/saved-card-time';
 import { chip } from '@/lib/ui';
 
 type Decision = 'snooze' | 'resolve' | 'reopen';
@@ -41,6 +42,7 @@ export function PulseMailActions({
   const generation = useRef(0);
   const inFlight = useRef(false);
   const wake = state?.status === 'snoozed' ? state.snoozedUntil : null;
+  const wakeLabel = savedSnoozeTimeLabel(wake, timeZone);
 
   async function read(init?: RequestInit): Promise<Readback> {
     const response = await fetch(url, { cache: 'no-store', ...init });
@@ -194,14 +196,9 @@ export function PulseMailActions({
           </button>
         </>
       ) : null}
-      {wake ? (
+      {state?.status === 'snoozed' ? (
         <span role="status" className="text-sm text-muted">
-          Snoozed until{' '}
-          {new Intl.DateTimeFormat(undefined, {
-            dateStyle: 'medium',
-            timeStyle: 'short',
-            timeZone,
-          }).format(new Date(wake))}
+          {wakeLabel ? `Snoozed until ${wakeLabel}` : 'Snoozed'}
         </span>
       ) : null}
       {feedback ? (

@@ -4343,7 +4343,7 @@ struct RichResponseCards: View {
             }
             if let messageId = savedMessageId, let model,
                id.hasPrefix("evening-commitment:") || id.hasPrefix("commitment-due:") {
-                SavedCommitmentCardAction(timeZone: timeZone ?? .current) { action in
+                SavedCommitmentCardAction(ownerTimeZone: ownerZone) { action in
                     try await model.savedCommitmentCard(messageId: messageId, cardId: id, action: action)
                 }
                 .id("\(messageId)/\(id)")
@@ -4355,7 +4355,7 @@ struct RichResponseCards: View {
                 .id("\(messageId)/\(id)")
             }
             if let context = pulseMailContext, context.cardId == id {
-                PulseMailCardActions(context: context, timeZone: timeZone ?? .current)
+                PulseMailCardActions(context: context, ownerTimeZone: ownerZone)
                     .id(context.messageId)
             }
             if pulseRatingCardIDs.contains(id), let messageId = savedMessageId, let model {
