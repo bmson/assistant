@@ -11,6 +11,7 @@ import {
 } from '@assistant/persistence';
 
 const labels = {
+  'application-confirmation-result': 'Application confirmation results',
   curiosity: 'Curiosity questions',
   'morning-briefing': 'Morning Briefing',
   'scheduled-reminder': 'Scheduled reminders',
