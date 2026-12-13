@@ -80,6 +80,7 @@ import { runFirestoreSweep } from './firestore-sweep.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 import { runPostgresSweep } from './postgres-sweep.js';
 import * as renewalAudit from './weekly-renewal-audit.js';
+import { firestoreWeeklyRenewals, postgresWeeklyRenewals } from './weekly-renewal-reminders.js';
 import { weeklyReviewJob } from './weekly-review-job.js';
 import { prospectiveSettingsBrowser } from './weekly-signal-prospective-browser.fixture.js';
 
@@ -687,9 +688,9 @@ describe('monthly and weekly renewals through the scheduler', () => {
             sectionItems(parts, 'Renewing in three days').map(({ source }) => source?.href);
           const logisticsTitles = (parts: unknown) =>
             sectionItems(parts, 'Week-ahead logistics').map(({ title }) => title);
-          const crowdedReview = (weekStart: string) => {
+          const crowdedReview = (weekStart: string, mix: 'mixed' | 'care-only' = 'mixed') => {
             const first = Date.parse(`${weekStart}T15:00:00Z`);
-            const events = Array.from({ length: 4 }, (_, index) => {
+            const events = Array.from({ length: mix === 'mixed' ? 4 : 0 }, (_, index) => {
               const start = first + index * 90 * 60_000;
               return ['Activity', 'Appointment'].map((kind, side) => ({
                 summary: `Fixture ${kind} ${index + 1}`,
@@ -705,10 +706,14 @@ describe('monthly and weekly renewals through the scheduler', () => {
               }));
             }).flat();
             const readCare: NonNullable<Parameters<typeof weeklyReviewJob>[4]> = async () => {
-              const gaps = [20, 21, 22].map((hour) => ({
-                start: `${weekStart}T${hour}:00:00Z`,
-                end: `${weekStart}T${hour}:30:00Z`,
-              }));
+              const firstGap = mix === 'mixed' ? 20 : 16;
+              const gaps = Array.from({ length: 23 - firstGap }, (_, index) => {
+                const hour = firstGap + index;
+                return {
+                  start: `${weekStart}T${hour}:00:00Z`,
+                  end: `${weekStart}T${hour}:30:00Z`,
+                };
+              });
               return {
                 revision: 'fixture-care-revision',
                 expiresAt: new Date(`${weekStart}T23:00:00Z`),
@@ -724,7 +729,7 @@ describe('monthly and weekly renewals through the scheduler', () => {
                     camp: 'none',
                     coverage: 'uncovered',
                     requiredCare: {
-                      start: `${weekStart}T20:00:00Z`,
+                      start: `${weekStart}T${firstGap}:00:00Z`,
                       end: `${weekStart}T22:30:00Z`,
                     },
                     gaps,
@@ -1253,6 +1258,40 @@ describe('monthly and weekly renewals through the scheduler', () => {
           for (const withheld of [withdrawnMail, duplicate, oldPrice, ...ambiguous])
             expect(nextDigest?.text).not.toContain(withheld);
           expect(await ledger()).toEqual(['renewal:digest:2026-01', 'renewal:digest:2026-02']);
+
+          const careOnlyMail = await admit('SYN-WEEKLY-CARE-ONLY', '2026-02-04');
+          expect(await scheduleRepo.setOwnerEnabled(agentId, weekly.id, true)).toBe(true);
+          await runScheduleBatch(scheduleRepo, timeZone, { now });
+          const careOnly = await weeklyTask('2026-02-02T02:00:00Z');
+          const owner = { agentId, timeZone };
+          const available = store
+            ? await firestoreWeeklyRenewals(store, owner, grantKey, now)
+            : await postgresWeeklyRenewals(db, owner, grantKey, now);
+          const renewal = available.items.find(
+            ({ fence }) => fence.providerMessageId === careOnlyMail,
+          );
+          if (!renewal) throw new Error('Missing eligible care-only renewal');
+          expect(
+            await executeCrowdedReview(careOnly, crowdedReview('2026-02-02', 'care-only')),
+          ).toMatchObject({ outcome: 'done', detail: 'Weekly review saved' });
+          const [careOnlyNotice] = await readWeekly(careOnly.id);
+          expect(logisticsTitles(careOnlyNotice?.parts)).toEqual(
+            Array.from({ length: 7 }, () => 'Fixture child · Care coverage needed'),
+          );
+          expect(renewalLinks(careOnlyNotice?.parts)).toEqual([]);
+          const careOnlyReceipt = weeklyRenewalReceiptName(agentId, renewal.key);
+          if (store)
+            expect((await store.doc('maintenanceCursors', careOnlyReceipt).get()).exists).toBe(
+              false,
+            );
+          else
+            expect(
+              await db
+                .select()
+                .from(maintenanceCursors)
+                .where(eq(maintenanceCursors.name, careOnlyReceipt)),
+            ).toEqual([]);
+          expect(await scheduleRepo.setOwnerEnabled(agentId, weekly.id, false)).toBe(true);
 
           const revokedMail = await admit('SYN-MAR-01', '2026-03-21');
           const march = await runSlot('2026-03-01T17:00:00Z');

@@ -450,6 +450,7 @@ async function runWeeklyReview(
   const schoolChildren = new Set(care?.schoolAuthorities?.map(({ childId }) => childId));
   const unknownCoverage = ' Care coverage is unverified.';
   const { monday, lastDay, scope } = window;
+  const scheduledReviewDay = fullReview ? ownerLocalDay(timeZone, window.dueAt) : null;
 
   // The final provider read precedes the transaction, which fences local authority and evidence age.
   const school = !fullReview
@@ -736,8 +737,7 @@ async function runWeeklyReview(
     // Reserve one slot for an exact renewal after source and receipt validation,
     // keeping time-sensitive care and the order of the other logistics findings.
     if (
-      fullReview &&
-      today === ownerLocalDay(timeZone, window.dueAt) &&
+      today === scheduledReviewDay &&
       dueRenewals.length &&
       items.length === weeklyReviewItemLimit
     ) {
