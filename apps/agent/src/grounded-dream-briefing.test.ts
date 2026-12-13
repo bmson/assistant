@@ -1912,6 +1912,10 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             expect(await action(exact)).toEqual(closed);
 
             const savedBinding = await store.doc('pulseCardRatings', exact.messageId).get();
+            const deliveredAt = decodeRecord<{ deliveredAt?: Date }>(
+              savedBinding.data(),
+            )?.deliveredAt;
+            if (!(deliveredAt instanceof Date)) throw new Error('Missing rating delivery time');
             const savedRows = savedBinding.get('cards');
             expect(savedRows).toEqual(
               expect.arrayContaining([
@@ -1929,7 +1933,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               (
                 await read({
                   agentId,
-                  since: ordinaryPublished.receipt.createdAt,
+                  since: deliveredAt,
                   until,
                   limit: 100,
                   source: 'morning-stack',
