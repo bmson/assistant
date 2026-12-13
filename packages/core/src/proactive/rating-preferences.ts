@@ -27,8 +27,7 @@ export async function readRatingPreferences(
   for (const { kind, verdict, snoozed } of votes) {
     const eligible =
       source === 'pulse' ? isPulseRatingKind(kind) : rankedMorningRatingKinds.has(kind);
-    const isSnooze = source === 'pulse' && snoozed === true;
-    if (!eligible || (!isPulseCardVerdict(verdict) && !isSnooze)) continue;
+    if (!eligible || (!isPulseCardVerdict(verdict) && snoozed !== true)) continue;
     const tally = counts.get(kind) ?? { useful: 0, notUseful: 0, snoozed: 0 };
     if (verdict === 'useful') tally.useful++;
     else if (verdict === 'not_useful') tally.notUseful++;

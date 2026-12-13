@@ -13,6 +13,7 @@ const cardSchema = z.object({
     title: z.string(),
     details: z.array(z.object({ label: z.string(), value: z.string() })),
     deliveryDecision: z.unknown().optional(),
+    lastDeliverySnooze: z.unknown().optional(),
   }),
 });
 
@@ -28,9 +29,14 @@ export const deliveryNoticeChoice = z
   })
   .strict();
 
+const snoozeDecision = deliveryNoticeChoice.extend({
+  decision: z.literal('snooze'),
+  snoozedUntil: z.iso.datetime(),
+});
 const decisionSchema = deliveryNoticeChoice.extend({
   snoozedUntil: z.iso.datetime().nullable(),
 });
+const DELIVERY_SNOOZE_MS = 30 * 60_000;
 
 export type DeliveryNoticeChoice = z.infer<typeof deliveryNoticeChoice>;
 export type DeliveryNoticeState = {
@@ -65,7 +71,14 @@ function readDeliveryNoticeCard(parts: readonly unknown[], cardId: string) {
   if (dates.length !== 1 || !date.success) return null;
   const decision = decisionSchema.safeParse(data.deliveryDecision);
   if (data.deliveryDecision !== undefined && !decision.success) return null;
-  return { data, index, date: date.data, decision: decision.success ? decision.data : null };
+  const priorSnooze = snoozeDecision.safeParse(data.lastDeliverySnooze);
+  return {
+    data,
+    index,
+    date: date.data,
+    decision: decision.success ? decision.data : null,
+    lastSnooze: priorSnooze.success ? priorSnooze.data : null,
+  };
 }
 
 /** Only the sole shipment with an exact actionable card in the published message gets buttons. */
@@ -97,7 +110,7 @@ export function savedDeliveryNotice(
     return null;
   const match = readDeliveryNoticeCard(message.parts, target.cardId);
   if (!match) return null;
-  const { data, index, date, decision } = match;
+  const { data, index, date, decision, lastSnooze } = match;
   return {
     index,
     parts: message.parts as unknown[],
@@ -106,10 +119,26 @@ export function savedDeliveryNotice(
     channelMessageId: data.id.slice('delivery-today:'.length),
     momentKey: data.id,
     decision,
+    lastSnooze,
   };
 }
 
 type Notice = NonNullable<ReturnType<typeof savedDeliveryNotice>>;
+
+/** A later Done preserves the exact preceding Snooze as historical feedback. */
+export function savedDeliverySnoozedAt(notice: Notice | null): number | undefined {
+  const decision = notice?.decision;
+  if (decision?.decision === 'snooze' && decision.snoozedUntil)
+    return Date.parse(decision.snoozedUntil) - DELIVERY_SNOOZE_MS;
+  const last = notice?.lastSnooze;
+  if (
+    decision?.decision === 'done' &&
+    last &&
+    last.expectedVersion + 1 === decision.expectedVersion &&
+    last.operationId !== decision.operationId
+  )
+    return Date.parse(last.snoozedUntil) - DELIVERY_SNOOZE_MS;
+}
 
 export function deliveryNoticeSignalIds(ingest: Records['emailIngest'], text: string) {
   const fact =
@@ -162,7 +191,7 @@ export function decideSavedDeliveryNotice(
   now: Date,
   timeZone: string,
 ): { state: DeliveryNoticeState; parts?: unknown[] } {
-  const until = new Date(now.getTime() + 30 * 60_000);
+  const until = new Date(now.getTime() + DELIVERY_SNOOZE_MS);
   const today = localDay(now, timeZone) === notice.date;
   const canSnooze = today && localDay(until, timeZone) === notice.date;
   const read = (decision: Notice['decision']): DeliveryNoticeState => ({
@@ -194,8 +223,21 @@ export function decideSavedDeliveryNotice(
     ...choice,
     snoozedUntil: choice.decision === 'snooze' ? until.toISOString() : null,
   };
+  const lastDeliverySnooze =
+    choice.decision === 'done' &&
+    notice.decision?.decision === 'snooze' &&
+    notice.decision.snoozedUntil
+      ? notice.decision
+      : undefined;
   const part = notice.parts[notice.index] as { data: object };
   const parts = notice.parts.slice();
-  parts[notice.index] = { ...part, data: { ...part.data, deliveryDecision: decision } };
+  parts[notice.index] = {
+    ...part,
+    data: {
+      ...part.data,
+      deliveryDecision: decision,
+      ...(lastDeliverySnooze ? { lastDeliverySnooze } : {}),
+    },
+  };
   return { state: read(decision), parts };
 }

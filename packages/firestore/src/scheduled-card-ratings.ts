@@ -12,6 +12,8 @@ import {
   reminderDeliveryReceiptKey,
   type ScheduledCardRatingSource,
   sameBirthdayGift,
+  savedDeliveryNotice,
+  savedDeliverySnoozedAt,
   scheduledBriefingIdentity,
   scheduledRatingCards,
   storedBirthdayGiftReference,
@@ -244,6 +246,17 @@ export async function readScheduledCardRatings(
           !(card.feedback.savedAt instanceof Date)))
     )
       return [];
-    return [{ card, kind, index }];
+    const snoozedAt =
+      binding.source === 'morning-stack' && kind === 'delivery-today'
+        ? savedDeliverySnoozedAt(
+            savedDeliveryNotice(message, task, {
+              agentId,
+              conversationId: message.conversationId,
+              messageId: message.id,
+              cardId,
+            }),
+          )
+        : undefined;
+    return [{ card, kind, index, snoozedAt }];
   });
 }

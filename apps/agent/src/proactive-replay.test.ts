@@ -4,7 +4,7 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 import type { ClientHttp2Session } from 'node:http2';
 import { join } from 'node:path';
 import { getChatConversationView } from '@assistant/application/chat';
-import { loadConfig } from '@assistant/config';
+import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { runBriefing, runDueSchedules } from '@assistant/core';
 import { runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
@@ -30,6 +30,7 @@ import {
   createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
+  firestoreBillNotice,
   firestoreDeliveryNotice,
   readFirestoreRenewalSource,
 } from '@assistant/firestore';
@@ -51,6 +52,7 @@ import {
   prepareRenewalSignal,
   type Records,
   type SavedMessageNotificationTarget,
+  savedMorningStackParts,
   WEEKLY_REVIEW_SCHEDULE,
   WEEKLY_REVIEW_TEMPLATE_KEY,
 } from '@assistant/persistence';
@@ -59,6 +61,7 @@ import { and, eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import type { ProactiveNotifier } from '../../../packages/core/src/proactive/notify.js';
 import { postgresPulseRepository, runPulse } from '../../../packages/core/src/proactive/pulse.js';
+import { readRatingPreferences } from '../../../packages/core/src/proactive/rating-preferences.js';
 import {
   decodeRecord,
   encodeRecord,
@@ -862,6 +865,36 @@ describe('frozen proactive replay', () => {
             ]),
           );
 
+          if (store) {
+            clock = at(22 * 60 + 1);
+            const scope = {
+              conversationId: billConversation,
+              messageId: billTarget.messageId,
+              cardId: `bill-due:${invoice.fact.identity}`,
+            };
+            const choice = { operationId: randomUUID(), expectedVersion: 0 };
+            const saved = await firestoreBillNotice(store, agentId, scope, choice);
+            expect(saved).toMatchObject({ status: 'snoozed', version: 1, receipt: choice });
+            expect(await firestoreBillNotice(store, agentId, scope, choice)).toEqual(saved);
+            const cutoff = new Date(+clock + 1);
+            const read = activePulse?.readCardRatings;
+            expect(
+              (await readRatingPreferences(read, agentId, clock, 'pulse')).has('bill-due'),
+            ).toBe(false);
+            expect(
+              (await readRatingPreferences(read, agentId, cutoff, 'pulse')).get('bill-due'),
+            ).toBeCloseTo(1 - 0.2 / 3);
+            expect(
+              (await readRatingPreferences(read, agentId, cutoff, 'morning-stack')).has('bill-due'),
+            ).toBe(false);
+            console.log(
+              'D1_PULSE_INVOICE_SNOOZE_RANK',
+              JSON.stringify({
+                messageId: scope.messageId,
+                operationId: choice.operationId,
+              }),
+            );
+          }
           clock = at(22 * 60 + 5);
           await addBillMail(
             'Payment received in full for invoice SYN-105: USD 42.15. Balance due: USD 0.00.',
@@ -1682,13 +1715,29 @@ describe('frozen proactive replay', () => {
             });
             expect(await readOrDecide(target)).toEqual(doneReceipt);
             expect(await readOrDecide({ ...target, choice: done })).toEqual(doneReceipt);
+            const savedDecision = {
+              deliveryDecision: { ...done, snoozedUntil: null },
+              lastDeliverySnooze: { ...snooze, snoozedUntil: '2026-12-12T16:15:00.000Z' },
+            };
+            if (store) {
+              const cutoff = new Date(+clock + 1);
+              const read = persistence.pulse?.readCardRatings;
+              expect(
+                (await readRatingPreferences(read, agentId, cutoff, 'morning-stack')).get(
+                  'delivery-today',
+                ),
+              ).toBeCloseTo(1 - 0.2 / 3);
+              expect(
+                (await readRatingPreferences(read, agentId, cutoff, 'pulse')).has('delivery-today'),
+              ).toBe(false);
+            }
             const persisted = await readMessageParts(messageId);
             expect(persisted).toContainEqual(
               expect.objectContaining({
                 type: 'data-card',
                 data: expect.objectContaining({
                   id: cardId,
-                  deliveryDecision: { ...done, snoozedUntil: null },
+                  ...savedDecision,
                 }),
               }),
             );
@@ -1698,7 +1747,7 @@ describe('frozen proactive replay', () => {
                 return stored.data?.id === cardId
                   ? {
                       ...stored,
-                      data: { ...stored.data, deliveryDecision: { ...done, snoozedUntil: null } },
+                      data: { ...stored.data, ...savedDecision },
                     }
                   : part;
               }),
@@ -1777,14 +1826,92 @@ describe('frozen proactive replay', () => {
             );
             const laterTask = laterTasks.find((task) => task?.agentId === agentId);
             if (!laterTask) throw new Error('Expected another saved briefing task');
-            const laterBriefing = await deliveryBriefing(
-              { taskId: laterTask.id, trigger: laterTask.trigger },
-              true,
-            );
+            const sourceConversationId = randomUUID();
+            const sourceMessageId = randomUUID();
+            const competitor = {
+              id: randomUUID(),
+              agentId,
+              conversationId: sourceConversationId,
+              sourceMessageId,
+              sourceOccurrenceKey: `v1:${agentId}:${sourceConversationId}:promise:${sourceMessageId}`,
+              title: 'Return the fictional tournament supplies',
+              kind: 'promise',
+              nextAction: 'Return the labeled kit',
+              details: '',
+              confidence: '1.00',
+              contentHash: randomUUID(),
+              status: 'open',
+              dueAt: new Date('2026-12-19T15:45:00.000Z'),
+              createdAt: clock,
+              updatedAt: clock,
+              resolvedAt: null,
+              snoozedUntil: null,
+            };
+            const rankFlag = 'PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED';
+            const previousRanking = process.env[rankFlag];
+            if (store) {
+              await store.doc('conversations', sourceConversationId).set(
+                encodeRecord({
+                  id: sourceConversationId,
+                  agentId,
+                  channel: 'chat',
+                  trust: 'owner',
+                  isPrimary: false,
+                  createdAt: clock,
+                  updatedAt: clock,
+                }),
+              );
+              await store.doc('messages', sourceMessageId).set(
+                encodeRecord({
+                  id: sourceMessageId,
+                  conversationId: sourceConversationId,
+                  role: 'user',
+                  origin: 'owner',
+                  text: 'I will return the labeled kit after the fictional tournament.',
+                  parts: [],
+                  hiddenAt: null,
+                  createdAt: clock,
+                }),
+              );
+              await store.doc('commitments', competitor.id).set(encodeRecord(competitor));
+              vi.stubEnv(rankFlag, 'true');
+              resetConfigForTest();
+            }
+            let laterBriefing: Awaited<ReturnType<typeof deliveryBriefing>>;
+            try {
+              laterBriefing = await deliveryBriefing(
+                { taskId: laterTask.id, trigger: laterTask.trigger },
+                true,
+              );
+            } finally {
+              if (store) {
+                vi.stubEnv(rankFlag, previousRanking);
+                resetConfigForTest();
+                await store.doc('commitments', competitor.id).delete();
+              }
+            }
             if (laterBriefing.outcome?.kind !== 'delivered')
               throw new Error('Expected another saved shipment');
             const laterPush = notifyOwner.mock.lastCall?.[0];
             const laterCardId = `delivery-today:${laterMail.channelMessageId}`;
+            if (store) {
+              const nextParts = await readMessageParts(laterBriefing.outcome.messageId);
+              const cards = savedMorningStackParts(nextParts, laterTask.id)?.cards ?? [];
+              const commitmentIndex = cards.findIndex(({ title }) => title === competitor.title);
+              expect(commitmentIndex).toBeGreaterThanOrEqual(0);
+              expect(cards.findIndex(({ id }) => id === laterCardId)).toBeGreaterThan(
+                commitmentIndex,
+              );
+              console.log(
+                'D1_MORNING_SHIPMENT_SNOOZE_RANK',
+                JSON.stringify({
+                  shipmentMessageId: messageId,
+                  operationId: snooze.operationId,
+                  rankedMessageId: laterBriefing.outcome.messageId,
+                  cardOrder: cards.map(({ id }) => id),
+                }),
+              );
+            }
             expect(laterPush?.shipmentTarget).toEqual({
               agentId,
               messageId: laterBriefing.outcome.messageId,
