@@ -82,11 +82,12 @@ function bookingFacts(booking: Booking): string[] {
   });
 }
 
-export function composeSweepRecovery(
+function composeSweepRecovery(
   recovery: SweepRecovery,
   mail: Mail[],
   bookings: Booking[],
-  calendar: CalendarDigestEvidence = unavailableCalendar,
+  calendar: CalendarDigestEvidence,
+  reportedMailKeys: ReadonlySet<string>,
 ) {
   const changed = new Map(
     bookings
@@ -118,7 +119,11 @@ export function composeSweepRecovery(
       const booking = changed.get(row.channelMessageId);
       const facts = booking ? [...new Set(bookingFacts(booking))] : [];
       if (facts.length === 1 && facts[0] && calendarFactCounts.get(facts[0]) === 1) return false;
-      return Boolean(booking) || Number(row.importance) >= MIN_IMPORTANCE;
+      return (
+        Boolean(booking) ||
+        (Number(row.importance) >= MIN_IMPORTANCE &&
+          (row.securityIncidentId || !reportedMailKeys.has(`mail-action:${row.channelMessageId}`)))
+      );
     })
     .sort(
       (a, b) =>
@@ -127,6 +132,7 @@ export function composeSweepRecovery(
         a.channelMessageId.localeCompare(b.channelMessageId),
     );
   const seenThreads = new Set<string>();
+  const recoveryMailKeys: string[] = [];
   const lines: string[] = [];
   for (const row of items) {
     if (lines.length + calendarLines.length >= DIGEST_LIMIT) break;
@@ -158,9 +164,11 @@ export function composeSweepRecovery(
           ? 'Booking rescheduled'
           : 'Important mail';
     lines.push(`- ${label} · ${subject}`);
+    if (!lifecycle && !row.securityIncidentId)
+      recoveryMailKeys.push(`mail-action:${row.channelMessageId}`);
     if (lines.length === DIGEST_LIMIT) break;
   }
-  return [
+  const text = [
     'While I was away',
     `Scheduled checks resumed after a gap of ${Math.round((recovery.toMs - recovery.fromMs) / 60_000)} minutes.`,
     ...(calendarLines.length
@@ -182,6 +190,7 @@ export function composeSweepRecovery(
         ? []
         : ['I found no additional booking changes or important mail in the records I checked.']),
   ].join('\n');
+  return { text, recoveryMailKeys };
 }
 
 async function readCalendarRecovery(
@@ -232,36 +241,58 @@ async function publishRecovery(
   load: (
     fence: string | null,
   ) => Promise<{ mail: Mail[]; bookings: Booking[]; calendar: CalendarDigestEvidence }>,
+  reportedMail: (keys: string[]) => Promise<string[]>,
 ) {
   const observationFence = await admission.observationFence(agentId);
   const { mail, bookings, calendar } = await load(observationFence);
   const key = `sweep-recovery:${recovery.fromMs}`;
-  const result = await admission.admitNotice({
-    agentId,
-    now,
-    observationFence,
-    pacing: { gapSince: now, windowSince: now, dailyCap: 0 },
-    moment: { kind: 'sweep-recovery', key, summary: 'Scheduled checks resumed' },
-    notice: {
-      text: composeSweepRecovery(recovery, mail, bookings, calendar),
-      extraParts: [
-        {
-          type: 'data-card',
-          data: {
-            kind: 'proactive-alert',
-            id: key,
-            category: 'activity',
-            urgencyLabel: 'Catch-up',
-            title: 'Scheduled checks resumed',
-            accompaniesProse: true,
-            summary: calendar.covered
-              ? 'See the saved changes and important mail from the gap.'
-              : 'Calendar coverage was incomplete during the gap.',
+  const candidateKeys = [
+    ...new Set(
+      eligibleMail(mail, recovery)
+        .filter((row) => Number(row.importance) >= MIN_IMPORTANCE && !row.securityIncidentId)
+        .map((row) => `mail-action:${row.channelMessageId}`),
+    ),
+  ];
+  const attempt = async () => {
+    const previous = new Set(candidateKeys.length ? await reportedMail(candidateKeys) : []);
+    const { text, recoveryMailKeys } = composeSweepRecovery(
+      recovery,
+      mail,
+      bookings,
+      calendar,
+      previous,
+    );
+    return admission.admitNotice({
+      agentId,
+      now,
+      observationFence,
+      pacing: { gapSince: now, windowSince: now, dailyCap: 0 },
+      moment: { kind: 'sweep-recovery', key, summary: 'Scheduled checks resumed' },
+      recoveryMailKeys,
+      notice: {
+        text,
+        extraParts: [
+          {
+            type: 'data-card',
+            data: {
+              kind: 'proactive-alert',
+              id: key,
+              category: 'activity',
+              urgencyLabel: 'Catch-up',
+              title: 'Scheduled checks resumed',
+              accompaniesProse: true,
+              summary: calendar.covered
+                ? 'See the saved changes and important mail from the gap.'
+                : 'Calendar coverage was incomplete during the gap.',
+            },
           },
-        },
-      ],
-    },
-  });
+        ],
+      },
+    });
+  };
+  const first = await attempt();
+  // A concurrent Pulse may publish between the report read and catch-up admission.
+  const result = first.status === 'stale-source' ? await attempt() : first;
   if (result.status === 'persisted') {
     await notify?.({
       text: 'Scheduled checks resumed. Your catch-up is ready in chat.',
@@ -348,6 +379,15 @@ export async function publishPostgresSweepRecovery(
         : [];
       return { mail, bookings, calendar: await calendarRead };
     },
+    async (keys) =>
+      (
+        await db
+          .select({ key: proactiveMoments.momentKey })
+          .from(proactiveMoments)
+          .where(
+            and(eq(proactiveMoments.agentId, agentId), inArray(proactiveMoments.momentKey, keys)),
+          )
+      ).map(({ key }) => key),
   );
 }
 
@@ -359,42 +399,58 @@ export function publishFirestoreSweepRecovery(
   notify?: OwnerNotifier['notifyOwner'],
 ) {
   const pulse = new FirestorePulseRepository(store);
-  return publishRecovery(pulse, agentId, recovery, now, notify, async (fence) => {
-    const calendarRead = readCalendarRecovery(agentId, recovery, fence, pulse, async () =>
-      (await store.doc('maintenanceCursors', calendarRecoveryCursor(agentId)).get()).get('cursor'),
-    );
-    const snapshot = await store
-      .collection('emailIngest')
-      .where('agentId', '==', agentId)
-      .where('providerReceivedAt', '>', new Date(recovery.fromMs))
-      .where('providerReceivedAt', '<=', new Date(recovery.toMs))
-      .orderBy('providerReceivedAt', 'desc')
-      .limit(SOURCE_LIMIT)
-      .get();
-    const mail = snapshot.docs.flatMap((doc) => {
-      const row = decodeRecord<Mail>(doc.data());
-      return row.agentId === agentId && typeof row.id === 'string' && documentKey(row.id) === doc.id
-        ? [row]
-        : [];
-    });
-    const candidates = eligibleMail(mail, recovery);
-    const sourceIds = [...new Set(candidates.map((row) => row.channelMessageId))];
-    const bookings: Booking[] = [];
-    // Firestore accepts up to 30 values per 'in' query.
-    for (let offset = 0; offset < sourceIds.length; offset += 30) {
-      const rows = await store
-        .collection('emailBookingOccurrences')
+  return publishRecovery(
+    pulse,
+    agentId,
+    recovery,
+    now,
+    notify,
+    async (fence) => {
+      const calendarRead = readCalendarRecovery(agentId, recovery, fence, pulse, async () =>
+        (await store.doc('maintenanceCursors', calendarRecoveryCursor(agentId)).get()).get(
+          'cursor',
+        ),
+      );
+      const snapshot = await store
+        .collection('emailIngest')
         .where('agentId', '==', agentId)
-        .where('sourceChannelMessageId', 'in', sourceIds.slice(offset, offset + 30))
+        .where('providerReceivedAt', '>', new Date(recovery.fromMs))
+        .where('providerReceivedAt', '<=', new Date(recovery.toMs))
+        .orderBy('providerReceivedAt', 'desc')
+        .limit(SOURCE_LIMIT)
         .get();
-      for (const doc of rows.docs) {
-        const row = decodeRecord<Booking>(doc.data());
-        if (row.agentId === agentId && typeof row.id === 'string' && documentKey(row.id) === doc.id)
-          bookings.push(row);
+      const mail = snapshot.docs.flatMap((doc) => {
+        const row = decodeRecord<Mail>(doc.data());
+        return row.agentId === agentId &&
+          typeof row.id === 'string' &&
+          documentKey(row.id) === doc.id
+          ? [row]
+          : [];
+      });
+      const candidates = eligibleMail(mail, recovery);
+      const sourceIds = [...new Set(candidates.map((row) => row.channelMessageId))];
+      const bookings: Booking[] = [];
+      // Firestore accepts up to 30 values per 'in' query.
+      for (let offset = 0; offset < sourceIds.length; offset += 30) {
+        const rows = await store
+          .collection('emailBookingOccurrences')
+          .where('agentId', '==', agentId)
+          .where('sourceChannelMessageId', 'in', sourceIds.slice(offset, offset + 30))
+          .get();
+        for (const doc of rows.docs) {
+          const row = decodeRecord<Booking>(doc.data());
+          if (
+            row.agentId === agentId &&
+            typeof row.id === 'string' &&
+            documentKey(row.id) === doc.id
+          )
+            bookings.push(row);
+        }
       }
-    }
-    return { mail, bookings, calendar: await calendarRead };
-  });
+      return { mail, bookings, calendar: await calendarRead };
+    },
+    async (keys) => (await pulse.rankingState(agentId, keys)).saidKeys,
+  );
 }
 
 export async function publishSweepOutage(
