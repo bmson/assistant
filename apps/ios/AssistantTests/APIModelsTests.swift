@@ -5755,3 +5755,26 @@ extension APIModelsTests {
         XCTAssertEqual(try JSONDecoder().decode(WorkspaceRepairIssue.self, from: requested).manualRunRequested, true)
     }
 }
+
+// Exact saved invoice receipt projection.
+extension APIModelsTests {
+    func testInvoiceSnoozeModeIsIndependentOfReceiptClockAvailability() throws {
+        let payload = Data("""
+            {"status":"snoozed","version":1,"canSnooze":false,
+             "snoozedUntil":"2026-11-01T09:30:00Z","timeZone":"Asia/Tokyo","remainingMs":250}
+            """.utf8)
+        let state = try JSONDecoder().decode(DeliveryNoticeState.self, from: payload)
+        let locale = Locale(identifier: "en_US")
+        let invoice = DeliveryNoticeCardKind.invoice(ownerTimeZoneID: "America/Los_Angeles")
+        let unknownOwnerZone = DeliveryNoticeCardKind.invoice(ownerTimeZoneID: nil)
+        let shipment = DeliveryNoticeCardKind.shipment
+
+        XCTAssertTrue(unknownOwnerZone.isInvoice)
+        XCTAssertEqual(unknownOwnerZone.snoozeTitle, "Snooze for 1 day")
+        XCTAssertEqual(unknownOwnerZone.receiptLabel(state, locale: locale), "Snoozed")
+        XCTAssertTrue(invoice.receiptLabel(state, locale: locale).hasSuffix("GMT-8"))
+        XCTAssertFalse(shipment.isInvoice)
+        XCTAssertEqual(shipment.snoozeTitle, "Snooze 30 min")
+        XCTAssertTrue(shipment.receiptLabel(state, locale: locale).hasSuffix("GMT+9"))
+    }
+}

@@ -37,10 +37,11 @@ else:
     expected_methods = [
         'MobileControlsUITests/testNativeControlsCapability',
         'MobileControlsUITests/testAccessibleControlsMatrix',
+        'MobileControlsUITests/testSavedInvoiceSnoozeReopensAndExpiresInOwnerZone',
     ]
     result_name = 'capability.xcresult'
-    scope = 'synthetic capability and 20-case accessibility matrix only'
-    qualification = 'synthetic capability and 20-case native simulator matrix; no physical-device, VoiceOver or persistence acceptance'
+    scope = 'synthetic capability, 20-case accessibility matrix, and signed invoice transport fixture'
+    qualification = 'synthetic capability, 20-case native simulator matrix and invoice receipt projection; no physical-device, VoiceOver or persistence acceptance'
     build_seconds, test_seconds, allowance = 480, 1020, '900'
 
 if action == 'run':

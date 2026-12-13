@@ -211,7 +211,7 @@
     },
     "apps/web/app/api/mobile/v1/chat/delivery-notice/route.ts": {
       "methods": ["GET", "POST"],
-      "sha256": "8b91d9ec5b71a8bf5ec8b60b0c24c419bf9f5917942ecaf1fc11dcb2351ad292"
+      "sha256": "5f1a0b0d3386f60ccc9ded952d5b4c47a43ce862b88371b669fc6967efa204d5"
     },
     "apps/web/app/api/mobile/v1/chat/estimated-cost/decision/route.ts": {
       "methods": ["GET", "POST"],

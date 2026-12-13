@@ -459,7 +459,10 @@ struct MessageBubble: View {
 
     private func deliveryNoticeContext(for responseCards: [MessageResponseCard]) -> DeliveryNoticeContext? {
         guard let model, let conversationId = model.conversationId, message.isDurableLogRow,
-              responseCards.contains(where: { $0.id.hasPrefix("delivery-today:gmail:") }) else { return nil }
+              responseCards.contains(where: {
+                  $0.id.hasPrefix("delivery-today:gmail:") ||
+                      ($0.id.hasPrefix("bill-due:") && proactiveMailSources[$0.id] != nil)
+              }) else { return nil }
         let messageId = message.id
         return DeliveryNoticeContext(messageId: messageId) { cardId, choice in
             try await model.deliveryNotice(conversationId: conversationId, messageId: messageId,
@@ -4330,6 +4333,15 @@ struct RichResponseCards: View {
         }
     }
 
+    private func proactiveSourceLink(_ url: URL, label: String) -> some View {
+        Link(destination: url) {
+            Text(label)
+                .font(.subheadline)
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+    }
+
     private func proactiveAlertCard(
         id: String,
         category: String,
@@ -4350,16 +4362,20 @@ struct RichResponseCards: View {
                     alert
                 }
                 .id("\(deliveryNotice.messageId)/\(id)")
+            } else if let deliveryNotice, id.hasPrefix("bill-due:"), let source = proactiveMailSources[id] {
+                DeliveryNoticeCard(title: title, kind: .invoice(ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone),
+                    load: { try await deliveryNotice.load(id, $0) }) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        alert
+                        proactiveSourceLink(source.url, label: source.label)
+                    }
+                }
+                .id("\(deliveryNotice.messageId)/\(id)")
             } else {
         VStack(alignment: .leading, spacing: 10) {
             alert
             if let source = proactiveMailSources[id] {
-                Link(destination: source.url) {
-                    Text(source.label)
-                        .font(.subheadline)
-                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
+                proactiveSourceLink(source.url, label: source.label)
             }
             if let messageId = savedMessageId, let signalId = proactiveMailSources[id]?.invitationRsvpSignalId {
                 InvitationRsvpRow(messageId: messageId, signalId: signalId, openApprovals: invitationRsvpOpenApprovals)

@@ -3142,6 +3142,13 @@ final class NativeVisualReviewTests: XCTestCase {
         XCTAssertEqual(model.mcpConnections.map(\.id), [connection.id])
 
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        // Capture the full compact Skills page before mounting all the row-only cases.
+        // Keep the shared capture budget and Retired's normal collapsed state.
+        try await captureBounded(
+            Page("skills-compact-accessibility", WorkspaceView(area: .skills)),
+            scheme: .light, size: .accessibility3, scene: scene, model: model, viewportWidth: 320
+        )
+
         let productionScreen = try XCTUnwrap(MoreView.visualReviewScreen("connected-tools", workspace: workspace))
         try await captureBounded(
             Page("connected-tools-production-get-fixture", productionScreen),
@@ -3389,13 +3396,6 @@ final class NativeVisualReviewTests: XCTestCase {
             XCTAssertEqual(armedSurface.height, resting393[id]!.height, accuracy: 1,
                            "Arming Remove must not grow the \(id) surface height.")
         }
-
-        // Actual Skills composition shares the same four-case screenshot budget.
-        // Retired remains in its real default state: no private expansion injection.
-        try await captureBounded(
-            Page("skills-compact-accessibility", WorkspaceView(area: .skills)),
-            scheme: .light, size: .accessibility3, scene: scene, model: model, viewportWidth: 320
-        )
         XCTAssertTrue(NativeReviewProtocol.externalRequests.isEmpty)
         XCTAssertTrue(NativeReviewProtocol.mutations.isEmpty, "No write request may be sent by a visual review fixture.")
     }

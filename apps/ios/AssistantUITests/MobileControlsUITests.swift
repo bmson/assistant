@@ -481,6 +481,52 @@ final class MobileControlsUITests: XCTestCase {
         add(attachment)
     }
 
+    func testSavedInvoiceSnoozeReopensAndExpiresInOwnerZone() throws {
+        continueAfterFailure = false
+        executionTimeAllowance = 60
+        deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        try launch(app, fixture: "invoice-snooze")
+        let snooze = app.buttons["Snooze for 1 day"]
+        let receipt = app.staticTexts["fixture.invoice.receipt"]
+        let source = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "Open bill email")).firstMatch
+        let snoozed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Snoozed until")).firstMatch
+        try require(snooze.waitForExistence(timeout: 10), "Expected the exact invoice Snooze button", app)
+        try require(!app.buttons["Done"].exists && source.exists,
+                    "Invoice allows Snooze and the source email", app)
+        snooze.tap()
+        try require(snoozed.waitForExistence(timeout: 10) &&
+                    snoozed.label.replacingOccurrences(of: "\u{2212}", with: "-").contains("GMT-8"),
+                    "Expected the repeated-hour owner-zone receipt", app)
+        let savedOnce = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label ENDSWITH %@", "|1|snoozed"), object: receipt)
+        try require(XCTWaiter.wait(for: [savedOnce], timeout: 10) == .completed,
+                    "Expected successful receipt readback", app)
+        let saved = receipt.label.split(separator: "|").map(String.init)
+        try require(saved.count == 3 && UUID(uuidString: saved[0]) != nil && saved[1...] == ["1", "snoozed"],
+                    "Expected one successful operation", app)
+        try require(!snooze.exists && !source.exists,
+                    "Snoozed invoice hides its action and source", app)
+        try capture(app, "invoice-snoozed-owner-zone")
+
+        app.buttons["Reopen saved invoice"].tap()
+        let reopened = app.staticTexts["fixture.invoice.reopens"]
+        let hasReopened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "1"), object: reopened)
+        try require(XCTWaiter.wait(for: [hasReopened], timeout: 10) == .completed &&
+                    snoozed.waitForExistence(timeout: 10) && receipt.label == saved.joined(separator: "|"),
+                    "The reopened invoice should retain the same operation", app)
+        app.buttons["Advance fixture clock"].tap()
+        let sameActiveReceipt = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "\(saved[0])|1|active"), object: receipt)
+        try require(snooze.waitForExistence(timeout: 10) && !snoozed.exists && source.exists &&
+                    XCTWaiter.wait(for: [sameActiveReceipt], timeout: 10) == .completed,
+                    "Canonical expiry should restore the action and source without another reopen", app)
+        try assertTransport(app)
+        try capture(app, "invoice-expired-same-operation")
+    }
+
     private func launch(_ app: XCUIApplication, fixture: String, theme: String = "light", textSize: String = "default") throws {
         try checkBudget()
         app.launchArguments = ["--fixture-case", fixture, "--fixture-theme", theme,
