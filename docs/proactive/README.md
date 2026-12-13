@@ -190,7 +190,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Pulse holds, news ratings and saved card dismissals.                   |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
 
-When ranked Pulse saves a card, Activity shows why the other ranked candidates waited.
+When ranked Pulse saves a card, Activity shows why the other ranked candidates waited. A Calendar move uses the closer known upcoming time from its previous and replacement slots when ranking competing updates.
 
 Activity shows candidate counts for scheduled Morning Stack briefings separately from Pulse. It records which kinds were considered, which hit the briefing limit and which fell below the ranking threshold. Saved briefings retain these counts for retries.
 

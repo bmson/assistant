@@ -444,6 +444,33 @@ describe('pulse ranking and duplicate suppression', () => {
     ).toEqual([]);
   });
 
+  it('ranks a move using the upcoming plan at either end of the change', () => {
+    const move = (eventId: string, previousStart: string, start: string) => ({
+      kind: 'moved' as const,
+      calendarId: 'calendar-1',
+      eventId,
+      iCalUID: null,
+      summary: eventId,
+      previousStart,
+      start,
+      end: '2026-03-04T15:00:00Z',
+    });
+    const changes = [
+      move('move-towards', '2026-03-04T13:30:00Z', '2026-03-04T10:00:00Z'),
+      move('move-away', '2026-03-04T01:05:00-08:00', '2026-03-04T14:00:00Z'),
+      move('already-started', '2026-03-04T08:55:00Z', '2026-03-04T13:00:00Z'),
+      move('floating', '2026-03-04T09:01:00', '2026-03-04'),
+    ];
+    const candidates = calendarChangeMoments(changes, 'America/Los_Angeles', now);
+    expect(selectPulseMoment(candidates)?.key).toContain('move-away');
+    expect(candidates.map(({ urgency }) => urgency)).toEqual([
+      1 - 60 / 360,
+      1 - 5 / 360,
+      1 - 240 / 360,
+      0,
+    ]);
+  });
+
   it('uses only known start times to rank same-tier calendar changes and due commitments', () => {
     const calendarUpdates = calendarChangeMoments(
       [
