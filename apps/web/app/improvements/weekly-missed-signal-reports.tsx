@@ -1,6 +1,7 @@
 import {
   PULSE_COMMITMENT_HORIZON_HOURS,
   rankWeeklyAuditMisses,
+  rankWeeklyAuditStages,
   type WeeklyAuditFamily,
   type WeeklyAuditReport,
   type WeeklyAuditStage,
@@ -16,6 +17,36 @@ const stageLabels: Record<WeeklyAuditStage, string> = {
   delivery: 'In-app notice could not be saved',
   timing: 'In-app notice arrived after the lead window',
 };
+
+const stageNames: Record<WeeklyAuditStage, string> = {
+  scheduling: 'Scheduling',
+  'source-read': 'Source read',
+  selection: 'Selection',
+  delivery: 'Saving the notice',
+  timing: 'Delivery timing',
+};
+
+function MissesByStage({ reports }: { reports: readonly WeeklyAuditReport[] }) {
+  const { stages, unattributed } = rankWeeklyAuditStages(reports);
+  if (!stages.length && !unattributed) return null;
+  return (
+    <div className="space-y-1 text-sm">
+      <p className="font-medium">Confirmed misses by stage</p>
+      {stages.length > 0 && (
+        <ul aria-label="Confirmed misses by stage" className="list-disc pl-5">
+          {stages.map(({ stage, count }) => (
+            <li key={stage} data-miss-stage={stage}>
+              {stageNames[stage]} · {count}
+            </li>
+          ))}
+        </ul>
+      )}
+      {unattributed > 0 && (
+        <p className="text-muted">Earlier reports lack stage details for {unattributed}.</p>
+      )}
+    </div>
+  );
+}
 
 function stageLabel(stage: WeeklyAuditStage, family?: WeeklyAuditFamily) {
   if (family === 'commitment' && stage === 'selection') return 'Commitment alert was not selected';
@@ -67,6 +98,7 @@ export function WeeklyMissedSignalReports({ reports }: { reports: WeeklyAuditRep
                 {week.reduce((sum, report) => sum + report.misses, 0)} confirmed misses across
                 audited sources.
               </p>
+              <MissesByStage reports={week} />
               {ranked.length ? (
                 <ol className="list-decimal space-y-2 pl-5 text-sm">
                   {ranked.map((miss) => (
@@ -102,6 +134,7 @@ export function WeeklyMissedSignalReports({ reports }: { reports: WeeklyAuditRep
         const shipment = report.family === 'shipment';
         const school = report.family === 'school';
         const renewal = report.family === 'renewal';
+        const singleSource = weeks.get(weekKey(report))?.length === 1;
         const deadline = new Intl.DateTimeFormat('en', {
           dateStyle: 'medium',
           ...(school ? {} : { timeStyle: 'short' as const }),
@@ -154,7 +187,8 @@ export function WeeklyMissedSignalReports({ reports }: { reports: WeeklyAuditRep
               {report.delivered} on time · {report.quiet} intentionally quiet · {report.misses}{' '}
               confirmed misses · {report.unresolved} unresolved
             </p>
-            {report.top.length > 0 && weeks.get(weekKey(report))?.length === 1 && (
+            {singleSource && <MissesByStage reports={[report]} />}
+            {report.top.length > 0 && singleSource && (
               <>
                 <p className="text-sm">
                   Showing {report.top.length} of {report.misses}. Ranked by earliest deadline, then

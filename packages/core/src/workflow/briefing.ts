@@ -64,6 +64,7 @@ import {
   hasSensitiveFact,
   type InvitationReminderSlot,
   inMomentHorizon,
+  morningBirthdayKey,
   type OwnerNoticeDecisionFenceResult,
   parseSignal,
   resolveBookingLocalDateTime,
@@ -146,7 +147,6 @@ import {
   type CalendarBirthdayItem,
   invitationReminderDisplay,
   MORNING_STACK_TARGET,
-  morningBirthdayKey,
   morningCalendarBirthdayKey,
   morningCommitmentKey,
   morningSchoolCareKey,
@@ -3303,8 +3303,26 @@ async function composeBriefing(
           ...(groundedBill && billWindow
             ? { groundedBill: { bill: groundedBill, window: billWindow } }
             : {}),
-          ...(schoolPickups.length ? { schoolPickups } : {}),
-          ...(schoolCare.length ? { schoolCare: schoolCare.map(({ source }) => source) } : {}),
+          ...(schoolPickups.length
+            ? {
+                schoolPickups: schoolPickups.map((source) => ({
+                  ...source,
+                  ...(rankSchoolLogistics
+                    ? { rankedMomentKey: morningSchoolPickupKey(source) }
+                    : {}),
+                })),
+              }
+            : {}),
+          ...(schoolCare.length
+            ? {
+                schoolCare: schoolCare.map((finding) => ({
+                  ...finding.source,
+                  ...(rankSchoolLogistics
+                    ? { rankedMomentKey: morningSchoolCareKey(finding) }
+                    : {}),
+                })),
+              }
+            : {}),
           now,
           observationFence,
           schoolAuditAttempt: opts.schoolAuditAttempt,

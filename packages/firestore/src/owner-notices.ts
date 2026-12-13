@@ -53,6 +53,7 @@ import {
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
   momentReceiptId,
+  morningBirthdayKey,
   morningCommitmentIsCurrent,
   morningCommitmentSourceIds,
   nextCivilDay,
@@ -68,6 +69,7 @@ import {
   sameEveningWeatherTask,
   sameNewsAuthority,
   savedEveningWeatherOccurrences,
+  savedMorningStackParts,
   schoolDeadlineMomentKey,
   securityIncidentId,
   validateMorningCalendarLeadKeys,
@@ -121,6 +123,35 @@ interface OwnerNoticeDestination {
   row: Conversation;
   created: boolean;
   createNotificationsMarker: boolean;
+}
+
+function additionalRankedReceiptKeys(input: OwnerNoticeDecisionFenceInput): string[] {
+  if (!input.taskId || !input.deduplicateBriefing) return [];
+  const stack = savedMorningStackParts(input.extraParts, input.taskId);
+  if (!stack?.cards.length) return [];
+
+  const schoolKeys = new Set(
+    [...(input.schoolPickups ?? []), ...(input.schoolCare ?? [])].flatMap(({ rankedMomentKey }) =>
+      rankedMomentKey && /^morning-school-(?:pickup|care):[a-f0-9]{64}$/.test(rankedMomentKey)
+        ? [rankedMomentKey]
+        : [],
+    ),
+  );
+  const birthdayKeys = new Set(
+    (input.birthdayReminders ?? [])
+      .filter((source) => !birthdayStackLeadMomentKey(source))
+      .map(morningBirthdayKey),
+  );
+  return [
+    ...new Set(
+      stack.cards.flatMap(({ id, category }) =>
+        (category === 'school' && schoolKeys.has(id)) ||
+        (category === 'occasion' && birthdayKeys.has(id))
+          ? [id]
+          : [],
+      ),
+    ),
+  ];
 }
 
 function ownedConversation(snapshot: DocumentSnapshot, agentId: string): Conversation {
@@ -530,6 +561,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
     if (input.agentId !== this.agentId)
       throw new Error('Owner notice is outside the configured installation');
     const calendarLeadKeys = validateMorningCalendarLeadKeys(input);
+    const rankedReceiptKeys = additionalRankedReceiptKeys(input);
     if (
       input.morningWeather &&
       (!input.taskId || !input.deduplicateBriefing || input.eveningWeather)
@@ -595,6 +627,17 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         );
         if (saved) return { status: 'posted', ...saved, replayed: true };
       }
+      // Preserve the first saved message when different tasks reselect the same occurrence.
+      const earlierRanked = rankedReceiptKeys.length
+        ? await tx.getAll(
+            ...rankedReceiptKeys.map((key) =>
+              this.store.doc('commitmentDigestMentions', momentReceiptId(this.agentId, key)),
+            ),
+          )
+        : [];
+      const rankedReceipts = rankedReceiptKeys.flatMap((momentKey, index) =>
+        earlierRanked[index]?.exists ? [] : [{ momentKey }],
+      );
       // Point reads include absent receipts. A concurrent Pulse admission
       // writes these same documents, so the briefing cannot commit a stale read.
       const calendarLeadReceipts = calendarLeadKeys.length
@@ -1487,6 +1530,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         ...(invitations?.items ?? []),
         ...commitmentDigests,
         ...birthdayLeadReceipts,
+        ...rankedReceipts,
       ]) {
         const id = momentReceiptId(this.agentId, momentKey);
         const row: Records['commitmentDigestMentions'] = {

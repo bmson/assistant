@@ -4,7 +4,6 @@ import {
   type BriefingDelivery,
   type BriefingSchoolCarePublication,
   type BriefingSchoolPickupPublication,
-  birthdayStackLeadMomentKey,
   briefingSchoolCareIsCurrent,
   briefingSchoolPickupIsCurrent,
   type EveningWeatherEvidence,
@@ -14,6 +13,7 @@ import {
   type InvitationReminder,
   inMomentHorizon,
   MAX_MORNING_STACK_CARDS,
+  morningBirthdayKey,
   morningPromiseRevision,
   ownerLocalDay,
   type Records,
@@ -147,10 +147,6 @@ function weatherCalendarFacts(event: BriefingCalendarEvent) {
 
 export function morningWeatherCardId(day: string, occurrence: string) {
   return `weather-impact:morning:${day}:${occurrence}`;
-}
-
-export function morningBirthdayKey(source: BirthdayReminder) {
-  return birthdayStackLeadMomentKey(source) ?? `morning-birthday:${source.key}`;
 }
 
 export function birthdayReminderDisplay(source: BirthdayReminder) {

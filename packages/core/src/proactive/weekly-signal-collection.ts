@@ -3,6 +3,7 @@ import {
   commitmentDueMomentKey,
   PULSE_COMMITMENT_HORIZON_HOURS,
   type Records,
+  recordWeeklyAuditMisses,
   type ScheduleRecord,
   sameWeeklyAuditAuthority,
   supportedWeeklyAuditPulse,
@@ -526,10 +527,5 @@ export async function reduceCollectedWeeklySignals(
         sourceRef: weeklyAuditHash(report.scopeKey, fact.key, fact.revision),
       });
   }
-  misses.sort(
-    (left, right) =>
-      left.deadline.localeCompare(right.deadline) || left.key.localeCompare(right.key),
-  );
-  report.misses = misses.length;
-  report.top = misses.slice(0, 5);
+  recordWeeklyAuditMisses(report, misses);
 }
