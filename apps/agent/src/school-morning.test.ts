@@ -37,11 +37,16 @@ import {
   momentReceiptId,
   type SchoolRhythmRecord,
 } from '@assistant/persistence';
+import { GoogleApiError } from '@assistant/tools/modules/google';
 import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
-import { briefingSchoolDate, readSchoolDismissalDay } from './school-dismissal.js';
+import {
+  briefingSchoolDate,
+  observeSchoolDismissalDay,
+  readSchoolDismissalDay,
+} from './school-dismissal.js';
 
 const schoolZone = 'America/New_York';
 const ownerZone = 'America/Los_Angeles';
@@ -137,6 +142,52 @@ it('uses the current single-day revision and withholds cancellations, incomplete
     expect(query.searchParams.get('timeMin')).toBe('2026-11-23T05:00:00.000Z');
     expect(query.searchParams.get('timeMax')).toBe('2026-11-24T05:00:00.000Z');
   }
+});
+
+it('only treats visible attributable dismissal evidence as a provider contradiction', async () => {
+  const record = schoolRecord(randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID());
+  const visible = {
+    id: 'visible-dismissal',
+    status: 'confirmed',
+    etag: '"fixture"',
+    summary: 'School-wide early dismissal — pickup 1:00 PM',
+    start: { date: schoolDate },
+    end: { date: '2026-11-24' },
+  };
+  const api = vi
+    .fn()
+    .mockResolvedValueOnce({ items: [] })
+    .mockResolvedValueOnce({
+      items: [
+        { id: 'anonymous-tombstone', status: 'cancelled' },
+        { id: 'unrelated-tombstone', status: 'cancelled', summary: 'Library event' },
+        { ...visible, visibility: 'private' },
+      ],
+    })
+    .mockResolvedValueOnce({ items: [{ ...visible, status: 'cancelled' }] })
+    .mockResolvedValueOnce({ items: [visible, { id: visible.id, status: 'cancelled' }] })
+    .mockResolvedValueOnce({ items: [], nextPageToken: 'unseen' })
+    .mockRejectedValueOnce(
+      new GoogleApiError(403, 'Fixture access denied', 'https://www.googleapis.com'),
+    )
+    .mockRejectedValueOnce(new GoogleApiError(503, 'Fixture outage', 'https://www.googleapis.com'));
+  const read = () =>
+    observeSchoolDismissalDay(
+      { api },
+      record,
+      'Fixture child',
+      record.ownerId,
+      schoolDate,
+      wakeAt,
+      async () => {},
+    );
+  expect(await read()).toEqual({ state: 'absent' });
+  expect(await read()).toEqual({ state: 'absent' });
+  expect(await read()).toEqual({ state: 'blocked' });
+  expect(await read()).toEqual({ state: 'blocked' });
+  expect(await read()).toEqual({ state: 'blocked' });
+  expect(await read()).toEqual({ state: 'blocked' });
+  expect(await read()).toEqual({ state: 'unavailable' });
 });
 
 for (const driver of ['postgres', 'firestore', 'firestore-ranked'] as const) {

@@ -103,6 +103,16 @@ function schoolMomentId(kind: 'pickup' | 'care', identity: readonly string[]) {
 }
 
 export function morningSchoolPickupKey(row: BriefingSchoolPickupPublication) {
+  if (row.source.kind === 'owner-adjustment')
+    return schoolMomentId('pickup', [
+      row.ownerId,
+      row.childId,
+      row.ownerDay,
+      'owner-adjustment',
+      row.schoolId,
+      row.source.revision,
+      row.pickupAt,
+    ]);
   return schoolMomentId('pickup', [
     row.ownerId,
     row.childId,
@@ -133,12 +143,15 @@ export function schoolPickupDisplay(row: BriefingSchoolPickupPublication) {
     minute: '2-digit',
     timeZoneName: 'short',
   }).format(new Date(row.pickupAt));
+  const ownerConfirmed = row.source.kind === 'owner-adjustment';
   return {
     title: `Early dismissal · pickup at ${time}`,
-    detail: collapseWhitespace(row.childLabel).slice(0, 80),
+    detail: ownerConfirmed
+      ? 'Owner-confirmed school schedule'
+      : collapseWhitespace(row.childLabel).slice(0, 80),
     date: row.date,
     pickupAt: row.pickupAt,
-    schoolOccurrence: row.source,
+    schoolOccurrence: ownerConfirmed ? { kind: row.source.kind } : row.source,
   };
 }
 
