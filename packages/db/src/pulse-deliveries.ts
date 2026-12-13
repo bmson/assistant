@@ -9,6 +9,8 @@ import {
   pulseDeliveryWindowStart,
   pulseNoticeMessageId,
   type ReadSavedPulseDeliveryClaims,
+  recoveryCostPublication,
+  recoveryPublicationKinds,
   schoolBreakCoverageKeys,
   schoolBreakCoverageKind,
   schoolCareDeliveryReceiptName,
@@ -244,4 +246,49 @@ export function postgresSavedPulseDeliveryClaims(db: Db): ReadSavedPulseDelivery
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
     );
+}
+
+/** Recover taskless model-cost evidence from the exact owner-bound notice and its ledger row. */
+export function postgresRecoveryCostPublications(db: Db, agentId: string, asOf: Date) {
+  return db.transaction(
+    async (tx) => {
+      const moments = await tx
+        .select()
+        .from(proactiveMoments)
+        .where(
+          and(
+            eq(proactiveMoments.agentId, agentId),
+            inArray(proactiveMoments.kind, recoveryPublicationKinds),
+            gte(proactiveMoments.deliveredAt, pulseDeliveryWindowStart(asOf)),
+            lt(proactiveMoments.deliveredAt, asOf),
+          ),
+        )
+        .limit(pulseDeliveryReadLimit + 1);
+      if (moments.length > pulseDeliveryReadLimit)
+        throw new Error('Recovery publication read exceeded its bound');
+      if (!moments.length) return [];
+      const ids = moments.map(({ momentKey }) => pulseNoticeMessageId(agentId, momentKey));
+      const rows = await tx
+        .select({ message: messages })
+        .from(messages)
+        .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+        .where(
+          and(
+            inArray(messages.id, ids),
+            eq(conversations.agentId, agentId),
+            eq(conversations.channel, 'chat'),
+            eq(messages.role, 'assistant'),
+            eq(messages.origin, 'assistant'),
+            isNull(messages.hiddenAt),
+          ),
+        );
+      const byId = new Map(rows.map(({ message }) => [message.id, message]));
+      return moments.flatMap((moment, index) => {
+        const message = byId.get(ids[index]!);
+        const publication = message && recoveryCostPublication(agentId, moment, message);
+        return publication ? [publication] : [];
+      });
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );
 }

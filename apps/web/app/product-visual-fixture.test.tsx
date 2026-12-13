@@ -1303,6 +1303,49 @@ it('renders proven zero and separately retains curiosity questions without task 
   expect(html).toContain('1 with no model dispatch');
 });
 
+it('shows recovery model cost separately for verified zero and missing evidence', async () => {
+  const { proactivePublishingCostsView } = await vi.importActual<
+    typeof import('@assistant/application/tasks')
+  >('@assistant/application/tasks');
+  const { ProactivePublishingCosts } = await import('./tasks/proactive-publications');
+  const publication = {
+    taskId: null,
+    cardKeys: [],
+    canonicalPublication: true,
+    taskDone: true,
+    events: [],
+    attempts: [],
+  };
+  const costs = proactivePublishingCostsView(
+    [],
+    [
+      {
+        ...publication,
+        kind: 'sweep-recovery',
+        publicationKey: 'sweep-recovery:1',
+        messageId: 'catch-up',
+        noModelDispatch: false,
+      },
+      {
+        ...publication,
+        kind: 'watchdog-outage',
+        publicationKey: 'watchdog-outage:1',
+        messageId: 'watchdog',
+        noModelDispatch: true,
+      },
+    ],
+  );
+  const html = renderToString(<ProactivePublishingCosts publishingCosts={costs} />).replaceAll(
+    '<!-- -->',
+    '',
+  );
+  expect(html).toMatch(/Outage catch-up<\/th><td>1<\/td><td>0<\/td><td>0<\/td><td>1<\/td><td>—/u);
+  expect(html).toMatch(
+    /Watchdog alerts<\/th><td>1<\/td><td>1<\/td><td>0<\/td><td>0<\/td><td>\$0\.000000/u,
+  );
+  expect(html).toContain('1 with no model dispatch');
+});
+
 it('shows Pulse candidate holds separately from saved cards in Activity', async () => {
   state.path = '/tasks';
   state.empty = false;
