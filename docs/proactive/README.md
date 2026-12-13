@@ -192,6 +192,8 @@ Activity shows candidate counts for scheduled Morning Stack briefings separately
 
 H3 Activity verifies ranked Morning Briefing weather, commitment and invoice deliveries from the saved card and its occurrence evidence. On Firestore, ranked birthday reminders, school pickup changes and care plans count as delivered when their receipts name the exact saved briefing. RSVP reminders and new school-form notices use the exact saved occurrence, including RSVP and school forms in briefing sections and next-day school forms in Evening Look-ahead. A card without the required receipt remains record-only. The briefing retains its publication cost. Costs also verifies saved curiosity questions against their scheduled task and records a no-model run only when the saved witness and usage ledger agree.
 
+Activity counts school-break care gap cards when their owner-scoped receipts match the saved briefing and delivery time.
+
 Ranked Calendar birthdays count from the exact scheduled briefing when their saved Calendar source matches the card ID. Their model cost is shared with the briefing.
 
 Activity counts new Firestore Weekly Reviews, three-day renewal briefings, and individual renewal reminders. Each reminder needs a receipt that names the exact saved notice. Costs keeps the publication and its reminders separate and verifies no model dispatch against the task ledger. Older weekly notices without the publication evidence are outside these totals.

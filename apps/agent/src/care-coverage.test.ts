@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { handleChatTurn } from '@assistant/application';
 import { createGoogleHouseholdCalendarService } from '@assistant/application/google-household-calendar';
 import { createSchoolRhythmService } from '@assistant/application/school-rhythm';
+import { savedPulseDeliveriesView } from '@assistant/application/tasks';
 import { createWeeklyCarePlanService } from '@assistant/application/weekly-care-plan';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import {
@@ -33,6 +34,7 @@ import {
   createPostgresWeeklyCarePlanRepository,
   maintenanceCursors,
   messages,
+  postgresSavedPulseDeliveryClaims,
   prepareRestoredHouseholdCalendarConsent as preparePostgresCalendarConsent,
   readPostgresSavedBriefing,
   schedules,
@@ -44,6 +46,7 @@ import {
   createFirestoreWeeklyCarePlanRepository,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
+  firestoreSavedPulseDeliveryClaims,
   prepareRestoredHouseholdCalendarConsent as prepareFirestoreCalendarConsent,
   readFirestoreSavedBriefing,
 } from '@assistant/firestore';
@@ -1733,6 +1736,21 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             expect(lead.cursor.delivered).toContain(fridayGapKey);
             expect(await readCursor(receipt)).toBe(message?.id);
 
+            const deliveries = sql
+              ? postgresSavedPulseDeliveryClaims(sql.db)
+              : actualStore && firestoreSavedPulseDeliveryClaims(actualStore);
+            if (!deliveries) throw new Error('Missing saved Activity reader');
+            const gapClaims = async (asOf: Date, owner = ownerId) =>
+              (await deliveries(owner, asOf)).filter(({ kind }) => kind === 'break-coverage');
+            const expectedGapClaim = (key: string) => ({
+              momentKey: `break-coverage:${key}`,
+              kind: 'break-coverage',
+              hasSavedNotice: true,
+            });
+            const afterLead = new Date(+leadAt + 60_000);
+            expect(await gapClaims(afterLead)).toEqual([expectedGapClaim(fridayGapKey)]);
+            expect(await gapClaims(afterLead, randomUUID())).toEqual([]);
+
             const reminderAt = new Date('2026-11-20T16:00:00Z');
             const reminderCursor = `school-care-reminder-v1:${ownerId}`;
             const readReminder = () =>
@@ -1772,7 +1790,9 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             const reminderRun = await runCareLead(reminderAt);
             expect(reminderRun.task.externalEventId).toMatch(/:2026-11-20T16:00:00\.000Z$/u);
             const reminder = await readReminder();
+            const afterReminder = new Date(+reminderAt + 60_000);
             if (leadCase === 'timely-covered') {
+              expect(await gapClaims(afterReminder)).toEqual([]);
               expect(reminder.summaries).toEqual([]);
               expect(await readCursor(reminderReceipt)).toBeNull();
             } else {
@@ -1790,6 +1810,37 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 delivered: [fridayReminderKey],
               });
               expect(await readCursor(reminderReceipt)).toBe(followUp?.id);
+              if (!followUp || !message) throw new Error('Missing saved school-break messages');
+              expect(await gapClaims(afterReminder)).toEqual([expectedGapClaim(fridayReminderKey)]);
+              expect(
+                (await savedPulseDeliveriesView(deliveries, ownerId, afterReminder)).byKind,
+              ).toContainEqual({
+                label: 'School break coverage',
+                delivered: 1,
+                recordOnly: 0,
+              });
+              expect(
+                await chat.setMessageHidden(ownerId, followUp.conversationId, followUp.id, true),
+              ).toBe(true);
+              expect(await gapClaims(afterReminder)).toEqual([]);
+              expect(
+                await chat.setMessageHidden(ownerId, followUp.conversationId, followUp.id, false),
+              ).toBe(true);
+              const rewriteReceipt = async (id: string) => {
+                if (sql)
+                  await sql.db
+                    .update(maintenanceCursors)
+                    .set({ cursor: id })
+                    .where(eq(maintenanceCursors.name, reminderReceipt));
+                else
+                  await actualStore
+                    ?.doc('maintenanceCursors', reminderReceipt)
+                    .update({ cursor: id });
+              };
+              await rewriteReceipt(message.id);
+              expect(await gapClaims(afterReminder)).toEqual([]);
+              await rewriteReceipt(followUp.id);
+              expect(await gapClaims(afterReminder)).toEqual([expectedGapClaim(fridayReminderKey)]);
             }
             await reminderRun.executor.weeklyReviewJob?.(reminderRun.task);
             expect(await readReminder()).toEqual(reminder);

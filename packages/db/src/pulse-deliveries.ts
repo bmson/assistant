@@ -9,11 +9,20 @@ import {
   pulseDeliveryWindowStart,
   pulseNoticeMessageId,
   type ReadSavedPulseDeliveryClaims,
+  schoolBreakCoverageKeys,
+  schoolBreakCoverageKind,
+  schoolCareDeliveryReceiptName,
   shipmentDeliveryKind,
 } from '@assistant/persistence';
 import { and, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
-import { commitmentDigestMentions, conversations, messages, proactiveMoments } from './schema.js';
+import {
+  commitmentDigestMentions,
+  conversations,
+  maintenanceCursors,
+  messages,
+  proactiveMoments,
+} from './schema.js';
 
 /** The Postgres curiosity publisher puts the source key on the visible message. */
 export async function postgresCuriosityPublications(
@@ -162,6 +171,45 @@ export function postgresSavedPulseDeliveryClaims(db: Db): ReadSavedPulseDelivery
             ),
           )
           .limit(pulseDeliveryReadLimit + 1);
+        const carePrefix = schoolCareDeliveryReceiptName(agentId, '');
+        const schoolBreakReceipts = await tx
+          .select({ name: maintenanceCursors.name, parts: messages.parts })
+          .from(maintenanceCursors)
+          .innerJoin(
+            messages,
+            and(
+              sql`${maintenanceCursors.cursor} = ${messages.id}::text`,
+              eq(maintenanceCursors.updatedAt, messages.createdAt),
+            ),
+          )
+          .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+          .where(
+            and(
+              sql`starts_with(${maintenanceCursors.name}, ${carePrefix})`,
+              eq(conversations.agentId, agentId),
+              eq(conversations.channel, 'chat'),
+              eq(messages.role, 'assistant'),
+              eq(messages.origin, 'assistant'),
+              isNull(messages.hiddenAt),
+              gte(messages.createdAt, start),
+              lt(messages.createdAt, asOf),
+            ),
+          )
+          .limit(pulseDeliveryReadLimit + 1);
+        if (schoolBreakReceipts.length > pulseDeliveryReadLimit)
+          throw new Error('School-break delivery read exceeded its bound');
+        const schoolBreakClaims = schoolBreakReceipts.flatMap(({ name, parts }) => {
+          const key = name.slice(carePrefix.length);
+          return schoolBreakCoverageKeys(parts).includes(key)
+            ? [
+                {
+                  momentKey: `${schoolBreakCoverageKind}:${key}`,
+                  kind: schoolBreakCoverageKind,
+                  hasSavedNotice: true,
+                },
+              ]
+            : [];
+        });
         const curiosity = await postgresCuriosityPublications(tx, agentId, start, asOf);
         const shipmentKeys = new Set(shipments.map(({ momentKey }) => momentKey));
         return [
@@ -191,6 +239,7 @@ export function postgresSavedPulseDeliveryClaims(db: Db): ReadSavedPulseDelivery
           }),
           ...curiosity.map(({ momentKey, kind }) => ({ momentKey, kind, hasSavedNotice: true })),
           ...shipments.map((shipment) => ({ ...shipment, hasSavedNotice: true })),
+          ...schoolBreakClaims,
         ];
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
