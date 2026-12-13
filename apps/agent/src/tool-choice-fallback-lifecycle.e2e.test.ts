@@ -1,18 +1,17 @@
 import { randomUUID } from 'node:crypto';
+import { enqueueTask, executeTask, type InboundEvent, ModelRouter } from '@assistant/core';
+import type { Db } from '@assistant/db';
 import {
-  enqueueTask,
-  executeTask,
-  getAgent,
-  type InboundEvent,
-  ModelRouter,
-} from '@assistant/core';
-import { conversations, createDb, type Db, messages, tasks } from '@assistant/db';
-import { notificationLeg } from '@assistant/persistence';
+  createFirestoreExecutionPersistence,
+  FirestoreApplicationChatPersistence,
+} from '@assistant/firestore';
+import { type EmbeddingSpace, notificationLeg, type Records } from '@assistant/persistence';
 import { ToolDispatcher, ToolRegistry } from '@assistant/tools';
 import { type LanguageModel, ToolChoiceViolationError } from 'ai';
-import { eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { decodeRecord, type InstallationStore } from '../../../packages/firestore/src/store.js';
+import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 
 const sdk = vi.hoisted(() => ({ generateText: vi.fn() }));
 
@@ -21,14 +20,31 @@ vi.mock('ai', async (importOriginal) => ({
   generateText: sdk.generateText,
 }));
 
-const DATABASE_URL =
-  process.env.DATABASE_URL ?? 'postgres://assistant:assistant@localhost:5432/assistant';
+const enabled = /^(?:127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? '');
+const SPACE: EmbeddingSpace = {
+  provider: 'offline-test',
+  model: 'tool-choice-fallback',
+  dimensions: 1536,
+  revision: '1',
+};
 
-let db: Db;
-let dbReady = false;
-let agentId = '';
-const ownedTaskIds: string[] = [];
-const ownedConversationIds: string[] = [];
+let store: InstallationStore;
+let persistence: ReturnType<typeof createFirestoreExecutionPersistence>;
+const agentId = randomUUID();
+
+/** Any path still reaching for PostgreSQL fails the test immediately. */
+const unavailable = new Proxy(
+  {},
+  {
+    get: (_target, property) => {
+      throw new Error(`Unexpected PostgreSQL access: ${String(property)}`);
+    },
+  },
+) as Db;
+
+async function taskRow(taskId: string) {
+  return decodeRecord<Records['tasks']>((await store.doc('tasks', taskId).get()).data());
+}
 
 function capabilityFailure() {
   // A network-free shape for the primary provider's documented no-endpoints response.
@@ -112,40 +128,23 @@ function routerWithSyntheticProviderFailures() {
 }
 
 beforeAll(async () => {
-  db = createDb(DATABASE_URL);
-  try {
-    agentId = (await getAgent(db)).id;
-    dbReady = true;
-  } catch {
-    console.warn('tool-choice-fallback-lifecycle: isolated database unavailable — skipping');
-  }
+  if (!enabled) return;
+  store = emulatorStore();
+  persistence = createFirestoreExecutionPersistence(store, agentId, SPACE);
+  await store.doc('agents', agentId).set({ id: agentId, name: 'Synthetic owner', timezone: 'UTC' });
 });
 
 afterAll(async () => {
-  if (dbReady) {
-    if (ownedTaskIds.length) {
-      await db.delete(messages).where(inArray(messages.taskId, ownedTaskIds));
-      await db.delete(tasks).where(inArray(tasks.id, ownedTaskIds));
-    }
-    if (ownedConversationIds.length) {
-      await db.delete(messages).where(inArray(messages.conversationId, ownedConversationIds));
-      await db.delete(conversations).where(inArray(conversations.id, ownedConversationIds));
-    }
-  }
-  await (db as unknown as { $client?: { end?: () => Promise<void> } }).$client?.end?.();
+  if (store) await disposeStore(store);
 });
 
-describe('required-tool fallback failure lifecycle', () => {
-  it('retries durably to the cap, then posts a provider-failure notice without raw errors', async (ctx) => {
-    if (!dbReady) return ctx.skip();
-
+describe.skipIf(!enabled)('required-tool fallback failure lifecycle (Firestore)', () => {
+  it('retries durably to the cap, then posts a provider-failure notice without raw errors', async () => {
     sdk.generateText.mockReset();
-    const [conversation] = await db
-      .insert(conversations)
-      .values({ agentId, channel: 'chat', trust: 'owner', title: 'tool-choice-fallback-test' })
-      .returning();
-    if (!conversation) throw new Error('conversation fixture was not created');
-    ownedConversationIds.push(conversation.id);
+    const conversation = await new FirestoreApplicationChatPersistence(
+      store,
+      agentId,
+    ).createConversation(agentId);
 
     const event: InboundEvent = {
       source: 'internal',
@@ -154,7 +153,7 @@ describe('required-tool fallback failure lifecycle', () => {
       trust: 'owner',
       payload: {},
     };
-    const { task } = await enqueueTask(db, {
+    const { task } = await enqueueTask(persistence.tasks, {
       event,
       type: 'adhoc',
       plan: {
@@ -165,7 +164,6 @@ describe('required-tool fallback failure lifecycle', () => {
       },
       deferNotification: true,
     });
-    ownedTaskIds.push(task.id);
 
     let toolExecutions = 0;
     const registry = new ToolRegistry();
@@ -186,16 +184,21 @@ describe('required-tool fallback failure lifecycle', () => {
     const notices: string[] = [];
     for (let expectedAttempt = 1; expectedAttempt <= 8; expectedAttempt += 1) {
       if (expectedAttempt > 1) {
-        await db
-          .update(tasks)
-          .set({ runAfter: new Date(Date.now() - 1_000) })
-          .where(eq(tasks.id, task.id));
+        await store.doc('tasks', task.id).update({ runAfter: new Date(Date.now() - 1_000) });
       }
       const result = await executeTask(
         {
-          db,
+          db: unavailable,
+          persistence,
           router,
-          dispatcher: new ToolDispatcher(db, registry),
+          dispatcher: new ToolDispatcher(
+            unavailable,
+            registry,
+            persistence.toolExecution,
+            persistence.costs,
+            persistence.approvals,
+            persistence.approvalPolicies,
+          ),
           notifyOwner: async ({ text }) => {
             notices.push(text);
             return notificationLeg('owner', 'delivered');
@@ -204,7 +207,7 @@ describe('required-tool fallback failure lifecycle', () => {
         task.id,
       );
       expect(result.outcome).toBe(expectedAttempt === 8 ? 'dead_letter' : 'failed');
-      const [row] = await db.select().from(tasks).where(eq(tasks.id, task.id));
+      const row = await taskRow(task.id);
       expect(row).toMatchObject({
         attempt: expectedAttempt,
         status: expectedAttempt === 8 ? 'needs_attention' : 'sleeping',
@@ -224,13 +227,12 @@ describe('required-tool fallback failure lifecycle', () => {
     expect(notices[0]).toContain('one of my AI providers is having trouble');
     expect(notices[0]).not.toMatch(/Minimax|GPT-oss|No endpoints|ToolChoiceViolation|openrouter/i);
 
-    const [terminal] = await db.select().from(tasks).where(eq(tasks.id, task.id));
+    const terminal = await taskRow(task.id);
     expect(terminal?.progress).toContain('ModelCallFallbackAttemptError');
     expect(terminal?.progress).not.toMatch(/No endpoints|ToolChoiceViolation|GPT-oss|openrouter/i);
-    const noticeMessages = await db
-      .select()
-      .from(messages)
-      .where(eq(messages.conversationId, conversation.id));
+    const noticeMessages = (
+      await store.collection('messages').where('conversationId', '==', conversation.id).get()
+    ).docs.map((doc) => decodeRecord<Records['messages']>(doc.data()));
     expect(noticeMessages).toHaveLength(1);
     expect(noticeMessages[0]?.text).toContain('one of my AI providers is having trouble');
     expect(noticeMessages[0]?.parts).toEqual(

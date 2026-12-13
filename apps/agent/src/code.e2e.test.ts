@@ -1,31 +1,22 @@
+import { randomUUID } from 'node:crypto';
 import type { Config } from '@assistant/config';
 import type { CodeSpec, InboundEvent, ModelRouter, StepCallOutcome } from '@assistant/core';
 import {
   enqueueTask,
   executeTask,
-  getAgent,
   hashCallbackToken,
   recordCodeJobResult,
   resolveApproval,
 } from '@assistant/core';
-import {
-  approvals,
-  costEvents,
-  costReservations,
-  createDb,
-  createPostgresExecutionPersistence,
-  type Db,
-  executionJobCallbackReceipts,
-  files,
-  tasks,
-  toolCalls,
-} from '@assistant/db';
+import type { Db } from '@assistant/db';
+import { createFirestoreExecutionPersistence } from '@assistant/firestore';
 import {
   codeModule,
   type ModulePlatformContext,
   type ModuleServices,
   noopOwnerNotifier,
 } from '@assistant/modules';
+import type { Records } from '@assistant/persistence';
 import {
   type CodeJobLaunchInput,
   registerCodeTools,
@@ -33,16 +24,28 @@ import {
   ToolRegistry,
 } from '@assistant/tools';
 import type { ModelMessage } from 'ai';
-import { eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { decodeRecord, type InstallationStore } from '../../../packages/firestore/src/store.js';
+import {
+  disposeStore,
+  emulatorStore,
+  seedBudget,
+} from '../../../packages/firestore/src/test-store.js';
 
-const DATABASE_URL =
-  process.env.DATABASE_URL ?? 'postgres://assistant:assistant@localhost:5432/assistant';
+const enabled = /^(?:127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? '');
+let store: InstallationStore;
+let persistence: ReturnType<typeof createFirestoreExecutionPersistence>;
+const agentId = randomUUID();
 
-let db: Db;
-let dbUp = false;
-let agentId: string;
-const createdTaskIds: string[] = [];
+/** Any path still reaching for PostgreSQL fails the test immediately. */
+const unavailable = new Proxy(
+  {},
+  {
+    get: (_target, property) => {
+      throw new Error(`Unexpected PostgreSQL access: ${String(property)}`);
+    },
+  },
+) as Db;
 
 const computeSpec: CodeSpec = {
   goal: 'add two numbers',
@@ -110,8 +113,35 @@ function makeDispatcher(launches: CodeJobLaunchInput[]) {
     },
     callbackUrl: 'http://localhost:8787/webhooks/code/callback',
   });
-  return new ToolDispatcher(db, registry);
+  // The real dispatcher over the Firestore tool, cost, approval and policy adapters.
+  return new ToolDispatcher(
+    unavailable,
+    registry,
+    persistence.toolExecution,
+    persistence.costs,
+    persistence.approvals,
+    persistence.approvalPolicies,
+  );
 }
+
+function deps(router: ModelRouter, dispatcher: ToolDispatcher) {
+  return { db: unavailable, persistence, router, dispatcher };
+}
+
+async function taskRow(taskId: string) {
+  return decodeRecord<Records['tasks']>((await store.doc('tasks', taskId).get()).data());
+}
+
+async function rowsFor<T>(collection: string, taskId: string): Promise<T[]> {
+  const snapshot = await store.collection(collection).where('taskId', '==', taskId).get();
+  return snapshot.docs.map((doc) => decodeRecord<T>(doc.data()));
+}
+
+const toolCallsFor = (taskId: string) => rowsFor<Records['toolCalls']>('toolCalls', taskId);
+const approvalsFor = (taskId: string) => rowsFor<Records['approvals']>('approvals', taskId);
+const filesFor = (taskId: string) => rowsFor<Records['files']>('files', taskId);
+const receiptsFor = (taskId: string) =>
+  rowsFor<{ tokenHash: string; idempotencyKey?: string }>('executionJobCallbackReceipts', taskId);
 
 async function invokeCodeModuleCallback(
   taskId: string,
@@ -119,6 +149,8 @@ async function invokeCodeModuleCallback(
   result: Record<string, unknown>,
 ) {
   const config = {
+    PERSISTENCE_DRIVER: 'firestore',
+    FIRESTORE_AGENT_ID: agentId,
     CODE_DRIVER: 'local',
     PUBLIC_URL: 'http://localhost:8787',
     PROFILE_ENC_KEY: 'synthetic-only',
@@ -130,7 +162,6 @@ async function invokeCodeModuleCallback(
     ASSISTANT_WORKSPACE_ID: 'synthetic',
   } as unknown as Config;
   const registry = new ToolRegistry();
-  const persistence = createPostgresExecutionPersistence(db);
   const runtime = codeModule.create({
     config,
     registry,
@@ -144,7 +175,7 @@ async function invokeCodeModuleCallback(
   if (!route) throw new Error('module callback route is not installed');
   const services = {
     config,
-    db,
+    db: unavailable,
     router: {} as ModelRouter,
     registry,
     dispatcher: {} as never,
@@ -165,53 +196,48 @@ function event(): InboundEvent {
 }
 
 beforeAll(async () => {
-  db = createDb(DATABASE_URL);
-  try {
-    agentId = (await getAgent(db)).id;
-    dbUp = true;
-  } catch {
-    console.warn('code.e2e: database unreachable — skipping');
-  }
+  if (!enabled) return;
+  store = emulatorStore();
+  persistence = createFirestoreExecutionPersistence(store, agentId, {
+    provider: 'synthetic',
+    model: 'code-e2e',
+    dimensions: 1536,
+    revision: '1',
+  });
+  const now = new Date();
+  await store
+    .doc('agents', agentId)
+    .set({ id: agentId, name: 'Synthetic owner', timezone: 'UTC', createdAt: now, updatedAt: now });
+  await seedBudget(store);
+  await store
+    .doc('rateTable', 'cloud_run_job_sec')
+    .set({ key: 'cloud_run_job_sec', unit: 'second', unitPriceUsd: '0.0001', updatedAt: now });
 });
 
 afterAll(async () => {
-  if (dbUp && createdTaskIds.length) {
-    await db
-      .update(toolCalls)
-      .set({ approvalId: null })
-      .where(inArray(toolCalls.taskId, createdTaskIds));
-    await db.delete(approvals).where(inArray(approvals.taskId, createdTaskIds));
-    await db.delete(costEvents).where(inArray(costEvents.taskId, createdTaskIds));
-    await db.delete(costReservations).where(inArray(costReservations.taskId, createdTaskIds));
-    await db.delete(toolCalls).where(inArray(toolCalls.taskId, createdTaskIds));
-    await db.delete(files).where(inArray(files.taskId, createdTaskIds));
-    await db.delete(tasks).where(inArray(tasks.id, createdTaskIds));
-  }
-  await (db as unknown as { $client: { end: () => Promise<void> } }).$client?.end?.();
+  if (store) await disposeStore(store);
 });
 
-describe('code job end-to-end (integration, scripted model)', () => {
-  it('no-network spec: launches autonomously, sleeps, wakes on callback, inventories outputs', async (ctx) => {
-    if (!dbUp) return ctx.skip();
+describe.skipIf(!enabled)('code job end-to-end (Firestore integration, scripted model)', () => {
+  it('no-network spec: launches autonomously, sleeps, wakes on callback, inventories outputs', async () => {
     const launches: CodeJobLaunchInput[] = [];
     const dispatcher = makeDispatcher(launches);
     const router = makeFakeRouter(computeSpec);
 
-    const { task } = await enqueueTask(db, { event: event(), type: 'adhoc' });
-    createdTaskIds.push(task.id);
+    const { task } = await enqueueTask(persistence.tasks, { event: event(), type: 'adhoc' });
 
-    const run1 = await executeTask({ db, router, dispatcher }, task.id);
+    const run1 = await executeTask(deps(router, dispatcher), task.id);
     expect(run1.outcome).toBe('sleeping');
     expect(launches).toHaveLength(1);
     expect(launches[0]?.spec).toEqual(computeSpec);
 
-    let [row] = await db.select().from(tasks).where(eq(tasks.id, task.id));
+    let row = await taskRow(task.id);
     expect(row?.status).toBe('sleeping');
     const pendingJob = (row?.state as { pendingJob?: { callbackTokenHash: string } } | undefined)
       ?.pendingJob;
     const expectedHash = hashCallbackToken(launches[0]?.callbackToken ?? '');
     expect(pendingJob?.callbackTokenHash).toBe(expectedHash);
-    const [call] = await db.select().from(toolCalls).where(eq(toolCalls.taskId, task.id));
+    const [call] = await toolCallsFor(task.id);
     expect(call?.status).toBe('succeeded');
     expect(call?.result).toMatchObject({
       pending: 'code_job_pending',
@@ -219,7 +245,7 @@ describe('code job end-to-end (integration, scripted model)', () => {
     });
 
     // Wrong token → 403, task untouched
-    const bad = await recordCodeJobResult(db, {
+    const bad = await recordCodeJobResult(persistence.executionJobs, {
       taskId: task.id,
       token: 'wrong-token',
       result: { ok: true },
@@ -243,74 +269,63 @@ describe('code job end-to-end (integration, scripted model)', () => {
     ]);
     expect(cb).toEqual({ status: 200, json: { ok: true } });
     expect(concurrentRetry).toEqual(cb);
-    const [acceptedTask] = await db.select().from(tasks).where(eq(tasks.id, task.id));
-    const receipts = await db
-      .select()
-      .from(executionJobCallbackReceipts)
-      .where(eq(executionJobCallbackReceipts.taskId, task.id));
+    const acceptedTask = await taskRow(task.id);
+    const receipts = await receiptsFor(task.id);
     expect(receipts).toHaveLength(1);
     expect(receipts[0]?.tokenHash).toBe(expectedHash);
     expect(receipts[0]?.idempotencyKey).not.toContain(token);
     expect(await invokeCodeModuleCallback(task.id, token, result)).toEqual(cb);
-    expect(await db.select().from(files).where(eq(files.taskId, task.id))).toHaveLength(1);
-    const [afterDuplicate] = await db.select().from(tasks).where(eq(tasks.id, task.id));
+    expect(await filesFor(task.id)).toHaveLength(1);
+    const afterDuplicate = await taskRow(task.id);
     expect(afterDuplicate?.queueGeneration).toBe(acceptedTask?.queueGeneration);
-    expect(
-      await db
-        .select()
-        .from(executionJobCallbackReceipts)
-        .where(eq(executionJobCallbackReceipts.taskId, task.id)),
-    ).toHaveLength(1);
+    expect(await receiptsFor(task.id)).toHaveLength(1);
     expect(
       await invokeCodeModuleCallback(task.id, token, { ok: false, error: 'changed payload' }),
     ).toMatchObject({ status: 409 });
 
-    [row] = await db.select().from(tasks).where(eq(tasks.id, task.id));
+    row = await taskRow(task.id);
     expect(row?.status).toBe('pending');
 
-    const inventoried = await db.select().from(files).where(eq(files.taskId, task.id));
+    const inventoried = await filesFor(task.id);
     expect(inventoried.map((f) => f.workspacePath)).toContain(outputPath);
 
-    const run2 = await executeTask({ db, router, dispatcher }, task.id);
+    const run2 = await executeTask(deps(router, dispatcher), task.id);
     expect(run2.outcome).toBe('done');
     expect(await invokeCodeModuleCallback(task.id, token, result)).toEqual(cb);
     expect(
       await invokeCodeModuleCallback(task.id, token, { ...result, stdout: 'different result' }),
     ).toMatchObject({ status: 409 });
-    expect(await db.select().from(files).where(eq(files.taskId, task.id))).toHaveLength(1);
-    expect(
-      await db
-        .select()
-        .from(executionJobCallbackReceipts)
-        .where(eq(executionJobCallbackReceipts.taskId, task.id)),
-    ).toHaveLength(1);
+    expect(await filesFor(task.id)).toHaveLength(1);
+    expect(await receiptsFor(task.id)).toHaveLength(1);
   });
 
-  it('network spec: parks for approval of the exact script before any launch', async (ctx) => {
-    if (!dbUp) return ctx.skip();
+  it('network spec: parks for approval of the exact script before any launch', async () => {
     const launches: CodeJobLaunchInput[] = [];
     const dispatcher = makeDispatcher(launches);
     const router = makeFakeRouter(networkSpec);
 
-    const { task } = await enqueueTask(db, { event: event(), type: 'adhoc' });
-    createdTaskIds.push(task.id);
+    const { task } = await enqueueTask(persistence.tasks, { event: event(), type: 'adhoc' });
 
-    const run1 = await executeTask({ db, router, dispatcher }, task.id);
+    const run1 = await executeTask(deps(router, dispatcher), task.id);
     expect(run1.outcome).toBe('parked');
     expect(launches).toHaveLength(0);
 
-    const [approval] = await db.select().from(approvals).where(eq(approvals.taskId, task.id));
+    const [approval] = await approvalsFor(task.id);
     expect(approval?.status).toBe('pending');
     expect(approval?.summary).toContain('fetch a page');
 
-    await resolveApproval(db, { approvalId: approval?.id, decision: 'approved', via: 'web' });
-    const run2 = await executeTask({ db, router, dispatcher }, task.id);
+    await resolveApproval(persistence.approvals, {
+      approvalId: approval?.id ?? '',
+      decision: 'approved',
+      via: 'web',
+    });
+    const run2 = await executeTask(deps(router, dispatcher), task.id);
     expect(run2.outcome).toBe('sleeping');
     expect(launches).toHaveLength(1);
     // What launches is exactly the approved spec.
     expect(launches[0]?.spec).toEqual(networkSpec);
     const expectedHash = hashCallbackToken(launches[0]?.callbackToken ?? '');
-    const [call] = await db.select().from(toolCalls).where(eq(toolCalls.taskId, task.id));
+    const [call] = await toolCallsFor(task.id);
     expect(call?.status).toBe('succeeded');
     expect(call?.result).toMatchObject({
       pending: 'code_job_pending',
