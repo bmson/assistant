@@ -19,6 +19,7 @@ import type {
   ShipmentNotificationTarget,
 } from '@assistant/persistence';
 import {
+  billNoticeCardId,
   commitmentCanSnoozeForOneHour,
   commitmentReminderOperationId,
   commitmentSnoozeOperationId,
@@ -38,6 +39,7 @@ import {
   ownerLocalMidnightUtc,
   PULSE_MAIL_RESOLUTION_CATEGORY,
   pulseMailResolutionTarget,
+  pulseNoticeMessageId,
   pushDeviceKey,
   reminderOccurrenceOperation,
   sendNotificationOutboxLeg,
@@ -131,6 +133,7 @@ const UPDATE_CATEGORY = 'ASSISTANT_UPDATE';
 const COMMITMENT_CATEGORY = 'ASSISTANT_COMMITMENT';
 const SNOOZABLE_COMMITMENT_CATEGORY = 'ASSISTANT_COMMITMENT_SNOOZABLE';
 const PULSE_REVIEW_CATEGORY = 'ASSISTANT_PULSE_REVIEW';
+const INVOICE_SNOOZE_CATEGORY = 'ASSISTANT_INVOICE_SNOOZE';
 const SHIPMENT_CATEGORY = 'ASSISTANT_SHIPMENT';
 const REMINDER_OCCURRENCE_CATEGORY = 'ASSISTANT_REMINDER_OCCURRENCE';
 const WATCHDOG_BODY = 'Scheduled checks need attention. Open Assistant for details.';
@@ -581,6 +584,26 @@ export async function notifyOwnerByPush(
   ) {
     return notificationLeg('push', 'skipped', 'saved-message-destination-invalid');
   }
+  const invoiceSnoozeCardId = savedMessage?.invoiceSnoozeCardId;
+  const invoiceActions =
+    savedMessage?.kind === 'pulse-review' &&
+    !savedMessage.reminderOccurrenceActions &&
+    !input.purpose &&
+    uuid(agent.id) &&
+    typeof invoiceSnoozeCardId === 'string' &&
+    billNoticeCardId.safeParse(invoiceSnoozeCardId).success &&
+    savedMessage.messageId === pulseNoticeMessageId(agent.id, invoiceSnoozeCardId)
+      ? {
+          invoiceSnoozeCardId,
+          invoiceSnoozeOperationId: uuidNotificationOperation(
+            'invoice-snooze',
+            agent.id,
+            savedMessage.conversationId,
+            savedMessage.messageId,
+            invoiceSnoozeCardId,
+          ),
+        }
+      : undefined;
   const reminderActions =
     savedMessage?.kind === 'reminder' && savedMessage.reminderOccurrenceActions
       ? {
@@ -634,9 +657,11 @@ export async function notifyOwnerByPush(
               ? PULSE_MAIL_RESOLUTION_CATEGORY
               : reminderActions
                 ? REMINDER_OCCURRENCE_CATEGORY
-                : savedMessage?.kind === 'pulse-review'
-                  ? PULSE_REVIEW_CATEGORY
-                  : UPDATE_CATEGORY,
+                : invoiceActions
+                  ? INVOICE_SNOOZE_CATEGORY
+                  : savedMessage?.kind === 'pulse-review'
+                    ? PULSE_REVIEW_CATEGORY
+                    : UPDATE_CATEGORY,
       data: {
         ...(savedCard
           ? { route: 'cards', agentId: agent.id, savedCardId: savedCard.cardId }
@@ -653,6 +678,7 @@ export async function notifyOwnerByPush(
               : privatePushRoute(agent.id, healthCanary)),
         ...shipmentData,
         ...reminderActions,
+        ...invoiceActions,
         ...(!privateNotice && uuid(conversationId)
           ? { conversationId: conversationId as string }
           : {}),
@@ -725,7 +751,7 @@ function shipmentOperationId(
   conversationId: string,
   decision: 'snooze' | 'done',
 ): string {
-  const key = notificationDeliveryKey(
+  return uuidNotificationOperation(
     'shipment-action',
     shipment.agentId,
     conversationId,
@@ -733,7 +759,10 @@ function shipmentOperationId(
     shipment.cardId,
     decision,
   );
-  const digest = key.slice('shipment-action:'.length);
+}
+
+function uuidNotificationOperation(namespace: string, ...identity: string[]): string {
+  const digest = notificationDeliveryKey(namespace, ...identity).slice(namespace.length + 1);
   // An application-defined UUID v8 retains a stable identity across outbox retries.
   return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-8${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
 }

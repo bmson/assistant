@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
   awarenessTaskSchedule,
+  type BillNoticeScope,
   type BillPaymentPage,
   billDueMomentKey,
   billPaymentPageFromSource,
@@ -58,6 +59,7 @@ import type {
   Transaction,
 } from '@google-cloud/firestore';
 import { readFirestoreEmailBillStatus } from './bill-email-evidence.js';
+import { firestoreBillNotice } from './bill-notice.js';
 import { readFirestoreDeliveryText } from './briefing.js';
 import { firestoreLeaveTripAuthority, readFirestoreLeaveTrip } from './leave-trips.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
@@ -591,6 +593,11 @@ export class FirestorePulseRepository implements PulseRepository {
         throw new Error('Pulse commitment candidate scan exceeded its bound');
       cursor = page.docs.at(-1);
     }
+  }
+
+  async billNoticeSnoozeAvailable(agentId: string, scope: BillNoticeScope): Promise<boolean> {
+    const state = await firestoreBillNotice(this.store, agentId, scope);
+    return state?.status === 'active' && state.version === 0;
   }
 
   async observationFence(agentId: string): Promise<string | null> {

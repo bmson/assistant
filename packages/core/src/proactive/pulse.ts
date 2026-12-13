@@ -2086,6 +2086,18 @@ export async function runPulse(
     await saveCalendarSnapshot(disabledKeys);
     // A planning proposal belongs in the conversation without an interrupt.
     if (moment.kind === 'thanksgiving-pack' || moment.kind === 'trip-pack') return result;
+    const canSnoozeInvoice =
+      moment.kind === 'bill-due' &&
+      !config.RESTORE_REHEARSAL &&
+      !config.ASSISTANT_RELEASE_WRITES_PAUSED &&
+      !!deps.notifyOwner &&
+      (await store
+        .billNoticeSnoozeAvailable?.(agent.id, {
+          conversationId,
+          messageId: notice.messageId,
+          cardId: moment.key,
+        })
+        .catch(() => false));
     result.pinged = await pingOwner(deps.notifyOwner, {
       deliveryKey: notificationDeliveryKey('pulse-notice', moment.key),
       pulseMomentId: notice.momentId,
@@ -2119,6 +2131,7 @@ export async function runPulse(
               agentId: agent.id,
               conversationId,
               messageId: notice.messageId,
+              ...(canSnoozeInvoice ? { invoiceSnoozeCardId: moment.key } : {}),
             },
           }
         : {}),

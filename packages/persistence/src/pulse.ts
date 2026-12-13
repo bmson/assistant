@@ -5,6 +5,7 @@ import {
   billDueMomentKey,
   type EmailBillStatus,
 } from './bill-email-evidence.js';
+import type { BillNoticeScope } from './bill-notice.js';
 import type { BriefingBookingOccurrence } from './briefing.js';
 import type { CalendarRecoveryObservation } from './calendar-recovery.js';
 import { commitmentIsActive } from './commitment-maintenance.js';
@@ -617,6 +618,8 @@ export interface PulseRepository {
     invoice: Extract<BillEmailEvidence, { kind: 'invoice' }>,
     now: Date,
   ): Promise<EmailBillStatus>;
+  /** Revalidate the exact saved invoice and require an initial, active Snooze state. */
+  billNoticeSnoozeAvailable?(agentId: string, scope: BillNoticeScope): Promise<boolean>;
   /** Active obligations due inside `[now, until]`, excluding admitted deadline occurrences, earliest deadline then identity. */
   dueCommitments(
     agentId: string,
