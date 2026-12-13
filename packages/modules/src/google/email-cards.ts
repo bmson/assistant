@@ -176,11 +176,15 @@ export async function prepareEmailCard(
   const cost = generatedMailCardCompositionCost.safeParse({ operationId, reservationIds });
   return {
     kind: 'prepared',
-    result: {
-      ...composed.payload,
-      spec: verifiedSpec,
-      ...(cost.success ? { emailCompositionCost: cost.data } : {}),
-    },
+    // The grounded spec can contain absent optional fields as undefined.
+    // Observer checkpoints require JSON and must preserve only serializable fields.
+    result: JSON.parse(
+      JSON.stringify({
+        ...composed.payload,
+        spec: verifiedSpec,
+        ...(cost.success ? { emailCompositionCost: cost.data } : {}),
+      }),
+    ),
   };
 }
 

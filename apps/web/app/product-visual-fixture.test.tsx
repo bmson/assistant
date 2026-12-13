@@ -1429,7 +1429,7 @@ it('shows exact generated email card costs alongside unknown historical cards', 
         cardKeys: [],
         cardId: 'new-card',
         publicationKey: 'generated-email-card:new-card',
-        attempts: [{ id: 'attempt', status: 'reconciled', attemptStartedAt: visualNow }],
+        attempts: [{ id: 'attempt', status: 'reconciled', attemptStartedAt: new Date(visualNow) }],
         events: [
           {
             id: 'event',
