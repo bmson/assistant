@@ -98,6 +98,7 @@ import {
   privacyErasureIsActive,
   readPrivacyErasureFence,
 } from './privacy-erasure.js';
+import { prepareRankedMorningRatings } from './ranked-morning-ratings.js';
 import { readFirestoreSchoolDeadlines } from './school-deadline-briefing.js';
 import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
 import { readFirestoreInvitationReminder } from './signals.js';
@@ -1495,12 +1496,22 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       checkedShipment = deliveryMoments.length > 0;
       if (auditPhase && auditFacts.length)
         attemptedSchool.value = { phase: auditPhase, facts: auditFacts };
+      const rankedRatings =
+        !eveningKey && input.deduplicateBriefing && input.taskId
+          ? prepareRankedMorningRatings(
+              this.agentId,
+              messageId,
+              input.taskId,
+              input.extraParts ?? [],
+              publicationNow,
+            )
+          : null;
       const message = this.appendNoticeInTransaction(tx, destination, {
         id: messageId,
         text: input.text,
         ...(input.taskId ? { taskId: input.taskId } : {}),
         extraParts: [
-          ...(input.extraParts ?? []),
+          ...(rankedRatings?.parts ?? input.extraParts ?? []),
           ...(gift ? [birthdayGiftPart(gift)] : []),
           ...(giftProposal && createdGiftProposal
             ? [birthdayGiftPlanSuggestionPart(createdGiftProposal.id, giftProposal)]
@@ -1512,6 +1523,11 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         ],
         now: publicationNow,
       });
+      if (rankedRatings)
+        tx.create(
+          this.store.doc('pulseCardRatings', messageId),
+          encodeRecord(rankedRatings.binding),
+        );
       for (const source of reminders) {
         if (source.stage === 'ship-ahead' || source.stage === 'order') continue;
         tx.update(this.store.doc('occasions', source.occasionId), {

@@ -280,7 +280,7 @@ export default async function TasksPage({
           className={`${cardShellClass} mt-6 p-4 sm:p-5`}
         >
           <h2 id="pulse-card-usefulness" className="text-lg font-semibold text-strong">
-            Pulse card usefulness
+            Proactive card usefulness
           </h2>
           {pulseCardRatings ? (
             <>
@@ -319,7 +319,7 @@ export default async function TasksPage({
               </div>
             </>
           ) : (
-            <p className="mt-1 text-sm text-muted">Pulse card ratings are unavailable.</p>
+            <p className="mt-1 text-sm text-muted">Proactive card ratings are unavailable.</p>
           )}
         </section>
       ) : null}
