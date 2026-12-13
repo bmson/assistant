@@ -41,6 +41,7 @@ import {
   firestoreBriefingCostPublications,
   firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
+  readFirestoreEveningActivity,
   readFirestoreSavedBriefing,
   setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
@@ -2117,6 +2118,29 @@ for (const driver of ['postgres', 'firestore'] as const) {
           const store = state.store;
           if (store) {
             const asOf = new Date(Date.now() + 1);
+            const eveningActivity = (await readFirestoreEveningActivity(store, agentId, asOf)).find(
+              ({ targetDay }) => targetDay === '2026-11-20',
+            );
+            const observedWeather = eveningActivity?.counts.find(
+              ({ kind }) => kind === 'weather-impact',
+            );
+            if (eveningAppend) {
+              expect(observedWeather).toEqual({
+                kind: 'weather-impact',
+                produced: 2,
+                sectionLimitHeld: 0,
+                sourceChangedHeld: 2,
+              });
+            } else if (retained) {
+              expect(observedWeather).toEqual({
+                kind: 'weather-impact',
+                produced: 1,
+                sectionLimitHeld: 0,
+                sourceChangedHeld: 0,
+              });
+            } else {
+              expect(observedWeather).toBeUndefined();
+            }
             const readWeather = async () => {
               const [claims, publications] = await Promise.all([
                 firestoreSavedPulseDeliveryClaims(store)(agentId, asOf),

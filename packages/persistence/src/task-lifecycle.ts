@@ -1,5 +1,6 @@
 import type { BriefingRunOutcome } from './briefing.js';
 import type { TaskLease, TaskLeaseRepository } from './contracts.js';
+import type { EveningActivityOutcome } from './evening-activity.js';
 import type { MorningStackCandidateCounts } from './morning-stack-activity.js';
 import type { PulseCandidateObservation } from './pulse-activity.js';
 import type { Records } from './records.js';
@@ -27,6 +28,7 @@ export interface TaskOutcome {
   pulseCompleted?: boolean;
   pulseCandidates?: PulseCandidateObservation[];
   morningStackActivity?: MorningStackCandidateCounts;
+  eveningActivity?: EveningActivityOutcome;
 }
 export interface TaskBudgetIncrease {
   agentId: string;

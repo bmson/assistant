@@ -1,4 +1,6 @@
 import {
+  type EveningActivityEvidence,
+  type EveningCandidateKind,
   type MorningStackActivityKind,
   type MorningStackCandidateCounts,
   type PulseActivityEvidence,
@@ -78,6 +80,30 @@ export function morningStackCandidateActivityView(checks: readonly MorningStackC
   }
   return [...totals.values()]
     .map(({ kind, ...counts }) => ({ label: proactiveKindLabel(kind), ...counts }))
+    .sort((left, right) => left.label.localeCompare(right.label));
+}
+
+export function eveningCandidateActivityView(checks: readonly EveningActivityEvidence[]) {
+  const totals = new Map<EveningCandidateKind, EveningActivityEvidence['counts'][number]>();
+  for (const { counts } of checks) {
+    for (const row of counts) {
+      const total = totals.get(row.kind) ?? {
+        kind: row.kind,
+        produced: 0,
+        sectionLimitHeld: 0,
+        sourceChangedHeld: 0,
+      };
+      total.produced += row.produced;
+      total.sectionLimitHeld += row.sectionLimitHeld;
+      total.sourceChangedHeld += row.sourceChangedHeld;
+      totals.set(row.kind, total);
+    }
+  }
+  return [...totals.values()]
+    .map(({ kind, ...counts }) => ({
+      label: kind === 'conference-heads-up' ? 'Evening travel conflicts' : proactiveKindLabel(kind),
+      ...counts,
+    }))
     .sort((left, right) => left.label.localeCompare(right.label));
 }
 

@@ -7,6 +7,7 @@ import {
   cancelActivityWithRepository,
   cancelPendingChecklistWithRepository,
   discoverActivityWithRepository,
+  eveningCandidateActivityView,
   getActivityStatusWithRepository,
   getTaskDetailWithRepository,
   listActivityWithRepository,
@@ -33,6 +34,7 @@ import {
   firestorePulsePhoneHoldClaims,
   firestoreSavedPulseDeliveryClaims,
   firestoreScheduledSuggestionDismissals,
+  readFirestoreEveningActivity,
   readFirestoreMorningStackActivity,
   readFirestorePulseActivity,
 } from '@assistant/firestore';
@@ -240,6 +242,18 @@ export async function getActivityMorningStackCandidates(asOf: Date) {
       (await readFirestoreMorningStackActivity(getFirestoreInstallationStore(), id, asOf)).map(
         ({ counts }) => counts,
       ),
+    );
+  } catch {
+    return null;
+  }
+}
+
+export async function getActivityEveningCandidates(asOf: Date) {
+  try {
+    const { id } = await getAgentIdentity();
+    if (!id) return null;
+    return eveningCandidateActivityView(
+      await readFirestoreEveningActivity(getFirestoreInstallationStore(), id, asOf),
     );
   } catch {
     return null;

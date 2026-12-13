@@ -1,6 +1,8 @@
 import {
   type BriefingDelivery,
   EVENING_LOOK_AHEAD_LABEL,
+  type EveningActivityOutcome,
+  type EveningCandidateKind,
   type EveningScheduleFence,
   type ExecutionPersistence,
   eligibleEveningCommitment,
@@ -32,6 +34,49 @@ import { eveningCareCards } from './evening-care.js';
 import type { HouseholdTravelReviewReader } from './household-travel-review.js';
 
 const COMMITMENT_READ_LIMIT = 60;
+const SCHOOL_DEADLINE_SECTION_LIMIT = 4;
+
+type CandidateHold = 'section-limit' | 'source-changed' | null;
+
+function eveningCandidates() {
+  const kinds = new Map<EveningCandidateKind, Map<string, CandidateHold>>();
+  return {
+    note(kind: EveningCandidateKind, key: string, hold: CandidateHold = null) {
+      const observations = kinds.get(kind) ?? new Map<string, CandidateHold>();
+      observations.set(key, hold);
+      kinds.set(kind, observations);
+    },
+    noteParts(kind: EveningCandidateKind, parts: readonly unknown[] = []) {
+      for (const part of parts) {
+        const id = (part as { data?: { id?: unknown } } | null)?.data?.id;
+        if (typeof id === 'string') this.note(kind, id);
+      }
+    },
+    remove(kind: EveningCandidateKind, key: string) {
+      kinds.get(kind)?.delete(key);
+    },
+    removeLane(kind: EveningCandidateKind) {
+      kinds.delete(kind);
+    },
+    counts(): EveningActivityOutcome['counts'] {
+      return [...kinds].flatMap(([kind, observed]) =>
+        observed.size
+          ? [
+              {
+                kind,
+                produced: observed.size,
+                sectionLimitHeld: [...observed.values()].filter((hold) => hold === 'section-limit')
+                  .length,
+                sourceChangedHeld: [...observed.values()].filter(
+                  (hold) => hold === 'source-changed',
+                ).length,
+              },
+            ]
+          : [],
+      );
+    },
+  };
+}
 
 export type EveningDeliveryReader = (
   agentId: string,
@@ -63,6 +108,7 @@ type EveningLookAheadDependencies = Pick<
       now: Date,
     ) => Promise<SchoolDeadlinePublication | null>;
   };
+  recordActivity?: (outcome: EveningActivityOutcome) => void;
   observationFence(agentId: string): Promise<string | null>;
   publish(input: OwnerNoticeDecisionFenceInput): Promise<OwnerNoticeDecisionFenceResult>;
 };
@@ -86,6 +132,7 @@ async function publishComposedEvening(
   startedAt: Date,
   observationFence: string | null,
   observed: OwnerNoticeDecisionFenceInput[],
+  candidates?: ReturnType<typeof eveningCandidates>,
 ): Promise<string> {
   const { agentId } = task;
   const weather = await deps.composed?.prepareWeather().catch(() => null);
@@ -93,7 +140,39 @@ async function publishComposedEvening(
   let commitment = observed.find(({ evening }) => evening?.commitment);
   let mail = observed.find(({ evening }) => evening?.delivery);
   let skipCalendar = false;
-  let deadlines = await deps.composed?.readSchoolDeadlines?.(schedule, startedAt).catch(() => null);
+  const eligibleDeadlines = await deps.composed
+    ?.readSchoolDeadlines?.(schedule, startedAt)
+    .catch(() => null);
+  for (const [index, { ingestId }] of (eligibleDeadlines?.items ?? []).entries())
+    candidates?.note(
+      'school-form-deadline',
+      ingestId,
+      index < SCHOOL_DEADLINE_SECTION_LIMIT ? null : 'section-limit',
+    );
+  let deadlines = eligibleDeadlines
+    ? {
+        ...eligibleDeadlines,
+        items: eligibleDeadlines.items.slice(0, SCHOOL_DEADLINE_SECTION_LIMIT),
+      }
+    : null;
+  const record = (outcome: EveningActivityOutcome['outcome']) => {
+    const counts = candidates?.counts();
+    if (
+      !counts?.length ||
+      (outcome === 'held-only' && !counts.some((row) => row.sourceChangedHeld))
+    )
+      return;
+    deps.recordActivity?.({
+      outcome,
+      counts,
+      targetDay: schedule.tomorrow,
+      privacyGeneration: observationFence,
+    });
+  };
+  const quiet = () => {
+    record('held-only');
+    return 'evening: no verified findings';
+  };
   const readRain = () => weather?.(excludedWeather).catch(() => null);
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const calendar = await (!skipCalendar && deps.calendarReader
@@ -138,7 +217,7 @@ async function publishComposedEvening(
     ];
     const hasOtherFindings = primaryParts.length > 0 || supportingParts.length > 0;
     let rain = hasOtherFindings ? null : await readRain();
-    if (!hasOtherFindings && !rain?.extraParts?.length) return 'evening: no verified findings';
+    if (!hasOtherFindings && !rain?.extraParts?.length) return quiet();
     // The evening must independently earn its delivery. Issuing the optional link
     // reads saved permissions only. The signed-in owner opens it to compare times.
     const start = calendarCivilBoundary(schedule.tomorrow, schedule.timeZone);
@@ -157,7 +236,14 @@ async function publishComposedEvening(
     // Calendar, venue authorization and forecast freshness can change while resolving other findings.
     if (hasOtherFindings || canReadLink) rain = await readRain();
     const parts = [...primaryParts, ...(rain?.extraParts ?? []), ...supportingParts];
-    if (!parts.length) return 'evening: no verified findings';
+    if (!parts.length) return quiet();
+    candidates?.noteParts('evening-calendar', calendar?.extraParts);
+    candidates?.noteParts('evening-school-closure', school?.extraParts);
+    candidates?.noteParts('evening-calendar-conflict', overlaps);
+    candidates?.noteParts('evening-care', care);
+    if (travelPart) candidates?.note('conference-heads-up', travelPart.data.id);
+    for (const id of rain?.eveningWeather?.occurrences ?? [])
+      candidates?.note('weather-impact', id);
     if (link)
       parts.push({
         type: 'data-card',
@@ -191,28 +277,50 @@ async function publishComposedEvening(
       text: EVENING_LOOK_AHEAD_LABEL,
       extraParts: parts,
     });
-    if (result.status === 'posted')
+    if (result.status === 'posted') {
+      if (!result.replayed) record('saved');
       return result.replayed ? 'evening: already saved' : 'evening: saved';
+    }
+    const sourceChanges = result.eveningSourceChanges;
+    if (sourceChanges?.commitment && commitment?.evening?.commitment)
+      candidates?.note('evening-commitment', commitment.evening.commitment.id, 'source-changed');
+    for (const key of sourceChanges?.deliveryKeys ?? [])
+      candidates?.note('evening-delivery', key, 'source-changed');
+    for (const id of sourceChanges?.schoolDeadlineIds ?? [])
+      candidates?.note('school-form-deadline', id, 'source-changed');
+    for (const id of sourceChanges?.weatherOccurrences ?? [])
+      candidates?.note('weather-impact', id, 'source-changed');
     let changed = false;
     if (result.inactiveEveningCommitment && commitment) {
+      if (!sourceChanges?.commitment) candidates?.removeLane('evening-commitment');
       commitment = undefined;
       changed = true;
     }
     if (result.inactiveEveningCalendar && calendar) {
+      candidates?.removeLane('evening-calendar');
       skipCalendar = true;
       changed = true;
     }
     const deliveryKey = mail?.evening?.delivery?.momentKey;
     if (deliveryKey && result.inactiveDeliveryKeys?.includes(deliveryKey)) {
+      if (!sourceChanges?.deliveryKeys?.includes(deliveryKey))
+        candidates?.removeLane('evening-delivery');
       mail = undefined;
       changed = true;
     }
     if (result.inactiveWeatherOccurrences?.length) {
-      for (const id of result.inactiveWeatherOccurrences) excludedWeather.add(id);
+      for (const id of result.inactiveWeatherOccurrences) {
+        if (!sourceChanges?.weatherOccurrences?.includes(id))
+          candidates?.remove('weather-impact', id);
+        excludedWeather.add(id);
+      }
       changed = true;
     }
     if (deadlines && result.inactiveSchoolDeadlineIds?.length) {
       const inactive = new Set(result.inactiveSchoolDeadlineIds);
+      for (const id of inactive)
+        if (!sourceChanges?.schoolDeadlineIds?.includes(id))
+          candidates?.remove('school-form-deadline', id);
       const items = deadlines.items.filter(({ ingestId }) => !inactive.has(ingestId));
       changed ||= items.length !== deadlines.items.length;
       deadlines = items.length ? { ...deadlines, items } : null;
@@ -277,10 +385,11 @@ export async function runEveningLookAhead(
   )
     return 'evening: unavailable (schedule changed)';
   const observations: OwnerNoticeDecisionFenceInput[] = [];
+  const activity = deps.composed && deps.recordActivity ? eveningCandidates() : undefined;
   const composedFence = deps.composed ? await deps.observationFence(agentId) : null;
   const finish = (summary: string) =>
     deps.composed
-      ? publishComposedEvening(deps, task, schedule, now, composedFence, observations)
+      ? publishComposedEvening(deps, task, schedule, now, composedFence, observations, activity)
       : summary;
   const emit = async (input: OwnerNoticeDecisionFenceInput) => {
     if (!deps.composed) return deps.publish(input);
@@ -316,9 +425,16 @@ export async function runEveningLookAhead(
     try {
       const observationFence = await deps.observationFence(agentId);
       const rows = await deps.deliveryReader(agentId, now, tomorrow);
-      const delivery = rows
+      const eligible = rows
         .filter((row) => eveningDelivery(row, tomorrow))
-        .sort((a, b) => a.signalId.localeCompare(b.signalId))[0];
+        .sort((a, b) => a.signalId.localeCompare(b.signalId));
+      const delivery = eligible[0];
+      for (const row of eligible)
+        activity?.note(
+          'evening-delivery',
+          row.momentKey,
+          row.momentKey === delivery?.momentKey ? null : 'section-limit',
+        );
       if (delivery)
         await emit({
           agentId,
@@ -377,6 +493,8 @@ export async function runEveningLookAhead(
     )
     .sort((a, b) => a.dueAt.getTime() - b.dueAt.getTime() || a.id.localeCompare(b.id));
   const candidate = candidates[0];
+  for (const [index, row] of candidates.entries())
+    activity?.note('evening-commitment', row.id, index === 0 ? null : 'section-limit');
   if (!candidate) return finish('evening: quiet');
 
   const dueAt = candidate.dueAt.toISOString();
