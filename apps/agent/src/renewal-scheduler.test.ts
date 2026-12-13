@@ -668,19 +668,76 @@ describe('monthly and weekly renewals through the scheduler', () => {
                   (doc) => doc.data() as Records['messages'],
                 )
               : db.select().from(messages).where(eq(messages.taskId, taskId));
-          const renewalLinks = (parts: unknown) => {
+          const sectionItems = (parts: unknown, section: string) => {
             type Part = {
-              data?: { sections?: { title: string; items: { source?: { href?: string } }[] }[] };
+              data?: {
+                sections?: {
+                  title: string;
+                  items: { title: string; source?: { href?: string } }[];
+                }[];
+              };
             };
             return (Array.isArray(parts) ? (parts as Part[]) : []).flatMap(({ data }) =>
               (data?.sections ?? [])
-                .filter(({ title }) => title === 'Renewing in three days')
-                .flatMap(({ items }) => items.map(({ source }) => source?.href)),
+                .filter(({ title }) => title === section)
+                .flatMap(({ items }) => items),
             );
+          };
+          const renewalLinks = (parts: unknown) =>
+            sectionItems(parts, 'Renewing in three days').map(({ source }) => source?.href);
+          const logisticsTitles = (parts: unknown) =>
+            sectionItems(parts, 'Week-ahead logistics').map(({ title }) => title);
+          const crowdedReview = (weekStart: string) => {
+            const first = Date.parse(`${weekStart}T15:00:00Z`);
+            const events = Array.from({ length: 4 }, (_, index) => {
+              const start = first + index * 90 * 60_000;
+              return ['Activity', 'Appointment'].map((kind, side) => ({
+                summary: `Fixture ${kind} ${index + 1}`,
+                start: new Date(start + side * 15 * 60_000).toISOString(),
+                end: new Date(start + (45 + side * 15) * 60_000).toISOString(),
+                calendar: 'Fixture Calendar',
+                eventId: `fixture-${index}-${side}`,
+                calendarId: 'fixture-calendar',
+                allDay: false,
+                blocksTime: true,
+                status: 'confirmed',
+                calendarPurpose: 'commitments' as const,
+              }));
+            }).flat();
+            const readCare: NonNullable<Parameters<typeof weeklyReviewJob>[4]> = async () => {
+              const gaps = [20, 21, 22].map((hour) => ({
+                start: `${weekStart}T${hour}:00:00Z`,
+                end: `${weekStart}T${hour}:30:00Z`,
+              }));
+              return {
+                revision: 'fixture-care-revision',
+                expiresAt: new Date(`${weekStart}T23:00:00Z`),
+                isCurrent: async () => true,
+                days: [
+                  {
+                    childId: 'synthetic-child',
+                    date: weekStart,
+                    childLabel: 'Fixture child',
+                    timeZone,
+                    school: 'no-closure',
+                    holidays: [],
+                    camp: 'none',
+                    coverage: 'uncovered',
+                    requiredCare: {
+                      start: `${weekStart}T20:00:00Z`,
+                      end: `${weekStart}T22:30:00Z`,
+                    },
+                    gaps,
+                  },
+                ],
+              };
+            };
+            return { events, readCare };
           };
           const runWeekly = (
             task: Awaited<ReturnType<typeof weeklyTask>>,
             change?: () => Promise<void>,
+            fixture?: ReturnType<typeof crowdedReview>,
           ) =>
             weeklyReviewJob(
               deps,
@@ -688,12 +745,25 @@ describe('monthly and weekly renewals through the scheduler', () => {
               clock,
               async () => {
                 await change?.();
-                return { complete: true, events: [] };
+                return { complete: true, events: fixture?.events ?? [] };
               },
-              undefined,
+              fixture?.readCare,
               undefined,
               undefined,
               () => true,
+            );
+          const executeCrowdedReview = (
+            task: Awaited<ReturnType<typeof weeklyTask>>,
+            fixture: ReturnType<typeof crowdedReview>,
+            change?: () => Promise<void>,
+          ) =>
+            executeTask(
+              {
+                ...executorDeps(deps, clock),
+                weeklyReviewJob: (row) => runWeekly(row, change, fixture),
+              },
+              task.id,
+              task.queueGeneration,
             );
           await admit('SYN-NO-GRANT', '2026-01-07');
           const noGrant = await weeklyTask('2026-01-05T02:00:00Z');
@@ -721,18 +791,39 @@ describe('monthly and weekly renewals through the scheduler', () => {
           expect(await readWeekly(ungranted.id)).toEqual([]);
 
           const grantKey = weeklyRenewalGrantKey(agentId, weekly.id);
-          if (store) {
-            const settings = firestoreWeeklyRenewalSettings(store, agentId);
-            expect(await settings.read()).toBe(false);
-            expect(await settings.set(true)).toBe(true);
-            expect(await settings.read()).toBe(true);
-          } else {
-            await db.insert(maintenanceCursors).values({
-              name: grantKey,
-              cursor: `weekly-renewals:v1:${randomUUID()}`,
-              updatedAt: now,
-            });
-          }
+          const setWeeklyOptIn = async (enabled: boolean) => {
+            if (store) {
+              const settings = firestoreWeeklyRenewalSettings(store, agentId);
+              expect(await settings.set(enabled)).toBe(true);
+              expect(await settings.read()).toBe(enabled);
+            } else if (enabled) {
+              await db.insert(maintenanceCursors).values({
+                name: grantKey,
+                cursor: `weekly-renewals:v1:${randomUUID()}`,
+                updatedAt: now,
+              });
+            } else {
+              await db.delete(maintenanceCursors).where(eq(maintenanceCursors.name, grantKey));
+            }
+          };
+          if (store)
+            expect(await firestoreWeeklyRenewalSettings(store, agentId).read()).toBe(false);
+          await setWeeklyOptIn(true);
+
+          await admit('SYN-WEEKLY-SATURATED-OPT-OUT', '2026-01-14');
+          const optedOut = await weeklyTask('2026-01-12T02:00:00Z');
+          expect(
+            await executeCrowdedReview(optedOut, crowdedReview('2026-01-12'), () =>
+              setWeeklyOptIn(false),
+            ),
+          ).toMatchObject({ outcome: 'done', detail: 'Weekly review saved' });
+          const [optedOutNotice] = await readWeekly(optedOut.id);
+          expect(renewalLinks(optedOutNotice?.parts)).toEqual([]);
+          expect(logisticsTitles(optedOutNotice?.parts)).toHaveLength(7);
+          expect(logisticsTitles(optedOutNotice?.parts)).toContain(
+            'Fixture child · Care coverage needed',
+          );
+          await setWeeklyOptIn(true);
 
           const withdrawal = await admit('SYN-WEEKLY-WITHDRAWN', '2026-01-21');
           const replaced = await admit('SYN-WEEKLY-SUPERSEDED', '2026-01-21');
@@ -748,22 +839,42 @@ describe('monthly and weekly renewals through the scheduler', () => {
             (await item(conflicting, '2026-01-21')).signalId,
           );
           const sunday = await weeklyTask('2026-01-19T02:00:00Z');
-          await runWeekly(sunday, async () => {
-            await withdraw(withdrawal);
-            // Renewal facts are immutable. A replacement is a new admission;
-            // the old source loses authority instead of mutating its signal.
-            await withdraw(replaced);
-            await admit('SYN-WEEKLY-SUPERSEDED', '2026-01-22');
-          });
+          const fixtures = crowdedReview('2026-01-19');
+          expect(
+            await executeCrowdedReview(sunday, fixtures, async () => {
+              await withdraw(withdrawal);
+              // Renewal facts are immutable. A replacement is a new admission;
+              // the old source loses authority instead of mutating its signal.
+              await withdraw(replaced);
+              await admit('SYN-WEEKLY-SUPERSEDED', '2026-01-22');
+            }),
+          ).toMatchObject({ outcome: 'done', detail: 'Weekly review saved' });
           const [sundayNotice] = await readWeekly(sunday.id);
+          if (!sundayNotice) throw new Error('Missing saturated Sunday review');
           expect(renewalLinks(sundayNotice?.parts)).toEqual([
             `https://mail.google.com/mail/u/0/#all/${firstMail}`,
           ]);
+          const sundayLogistics = logisticsTitles(sundayNotice.parts);
+          expect(sundayLogistics).toHaveLength(6);
+          expect(
+            sundayLogistics.filter((title) => title === 'Fixture child · Care coverage needed'),
+          ).toHaveLength(3);
+          expect(sundayLogistics).not.toContain(
+            'Fixture Activity 4 overlaps Fixture Appointment 4',
+          );
+          expect(
+            await openChat().listMessagesByIds(agentId, sundayNotice.conversationId, [
+              sundayNotice.id,
+            ]),
+          ).toMatchObject([{ id: sundayNotice.id, taskId: sunday.id }]);
           for (const denied of [priceMail, withdrawal, replaced, uncertain, conflicting])
             expect(renewalLinks(sundayNotice?.parts).some((href) => href?.endsWith(denied))).toBe(
               false,
             );
-          await runWeekly(sunday);
+          await runWeekly(sunday, undefined, fixtures);
+          expect(await readWeekly(sunday.id)).toEqual([sundayNotice]);
+          now = new Date('2026-01-19T16:00:00Z');
+          await runWeekly(sunday, undefined, fixtures);
           expect(await readWeekly(sunday.id)).toEqual([sundayNotice]);
 
           const monday = await weeklyTask('2026-01-26T16:00:00Z');
