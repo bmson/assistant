@@ -1604,11 +1604,13 @@ function ProactiveAlertCard({
   timeZone,
   conversationId,
   messageId,
+  feedback,
 }: {
   data: Raw;
   timeZone: string;
   conversationId?: string;
   messageId?: string;
+  feedback?: ReactNode;
 }) {
   const category = str(data.category);
   const paymentPage =
@@ -1677,18 +1679,6 @@ function ProactiveAlertCard({
       {messageId && category === 'event' && str(data.id).startsWith('mail-action:')
         ? sourceMessageLink({ href: data.practiceSourceURL }, 'Open practice change email')
         : null}
-      {conversationId &&
-      messageId &&
-      data.pulseRatingAvailable === true &&
-      typeof data.id === 'string' ? (
-        <PulseCardRating
-          key={JSON.stringify([conversationId, messageId, data.id])}
-          conversationId={conversationId}
-          messageId={messageId}
-          cardId={data.id}
-          reasoned={typeof data.pulseMailSource !== 'string'}
-        />
-      ) : null}
       {conversationId && messageId && typeof data.pulseMailSource === 'string' ? (
         <PulseMailActions
           conversationId={conversationId}
@@ -1738,6 +1728,7 @@ function ProactiveAlertCard({
       ) : (
         body
       )}
+      {feedback}
     </CardShell>
   );
 }
@@ -3475,15 +3466,27 @@ function ResponseCardView({
     case 'calendar-conflicts':
       return <CalendarConflictsCard data={data} timeZone={timeZone} />;
     case 'proactive-alert': {
+      const id = str(data.id);
+      const shipment = id.startsWith('delivery-today:gmail:');
+      const feedback =
+        conversationId && messageId && data.pulseRatingAvailable === true && id ? (
+          <PulseCardRating
+            key={JSON.stringify(['rating', conversationId, messageId, id])}
+            conversationId={conversationId}
+            messageId={messageId}
+            cardId={id}
+            reasoned={typeof data.pulseMailSource !== 'string'}
+          />
+        ) : null;
       const alert = (
         <ProactiveAlertCard
           data={data}
           timeZone={timeZone}
           conversationId={conversationId}
           messageId={messageId}
+          feedback={shipment ? null : feedback}
         />
       );
-      const id = str(data.id);
       if (conversationId && messageId && rec(data.commitmentAction)) {
         return (
           <>
@@ -3498,13 +3501,14 @@ function ResponseCardView({
           </>
         );
       }
-      return conversationId && messageId && id.startsWith('delivery-today:gmail:') ? (
+      return shipment && conversationId && messageId ? (
         <DeliveryNotice
           key={JSON.stringify([conversationId, messageId, id])}
           conversationId={conversationId}
           messageId={messageId}
           cardId={id}
           title={str(data.title)}
+          feedback={feedback}
         >
           {alert}
         </DeliveryNotice>
