@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getChatConversationView } from '@assistant/application/chat';
@@ -65,7 +65,12 @@ import { acceptSuggestion } from '../../../packages/core/src/workflow/suggestion
 import { decodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
-import { admitSchoolCutoff, SCHOOL_LINK, SCHOOL_SOURCE } from './school-form-email.fixture.js';
+import {
+  admitSchoolCutoff,
+  SCHOOL_LINK,
+  SCHOOL_SENDER,
+  SCHOOL_SOURCE,
+} from './school-form-email.fixture.js';
 
 const zone = 'America/Los_Angeles';
 const ownerEmail = 'owner@example.test';
@@ -609,6 +614,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
         });
         expect(JSON.stringify(birds.message)).toContain('Thank Robin Fixture for the gift');
         const schoolCard = birds.savedParts.find(({ type }) => type === 'data-card');
+        const schoolMomentKey = createHash('sha256')
+          .update(JSON.stringify([ownerEmail, SCHOOL_SENDER, 'art order form', cutoff]))
+          .digest('hex');
         expect(schoolCard?.data).toMatchObject({
           sections: expect.arrayContaining([
             {
@@ -620,6 +628,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
                   detail: 'Due December 22, 2031',
                   date: cutoff,
                   precision: 'date',
+                  publishedMomentKey: `school-form-deadline:${schoolMomentKey}`,
                   source: {
                     channelMessageId: `gmail:${SCHOOL_SOURCE}`,
                     href: SCHOOL_LINK,
