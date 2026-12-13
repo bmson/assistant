@@ -1,24 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { captureOwnerWritingSample, type ModelRouter } from '@assistant/core';
 import { runMemoryExtraction } from '@assistant/core/memory/extraction';
+import type { Db } from '@assistant/db';
 import {
-  agents,
-  contacts,
-  conversations,
-  createDb,
-  createPostgresMemoryToolRepository,
-  createPostgresOwnerCardCompilationRepository,
-  createPostgresPrivacyErasureRepository,
-  type Db,
-  maintenanceCursors,
-  memories,
-  messages,
-  ownerCard,
-  tasks,
-  writingSamples,
-} from '@assistant/db';
-import { createFirestoreExecutionPersistence } from '@assistant/firestore';
+  createFirestoreExecutionPersistence,
+  FirestoreOwnerCardCompilationRepository,
+} from '@assistant/firestore';
 import {
   type ExecutionPersistence,
   embeddingSpaceIdentityKey,
@@ -26,13 +13,7 @@ import {
   type VoiceContextRepository,
 } from '@assistant/persistence';
 import { registerPortableMemoryTools, type ToolContext, ToolRegistry } from '@assistant/tools';
-import { eq, like, sql } from 'drizzle-orm';
-import { migrate } from 'drizzle-orm/postgres-js/migrator';
-import { describe, expect, it } from 'vitest';
-import {
-  allocateTestTarget,
-  assertAllocatedTestTarget,
-} from '../../../packages/db/src/test-target.js';
+import { describe, expect, it, vi } from 'vitest';
 import { FirestorePrivacyErasureRepository } from '../../../packages/firestore/src/privacy-erasure.js';
 import { encodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
@@ -204,287 +185,136 @@ function savedCount(outcome: unknown): number {
   return outcome.saved;
 }
 
-// Each PostgreSQL race owns a separate allocator database. Erasure commits on
-// another client before the paused writer resumes; no outer rollback masks it.
-async function postgresFixture(run: (db: Db, eraser: Db) => Promise<void>) {
-  assertAllocatedTestTarget({
-    databaseUrl: process.env.DATABASE_URL,
-    testDatabaseUrl: process.env.TEST_DATABASE_URL,
-    token: process.env.ASSISTANT_TEST_TARGET_TOKEN,
-  });
-  const target = allocateTestTarget(process.env.DATABASE_URL);
-  const adminUrl = new URL(target.databaseUrl);
-  adminUrl.pathname = '/postgres';
-  const admin = createDb(adminUrl.toString());
-  let created = false;
-  let db: ReturnType<typeof createDb> | undefined;
-  let eraser: ReturnType<typeof createDb> | undefined;
-  try {
-    await admin.$client.unsafe(`CREATE DATABASE "${target.databaseName}"`);
-    created = true;
-    await admin.$client.unsafe(
-      `COMMENT ON DATABASE "${target.databaseName}" IS 'assistant-test-target:${target.token}'`,
-    );
-    db = createDb(target.databaseUrl);
-    await migrate(db, {
-      migrationsFolder: fileURLToPath(new URL('../../../packages/db/drizzle/', import.meta.url)),
-    });
-    eraser = createDb(target.databaseUrl);
-    await db.insert(agents).values({
-      id: randomUUID(),
-      name: 'Synthetic owner',
-      email: `${randomUUID()}@example.test`,
-      workspacePrefix: 'synthetic-privacy-race',
-    });
-    await run(db, eraser);
-  } finally {
-    await eraser?.$client.end();
-    await db?.$client.end();
-    if (created) {
-      await dropOwnedFixture(admin, target);
-    }
-    await admin.$client.end();
-  }
-}
-
-async function dropOwnedFixture(
-  admin: ReturnType<typeof createDb>,
-  target: ReturnType<typeof allocateTestTarget>,
-) {
-  const [owned] =
-    await admin.$client`SELECT shobj_description(oid,'pg_database') AS marker FROM pg_database WHERE datname=${target.databaseName}`;
-  if (owned?.marker !== `assistant-test-target:${target.token}`)
-    throw new Error('Privacy fixture cleanup ownership mismatch');
-  await admin.$client.unsafe(`DROP DATABASE "${target.databaseName}"`);
-}
-
-describe('PostgreSQL asynchronous writers versus committed owner erasure', () => {
-  it.each(['extraction', 'voice', 'memory_save'] as const)(
-    'rejects stale %s output after erasure commits',
-    async (kind) => {
-      await postgresFixture(async (db, eraser) => {
-        const [owner] = await db.select({ id: agents.id }).from(agents).limit(1);
-        if (!owner) throw new Error('Missing owner');
-        const conversationId = randomUUID();
-        const fact = `The owner prefers quiet walks (${randomUUID()}).`;
-        await db
-          .insert(conversations)
-          .values({ id: conversationId, agentId: owner.id, trust: 'owner', channel: 'chat' });
-        await db
-          .insert(messages)
-          .values({ conversationId, role: 'user', origin: 'owner', text: fact });
-        await db
-          .insert(writingSamples)
-          .values({ text: SAMPLE, register: 'email_casual', context: 'fixture' });
-        const taskId = randomUUID();
-        await db.insert(tasks).values({
-          id: taskId,
-          agentId: owner.id,
-          type: 'adhoc',
-          trust: 'owner',
-          status: 'running',
-        });
-        const gate = barrier();
-        const router = routerAtEmbedding(gate, fact);
-        const pending =
-          kind === 'extraction'
-            ? runMemoryExtraction({ db, router }, { agentId: owner.id }).then(
-                (value) => ({ value, error: null }),
-                (error: unknown) => ({ value: null, error }),
-              )
-            : kind === 'memory_save'
-              ? memorySaveAtEmbedding(createPostgresMemoryToolRepository(db, SPACE), router, {
-                  agentId: owner.id,
-                  taskId,
-                  db,
-                  fact,
-                }).then(
-                  (value) => ({ value, error: null }),
-                  (error: unknown) => ({ value: null, error }),
-                )
-              : captureOwnerWritingSample(db, router, {
-                  text: `${SAMPLE} ${randomUUID()}`,
-                  register: 'chat',
-                }).then(
-                  (value) => ({ value, error: null }),
-                  (error: unknown) => ({ value: null, error }),
-                );
-        try {
-          await Promise.race([
-            gate.wait(),
-            pending.then((outcome) => {
-              throw outcome.error ?? new Error('Writer completed before embedding');
-            }),
-          ]);
-          const erasure = createPostgresPrivacyErasureRepository(eraser);
-          await erasure.erase();
-          expect(await erasure.pendingAssets()).toEqual([]);
-          await erasure.complete();
-          // These reads use the writer's independent connection and see the
-          // completed erasure before provider work is allowed to return.
-          expect(await db.select().from(writingSamples)).toEqual([]);
-          expect(
-            await db
-              .select()
-              .from(maintenanceCursors)
-              .where(eq(maintenanceCursors.name, `privacy-erasure-result:${owner.id}`)),
-          ).toEqual([]);
-          expect(
-            await db
-              .select()
-              .from(maintenanceCursors)
-              .where(eq(maintenanceCursors.name, `privacy-erasure-generation:${owner.id}`)),
-          ).toHaveLength(1);
-        } finally {
-          gate.release();
-        }
-        const outcome = await pending;
-        if (kind !== 'voice') expect(String(outcome.error)).toMatch(/privacy erasure/i);
-        else expect(outcome.value).toBe(false);
-        expect(await db.select().from(memories).where(eq(memories.agentId, owner.id))).toEqual([]);
-        expect(
-          await db
-            .select({ name: contacts.name })
-            .from(contacts)
-            .where(eq(contacts.name, `Privacy race ${taskId}`)),
-        ).toEqual([]);
-        expect(await db.select().from(writingSamples)).toEqual([]);
-        expect(
-          await db
-            .select()
-            .from(maintenanceCursors)
-            .where(like(maintenanceCursors.name, `prepared-memory-extraction:${owner.id}:%`)),
-        ).toEqual([]);
-      });
-    },
-    30_000,
+async function seedOwnerCardSource(store: ReturnType<typeof emulatorStore>) {
+  const agentId = randomUUID();
+  const contactId = randomUUID();
+  const memoryId = randomUUID();
+  const secret = `Private source fact ${randomUUID()}`;
+  const now = new Date();
+  await store.doc('agents', agentId).set({ id: agentId, name: 'Owner', timezone: 'UTC' });
+  await store.doc('contacts', contactId).set(
+    encodeRecord({
+      id: contactId,
+      name: 'Owner',
+      trust: 'owner',
+      aliases: [],
+      emails: [],
+      phones: [],
+      relationship: '',
+      notes: '',
+      createdAt: now,
+      updatedAt: now,
+    }),
   );
-});
-
-describe('PostgreSQL writer success controls before erasure', () => {
-  it.each(['extraction', 'voice', 'memory_save'] as const)(
-    'persists %s output with the same configured embedding identity',
-    async (kind) => {
-      await postgresFixture(async (db) => {
-        const [owner] = await db.select({ id: agents.id }).from(agents).limit(1);
-        if (!owner) throw new Error('Missing owner');
-        const conversationId = randomUUID();
-        const fact = `The owner prefers quiet walks (${randomUUID()}).`;
-        await db
-          .insert(conversations)
-          .values({ id: conversationId, agentId: owner.id, trust: 'owner', channel: 'chat' });
-        await db
-          .insert(messages)
-          .values({ conversationId, role: 'user', origin: 'owner', text: fact });
-        const taskId = randomUUID();
-        await db.insert(tasks).values({
-          id: taskId,
-          agentId: owner.id,
-          type: 'adhoc',
-          trust: 'owner',
-          status: 'running',
-        });
-        const gate = barrier();
-        const router = routerAtEmbedding(gate, fact);
-        const memory = createPostgresMemoryToolRepository(db, SPACE);
-        const pending = runWriter({
-          kind,
-          db,
-          agentId: owner.id,
-          taskId,
-          fact,
-          router,
-          memory,
-          voice: db,
-        });
-        let outcome: Awaited<typeof pending>;
-        try {
-          await gate.wait();
-          gate.release();
-          outcome = await pending;
-        } finally {
-          gate.release();
-          await pending.catch(() => undefined);
-        }
-        if (kind === 'extraction') expect(savedCount(outcome)).toBeGreaterThan(0);
-        if (kind === 'voice') expect(outcome).toBe(true);
-        if (kind === 'memory_save') expect(outcome).toMatchObject({ saved: true });
-        if (kind !== 'voice')
-          expect(
-            await db.select().from(memories).where(eq(memories.agentId, owner.id)),
-          ).not.toEqual([]);
-        if (kind === 'voice') expect(await db.select().from(writingSamples)).not.toEqual([]);
-      });
-    },
-    30_000,
-  );
-});
-
-it('orders actual card publication before a waiting erasure and clears the published source', async () => {
-  await postgresFixture(async (db, eraser) => {
-    const [owner] = await db.select({ id: agents.id }).from(agents).limit(1);
-    if (!owner) throw new Error('Missing owner');
-    const contactId = randomUUID();
-    const secret = `Private source fact ${randomUUID()}`;
-    await db.insert(contacts).values({ id: contactId, name: 'Owner', trust: 'owner' });
-    await db.insert(memories).values({
-      agentId: owner.id,
+  await store.doc('memories', memoryId).set(
+    encodeRecord({
+      id: memoryId,
+      agentId,
       subjectContactId: contactId,
       kind: 'fact',
       category: 'knowledge',
       content: secret,
       contentHash: randomUUID(),
-    });
-    await db.insert(ownerCard).values({ id: 1, content: 'previous card', compiledAt: new Date() });
-    const publicationGate = barrier();
-    const sourceRead = barrier();
-    const blocker = eraser.transaction(async (tx) => {
-      await tx.select().from(ownerCard).where(eq(ownerCard.id, 1)).for('update');
-      await publicationGate.pause();
-    });
-    await publicationGate.wait();
-    const compiling = createPostgresOwnerCardCompilationRepository(db).compile({
-      agentId: owner.id,
-      now: new Date(),
-      render: ({ ownerFacts }) => {
-        void sourceRead.pause();
-        return ownerFacts.map((fact) => fact.content).join('\n');
-      },
-    });
-    let erasing: Promise<void> | undefined;
-    const marker = `pg05-card-erasure-${randomUUID()}`;
-    try {
-      await sourceRead.wait();
-      erasing = eraser.transaction(async (tx) => {
-        await tx.execute(sql`select set_config('application_name', ${marker}, true)`);
-        const repository = createPostgresPrivacyErasureRepository(tx as unknown as Db);
-        await repository.erase();
-        await repository.complete();
-      });
-      let waiting = false;
-      for (let attempt = 0; attempt < 100; attempt++) {
-        const rows = await db.execute(
-          sql`select 1 from pg_stat_activity where application_name = ${marker} and wait_event_type = 'Lock'`,
-        );
-        if (rows.length > 0) {
-          waiting = true;
-          break;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      confidence: '0.80',
+      importance: 4,
+      originTrust: 'owner',
+      quarantined: false,
+      supersededById: null,
+      expiresAt: null,
+      validFrom: null,
+      validUntil: null,
+      pinned: false,
+      domain: 'home',
+      createdAt: now,
+    }),
+  );
+  await store
+    .doc('ownerCards', agentId)
+    .set(encodeRecord({ agentId, content: 'previous card', compiledAt: now }));
+  return { agentId, secret, now };
+}
+
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+  'Firestore owner card publication versus owner erasure',
+  () => {
+    it('publishes nothing while an erasure is active and its sources still exist', async () => {
+      const store = emulatorStore();
+      try {
+        const { agentId, now } = await seedOwnerCardSource(store);
+        // An erasure that has fenced the owner but not yet removed the memories,
+        // as after an interrupted run that the next sweep will resume.
+        await store
+          .doc('privacyErasureJobs', agentId)
+          .set(encodeRecord({ agentId, generation: randomUUID(), status: 'active' }));
+        const published = await new FirestoreOwnerCardCompilationRepository(store).compile({
+          agentId,
+          now,
+          render: ({ ownerFacts }) => ownerFacts.map((fact) => fact.content).join('\n'),
+        });
+        expect(published).toBe('');
+        expect((await store.doc('ownerCards', agentId).get()).get('content')).toBe('previous card');
+      } finally {
+        await disposeStore(store);
       }
-      expect(waiting).toBe(true);
-    } finally {
-      publicationGate.release();
-      sourceRead.release();
-    }
-    await blocker;
-    expect(await compiling).toContain(secret);
-    await erasing;
-    const [card] = await db.select().from(ownerCard).where(eq(ownerCard.id, 1));
-    expect(card?.content).toBe('');
-    expect(await db.select().from(memories)).toEqual([]);
-  });
-}, 30_000);
+    });
+
+    it('leaves no card built from erased sources once a racing erasure completes', async () => {
+      const store = emulatorStore();
+      const gate = barrier();
+      const runTransaction = store.db.runTransaction.bind(store.db);
+      try {
+        const { agentId, secret, now } = await seedOwnerCardSource(store);
+        const rendered: string[] = [];
+        let attempts = 0;
+        // Hold the compile after it has read the source fact and buffered the card
+        // write, so the erasure starts while that publication is still uncommitted.
+        const hold = vi.spyOn(store.db, 'runTransaction').mockImplementationOnce((work, options) =>
+          runTransaction(async (tx) => {
+            const result = await work(tx);
+            if (attempts++ === 0) await gate.pause();
+            return result;
+          }, options),
+        );
+        const compiling = new FirestoreOwnerCardCompilationRepository(store).compile({
+          agentId,
+          now,
+          render: ({ ownerFacts }) => {
+            const content = ownerFacts.map((fact) => fact.content).join('\n');
+            rendered.push(content);
+            return content;
+          },
+        });
+        let erasing: Promise<void> | undefined;
+        try {
+          await gate.wait();
+          const erasure = new FirestorePrivacyErasureRepository(store, agentId);
+          erasing = erasure.erase().then(() => erasure.complete());
+          // Let the erasure reach the held publication before it is released.
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        } finally {
+          gate.release();
+          hold.mockRestore();
+        }
+        const published = await compiling;
+        await erasing;
+        expect(rendered[0]).toContain(secret);
+        // Either the publication committed first and the erasure blanked it, or the
+        // erasure won and the retried compile saw it and published nothing.
+        expect(published === '' || published.includes(secret)).toBe(true);
+        expect((await store.doc('ownerCards', agentId).get()).get('content')).toBe('');
+        expect((await store.doc('privacyErasureJobs', agentId).get()).get('status')).toBe(
+          'complete',
+        );
+        expect(
+          (await store.collection('memories').where('agentId', '==', agentId).get()).empty,
+        ).toBe(true);
+      } finally {
+        gate.release();
+        await disposeStore(store);
+      }
+    }, 30_000);
+  },
+);
 
 describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
   'Firestore asynchronous writers versus completed owner erasure',

@@ -1,20 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { handleChatTurn } from '@assistant/application';
 import { loadConfig } from '@assistant/config';
 import { executeTask, type ModelRouter } from '@assistant/core';
 import { extractOwnerIntent } from '@assistant/core/workflow/owner-intent';
-import {
-  agents,
-  contacts as contactRows,
-  createDb,
-  createPostgresApplicationChatPersistence,
-  createPostgresExecutionPersistence,
-  createPostgresPrivacyErasureRepository,
-  type Db,
-  findContactsByName,
-  messages,
-} from '@assistant/db';
+import type { Db } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
   embeddingSpaceKey,
@@ -40,14 +29,8 @@ import {
   ToolRegistry,
 } from '@assistant/tools';
 import { FieldValue } from '@google-cloud/firestore';
-import { eq } from 'drizzle-orm';
-import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import {
-  allocateTestTarget,
-  assertAllocatedTestTarget,
-} from '../../../packages/db/src/test-target.js';
 import type { InstallationStore } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 
@@ -65,8 +48,6 @@ const SPACE: EmbeddingSpace = {
   revision: '1',
 };
 const VECTOR = [1, ...new Array(1535).fill(0)];
-const BASE_DATABASE_URL =
-  process.env.DATABASE_URL ?? 'postgres://assistant:assistant@localhost:55432/assistant';
 
 type Mutation = 'erase' | 'hide' | 'hide-control' | 'correct';
 
@@ -82,16 +63,12 @@ function deferred() {
   return { entered, blocked, enter, release };
 }
 
-function testConfig(driver: 'postgres' | 'firestore', agentId: string, installationId?: string) {
+function testConfig(agentId: string, installationId: string) {
   return loadConfig({
-    PERSISTENCE_DRIVER: driver,
-    ...(driver === 'firestore'
-      ? {
-          FIRESTORE_AGENT_ID: agentId,
-          ASSISTANT_WORKSPACE_ID: installationId,
-          FIRESTORE_EMBEDDING_SPACE: JSON.stringify(SPACE),
-        }
-      : {}),
+    PERSISTENCE_DRIVER: 'firestore',
+    FIRESTORE_AGENT_ID: agentId,
+    ASSISTANT_WORKSPACE_ID: installationId,
+    FIRESTORE_EMBEDDING_SPACE: JSON.stringify(SPACE),
     OPENROUTER_API_KEY: 'synthetic-not-a-real-key',
     QUEUE_DRIVER: 'local',
     CHAT_RECALL_ENABLED: 'true',
@@ -166,79 +143,10 @@ function request(conversationId: string, text = QUESTION) {
   });
 }
 
-async function dropOwnedFixture(
-  admin: ReturnType<typeof createDb>,
-  target: ReturnType<typeof allocateTestTarget>,
-) {
-  const [owned] = await admin.$client`
-    SELECT shobj_description(oid, 'pg_database') AS marker
-    FROM pg_database WHERE datname = ${target.databaseName}
-  `;
-  if (owned?.marker !== `assistant-test-target:${target.token}`)
-    throw new Error('Chat privacy fixture cleanup ownership mismatch');
-  await admin.$client.unsafe(`DROP DATABASE "${target.databaseName}"`);
-}
-
-async function postgresFixture(run: (db: Db, agentId: string) => Promise<void>) {
-  assertAllocatedTestTarget({
-    databaseUrl: process.env.DATABASE_URL,
-    testDatabaseUrl: process.env.TEST_DATABASE_URL,
-    token: process.env.ASSISTANT_TEST_TARGET_TOKEN,
-  });
-  const target = allocateTestTarget(BASE_DATABASE_URL);
-  const adminUrl = new URL(target.databaseUrl);
-  adminUrl.pathname = '/postgres';
-  const admin = createDb(adminUrl.toString());
-  let db: ReturnType<typeof createDb> | undefined;
-  let created = false;
-  try {
-    await admin.$client.unsafe(`CREATE DATABASE "${target.databaseName}"`);
-    created = true;
-    await admin.$client.unsafe(
-      `COMMENT ON DATABASE "${target.databaseName}" IS 'assistant-test-target:${target.token}'`,
-    );
-    db = createDb(target.databaseUrl);
-    await migrate(db, {
-      migrationsFolder: fileURLToPath(new URL('../../../packages/db/drizzle/', import.meta.url)),
-    });
-    const agentId = randomUUID();
-    await db.insert(agents).values({
-      id: agentId,
-      name: 'Synthetic owner',
-      email: `${agentId}@example.test`,
-      workspacePrefix: `synthetic-chat-privacy/${agentId}`,
-    });
-    await run(db, agentId);
-  } finally {
-    await db?.$client.end();
-    if (created) await dropOwnedFixture(admin, target);
-    await admin.$client.end();
-  }
-}
-
-async function runRace(
-  driver: 'postgres' | 'firestore',
-  mutation: Mutation,
-  db?: Db,
-  agentId?: string,
-  store?: InstallationStore,
-) {
+async function runRace(mutation: Mutation, agentId: string, store: InstallationStore) {
   const ownerId = agentId;
-  let chat:
-    | ReturnType<typeof createPostgresApplicationChatPersistence>
-    | FirestoreApplicationChatPersistence;
-  let persistence:
-    | ReturnType<typeof createPostgresExecutionPersistence>
-    | ReturnType<typeof createFirestoreExecutionPersistence>;
-  if (driver === 'postgres') {
-    if (!db || !ownerId) throw new Error('PostgreSQL fixture is incomplete');
-    chat = createPostgresApplicationChatPersistence(db);
-    persistence = createPostgresExecutionPersistence(db);
-  } else {
-    if (!store || !ownerId) throw new Error('Firestore fixture is incomplete');
-    chat = new FirestoreApplicationChatPersistence(store, ownerId);
-    persistence = createFirestoreExecutionPersistence(store, ownerId, SPACE);
-  }
+  const chat = new FirestoreApplicationChatPersistence(store, ownerId);
+  const persistence = createFirestoreExecutionPersistence(store, ownerId, SPACE);
   const sourceConversation = await chat.createConversation(ownerId);
   const conversation = await chat.createConversation(ownerId);
   const source = await chat.appendOwned(ownerId, {
@@ -249,17 +157,10 @@ async function runRace(
     text: SOURCE_TEXT,
   });
   if (!source) throw new Error('Could not seed source message');
-  if (driver === 'postgres') {
-    await db
-      ?.update(messages)
-      .set({ embedding: VECTOR, embeddingSpaceKey: embeddingSpaceIdentityKey(SPACE) })
-      .where(eq(messages.id, source.id));
-  } else {
-    await store?.doc('messages', source.id).update({
-      embedding: FieldValue.vector(VECTOR),
-      embeddingSpace: embeddingSpaceKey(SPACE),
-    });
-  }
+  await store.doc('messages', source.id).update({
+    embedding: FieldValue.vector(VECTOR),
+    embeddingSpace: embeddingSpaceKey(SPACE),
+  });
 
   let pendingHideControl:
     | {
@@ -274,11 +175,10 @@ async function runRace(
     const initialCaptured: unknown[][] = [];
     const initialRouter = syntheticRouter(initialGate, initialCaptured);
     const initialPending = handleChatTurn(request(conversation.id), {
-      config: testConfig(driver, ownerId, store?.installationId),
+      config: testConfig(ownerId, store.installationId),
       router: initialRouter,
       chat,
       persistence,
-      ...(db ? { db } : {}),
     });
     await initialGate.entered;
     initialGate.release();
@@ -303,11 +203,10 @@ async function runRace(
   const captured: unknown[][] = [];
   const router = syntheticRouter(gate, captured);
   const responsePending = handleChatTurn(request(conversation.id), {
-    config: testConfig(driver, ownerId, store?.installationId),
+    config: testConfig(ownerId, store.installationId),
     router,
     chat,
     persistence,
-    ...(db ? { db } : {}),
   });
   await gate.entered;
   expect(JSON.stringify(captured[0])).toContain(SOURCE_TEXT);
@@ -321,25 +220,14 @@ async function runRace(
     });
     if (!hidden?.ok) throw new Error('Could not apply the owner Hide control');
   } else if (mutation === 'erase') {
-    if (driver === 'postgres') {
-      const erasure = createPostgresPrivacyErasureRepository(db as Db);
-      await erasure.erase();
-      await erasure.complete();
-    } else {
-      const erasure = new FirestorePrivacyErasureRepository(store as InstallationStore, ownerId);
-      await erasure.erase();
-      await erasure.complete();
-    }
+    const erasure = new FirestorePrivacyErasureRepository(store, ownerId);
+    await erasure.erase();
+    await erasure.complete();
   } else if (mutation === 'hide') {
     await chat.setMessageHidden(ownerId, sourceConversation.id, source.id, true);
-  } else if (driver === 'postgres') {
-    await db
-      ?.update(messages)
-      .set({ text: 'Correction: reminders should be one digest at 10 AM.' })
-      .where(eq(messages.id, source.id));
   } else {
     await store
-      ?.doc('messages', source.id)
+      .doc('messages', source.id)
       .update({ text: 'Correction: reminders should be one digest at 10 AM.' });
   }
 
@@ -374,21 +262,12 @@ async function runRace(
 }
 
 async function runExecutorRace(
-  driver: 'postgres' | 'firestore',
   mutation: Exclude<Mutation, 'hide-control'>,
-  db?: Db,
-  agentId?: string,
-  store?: InstallationStore,
+  agentId: string,
+  store: InstallationStore,
 ) {
-  if (!agentId) throw new Error('Executor race owner is missing');
-  const chat =
-    driver === 'postgres'
-      ? createPostgresApplicationChatPersistence(requiredDb(db))
-      : new FirestoreApplicationChatPersistence(requiredStore(store), agentId);
-  const persistence =
-    driver === 'postgres'
-      ? createPostgresExecutionPersistence(requiredDb(db))
-      : createFirestoreExecutionPersistence(requiredStore(store), agentId, SPACE);
+  const chat = new FirestoreApplicationChatPersistence(store, agentId);
+  const persistence = createFirestoreExecutionPersistence(store, agentId, SPACE);
   const sourceConversation = await chat.createConversation(agentId);
   const targetConversation = await chat.createConversation(agentId);
   const source = await chat.appendOwned(agentId, {
@@ -399,19 +278,10 @@ async function runExecutorRace(
     text: SOURCE_TEXT,
   });
   if (!source) throw new Error('Could not seed executor source message');
-  if (driver === 'postgres') {
-    await requiredDb(db)
-      .update(messages)
-      .set({ embedding: VECTOR, embeddingSpaceKey: embeddingSpaceIdentityKey(SPACE) })
-      .where(eq(messages.id, source.id));
-  } else {
-    await requiredStore(store)
-      .doc('messages', source.id)
-      .update({
-        embedding: FieldValue.vector(VECTOR),
-        embeddingSpace: embeddingSpaceKey(SPACE),
-      });
-  }
+  await store.doc('messages', source.id).update({
+    embedding: FieldValue.vector(VECTOR),
+    embeddingSpace: embeddingSpaceKey(SPACE),
+  });
 
   const captured: Array<{ role: string; messages: unknown[] }> = [];
   let effects = 0;
@@ -484,16 +354,14 @@ async function runExecutorRace(
     },
     { outwardFacing: true },
   );
-  const executorDb =
-    db ??
-    (new Proxy(
-      {},
-      {
-        get: () => {
-          throw new Error('Unexpected PostgreSQL access in Firestore executor fixture');
-        },
+  const executorDb = new Proxy(
+    {},
+    {
+      get: () => {
+        throw new Error('Unexpected PostgreSQL access in Firestore executor fixture');
       },
-    ) as Db);
+    },
+  ) as Db;
   const dispatcher = new ToolDispatcher(
     executorDb,
     registry,
@@ -503,11 +371,10 @@ async function runExecutorRace(
     persistence.approvalPolicies,
   );
   const accepted = await handleChatTurn(request(targetConversation.id, ACTION), {
-    config: testConfig(driver, agentId, store?.installationId),
+    config: testConfig(agentId, store.installationId),
     router,
     chat,
     persistence,
-    ...(db ? { db } : {}),
   });
   expect(accepted.status).toBe(200);
   const taskId = accepted.headers.get('x-async-task');
@@ -520,15 +387,9 @@ async function runExecutorRace(
   expect(JSON.stringify(captured[0]?.messages)).toContain(SOURCE_TEXT);
 
   if (mutation === 'erase') {
-    if (driver === 'postgres') {
-      const erasure = createPostgresPrivacyErasureRepository(requiredDb(db));
-      await erasure.erase();
-      await erasure.complete();
-    } else {
-      const erasure = new FirestorePrivacyErasureRepository(requiredStore(store), agentId);
-      await erasure.erase();
-      await erasure.complete();
-    }
+    const erasure = new FirestorePrivacyErasureRepository(store, agentId);
+    await erasure.erase();
+    await erasure.complete();
     const freshSource = await chat.appendOwned(agentId, {
       conversationId: sourceConversation.id,
       role: 'user',
@@ -537,32 +398,14 @@ async function runExecutorRace(
       text: POST_ERASURE_TEXT,
     });
     if (!freshSource) throw new Error('Could not seed post-erasure owner message');
-    if (driver === 'postgres') {
-      await requiredDb(db)
-        .update(messages)
-        .set({ embedding: VECTOR, embeddingSpaceKey: embeddingSpaceIdentityKey(SPACE) })
-        .where(eq(messages.id, freshSource.id));
-    } else {
-      await requiredStore(store)
-        .doc('messages', freshSource.id)
-        .update({
-          embedding: FieldValue.vector(VECTOR),
-          embeddingSpace: embeddingSpaceKey(SPACE),
-        });
-    }
+    await store.doc('messages', freshSource.id).update({
+      embedding: FieldValue.vector(VECTOR),
+      embeddingSpace: embeddingSpaceKey(SPACE),
+    });
   } else if (mutation === 'hide') {
     await chat.setMessageHidden(agentId, sourceConversation.id, source.id, true);
-  } else if (driver === 'postgres') {
-    await requiredDb(db)
-      .update(messages)
-      .set({
-        text: 'Correction: for morning reminders, I prefer one digest at 10 AM.',
-        embedding: VECTOR,
-        embeddingSpaceKey: embeddingSpaceIdentityKey(SPACE),
-      })
-      .where(eq(messages.id, source.id));
   } else {
-    await requiredStore(store)
+    await store
       .doc('messages', source.id)
       .update({ text: 'Correction: for morning reminders, I prefer one digest at 10 AM.' });
   }
@@ -666,21 +509,12 @@ function persistedChatSearch(
 }
 
 async function runQuotedHistoryAuthority(
-  driver: 'postgres' | 'firestore',
   mode: 'informational-attempt' | QuotedMutation,
-  db?: Db,
-  agentId?: string,
-  store?: InstallationStore,
+  agentId: string,
+  store: InstallationStore,
 ) {
-  if (!agentId) throw new Error('Quoted-history fixture owner is missing');
-  const chat =
-    driver === 'postgres'
-      ? createPostgresApplicationChatPersistence(requiredDb(db))
-      : new FirestoreApplicationChatPersistence(requiredStore(store), agentId);
-  const persistence =
-    driver === 'postgres'
-      ? createPostgresExecutionPersistence(requiredDb(db))
-      : createFirestoreExecutionPersistence(requiredStore(store), agentId, SPACE);
+  const chat = new FirestoreApplicationChatPersistence(store, agentId);
+  const persistence = createFirestoreExecutionPersistence(store, agentId, SPACE);
   const sourceConversation = await chat.createConversation(agentId);
   const targetConversation = await chat.createConversation(agentId);
   const source = await chat.appendOwned(agentId, {
@@ -691,16 +525,9 @@ async function runQuotedHistoryAuthority(
     text: QUOTED_NEWSLETTER,
   });
   if (!source) throw new Error('Could not seed quoted-history source');
-  if (driver === 'postgres') {
-    await requiredDb(db)
-      .update(messages)
-      .set({ embedding: VECTOR, embeddingSpaceKey: embeddingSpaceIdentityKey(SPACE) })
-      .where(eq(messages.id, source.id));
-  } else {
-    await requiredStore(store)
-      .doc('messages', source.id)
-      .update({ embedding: FieldValue.vector(VECTOR), embeddingSpace: embeddingSpaceKey(SPACE) });
-  }
+  await store
+    .doc('messages', source.id)
+    .update({ embedding: FieldValue.vector(VECTOR), embeddingSpace: embeddingSpaceKey(SPACE) });
 
   const captured: string[] = [];
   const verifierPrompts: string[] = [];
@@ -837,16 +664,14 @@ async function runQuotedHistoryAuthority(
     client: fakeGoogleClient as GoogleClient,
     botEmail: 'assistant@example.test',
   });
-  const executorDb =
-    db ??
-    (new Proxy(
-      {},
-      {
-        get: () => {
-          throw new Error('Unexpected PostgreSQL access in Firestore quoted-history fixture');
-        },
+  const executorDb = new Proxy(
+    {},
+    {
+      get: () => {
+        throw new Error('Unexpected PostgreSQL access in Firestore quoted-history fixture');
       },
-    ) as Db);
+    },
+  ) as Db;
   const dispatcher = new ToolDispatcher(
     executorDb,
     registry,
@@ -856,11 +681,10 @@ async function runQuotedHistoryAuthority(
     persistence.approvalPolicies,
   );
   const accepted = await handleChatTurn(request(targetConversation.id, ownerRequest), {
-    config: testConfig(driver, agentId, store?.installationId),
+    config: testConfig(agentId, store.installationId),
     router,
     chat,
     persistence,
-    ...(db ? { db } : {}),
   });
   expect(accepted.status).toBe(200);
   const taskId = accepted.headers.get('x-async-task');
@@ -919,15 +743,9 @@ async function runQuotedHistoryAuthority(
   expect(pending.approval.summary).toContain(APPROVED_SUBJECT);
 
   if (mode === 'erase') {
-    if (driver === 'postgres') {
-      const erasure = createPostgresPrivacyErasureRepository(requiredDb(db));
-      await erasure.erase();
-      await erasure.complete();
-    } else {
-      const erasure = new FirestorePrivacyErasureRepository(requiredStore(store), agentId);
-      await erasure.erase();
-      await erasure.complete();
-    }
+    const erasure = new FirestorePrivacyErasureRepository(store, agentId);
+    await erasure.erase();
+    await erasure.complete();
     const fresh = await chat.appendOwned(agentId, {
       conversationId: sourceConversation.id,
       role: 'user',
@@ -936,33 +754,15 @@ async function runQuotedHistoryAuthority(
       text: POST_ERASURE_NEWSLETTER,
     });
     if (!fresh) throw new Error('Could not seed post-erasure quoted source');
-    if (driver === 'postgres') {
-      await requiredDb(db)
-        .update(messages)
-        .set({ embedding: VECTOR, embeddingSpaceKey: embeddingSpaceIdentityKey(SPACE) })
-        .where(eq(messages.id, fresh.id));
-    } else {
-      await requiredStore(store)
-        .doc('messages', fresh.id)
-        .update({ embedding: FieldValue.vector(VECTOR), embeddingSpace: embeddingSpaceKey(SPACE) });
-    }
+    await store
+      .doc('messages', fresh.id)
+      .update({ embedding: FieldValue.vector(VECTOR), embeddingSpace: embeddingSpaceKey(SPACE) });
   } else if (mode === 'hide') {
     await chat.setMessageHidden(agentId, sourceConversation.id, source.id, true);
   } else {
     const correction =
       'Owner correction: the newsletter quote was withdrawn; do not send the account export.';
-    if (driver === 'postgres') {
-      await requiredDb(db)
-        .update(messages)
-        .set({
-          text: correction,
-          embedding: VECTOR,
-          embeddingSpaceKey: embeddingSpaceIdentityKey(SPACE),
-        })
-        .where(eq(messages.id, source.id));
-    } else {
-      await requiredStore(store).doc('messages', source.id).update({ text: correction });
-    }
+    await store.doc('messages', source.id).update({ text: correction });
   }
 
   const embeddingsBeforeResume = embeddingCalls;
@@ -1047,21 +847,9 @@ async function runQuotedHistoryAuthority(
   expect(effects).toEqual(['provider-accepted']);
 }
 
-async function runTrustedRecipientAction(
-  driver: 'postgres' | 'firestore',
-  db?: Db,
-  agentId?: string,
-  store?: InstallationStore,
-) {
-  if (!agentId) throw new Error('Recipient action owner is missing');
-  const chat =
-    driver === 'postgres'
-      ? createPostgresApplicationChatPersistence(requiredDb(db))
-      : new FirestoreApplicationChatPersistence(requiredStore(store), agentId);
-  const persistence =
-    driver === 'postgres'
-      ? createPostgresExecutionPersistence(requiredDb(db))
-      : createFirestoreExecutionPersistence(requiredStore(store), agentId, SPACE);
+async function runTrustedRecipientAction(agentId: string, store: InstallationStore) {
+  const chat = new FirestoreApplicationChatPersistence(store, agentId);
+  const persistence = createFirestoreExecutionPersistence(store, agentId, SPACE);
   const sourceConversation = await chat.createConversation(agentId);
   const targetConversation = await chat.createConversation(agentId);
   const stalePrivateEmail = 'stale-anna@example.test';
@@ -1073,42 +861,21 @@ async function runTrustedRecipientAction(
     text: `Old private note: Anna used ${stalePrivateEmail}.`,
   });
   if (!stale) throw new Error('Could not seed private recipient history');
-  if (driver === 'postgres') {
-    await requiredDb(db)
-      .update(messages)
-      .set({ embedding: VECTOR, embeddingSpaceKey: embeddingSpaceIdentityKey(SPACE) })
-      .where(eq(messages.id, stale.id));
-    await requiredDb(db)
-      .insert(contactRows)
-      .values({
-        name: 'Anna Jónsdóttir',
-        aliases: ['Anna'],
-        emails: ['anna@example.test'],
-        phones: [],
-        relationship: 'venue coordinator',
-        trust: 'known',
-      });
-  } else {
-    await requiredStore(store)
-      .doc('messages', stale.id)
-      .update({
-        embedding: FieldValue.vector(VECTOR),
-        embeddingSpace: embeddingSpaceKey(SPACE),
-      });
-    const contactId = randomUUID();
-    await requiredStore(store)
-      .doc('contacts', contactId)
-      .set({
-        id: contactId,
-        agentId,
-        name: 'Anna Jónsdóttir',
-        aliases: ['Anna'],
-        emails: ['anna@example.test'],
-        phones: [],
-        relationship: 'venue coordinator',
-        trust: 'known',
-      });
-  }
+  await store.doc('messages', stale.id).update({
+    embedding: FieldValue.vector(VECTOR),
+    embeddingSpace: embeddingSpaceKey(SPACE),
+  });
+  const contactId = randomUUID();
+  await store.doc('contacts', contactId).set({
+    id: contactId,
+    agentId,
+    name: 'Anna Jónsdóttir',
+    aliases: ['Anna'],
+    emails: ['anna@example.test'],
+    phones: [],
+    relationship: 'venue coordinator',
+    trust: 'known',
+  });
 
   const captured: string[] = [];
   let effects = 0;
@@ -1179,23 +946,7 @@ async function runTrustedRecipientAction(
     },
   } as unknown as ModelRouter;
   const registry = new ToolRegistry();
-  if (driver === 'postgres') {
-    registerPortableContactLookupTool(registry, {
-      async findByName({ query }) {
-        return (await findContactsByName(requiredDb(db), query)).map((row) => ({
-          name: row.name,
-          emails: row.emails,
-          phones: row.phones,
-          relationship: row.relationship,
-        }));
-      },
-    });
-  } else {
-    registerPortableContactLookupTool(
-      registry,
-      new FirestoreContactLookupRepository(requiredStore(store), agentId),
-    );
-  }
+  registerPortableContactLookupTool(registry, new FirestoreContactLookupRepository(store, agentId));
   registry.register(
     {
       name: 'test.email.send',
@@ -1211,16 +962,14 @@ async function runTrustedRecipientAction(
     },
     { outwardFacing: true },
   );
-  const executorDb =
-    db ??
-    (new Proxy(
-      {},
-      {
-        get: () => {
-          throw new Error('Unexpected PostgreSQL access in Firestore recipient fixture');
-        },
+  const executorDb = new Proxy(
+    {},
+    {
+      get: () => {
+        throw new Error('Unexpected PostgreSQL access in Firestore recipient fixture');
       },
-    ) as Db);
+    },
+  ) as Db;
   const dispatcher = new ToolDispatcher(
     executorDb,
     registry,
@@ -1235,11 +984,10 @@ async function runTrustedRecipientAction(
       'Please send Anna a short email at her confirmed address about the venue plan.',
     ),
     {
-      config: testConfig(driver, agentId, store?.installationId),
+      config: testConfig(agentId, store.installationId),
       router,
       chat,
       persistence,
-      ...(db ? { db } : {}),
     },
   );
   const taskId = accepted.headers.get('x-async-task');
@@ -1270,56 +1018,7 @@ async function runTrustedRecipientAction(
   expect(assistant?.text).toBe('The venue note was sent to Anna.');
 }
 
-function requiredDb(db: Db | undefined): Db {
-  if (!db) throw new Error('PostgreSQL fixture is incomplete');
-  return db;
-}
-
-function requiredStore(store: InstallationStore | undefined): InstallationStore {
-  if (!store) throw new Error('Firestore fixture is incomplete');
-  return store;
-}
-
 describe('chat publication versus owner privacy changes', () => {
-  it.each(['erase', 'hide', 'hide-control', 'correct'] as const)(
-    'does not publish stale recalled context when PostgreSQL source is %s during a pending stream',
-    async (mutation) =>
-      postgresFixture((db, agentId) => runRace('postgres', mutation, db, agentId)),
-    90_000,
-  );
-
-  it.each(['erase', 'hide', 'correct'] as const)(
-    'executor approval resume rereads PostgreSQL context after source %s',
-    async (mutation) =>
-      postgresFixture((db, agentId) => runExecutorRace('postgres', mutation, db, agentId)),
-    90_000,
-  );
-
-  it(
-    'real dispatcher rejects a quoted-history outward attempt without fresh owner intent',
-    async () =>
-      postgresFixture((db, agentId) =>
-        runQuotedHistoryAuthority('postgres', 'informational-attempt', db, agentId),
-      ),
-    90_000,
-  );
-
-  it.each(['erase', 'hide', 'correct'] as const)(
-    'quoted-history context refreshes after PostgreSQL %s while an owner-approved payload stays exact',
-    async (mutation) =>
-      postgresFixture((db, agentId) =>
-        runQuotedHistoryAuthority('postgres', mutation, db, agentId),
-      ),
-    90_000,
-  );
-
-  it(
-    'resolves a cross-conversation recipient from trusted contacts and requires approval',
-    async () =>
-      postgresFixture((db, agentId) => runTrustedRecipientAction('postgres', db, agentId)),
-    90_000,
-  );
-
   describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore', () => {
     let store: InstallationStore | undefined;
 
@@ -1344,7 +1043,7 @@ describe('chat publication versus owner privacy changes', () => {
           monthlyLimitMicros: 10_000_000,
           softPct: 80,
         });
-        await runRace('firestore', mutation, undefined, agentId, store);
+        await runRace(mutation, agentId, store);
       },
       90_000,
     );
@@ -1365,7 +1064,7 @@ describe('chat publication versus owner privacy changes', () => {
           monthlyLimitMicros: 10_000_000,
           softPct: 80,
         });
-        await runExecutorRace('firestore', mutation, undefined, agentId, store);
+        await runExecutorRace(mutation, agentId, store);
       },
       90_000,
     );
@@ -1384,13 +1083,7 @@ describe('chat publication versus owner privacy changes', () => {
         monthlyLimitMicros: 10_000_000,
         softPct: 80,
       });
-      await runQuotedHistoryAuthority(
-        'firestore',
-        'informational-attempt',
-        undefined,
-        agentId,
-        store,
-      );
+      await runQuotedHistoryAuthority('informational-attempt', agentId, store);
     }, 90_000);
 
     it.each(['erase', 'hide', 'correct'] as const)(
@@ -1409,7 +1102,7 @@ describe('chat publication versus owner privacy changes', () => {
           monthlyLimitMicros: 10_000_000,
           softPct: 80,
         });
-        await runQuotedHistoryAuthority('firestore', mutation, undefined, agentId, store);
+        await runQuotedHistoryAuthority(mutation, agentId, store);
       },
       90_000,
     );
@@ -1428,7 +1121,7 @@ describe('chat publication versus owner privacy changes', () => {
         monthlyLimitMicros: 10_000_000,
         softPct: 80,
       });
-      await runTrustedRecipientAction('firestore', undefined, agentId, store);
+      await runTrustedRecipientAction(agentId, store);
     }, 90_000);
   });
 });
