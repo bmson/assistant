@@ -65,6 +65,7 @@ export async function qualifyScheduledNews(input: {
     postgres,
     firestore,
     persistence,
+    { proactivePublishingCostsView, savedPulseDeliveriesView },
     { POST },
     { ResponseCards, responseCardPayloads, rendersAllCards },
     { eq },
@@ -74,6 +75,7 @@ export async function qualifyScheduledNews(input: {
     import('@assistant/db'),
     import('@assistant/firestore'),
     import('@assistant/persistence'),
+    import('@assistant/application/tasks'),
     import('../api/internal/briefing-news/route'),
     import('../chat/[id]/response-card'),
     import('drizzle-orm'),
@@ -296,23 +298,52 @@ export async function qualifyScheduledNews(input: {
     }
     const rows = db
       ? await db.select().from(postgres.messages).where(eq(postgres.messages.taskId, taskId))
-      : (await store!.collection('messages').where('taskId', '==', taskId).get()).docs.map(
-          (doc) => doc.data() as Records['messages'],
+      : (await store!.collection('messages').where('taskId', '==', taskId).get()).docs.map((doc) =>
+          firestore.decodeRecord<Records['messages']>(doc.data()),
         );
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
+    const message = rows[0];
+    if (!message || !(message.createdAt instanceof Date)) {
+      throw new Error('Missing persisted briefing message timestamp');
+    }
+    expect(message).toMatchObject({
       id: receipt.messageId,
       conversationId: receipt.conversationId,
       role: 'assistant',
     });
-    const cards = responseCardPayloads(rows[0]?.parts as unknown[]);
+    const cards = responseCardPayloads(message.parts as unknown[]);
     expect(rendersAllCards(cards)).toBe(true);
     const html = await new Response(
       await renderToReadableStream(<ResponseCards cards={cards} timeZone="UTC" />),
     ).text();
-    const stories = persistence.savedNewsStories(rows[0]?.parts);
+    const stories = persistence.savedNewsStories(message.parts);
     if (name) messageEvidence.push({ name, taskId, ...receipt, stories, html });
-    return { receipt, html, stories, text: rows[0]?.text };
+    return {
+      receipt: { ...receipt, createdAt: message.createdAt },
+      html,
+      stories,
+      text: message.text,
+    };
+  }
+  async function readNewsMetrics(taskId: string, receipt: { messageId: string; createdAt: Date }) {
+    const asOf = new Date(+receipt.createdAt + 1);
+    const readCosts = db
+      ? postgres.postgresBriefingCostPublications(db)
+      : firestore.firestoreBriefingCostPublications(store!);
+    const publications = (await readCosts(agentId, asOf)).filter(
+      (publication) => publication.taskId === taskId,
+    );
+    expect(publications).toMatchObject([
+      { messageId: receipt.messageId, canonicalPublication: true },
+    ]);
+    const claims = persistence.savedScheduledPublicationClaims(publications);
+    const activity = await savedPulseDeliveriesView(async () => claims, agentId, asOf);
+    return {
+      delivery: activity.byKind.find(({ label }) => label === 'Personal news'),
+      cost: proactivePublishingCostsView([], publications).byKind.find(
+        ({ label }) => label === 'Personal news',
+      ),
+    };
   }
   async function loseLease(taskId: string, status: 'pending' | 'running') {
     const update =
@@ -381,6 +412,12 @@ export async function qualifyScheduledNews(input: {
       'Robotics',
     ]);
     expect(first.html.match(/Matches your saved/g)).toHaveLength(5);
+    const newsMetrics = {
+      delivery: { label: 'Personal news', delivered: 1, recordOnly: 0 },
+      cost: { label: 'Personal news', saved: 1, shared: 1, unknown: 0 },
+    };
+    expect(await readNewsMetrics(firstId, first.receipt)).toEqual(newsMetrics);
+    console.log('H3_MORNING_NEWS', input.driver, firstId, first.receipt.messageId);
     const firstUrls = ['library', 'rail', 'fair', 'museum', 'workshop'].map(
       (slug) => new URL(slug, endpoint).href,
     );
@@ -398,6 +435,7 @@ export async function qualifyScheduledNews(input: {
     await loseLease(firstId, 'pending');
     expect(await executeAgentTask(deps, firstId)).toMatchObject({ outcome: 'done' });
     expect(await openSaved(firstId)).toEqual(first);
+    expect(await readNewsMetrics(firstId, first.receipt)).toEqual(newsMetrics);
     expect(fixture.get).toHaveBeenCalledTimes(1);
     expect(transport).toHaveBeenCalledTimes(1);
     expect(router).not.toHaveBeenCalled();
@@ -477,6 +515,10 @@ export async function qualifyScheduledNews(input: {
         ][i],
       );
       expect(saved.stories).toEqual([]);
+      expect(await readNewsMetrics(taskId, saved.receipt)).toEqual({
+        delivery: undefined,
+        cost: undefined,
+      });
       expect(saved.html).toContain(`Independent reminder ${day}`);
       expect(saved.html).not.toContain(`Robotics Race ${day}`);
       expect(JSON.stringify(router.mock.calls)).not.toContain('Robotics Race');
@@ -816,6 +858,10 @@ export async function qualifyScheduledNews(input: {
     expect(await executeAgentTask(deps, revokeId)).toMatchObject({ outcome: 'done' });
     const withdrawn = await openSaved(revokeId, 'Query withdrawn after evidence read');
     expect(withdrawn.stories).toEqual([]);
+    expect(await readNewsMetrics(revokeId, withdrawn.receipt)).toEqual({
+      delivery: undefined,
+      cost: undefined,
+    });
     expect(withdrawn.html).toContain('Independent reminder 14');
     expect(withdrawn.html).not.toContain(revoked.title);
     expect(withdrawn.html).not.toContain(revoked.url);
@@ -929,6 +975,7 @@ export async function qualifyScheduledNews(input: {
     expect(await openSaved(queryOnlyId)).toEqual(queryOnlyCard);
     expect(providerCalls()).toEqual(afterRestoredRead);
     expect(restoredQuery.receipt.morningStackCount).toBe(1);
+    expect(await readNewsMetrics(restoredQueryId, restoredQuery.receipt)).toEqual(newsMetrics);
     expect(restoredQuery.html).toContain(rankedTitle);
     expect(restoredQuery.html).toContain('Independent reminder 17');
     expect(sent).toHaveLength(1);

@@ -14,6 +14,7 @@ const labels = {
   'scheduled-reminder': 'Scheduled reminders',
   'evening-look-ahead': 'Evening look-ahead',
   'morning-calendar': 'Morning calendar cards',
+  'news-digest': 'Personal news',
   'conflict-proposal': 'Calendar conflicts to review',
   'change-digest': 'Calendar changes in the Morning Briefing',
   'morning-calendar-birthday': 'Calendar birthdays',

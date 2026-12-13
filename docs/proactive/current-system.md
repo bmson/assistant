@@ -228,7 +228,7 @@ Only with the owner's consent, and read-only by default:
 - `GET /api/mobile/v1/workspace` returns costs (`dailySpentUsd`, `heldUsd`, `unknownAttempts`, `bySource`), repairs and settings.
 - Proactive health: `packages/core/src/proactive/pipeline-health.ts` (`assessProactiveHealth`) and `packages/application/src/proactive-health.ts`.
 
-In Firestore mode, the Activity and Costs publishing panels read the same saved briefing, scheduled reminder, Pulse execution and monthly renewal evidence. Activity counts the exact saved reminder once. It treats a Pulse execution as a cost group and counts the saved cards as deliveries. A source read failure shows a coverage gap while the other publication sources remain available.
+In Firestore mode, the Activity and Costs publishing panels read the same saved briefing, scheduled reminder, Pulse execution and monthly renewal evidence. Activity counts the exact saved reminder once. A saved Personal news section counts once per canonical Morning Briefing. It shares that briefing’s model cost. It treats a Pulse execution as a cost group and counts the saved cards as deliveries. A source read failure shows a coverage gap while the other publication sources remain available.
 
 Do not send chat turns, approve, or edit anything in production to test a change. Every chat turn can text the owner (A17), and test turns pollute memory, People and self-repair.
 

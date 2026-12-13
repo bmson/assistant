@@ -1,6 +1,12 @@
-import { briefingMessageKey, savedBriefingMatches, scheduledBriefingIdentity } from './briefing.js';
+import {
+  briefingMessageKey,
+  isScheduledMorningStackActivityTask,
+  savedBriefingMatches,
+  scheduledBriefingIdentity,
+} from './briefing.js';
 import type { CostEvidence } from './cost-evidence.js';
 import { hasEveningCommitmentCheck } from './evening-look-ahead.js';
+import { savedNewsStories } from './news-briefing.js';
 import { isWatchdogOutageDeliveryKey, WATCHDOG_OUTAGE_TEXT } from './notification-delivery.js';
 import { savedMorningStackParts } from './notifications.js';
 import { morningCalendarBirthdayKey, morningCalendarBirthdayKind } from './occasion-reminders.js';
@@ -164,6 +170,12 @@ type BriefingTask = Pick<
   | 'externalEventId'
   | 'parentTaskId'
 >;
+const newsDigestKind = 'news-digest';
+
+function newsDigestMomentKey(taskId: string) {
+  return `${newsDigestKind}:${taskId}`;
+}
+
 type BriefingMessage = Pick<
   Records['messages'],
   'id' | 'role' | 'origin' | 'parts' | 'taskId' | 'hiddenAt' | 'channelMessageId'
@@ -206,7 +218,12 @@ export function briefingCostPublication(
     cardKeys: [
       ...new Set(
         cards.flatMap(({ kind, id }) =>
-          kind === 'proactive-alert' && typeof id === 'string' && id ? [id] : [],
+          kind === 'proactive-alert' &&
+          typeof id === 'string' &&
+          id &&
+          !id.startsWith(`${newsDigestKind}:`)
+            ? [id]
+            : [],
         ),
       ),
     ],
@@ -229,14 +246,30 @@ export function briefingCostPublication(
           : [];
       }),
     );
+    const canonicalPublication =
+      message.id === morningKey || message.channelMessageId === morningKey;
+    const stories =
+      canonicalPublication &&
+      isScheduledMorningStackActivityTask(task) &&
+      ranked &&
+      Array.isArray(ranked.sections) &&
+      ranked.sections.filter((section) => section?.type === 'news').length === 1
+        ? savedNewsStories([message.parts[ranked.firstCardIndex - 1]])
+        : [];
+    const cardKeys = base.cardKeys.filter(
+      (key) => !key.startsWith(`${morningCalendarBirthdayKind}:`) || birthdays.has(key),
+    );
+    if (
+      stories.length > 0 &&
+      stories.every(({ title, reason }) => title.trim() && reason.value.trim())
+    )
+      cardKeys.push(newsDigestMomentKey(task.id));
     return {
       ...base,
-      cardKeys: base.cardKeys.filter(
-        (key) => !key.startsWith(`${morningCalendarBirthdayKind}:`) || birthdays.has(key),
-      ),
+      cardKeys,
       kind: 'morning-briefing',
       publicationKey: morningKey,
-      canonicalPublication: message.id === morningKey || message.channelMessageId === morningKey,
+      canonicalPublication,
       noModelDispatch: morning.modelDispatch === briefingModelNotDispatched,
     };
   }
@@ -266,7 +299,7 @@ const publicationOnlyCardKinds = {
 export function savedScheduledCardClaims(
   publications: readonly ProactivePublishingCostEvidence[],
 ): PulseDeliveryClaim[] {
-  return publications.flatMap(({ kind, cardKeys, canonicalPublication }) => {
+  return publications.flatMap(({ kind, taskId, cardKeys, canonicalPublication }) => {
     if (!canonicalPublication) return [];
     if (kind === 'weekly-review' || kind === 'weekly-renewal-lead')
       return cardKeys
@@ -277,6 +310,10 @@ export function savedScheduledCardClaims(
       const separator = momentKey.indexOf(':');
       if (separator < 0 || separator === momentKey.length - 1) return [];
       const cardKind = momentKey.slice(0, separator);
+      if (cardKind === newsDigestKind)
+        return kind === 'morning-briefing' && momentKey === newsDigestMomentKey(taskId)
+          ? [{ kind: newsDigestKind, momentKey, hasSavedNotice: true }]
+          : [];
       return publicationOnlyCardKinds[kind].some((allowed) => allowed === cardKind)
         ? [{ kind: cardKind, momentKey, hasSavedNotice: true }]
         : [];
