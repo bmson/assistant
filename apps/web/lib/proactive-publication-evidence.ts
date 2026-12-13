@@ -1,4 +1,8 @@
-import { firestoreBriefingCostPublications, type InstallationStore } from '@assistant/firestore';
+import {
+  firestoreBriefingCostPublications,
+  firestoreGeneratedMailCardCostPublications,
+  type InstallationStore,
+} from '@assistant/firestore';
 import { firestoreApplicationNoticeCostPublications } from '@assistant/firestore/application-notice-cost-publications';
 import { firestoreCuriosityCostPublications } from '@assistant/firestore/curiosity-cost-publications';
 import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
@@ -8,14 +12,17 @@ export async function readFirestoreProactivePublicationEvidence(
   store: InstallationStore,
   agentId: string,
   asOf: Date,
+  includeEmailCardCosts = false,
 ) {
-  const [briefings, reminders, pulse, curiosity, applicationResults] = await Promise.allSettled([
-    firestoreBriefingCostPublications(store)(agentId, asOf),
-    firestoreReminderCostPublications(store, agentId, asOf),
-    firestorePulseCostPublications(store, agentId, asOf),
-    firestoreCuriosityCostPublications(store, agentId, asOf),
-    firestoreApplicationNoticeCostPublications(store, agentId, asOf),
-  ]);
+  const [briefings, reminders, pulse, curiosity, applicationResults, emailCards] =
+    await Promise.allSettled([
+      firestoreBriefingCostPublications(store)(agentId, asOf),
+      firestoreReminderCostPublications(store, agentId, asOf),
+      firestorePulseCostPublications(store, agentId, asOf),
+      firestoreCuriosityCostPublications(store, agentId, asOf),
+      firestoreApplicationNoticeCostPublications(store, agentId, asOf),
+      includeEmailCardCosts ? firestoreGeneratedMailCardCostPublications(store, agentId, asOf) : [],
+    ]);
   const missingKinds: string[] = [];
   if (briefings.status === 'rejected') missingKinds.push('Briefings');
   if (reminders.status === 'rejected') missingKinds.push('Scheduled reminders');
@@ -23,10 +30,11 @@ export async function readFirestoreProactivePublicationEvidence(
   if (curiosity.status === 'rejected') missingKinds.push('Curiosity questions');
   if (applicationResults.status === 'rejected')
     missingKinds.push('Application confirmation results');
+  if (emailCards.status === 'rejected') missingKinds.push('Generated email cards');
   return {
     missingKinds,
     publications:
-      missingKinds.length === 5
+      missingKinds.length === (includeEmailCardCosts ? 6 : 5)
         ? null
         : [
             ...(briefings.status === 'fulfilled' ? briefings.value : []),
@@ -34,6 +42,7 @@ export async function readFirestoreProactivePublicationEvidence(
             ...(pulse.status === 'fulfilled' ? pulse.value.publications : []),
             ...(curiosity.status === 'fulfilled' ? curiosity.value : []),
             ...(applicationResults.status === 'fulfilled' ? applicationResults.value : []),
+            ...(emailCards.status === 'fulfilled' ? emailCards.value : []),
           ],
     pulseClaims: pulse.status === 'fulfilled' ? pulse.value.claims : [],
   };

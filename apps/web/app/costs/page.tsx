@@ -53,7 +53,12 @@ export default async function CostsPage() {
   try {
     dashboard = await getFirestoreMobileCosts(store, config.FIRESTORE_AGENT_ID);
     const { publications, pulseClaims, missingKinds } =
-      await readFirestoreProactivePublicationEvidence(store, config.FIRESTORE_AGENT_ID, new Date());
+      await readFirestoreProactivePublicationEvidence(
+        store,
+        config.FIRESTORE_AGENT_ID,
+        new Date(),
+        true,
+      );
     missingPublicationKinds = missingKinds;
     if (publications) {
       try {

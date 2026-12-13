@@ -75,6 +75,8 @@ export interface CostAttemptMetadata {
   model: string;
   role: string;
   requestDigest: string;
+  /** Opaque producer operation, separate from the task and provider identifiers. */
+  operationKey?: string;
   inputTokenEstimate: number;
   outputTokenLimit: number;
   reasoning: 'enabled' | 'disabled' | 'unsupported' | 'unknown';

@@ -30,7 +30,8 @@ function providerMessageId(channelMessageId: string): string | null {
 const cardObserver: InboundEmailObserver = {
   identity: { key: 'google.email-card', version: 1, workClass: 'paid_ambiguous' },
   shouldRun: (services) => services.config.GENERATIVE_CARDS_ENABLED === true,
-  prepare: async (services, source) => prepareEmailCard({ router: services.router }, source),
+  prepare: async (services, source, claim) =>
+    prepareEmailCard({ router: services.router }, source, claim),
   apply: async (services, source, claim, prepared) => {
     const outcome = await applyPreparedEmailCard(
       {

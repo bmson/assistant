@@ -191,7 +191,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar](g4-household-consent.md) and [Mail](g4-household-mail.md) consent |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | Weekly audit and ranked miss stages. Authorized operating week remains open  |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Pulse holds, card ratings and email card production.                   |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Pulse holds, card ratings and original email card costs.               |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
 
 When Morning verifies two accepted Calendar commitments overlap, it can save an advance card up to 14 days out and a separate card on the day. Both ask the owner to review the invitations. The agenda still covers 36 hours. Private entries stay labeled Busy.
@@ -211,6 +211,8 @@ On Firestore, Activity groups new reminder holds under Scheduled reminders when 
 The reminder push results show one outcome per saved reminder. Exact settled push receipts can confirm Apple Push acknowledgment, a send-time sleep-window skip, or another final skip or failure. Missing, ambiguous and legacy receipts without the saved reminder link remain unknown. Initial policy holds keep their own count.
 
 For generated email cards, Activity distinguishes creation in Cards from the saved Chat notice and explicit dismissal. Current observer receipts identify the daily work limit and model-budget holds. Pending or ambiguous work has no settled outcome. Older cards without the original observer and first-revision evidence do not count.
+
+Costs reads the model ledger for the original generated email card even when its Chat notice was held or failed. It attributes only the reservations recorded on the first immutable revision. Follow-up edits and older cards without original accounting evidence add no attributable charge. Unsettled attempts remain unknown.
 
 On Firestore, Activity counts a saved application confirmation result when its Chat message, originating task and authenticated confirmation source still match. Costs uses the originating task’s recorded model ledger and reports unknown when evidence is missing. The result status describes the tracked update attempt.
 

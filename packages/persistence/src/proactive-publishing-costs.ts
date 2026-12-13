@@ -110,7 +110,19 @@ export type RecoveryCostPublication = Omit<ProactiveCostPublication, 'kind' | 't
   kind: RecoveryPublicationKind;
   taskId: null;
 };
-export type ProactivePublishingCostEvidence = ProactiveCostPublication | RecoveryCostPublication;
+export type GeneratedMailCardCostPublication = Omit<
+  ProactiveCostPublication,
+  'kind' | 'taskId' | 'messageId'
+> & {
+  kind: 'generated-email-card';
+  taskId: null;
+  messageId: null;
+  cardId: string;
+};
+export type ProactivePublishingCostEvidence =
+  | ProactiveCostPublication
+  | RecoveryCostPublication
+  | GeneratedMailCardCostPublication;
 
 const recoveryNoModelDispatchPart = 'data-recovery-no-model-dispatch';
 
@@ -333,7 +345,9 @@ export function savedScheduledPublicationClaims(
 ): PulseDeliveryClaim[] {
   return [
     ...publications.flatMap(({ kind, publicationKey, canonicalPublication }) =>
-      canonicalPublication ? [{ kind, momentKey: publicationKey, hasSavedNotice: true }] : [],
+      canonicalPublication && kind !== 'generated-email-card'
+        ? [{ kind, momentKey: publicationKey, hasSavedNotice: true }]
+        : [],
     ),
     ...savedScheduledCardClaims(publications),
   ];
