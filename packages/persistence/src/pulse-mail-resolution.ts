@@ -29,8 +29,10 @@ export type PulseMailNotificationReceipt =
   | PulseMailResolutionReceipt
   | z.infer<typeof snoozeReceipt>;
 
+const MAIL_NOTIFICATION_SNOOZE_MS = 24 * 3600_000;
+
 export function pulseMailNotificationWakeAt(now: Date): Date {
-  return new Date(now.getTime() + 24 * 3600_000);
+  return new Date(now.getTime() + MAIL_NOTIFICATION_SNOOZE_MS);
 }
 
 const resolutionPart = z.object({
@@ -136,6 +138,30 @@ export function savedPulseMailResolution(
       };
     },
   };
+}
+
+/** Derive when the exact saved Snooze occurred from its fixed-duration receipt. */
+export function savedPulseMailSnoozedAt(
+  message: Parameters<typeof savedPulseMailResolution>[0],
+  agentId: string,
+): number | undefined {
+  if (!Array.isArray(message.parts)) return;
+  const marker = resolutionPart.safeParse(
+    message.parts.find((part) => part?.type === PULSE_MAIL_RESOLUTION_PART),
+  );
+  if (!marker.success || !marker.data.data.snoozeReceipt) return;
+  const receipt = savedPulseMailResolution(
+    message,
+    {
+      agentId,
+      conversationId: message.conversationId,
+      messageId: message.id,
+      expectedVersion: marker.data.data.expectedVersion,
+    },
+    'snooze',
+  )?.receipt;
+  if (receipt?.status === 'snoozed')
+    return Date.parse(receipt.snoozedUntil) - MAIL_NOTIFICATION_SNOOZE_MS;
 }
 
 export function isConfirmedOpenEmailObligation(

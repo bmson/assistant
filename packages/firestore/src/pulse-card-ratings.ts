@@ -8,6 +8,7 @@ import {
   type PulseCardRatingTarget,
   planPulseCardRatingWithReason,
   pulseMailSource,
+  pulseRankingFeedback,
   type ReadPulseCardRatings,
   type Records,
 } from '@assistant/persistence';
@@ -153,11 +154,6 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
           if (source === 'morning-stack' || isScheduledCardRatingSource(doc.get('source')))
             return [];
           const rating = decodeRecord<PulseCardRating>(doc.data());
-          if (
-            source === 'pulse' &&
-            (!(rating.ratedAt instanceof Date) || +rating.ratedAt >= +until)
-          )
-            return [];
           return rating.agentId === agentId &&
             typeof rating.messageId === 'string' &&
             doc.id === documentKey(rating.messageId) &&
@@ -198,7 +194,11 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             !matchesPulseRatingDelivery(rating, moment, message)
           )
             return [];
-          return [{ kind: moment.kind, verdict: rating.verdict, chatId: message.conversationId }];
+          const feedback =
+            source === 'pulse'
+              ? pulseRankingFeedback(rating, moment.kind, message, until)
+              : { kind: moment.kind, verdict: rating.verdict };
+          return feedback ? [{ feedback, chatId: message.conversationId }] : [];
         });
         const rated = await Promise.all(
           scheduled.map(async (binding, i) => {
@@ -213,7 +213,9 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
                 (!(card.ratedAt instanceof Date) || !(+card.ratedAt < +until))
               )
                 return [];
-              return [{ kind, verdict: card.verdict, chatId: message.conversationId }];
+              return [
+                { feedback: { kind, verdict: card.verdict }, chatId: message.conversationId },
+              ];
             });
           }),
         );
@@ -231,9 +233,7 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             );
           }),
         );
-        return deliveries.flatMap(({ chatId, kind, verdict }) =>
-          owned.has(chatId) ? [{ kind, verdict }] : [],
-        );
+        return deliveries.flatMap(({ chatId, feedback }) => (owned.has(chatId) ? [feedback] : []));
       },
       { readOnly: true },
     );
