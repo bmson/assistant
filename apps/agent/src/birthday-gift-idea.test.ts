@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { getChatConversationView } from '@assistant/application/chat';
+import { getChatConversationView, pulseCardRating } from '@assistant/application/chat';
+import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import {
   confirmReviewedFamilyOccasion,
   profileMemoryCommands,
@@ -38,10 +39,12 @@ import {
   FirestoreApplicationChatPersistence,
   FirestoreProfileOccasionCommandRepository,
   FirestoreProfilePeopleReadRepository,
+  FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
   FirestoreSituationPackReadRepository,
   FirestoreSituationToolRepository,
   FirestoreSuggestionDecisionRepository,
+  firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
   readFirestoreSavedBriefing,
   setFirestoreSchoolDeadlinePreference,
@@ -645,6 +648,26 @@ for (const driver of ['postgres', 'firestore'] as const) {
           ]),
         );
         expect(ranked.cards.length).toBeLessThanOrEqual(7);
+        const giftRating = store ? new FirestorePulseCardRatingRepository(store) : null;
+        const rateGift = (cardId: string, choice?: Parameters<typeof pulseCardRating>[3]) =>
+          giftRating
+            ? pulseCardRating(
+                chat,
+                giftRating,
+                {
+                  cardId,
+                  conversationId: birds.publication.conversationId,
+                  messageId: birds.publication.messageId,
+                },
+                choice,
+              )
+            : null;
+        const giftFeedback = {
+          verdict: 'not_useful',
+          reason: 'already_knew',
+          expectedRevision: 0,
+          operationId: randomUUID(),
+        } as const;
         const reopenedParts = JSON.stringify(birds.message);
         expect(reopenedParts.match(/A pocket bird guide for Robin Fixture/g)).toHaveLength(1);
         expect(reopenedParts.match(/Thank Robin Fixture for the gift/g)).toHaveLength(1);
@@ -663,6 +686,55 @@ for (const driver of ['postgres', 'firestore'] as const) {
           }
         }
         if (store) {
+          for (const key of [ideaKey, thanksKey]) {
+            expect(birds.message?.parts).toContainEqual(
+              expect.objectContaining({
+                type: 'data-card',
+                data: expect.objectContaining({ id: key, pulseRatingAvailable: true }),
+              }),
+            );
+            expect(await rateGift(key)).toMatchObject({
+              receipt: { revision: 0, verdict: null },
+            });
+          }
+          expect(await rateGift(`${thanksKey}-missing`)).toBeNull();
+          expect(await rateGift(thanksKey, { ...giftFeedback, reason: undefined })).toBeNull();
+          const rated = await rateGift(thanksKey, giftFeedback);
+          expect(rated).toMatchObject({
+            receipt: { revision: 1, verdict: 'not_useful' },
+            feedback: { reason: giftFeedback.reason, operationId: giftFeedback.operationId },
+          });
+          expect(await rateGift(thanksKey, giftFeedback)).toEqual(rated);
+          expect(await rateGift(ideaKey)).toMatchObject({
+            receipt: { revision: 0, verdict: null },
+          });
+          expect(
+            await rateGift(ideaKey, {
+              verdict: 'useful',
+              expectedRevision: 0,
+              operationId: randomUUID(),
+            }),
+          ).toMatchObject({ receipt: { revision: 1, verdict: 'useful' } });
+          expect(
+            await giftRating?.rating({
+              agentId: randomUUID(),
+              conversationId: birds.publication.conversationId,
+              messageId: birds.publication.messageId,
+              cardId: thanksKey,
+            }),
+          ).toBeNull();
+          expect(
+            await pulseCardRatingsView(
+              firestorePulseCardRatings(store),
+              ownerId,
+              new Date(+now + 1),
+            ),
+          ).toEqual(
+            expect.arrayContaining([
+              { label: 'Occasion reminders', eligible: 1, rated: 1, useful: 1 },
+              { label: 'Gift thank-you reminders', eligible: 1, rated: 1, useful: 0 },
+            ]),
+          );
           const claims = await firestoreSavedPulseDeliveryClaims(store)(
             ownerId,
             new Date(+now + 1),
@@ -721,6 +793,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(withoutPlan).not.toContain('Plan this birthday gift');
         expect(withoutPlan).not.toContain(ideaKey);
         expect(withoutPlan).toContain('Thank Robin Fixture for the gift');
+        if (store) {
+          expect(await rateGift(ideaKey)).toBeNull();
+          expect(await rateGift(thanksKey)).toMatchObject({
+            receipt: { revision: 1, verdict: 'not_useful' },
+          });
+        }
         expect(await birdPlan.approve()).toMatchObject({ kind: 'executed', result: { ok: false } });
         expect(await packs()).toHaveLength(1);
         await editor.forgetMemory(arrivalNote);
@@ -728,6 +806,21 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(withoutThanks).not.toContain('Thank Robin Fixture for the gift');
         expect(withoutThanks).not.toContain(thanksKey);
         expect(withoutThanks).toContain(SCHOOL_LINK);
+        if (store) {
+          expect(await rateGift(thanksKey, giftFeedback)).toBeNull();
+          const remaining = await pulseCardRatingsView(
+            firestorePulseCardRatings(store),
+            ownerId,
+            new Date(+now + 1),
+          );
+          expect(remaining).not.toBeNull();
+          expect(remaining?.map(({ label }) => label)).not.toEqual(
+            expect.arrayContaining(['Occasion reminders']),
+          );
+          expect(remaining?.map(({ label }) => label)).not.toEqual(
+            expect.arrayContaining(['Gift thank-you reminders']),
+          );
+        }
         await editor.forgetMemory(lateOptOut);
         const order = await person('Order Fixture', 1, 17);
         const orderNote = await note(order.contactId, 'Order Fixture likes watercolor painting.');
