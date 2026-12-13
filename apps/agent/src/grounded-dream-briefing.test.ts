@@ -469,6 +469,8 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 (doc) => decodeRecord<Records['messages']>(doc.data()),
               )
             : await db.select().from(messages).where(eq(messages.role, 'assistant'));
+        const partsFor = async (id: string) =>
+          (await noticeRows()).find((message) => message.id === id)?.parts;
         const billLedger = async (key: string) =>
           store
             ? (
@@ -933,6 +935,26 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           if (!first.receipt) throw new Error('Missing joint morning publication receipt');
           expect(first.receipt.morningStackCount).toBe(2);
           expect(await reopenRanked(first.receipt)).toEqual(['Invoice ALDER-22', promiseTitle]);
+          const promiseRow = store
+            ? decodeRecord<Records['commitments']>(
+                (await store.doc('commitments', promiseId).get()).data(),
+              )
+            : (await db.select().from(commitments).where(eq(commitments.id, promiseId)))[0];
+          if (!promiseRow?.updatedAt) throw new Error('Missing current commitment revision');
+          const morningPart = savedMorningStackParts(
+            await partsFor(first.receipt.messageId),
+            first.task.id,
+          )?.cards.find(({ title }) => title === promiseTitle);
+          expect(morningPart).toMatchObject({
+            id: `morning-commitment:${promiseId}:${+firstDeadline}`,
+            category: 'commitment',
+            dueAt: firstDeadline.toISOString(),
+            commitmentAction: {
+              id: promiseId,
+              dueAt: firstDeadline.toISOString(),
+              expectedUpdatedAt: promiseRow.updatedAt.toISOString(),
+            },
+          });
           expect(
             (
               await runBriefing(executor, {
@@ -1165,8 +1187,6 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           } as unknown as ExecutorDeps;
           const rankedConflict = await briefing(conflictRuntime);
           if (!rankedConflict.receipt) throw new Error('Missing saved Calendar conflict briefing');
-          const partsFor = async (id: string) =>
-            (await noticeRows()).find((message) => message.id === id)?.parts;
           const conflictParts = await partsFor(rankedConflict.receipt.messageId);
           const rankedCards = savedMorningStackParts(conflictParts, rankedConflict.task.id)?.cards;
           const finding = rankedCards?.find(({ id }) =>
