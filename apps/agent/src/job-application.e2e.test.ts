@@ -1,20 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import type { BrowserPlan, InboundEvent, ModelRouter, StepCallOutcome } from '@assistant/core';
-import {
-  enqueueTask,
-  executeTask,
-  getAgent,
-  recordBrowserJobResult,
-  resolveApproval,
-} from '@assistant/core';
-import {
-  approvals,
-  costEvents,
-  costReservations,
-  createDb,
-  type Db,
-  tasks,
-  toolCalls,
-} from '@assistant/db';
+import { enqueueTask, executeTask, recordBrowserJobResult, resolveApproval } from '@assistant/core';
+import type { Db } from '@assistant/db';
+import { createFirestoreExecutionPersistence, type InstallationStore } from '@assistant/firestore';
+import type { ExecutionPersistence, Records } from '@assistant/persistence';
 import {
   type BrowserJobLaunchInput,
   type GoogleClient,
@@ -26,16 +15,25 @@ import {
   type WorkspaceStore,
 } from '@assistant/tools';
 import type { ModelMessage } from 'ai';
-import { and, asc, eq, inArray } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { decodeRecord } from '../../../packages/firestore/src/store.js';
+import {
+  disposeStore,
+  emulatorStore,
+  seedBudget,
+} from '../../../packages/firestore/src/test-store.js';
 
-const DATABASE_URL =
-  process.env.DATABASE_URL ?? 'postgres://assistant:assistant@localhost:5432/assistant';
+const SPACE = { provider: 'synthetic', model: 'job-application', dimensions: 1536, revision: '1' };
 
-let db: Db;
-let dbUp = false;
 let agentId: string;
-const createdTaskIds: string[] = [];
+let store: InstallationStore;
+let persistence: ExecutionPersistence;
+/** Every storage path here is Firestore; a PostgreSQL access fails the test. */
+const db = new Proxy({} as Db, {
+  get: (_target, property) => {
+    throw new Error(`PostgreSQL access in Firestore test: ${String(property)}`);
+  },
+});
 
 const applicationPlan: BrowserPlan = {
   goal: 'Submit the approved application to Acme and capture the portal receipt',
@@ -237,298 +235,316 @@ function workflowHarness(options: { trackerError?: string } = {}) {
     },
     callbackUrl: 'http://localhost:8787/webhooks/browser/callback',
   });
-  return { dispatcher: new ToolDispatcher(db, registry), googleApi, launches, writes };
+  const dispatcher = new ToolDispatcher(
+    db,
+    registry,
+    persistence.toolExecution,
+    persistence.costs,
+    persistence.approvals,
+    persistence.approvalPolicies,
+  );
+  return { dispatcher, googleApi, launches, writes };
+}
+
+function executor(router: ModelRouter, dispatcher: ToolDispatcher) {
+  return { db, router, dispatcher, persistence };
+}
+
+async function toolCallsOf(taskId: string) {
+  const rows = (await store.collection('toolCalls').where('taskId', '==', taskId).get()).docs.map(
+    (doc) => decodeRecord<Records['toolCalls']>(doc.data()),
+  );
+  return rows.sort((a, b) => a.step - b.step);
 }
 
 async function pendingApproval(taskId: string) {
-  const [row] = await db
-    .select({ approval: approvals, toolName: toolCalls.toolName })
-    .from(approvals)
-    .innerJoin(toolCalls, eq(approvals.toolCallId, toolCalls.id))
-    .where(and(eq(approvals.taskId, taskId), eq(approvals.status, 'pending')))
-    .orderBy(asc(approvals.requestedAt));
-  return row;
+  const pending = (
+    await store
+      .collection('approvals')
+      .where('taskId', '==', taskId)
+      .where('status', '==', 'pending')
+      .get()
+  ).docs
+    .map((doc) => decodeRecord<Records['approvals']>(doc.data()))
+    .sort((a, b) => a.requestedAt.getTime() - b.requestedAt.getTime());
+  const approval = pending[0];
+  if (!approval) return undefined;
+  const call = await store.doc('toolCalls', approval.toolCallId).get();
+  return { approval, toolName: call.get('toolName') as string | undefined };
 }
 
-beforeAll(async () => {
-  db = createDb(DATABASE_URL);
-  try {
-    agentId = (await getAgent(db)).id;
-    dbUp = true;
-  } catch {
-    console.warn('job-application.e2e: database unreachable — skipping');
-  }
-});
+async function taskRow(taskId: string) {
+  return persistence.tasks.getTask(taskId);
+}
 
-afterAll(async () => {
-  if (dbUp && createdTaskIds.length > 0) {
-    await db
-      .update(toolCalls)
-      .set({ approvalId: null })
-      .where(inArray(toolCalls.taskId, createdTaskIds));
-    await db.delete(approvals).where(inArray(approvals.taskId, createdTaskIds));
-    await db.delete(costEvents).where(inArray(costEvents.taskId, createdTaskIds));
-    await db.delete(costReservations).where(inArray(costReservations.taskId, createdTaskIds));
-    await db.delete(toolCalls).where(inArray(toolCalls.taskId, createdTaskIds));
-    await db.delete(tasks).where(inArray(tasks.id, createdTaskIds));
-  }
-  await (db as unknown as { $client: { end: () => Promise<void> } }).$client?.end?.();
-});
-
-describe('complex job application workflow (integration, scripted model)', () => {
-  it('carries context through Drive, browser approval, callback, and autonomous tracker update', async (ctx) => {
-    if (!dbUp) return ctx.skip();
-    const harness = workflowHarness();
-    const { task } = await enqueueTask(db, { event: event(), type: 'adhoc', maxSteps: 12 });
-    createdTaskIds.push(task.id);
-
-    const first = await executeTask(
-      {
-        db,
-        router: router({
-          updateTracker: true,
-          finalText:
-            'I submitted the application after the portal confirmed it, and updated the Google Sheet.',
-        }),
-        dispatcher: harness.dispatcher,
-      },
-      task.id,
-    );
-    expect(first.outcome, JSON.stringify(first)).toBe('parked');
-    const stagedResume = harness.writes[0];
-    expect(stagedResume).toMatchObject({
-      path: expect.stringMatching(
-        /^browser\/attachments\/[a-f0-9]{64}\/[a-f0-9]{64}\/resume\.pdf$/,
-      ),
-      bytes: Buffer.from('%PDF complex workflow resume'),
-      contentType: 'application/pdf',
-    });
-    expect(harness.launches).toHaveLength(0);
-
-    const browserApproval = await pendingApproval(task.id);
-    expect(browserApproval?.toolName).toBe('browser.execute');
-    expect(browserApproval?.approval.summary).toContain('careers.example.test');
-    expect(browserApproval?.approval.summary).toContain(stagedResume?.path);
-    await resolveApproval(db, {
-      approvalId: browserApproval?.approval.id,
-      decision: 'approved',
-      via: 'web',
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+  'complex job application workflow (Firestore, scripted model)',
+  { timeout: 60_000 },
+  () => {
+    beforeEach(async () => {
+      agentId = randomUUID();
+      store = emulatorStore();
+      persistence = createFirestoreExecutionPersistence(store, agentId, SPACE);
+      await store.doc('agents', agentId).set({
+        id: agentId,
+        name: 'Synthetic assistant',
+        email: 'assistant@example.test',
+        timezone: 'UTC',
+      });
+      await seedBudget(store);
     });
 
-    const launched = await executeTask(
-      {
-        db,
-        router: router({ updateTracker: true, finalText: 'unused before callback' }),
-        dispatcher: harness.dispatcher,
-      },
-      task.id,
-    );
-    expect(launched.outcome).toBe('sleeping');
-    expect(harness.launches).toHaveLength(1);
-    expect(harness.launches[0]?.plan).toEqual(applicationPlanWithResume(stagedResume?.path ?? ''));
-
-    const callback = await recordBrowserJobResult(db, {
-      taskId: task.id,
-      token: harness.launches[0]?.callbackToken ?? '',
-      result: {
-        ok: true,
-        outputs: [
-          // the submit interaction a real worker emits before the confirmation
-          { index: 4, action: 'click', ok: true },
-          {
-            index: 5,
-            action: 'extract',
-            ok: true,
-            text: "Thank you for applying. We've received your application for Software Engineer.",
-          },
-        ],
-        screenshots: [],
-      },
-    });
-    expect(callback.ok).toBe(true);
-
-    expect(
-      (
-        await executeTask(
-          {
-            db,
-            router: router({
-              updateTracker: true,
-              finalText:
-                'I submitted the application after the portal confirmed it, and updated the Google Sheet.',
-            }),
-            dispatcher: harness.dispatcher,
-          },
-          task.id,
-        )
-      ).outcome,
-    ).toBe('parked');
-    const trackerApproval = await pendingApproval(task.id);
-    expect(trackerApproval?.toolName).toBe('sheets.write_rows');
-    await resolveApproval(db, {
-      approvalId: trackerApproval?.approval.id,
-      decision: 'approved',
-      via: 'web',
+    afterEach(async () => {
+      await disposeStore(store);
     });
 
-    const finished = await executeTask(
-      {
-        db,
-        router: router({
-          updateTracker: true,
-          finalText:
-            'I submitted the application after the portal confirmed it, and updated the Google Sheet.',
-        }),
-        dispatcher: harness.dispatcher,
-      },
-      task.id,
-    );
-    expect(finished.outcome).toBe('done');
-    expect(await pendingApproval(task.id)).toBeUndefined();
+    it('carries context through Drive, browser approval, callback, and autonomous tracker update', async () => {
+      const harness = workflowHarness();
+      const { task } = await enqueueTask(persistence.tasks, {
+        event: event(),
+        type: 'adhoc',
+        maxSteps: 12,
+      });
 
-    const [finalTask] = await db.select().from(tasks).where(eq(tasks.id, task.id));
-    expect(finalTask?.progress).toContain('submitted the application');
-    expect(finalTask?.progress).toContain('updated the Google Sheet');
-    const calls = await db
-      .select()
-      .from(toolCalls)
-      .where(eq(toolCalls.taskId, task.id))
-      .orderBy(asc(toolCalls.step));
-    expect(calls.map((call) => [call.toolName, call.status])).toEqual([
-      ['drive.download', 'succeeded'],
-      ['browser.execute', 'succeeded'],
-      ['sheets.write_rows', 'succeeded'],
-    ]);
-    const sheetCall = harness.googleApi.mock.calls.find(([url]) =>
-      String(url).includes('/spreadsheets/tracker_1234567890/values/'),
-    );
-    expect(String(sheetCall?.[0])).toContain(encodeURIComponent("'Applications'!A7"));
-    expect(JSON.parse(String((sheetCall?.[1] as RequestInit | undefined)?.body))).toMatchObject({
-      values: [['Acme', 'Software Engineer', 'Applied', '=external text stays literal']],
-    });
-  });
+      const first = await executeTask(
+        executor(
+          router({
+            updateTracker: true,
+            finalText:
+              'I submitted the application after the portal confirmed it, and updated the Google Sheet.',
+          }),
+          harness.dispatcher,
+        ),
+        task.id,
+      );
+      expect(first.outcome, JSON.stringify(first)).toBe('parked');
+      const stagedResume = harness.writes[0];
+      expect(stagedResume).toMatchObject({
+        path: expect.stringMatching(
+          /^browser\/attachments\/[a-f0-9]{64}\/[a-f0-9]{64}\/resume\.pdf$/,
+        ),
+        bytes: Buffer.from('%PDF complex workflow resume'),
+        contentType: 'application/pdf',
+      });
+      expect(harness.launches).toHaveLength(0);
 
-  it('blocks a completion claim when the portal never returns a submission receipt', async (ctx) => {
-    if (!dbUp) return ctx.skip();
-    const harness = workflowHarness();
-    const scriptedRouter = router({
-      updateTracker: false,
-      finalText: 'I submitted the application successfully.',
-    });
-    const { task } = await enqueueTask(db, { event: event(), type: 'adhoc', maxSteps: 8 });
-    createdTaskIds.push(task.id);
+      const browserApproval = await pendingApproval(task.id);
+      expect(browserApproval?.toolName).toBe('browser.execute');
+      expect(browserApproval?.approval.summary).toContain('careers.example.test');
+      expect(browserApproval?.approval.summary).toContain(stagedResume?.path);
+      await resolveApproval(persistence.approvals, {
+        approvalId: browserApproval?.approval.id ?? '',
+        decision: 'approved',
+        via: 'web',
+      });
 
-    expect(
-      (await executeTask({ db, router: scriptedRouter, dispatcher: harness.dispatcher }, task.id))
-        .outcome,
-    ).toBe('parked');
-    const approval = await pendingApproval(task.id);
-    await resolveApproval(db, {
-      approvalId: approval?.approval.id,
-      decision: 'approved',
-      via: 'web',
-    });
-    expect(
-      (await executeTask({ db, router: scriptedRouter, dispatcher: harness.dispatcher }, task.id))
-        .outcome,
-    ).toBe('sleeping');
+      const launched = await executeTask(
+        executor(
+          router({ updateTracker: true, finalText: 'unused before callback' }),
+          harness.dispatcher,
+        ),
+        task.id,
+      );
+      expect(launched.outcome).toBe('sleeping');
+      expect(harness.launches).toHaveLength(1);
+      expect(harness.launches[0]?.plan).toEqual(
+        applicationPlanWithResume(stagedResume?.path ?? ''),
+      );
 
-    await recordBrowserJobResult(db, {
-      taskId: task.id,
-      token: harness.launches[0]?.callbackToken ?? '',
-      result: {
-        ok: true,
-        outputs: [
-          {
-            index: 5,
-            action: 'extract',
-            ok: true,
-            text: 'Please review your details before continuing.',
-          },
-        ],
-        screenshots: [],
-      },
-    });
-    expect(
-      (await executeTask({ db, router: scriptedRouter, dispatcher: harness.dispatcher }, task.id))
-        .outcome,
-    ).toBe('needs_attention');
+      const callback = await recordBrowserJobResult(persistence.executionJobs, {
+        taskId: task.id,
+        token: harness.launches[0]?.callbackToken ?? '',
+        result: {
+          ok: true,
+          outputs: [
+            // the submit interaction a real worker emits before the confirmation
+            { index: 4, action: 'click', ok: true },
+            {
+              index: 5,
+              action: 'extract',
+              ok: true,
+              text: "Thank you for applying. We've received your application for Software Engineer.",
+            },
+          ],
+          screenshots: [],
+        },
+      });
+      expect(callback.ok).toBe(true);
 
-    const [finalTask] = await db.select().from(tasks).where(eq(tasks.id, task.id));
-    expect(finalTask?.status).toBe('needs_attention');
-    expect(finalTask?.progress).toContain('requested Drive file was staged');
-    expect(finalTask?.progress).toContain('Still needed: the application submission');
-    expect(finalTask?.progress).not.toContain('successfully');
-  });
+      expect(
+        (
+          await executeTask(
+            executor(
+              router({
+                updateTracker: true,
+                finalText:
+                  'I submitted the application after the portal confirmed it, and updated the Google Sheet.',
+              }),
+              harness.dispatcher,
+            ),
+            task.id,
+          )
+        ).outcome,
+      ).toBe('parked');
+      const trackerApproval = await pendingApproval(task.id);
+      expect(trackerApproval?.toolName).toBe('sheets.write_rows');
+      await resolveApproval(persistence.approvals, {
+        approvalId: trackerApproval?.approval.id ?? '',
+        decision: 'approved',
+        via: 'web',
+      });
 
-  it('reports partial success when submission is confirmed but the tracker update fails', async (ctx) => {
-    if (!dbUp) return ctx.skip();
-    const harness = workflowHarness({ trackerError: 'tracker unavailable' });
-    const scriptedRouter = router({
-      updateTracker: true,
-      finalText:
-        'The portal confirmed the application submission. I could not update the Google Sheet because the tracker was unavailable.',
-    });
-    const { task } = await enqueueTask(db, { event: event(), type: 'adhoc', maxSteps: 12 });
-    createdTaskIds.push(task.id);
+      const finished = await executeTask(
+        executor(
+          router({
+            updateTracker: true,
+            finalText:
+              'I submitted the application after the portal confirmed it, and updated the Google Sheet.',
+          }),
+          harness.dispatcher,
+        ),
+        task.id,
+      );
+      expect(finished.outcome).toBe('done');
+      expect(await pendingApproval(task.id)).toBeUndefined();
 
-    expect(
-      (await executeTask({ db, router: scriptedRouter, dispatcher: harness.dispatcher }, task.id))
-        .outcome,
-    ).toBe('parked');
-    const browserApproval = await pendingApproval(task.id);
-    await resolveApproval(db, {
-      approvalId: browserApproval?.approval.id,
-      decision: 'approved',
-      via: 'web',
-    });
-    expect(
-      (await executeTask({ db, router: scriptedRouter, dispatcher: harness.dispatcher }, task.id))
-        .outcome,
-    ).toBe('sleeping');
-    await recordBrowserJobResult(db, {
-      taskId: task.id,
-      token: harness.launches[0]?.callbackToken ?? '',
-      result: {
-        ok: true,
-        outputs: [
-          { index: 4, action: 'click', ok: true },
-          {
-            index: 5,
-            action: 'extract',
-            ok: true,
-            text: 'Application submitted. Confirmation number ACME-12345.',
-          },
-        ],
-        screenshots: [],
-      },
-    });
-
-    expect(
-      (await executeTask({ db, router: scriptedRouter, dispatcher: harness.dispatcher }, task.id))
-        .outcome,
-    ).toBe('parked');
-    const trackerApproval = await pendingApproval(task.id);
-    expect(trackerApproval?.toolName).toBe('sheets.write_rows');
-    await resolveApproval(db, {
-      approvalId: trackerApproval?.approval.id,
-      decision: 'approved',
-      via: 'web',
-    });
-    expect(
-      (await executeTask({ db, router: scriptedRouter, dispatcher: harness.dispatcher }, task.id))
-        .outcome,
-    ).toBe('done');
-    const [finalTask] = await db.select().from(tasks).where(eq(tasks.id, task.id));
-    expect(finalTask?.progress).toContain('portal confirmed');
-    expect(finalTask?.progress).toContain('tracker was unavailable');
-    const calls = await db.select().from(toolCalls).where(eq(toolCalls.taskId, task.id));
-    expect(calls.find((call) => call.toolName === 'browser.execute')?.status).toBe('succeeded');
-    expect(calls.find((call) => call.toolName === 'sheets.write_rows')?.status).toBe('failed');
-    expect(
-      harness.googleApi.mock.calls.some(([url]) =>
+      const finalTask = await taskRow(task.id);
+      expect(finalTask?.progress).toContain('submitted the application');
+      expect(finalTask?.progress).toContain('updated the Google Sheet');
+      const calls = await toolCallsOf(task.id);
+      expect(calls.map((call) => [call.toolName, call.status])).toEqual([
+        ['drive.download', 'succeeded'],
+        ['browser.execute', 'succeeded'],
+        ['sheets.write_rows', 'succeeded'],
+      ]);
+      const sheetCall = harness.googleApi.mock.calls.find(([url]) =>
         String(url).includes('/spreadsheets/tracker_1234567890/values/'),
-      ),
-    ).toBe(true);
-  });
-});
+      );
+      expect(String(sheetCall?.[0])).toContain(encodeURIComponent("'Applications'!A7"));
+      expect(JSON.parse(String((sheetCall?.[1] as RequestInit | undefined)?.body))).toMatchObject({
+        values: [['Acme', 'Software Engineer', 'Applied', '=external text stays literal']],
+      });
+    });
+
+    it('blocks a completion claim when the portal never returns a submission receipt', async () => {
+      const harness = workflowHarness();
+      const scriptedRouter = router({
+        updateTracker: false,
+        finalText: 'I submitted the application successfully.',
+      });
+      const { task } = await enqueueTask(persistence.tasks, {
+        event: event(),
+        type: 'adhoc',
+        maxSteps: 8,
+      });
+
+      expect(
+        (await executeTask(executor(scriptedRouter, harness.dispatcher), task.id)).outcome,
+      ).toBe('parked');
+      const approval = await pendingApproval(task.id);
+      await resolveApproval(persistence.approvals, {
+        approvalId: approval?.approval.id ?? '',
+        decision: 'approved',
+        via: 'web',
+      });
+      expect(
+        (await executeTask(executor(scriptedRouter, harness.dispatcher), task.id)).outcome,
+      ).toBe('sleeping');
+
+      await recordBrowserJobResult(persistence.executionJobs, {
+        taskId: task.id,
+        token: harness.launches[0]?.callbackToken ?? '',
+        result: {
+          ok: true,
+          outputs: [
+            {
+              index: 5,
+              action: 'extract',
+              ok: true,
+              text: 'Please review your details before continuing.',
+            },
+          ],
+          screenshots: [],
+        },
+      });
+      expect(
+        (await executeTask(executor(scriptedRouter, harness.dispatcher), task.id)).outcome,
+      ).toBe('needs_attention');
+
+      const finalTask = await taskRow(task.id);
+      expect(finalTask?.status).toBe('needs_attention');
+      expect(finalTask?.progress).toContain('requested Drive file was staged');
+      expect(finalTask?.progress).toContain('Still needed: the application submission');
+      expect(finalTask?.progress).not.toContain('successfully');
+    });
+
+    it('reports partial success when submission is confirmed but the tracker update fails', async () => {
+      const harness = workflowHarness({ trackerError: 'tracker unavailable' });
+      const scriptedRouter = router({
+        updateTracker: true,
+        finalText:
+          'The portal confirmed the application submission. I could not update the Google Sheet because the tracker was unavailable.',
+      });
+      const { task } = await enqueueTask(persistence.tasks, {
+        event: event(),
+        type: 'adhoc',
+        maxSteps: 12,
+      });
+
+      expect(
+        (await executeTask(executor(scriptedRouter, harness.dispatcher), task.id)).outcome,
+      ).toBe('parked');
+      const browserApproval = await pendingApproval(task.id);
+      await resolveApproval(persistence.approvals, {
+        approvalId: browserApproval?.approval.id ?? '',
+        decision: 'approved',
+        via: 'web',
+      });
+      expect(
+        (await executeTask(executor(scriptedRouter, harness.dispatcher), task.id)).outcome,
+      ).toBe('sleeping');
+      await recordBrowserJobResult(persistence.executionJobs, {
+        taskId: task.id,
+        token: harness.launches[0]?.callbackToken ?? '',
+        result: {
+          ok: true,
+          outputs: [
+            { index: 4, action: 'click', ok: true },
+            {
+              index: 5,
+              action: 'extract',
+              ok: true,
+              text: 'Application submitted. Confirmation number ACME-12345.',
+            },
+          ],
+          screenshots: [],
+        },
+      });
+
+      expect(
+        (await executeTask(executor(scriptedRouter, harness.dispatcher), task.id)).outcome,
+      ).toBe('parked');
+      const trackerApproval = await pendingApproval(task.id);
+      expect(trackerApproval?.toolName).toBe('sheets.write_rows');
+      await resolveApproval(persistence.approvals, {
+        approvalId: trackerApproval?.approval.id ?? '',
+        decision: 'approved',
+        via: 'web',
+      });
+      expect(
+        (await executeTask(executor(scriptedRouter, harness.dispatcher), task.id)).outcome,
+      ).toBe('done');
+      const finalTask = await taskRow(task.id);
+      expect(finalTask?.progress).toContain('portal confirmed');
+      expect(finalTask?.progress).toContain('tracker was unavailable');
+      const calls = await toolCallsOf(task.id);
+      expect(calls.find((call) => call.toolName === 'browser.execute')?.status).toBe('succeeded');
+      expect(calls.find((call) => call.toolName === 'sheets.write_rows')?.status).toBe('failed');
+      expect(
+        harness.googleApi.mock.calls.some(([url]) =>
+          String(url).includes('/spreadsheets/tracker_1234567890/values/'),
+        ),
+      ).toBe(true);
+    });
+  },
+);
