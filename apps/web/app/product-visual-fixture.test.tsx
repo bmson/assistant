@@ -639,7 +639,17 @@ vi.mock('@/lib/task-activity', () => ({
       ? []
       : [{ label: 'Commitments due', produced: 2, held: [{ label: 'Kind turned off', count: 1 }] }],
   getActivityWatchTelemetry: async () => ({
-    matches: [],
+    matches: state.empty
+      ? []
+      : [
+          {
+            kind: 'email',
+            produced: 3,
+            delivered: 2,
+            holds: { 'quiet-hours': 1, 'sleep-window': 0, 'daily-cap': 0 },
+            push: { acknowledged: 1, skipped: 1, failed: 0, unknown: 1 },
+          },
+        ],
     suggestions: state.empty
       ? null
       : {
@@ -1415,6 +1425,7 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
     'Evening commitments · 3 produced · 1 held (section limit) · 1 held (source changed before saving)',
   );
   expect(text).toContain('Email watch suggestions');
+  expect(text).toContain('1 acknowledged by Apple Push · 1 skipped at send time · 1 unknown');
   expect(text).toContain('3 produced · 2 delivered in Chat · 1 dismissed');
   expect(text).toContain('$0.017000 model cost per priced suggestion');
   expect(text).toContain('1 with unknown model cost');

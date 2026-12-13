@@ -27,13 +27,21 @@ export function sourceEventId(triggerRef: string): string {
 export async function readFirestoreWatchDashboardMessageId(
   tx: Transaction,
   store: InstallationStore,
+  input: Parameters<WatchRepository['readDashboardMessageId']>[0],
+): Promise<string | null> {
+  return (await readFirestoreWatchDashboardMessage(tx, store, input))?.id ?? null;
+}
+
+export async function readFirestoreWatchDashboardMessage(
+  tx: Transaction,
+  store: InstallationStore,
   {
     agentId,
     conversationId,
     channelMessageId,
     text,
   }: Parameters<WatchRepository['readDashboardMessageId']>[0],
-): Promise<string | null> {
+) {
   const [chat, lookup] = await tx.getAll(
     store.doc('conversations', conversationId),
     store.doc('messageChannelIds', channelMessageId),
@@ -50,17 +58,20 @@ export async function readFirestoreWatchDashboardMessageId(
   const id: unknown = lookup.get('messageId');
   if (typeof id !== 'string' || !id) return null;
   const message = await tx.get(store.doc('messages', id));
-  return message.exists &&
-    message.get('id') === id &&
-    message.get('conversationId') === conversationId &&
-    message.get('channelMessageId') === channelMessageId &&
-    message.get('text') === text &&
-    watchDashboardMessageText(channelMessageId, message.get('parts')) === text &&
-    message.get('role') === 'assistant' &&
-    message.get('origin') === 'assistant' &&
-    message.get('hiddenAt') === null
-    ? id
-    : null;
+  if (
+    !message.exists ||
+    message.get('id') !== id ||
+    message.get('conversationId') !== conversationId ||
+    message.get('channelMessageId') !== channelMessageId ||
+    message.get('text') !== text ||
+    watchDashboardMessageText(channelMessageId, message.get('parts')) !== text ||
+    message.get('role') !== 'assistant' ||
+    message.get('origin') !== 'assistant' ||
+    message.get('hiddenAt') !== null
+  )
+    return null;
+  const createdAt = decodeRecord(message.get('createdAt'));
+  return { id, conversationId, createdAt: createdAt instanceof Date ? createdAt : null };
 }
 
 function fireEffectRecord(

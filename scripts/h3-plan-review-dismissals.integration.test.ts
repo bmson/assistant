@@ -314,11 +314,19 @@ async function dismissInChat(input: {
           .getByRole('cell')
           .allTextContents();
       const evidence = process.env.H3_PLAN_REVIEW_EVIDENCE;
-      await expect.poll(() => cells('Email')).toEqual(['1', '1', '0', 'Quiet hours · 1']);
-      await expect.poll(() => cells('Website')).toEqual(['2', '1', '1', 'None recorded']);
+      await expect
+        .poll(() => cells('Email'))
+        .toEqual(['1', '1', '0', 'Quiet hours · 1', '1 unknown']);
+      await expect
+        .poll(() => cells('Website'))
+        .toEqual(['2', '1', '1', 'None recorded', '2 unknown']);
       await page.reload({ waitUntil: 'domcontentloaded' });
-      await expect.poll(() => cells('Email')).toEqual(['1', '1', '0', 'Quiet hours · 1']);
-      await expect.poll(() => cells('Website')).toEqual(['2', '1', '1', 'None recorded']);
+      await expect
+        .poll(() => cells('Email'))
+        .toEqual(['1', '1', '0', 'Quiet hours · 1', '1 unknown']);
+      await expect
+        .poll(() => cells('Website'))
+        .toEqual(['2', '1', '1', 'None recorded', '2 unknown']);
       if (evidence) {
         await watchActivity.screenshot({ path: resolve(evidence, 'firestore-watch-activity.png') });
         await writeFile(
@@ -2344,12 +2352,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
             produced: 1,
             delivered: 1,
             holds: { 'quiet-hours': 1, 'sleep-window': 0, 'daily-cap': 0 },
+            push: { acknowledged: 0, skipped: 0, failed: 0, unknown: 1 },
           },
           {
             kind: 'web',
             produced: 2,
             delivered: 1,
             holds: { 'quiet-hours': 0, 'sleep-window': 0, 'daily-cap': 0 },
+            push: { acknowledged: 0, skipped: 0, failed: 0, unknown: 2 },
           },
         ]);
         expect(await firestoreWatchActivity(store, foreign, reportAt())).toEqual(empty);

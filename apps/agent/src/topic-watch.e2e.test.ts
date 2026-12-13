@@ -18,8 +18,10 @@ import {
   createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
 } from '@assistant/firestore';
+import { firestoreWatchActivity } from '@assistant/firestore/watch-activity';
 import { noopOwnerNotifier, type OwnerNotifier, watchesModule } from '@assistant/modules';
 import type { EmailObserverSource } from '@assistant/persistence';
+import { notificationDeliveryKey, notificationOutboxDeliveryKey } from '@assistant/persistence';
 import { ToolDispatcher, ToolRegistry } from '@assistant/tools';
 import { LocalWorkspaceStore } from '@assistant/tools/workspace';
 import { expect, it, vi } from 'vitest';
@@ -217,6 +219,7 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
     if (!observe) throw new Error('The watches module did not register its email observer');
     const pushes: string[] = [];
     const apns = capturePush(pushes);
+    let deviceCount = 1;
     const owner = await chat.resolveAgent();
     const notifyOwner = vi.fn<OwnerNotifier['notifyOwner']>(async (input) =>
       notifyOwnerByPush(
@@ -224,7 +227,10 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
           apns,
           owner: async () => owner,
           devices: {
-            listActive: async () => [{ token: 'synthetic-watch-device', environment: 'sandbox' }],
+            listActive: async () =>
+              ['synthetic-watch-device', 'synthetic-watch-device-two']
+                .slice(0, deviceCount)
+                .map((token) => ({ token, environment: 'sandbox' as const })),
             invalidate: async () => {},
           },
           notificationOutbox: persistence.notificationOutbox,
@@ -622,7 +628,9 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
       expiresAt: new Date(Date.now() + 24 * 60 * 60_000),
     });
     const senderProviderId = randomUUID();
+    if (firestore) deviceCount = 2;
     await inbound(senderProviderId, 'Office hours', 'An ordinary sender announcement.');
+    deviceCount = 1;
     expect(notifyOwner).toHaveBeenCalledTimes(2);
     const senderTarget = notifyOwner.mock.calls[1]?.[0].savedMessageTarget;
     expect(senderTarget).toMatchObject({
@@ -652,6 +660,70 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
         }),
       ]),
     );
+    if (firestore) {
+      const reportingStore = firestore;
+      const readWatchPush = async () =>
+        (await firestoreWatchActivity(reportingStore, agentId, new Date(Date.now() + 1))).find(
+          ({ kind }) => kind === 'email',
+        );
+      const asSent = await readWatchPush();
+      expect(asSent).toMatchObject({
+        produced: 3,
+        delivered: 2,
+        push: { acknowledged: 2, skipped: 0, failed: 0, unknown: 1 },
+      });
+      const [fire] = (
+        await reportingStore
+          .collection('watchFires')
+          .where('watchId', '==', senderWatch.id)
+          .where('triggerRef', '==', `gmail:${senderProviderId}`)
+          .get()
+      ).docs;
+      if (!fire) throw new Error('Missing canonical sender fire');
+      const phoneEffect = (
+        await persistence.watches.fireEffectsForFire(agentId, fire.get('id'))
+      ).find(({ kind }) => kind === 'owner_notification');
+      if (!phoneEffect) throw new Error('Missing canonical sender phone effect');
+      const key = notificationOutboxDeliveryKey(
+        agentId,
+        notificationDeliveryKey('watch-owner-notice', phoneEffect.id),
+      );
+      const { docs: legs } = await reportingStore
+        .collection('notificationOutbox')
+        .where('deliveryKey', '==', key)
+        .get();
+      expect(legs).toHaveLength(2);
+      expect(legs.map((leg) => leg.get('payload.data.messageId'))).toEqual([
+        senderTarget.messageId,
+        senderTarget.messageId,
+      ]);
+      const legacy = reportingStore.db.batch();
+      for (const leg of legs)
+        legacy.update(leg.ref, { 'payload.data': { route: 'chat', agentId } });
+      await legacy.commit();
+      try {
+        expect(await readWatchPush()).toMatchObject({
+          delivered: 2,
+          push: { acknowledged: 1, unknown: 2 },
+        });
+      } finally {
+        const restore = reportingStore.db.batch();
+        for (const leg of legs) restore.set(leg.ref, leg.data());
+        await restore.commit();
+      }
+      expect(
+        await chat.setMessageHidden(agentId, opened.conversationId, senderTarget.messageId, true),
+      ).toBe(true);
+      try {
+        expect(await readWatchPush()).toMatchObject({
+          delivered: 1,
+          push: { acknowledged: 1, unknown: 2 },
+        });
+      } finally {
+        await chat.setMessageHidden(agentId, opened.conversationId, senderTarget.messageId, false);
+      }
+      expect(await readWatchPush()).toEqual(asSent);
+    }
     const beforeImportance = await read();
     registry.register(
       {
