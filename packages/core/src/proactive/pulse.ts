@@ -24,6 +24,9 @@ import {
   admittedBillEmailEvidence,
   billDueMomentKey,
   billNoticeDisplay,
+  type CalendarDigestInterruptWitness,
+  type CalendarDigestRead,
+  calendarDigestInterrupts,
   calendarRecoveryFact,
   calendarRecoveryHash,
   commitmentDueMomentKey,
@@ -1043,7 +1046,12 @@ function calendarDigestInterruptMoments(
           key: momentKey,
           text: `${title}. ${summary}`,
           priority: moved ? MOVED_PRIORITY : CANCELLED_OR_LEAD_PRIORITY,
-          urgency: Math.max(0, 1 - (startsAt - +now) / (24 * 3_600_000)),
+          urgency: timeUrgency(
+            new Date(startsAt).toISOString(),
+            now,
+            MOMENT_HORIZON_HOURS.interrupt * 60,
+          ),
+          relevance: 1 - (startsAt - +now) / (24 * 3_600_000),
           calendarDigestInterrupt: witness,
           card: {
             kind: 'proactive-alert',
