@@ -9,14 +9,17 @@ import {
   commitmentSnoozeReceipts,
   commitments,
   conversations,
+  createPostgresApplicationChatPersistence,
   createPostgresPrivacyErasureRepository,
   maintenanceCursors,
 } from '@assistant/db';
 import { exportWorkspaceSnapshot } from '@assistant/db/workspace-migration';
 import {
+  FirestoreApplicationChatPersistence,
   FirestoreCommitmentMaintenanceRepository,
   FirestoreCommitmentMutationRepository,
   FirestorePrivacyErasureRepository,
+  FirestorePulseRepository,
 } from '@assistant/firestore';
 import { importWorkspaceBundle } from '@assistant/firestore/workspace-migration';
 import {
@@ -29,6 +32,12 @@ import {
 } from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
 import { expect, it } from 'vitest';
+import {
+  commitmentMoment,
+  type PulseMoment,
+  persistNextPulseMoment,
+  postgresPulseRepository,
+} from '../../../packages/core/src/proactive/pulse.js';
 import { decodeRecord, encodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
@@ -53,6 +62,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         id: agentId,
         name: 'Fixture owner',
         email: 'owner@example.test',
+        timezone: 'UTC',
         workspacePrefix: 'snooze-test',
       };
       const source = {
@@ -115,6 +125,33 @@ for (const driver of ['postgres', 'firestore'] as const) {
           await store.doc('commitments', foreign.id).set(encodeRecord(foreign));
         }
 
+        const pulse = pg ? postgresPulseRepository(pg.db) : new FirestorePulseRepository(store!);
+        const chat = pg
+          ? createPostgresApplicationChatPersistence(pg.db)
+          : new FirestoreApplicationChatPersistence(store!, agentId);
+        if (!pulse.readCardRatings) throw new Error('Missing Pulse feedback read');
+        const choose = (at: Date, candidates: PulseMoment[]) =>
+          persistNextPulseMoment(pulse, {
+            agentId,
+            now: at,
+            timeZone: 'UTC',
+            observationFence: null,
+            dailyCap: 6,
+            rankingDedupeV2: true,
+            candidates,
+          });
+        const deliveredAt = new Date(+now - 60_000);
+        const original = await choose(deliveredAt, [commitmentMoment(source, 'UTC', deliveredAt)]);
+        if (!original.notice) throw new Error('Missing owned commitment card');
+        const feedbackRange = {
+          agentId,
+          since: new Date(+deliveredAt - 1),
+          until: new Date(+now + 1),
+          limit: 10,
+          source: 'pulse' as const,
+        };
+        expect(await pulse.readCardRatings(feedbackRange)).toEqual([]);
+
         const first = command(updatedAt);
         expect(await decide(first, false)).toBeNull();
         expect(await decide(command(updatedAt, foreign.id), true)).toBeNull();
@@ -132,6 +169,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
           snoozedUntil: '2026-12-20T17:00:00.000Z',
         });
         expect(duplicate).toEqual(receipt);
+        const credited = [{ kind: 'commitment-due', verdict: null, snoozed: true }];
+        expect(await pulse.readCardRatings({ ...feedbackRange, until: now })).toEqual([]);
+        expect(await pulse.readCardRatings(feedbackRange)).toEqual(credited);
+        expect(await pulse.readCardRatings({ ...feedbackRange, agentId: foreignOwner })).toEqual(
+          [],
+        );
+        expect(await pulse.readCardRatings({ ...feedbackRange, source: 'morning-stack' })).toEqual(
+          [],
+        );
         expect(await read()).toMatchObject({
           status: 'snoozed',
           dueAt,
@@ -175,6 +221,63 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(await decide(second, false)).toEqual(later);
         expect(await decide(first, true)).toEqual(receipt);
         expect(await read()).toMatchObject({ status: 'resolved', dueAt, snoozedUntil: null });
+        expect(
+          await pulse.readCardRatings({ ...feedbackRange, until: new Date(+now + 1) }),
+        ).toEqual(credited);
+
+        const at = new Date('2026-12-20T18:00:00.000Z');
+        const next = {
+          ...source,
+          id: randomUUID(),
+          contentHash: 'next-fictional-commitment',
+          dueAt: new Date('2026-12-20T22:00:00.000Z'),
+          updatedAt: now,
+        };
+        if (pg) await pg.db.insert(commitments).values(next);
+        else await store!.doc('commitments', next.id).set(encodeRecord(next));
+        const eventKey = 'event-lead:after-commitment-snooze';
+        const selected = await choose(at, [
+          commitmentMoment(next, 'UTC', at),
+          {
+            kind: 'event-lead',
+            key: eventKey,
+            priority: 40,
+            urgency: 0.28,
+            text: 'Review the fixture event',
+            card: {
+              kind: 'proactive-alert',
+              id: eventKey,
+              category: 'event',
+              title: 'Fixture event',
+            },
+          },
+        ]);
+        expect(selected.moment?.key).toBe(eventKey);
+        if (!selected.notice) throw new Error('Missing saved ranked event');
+        const [reopened] =
+          (await chat.listMessagesByIds(agentId, selected.notice.conversationId, [
+            selected.notice.messageId,
+          ])) ?? [];
+        expect(reopened?.parts).toContainEqual(
+          expect.objectContaining({
+            type: 'data-card',
+            data: expect.objectContaining({ id: eventKey }),
+          }),
+        );
+        console.log(
+          'D1_PULSE_COMMITMENT_SNOOZE_RANK',
+          JSON.stringify({
+            driver,
+            commitmentNotice: original.notice.messageId,
+            operationId: first.operationId,
+            rankedNotice: reopened?.id,
+          }),
+        );
+
+        const { conversationId: noticeChat, messageId: noticeId } = original.notice;
+        expect(await chat.setMessageHidden(agentId, noticeChat, noticeId, true)).toBe(true);
+        expect(await pulse.readCardRatings(feedbackRange)).toEqual([]);
+        expect(await chat.setMessageHidden(agentId, noticeChat, noticeId, false)).toBe(true);
 
         if (pg) {
           const marker = `privacy-erasure-active:${agentId}`;
@@ -242,6 +345,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
               const destination = new FirestoreCommitmentMutationRepository(transferStore, agentId);
               expect(await destination.snoozeReminder(first, true)).toEqual(receipt);
               expect(await destination.snoozeReminder(second, false)).toEqual(later);
+              expect(
+                await new FirestorePulseRepository(transferStore).readCardRatings(feedbackRange),
+              ).toEqual(credited);
               expect(await destination.resolveReminder(resolveOperation, false)).toEqual(resolved);
               expect(
                 decodeRecord((await transferStore.doc('commitments', id).get()).data()),
@@ -288,6 +394,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           );
           await row.update({ notificationSnoozeReceipts: { [first.operationId]: receipt } });
           await priorRef.delete();
+          expect(await pulse.readCardRatings(feedbackRange)).toEqual(credited);
           expect(await decide(first, false)).toEqual(receipt);
           expect((await priorRef.get()).exists).toBe(false);
           expect(await decide(first, true)).toEqual(receipt);
@@ -305,6 +412,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         }
         expect(await decide(first, false)).toBeNull();
         expect(await decide(second, false)).toBeNull();
+        expect(await pulse.readCardRatings(feedbackRange)).toEqual([]);
       } finally {
         if (pg) await pg.close();
         if (store) await disposeStore(store);

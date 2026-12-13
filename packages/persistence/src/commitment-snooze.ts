@@ -38,6 +38,18 @@ export const commitmentSnoozeReceipt = commitmentReminderDecision.extend({
 
 export type CommitmentSnoozeReceipt = z.infer<typeof commitmentSnoozeReceipt>;
 
+export function sameCommitmentSnooze(receipt: unknown, input: CommitmentReminderDecision) {
+  const saved = commitmentSnoozeReceipt.safeParse(receipt);
+  if (!saved.success) return null;
+  const result = saved.data;
+  return result.id === input.id &&
+    result.dueAt === input.dueAt &&
+    result.expectedUpdatedAt === input.expectedUpdatedAt &&
+    result.operationId === input.operationId
+    ? result
+    : null;
+}
+
 type Commitment = Pick<
   Records['commitments'],
   'id' | 'agentId' | 'status' | 'dueAt' | 'resolvedAt' | 'updatedAt'
@@ -60,15 +72,8 @@ export function commitmentReminderSnooze(
     return null;
 
   if (previous != null) {
-    const prior = commitmentSnoozeReceipt.safeParse(previous);
-    if (!prior.success) return null;
-    const result = prior.data;
-    return result.id === input.id &&
-      result.dueAt === input.dueAt &&
-      result.expectedUpdatedAt === input.expectedUpdatedAt &&
-      result.operationId === input.operationId
-      ? { receipt: result }
-      : null;
+    const receipt = sameCommitmentSnooze(previous, input);
+    return receipt ? { receipt } : null;
   }
 
   if (

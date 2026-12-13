@@ -4,13 +4,15 @@ import {
   type PulseCardRatingRepository,
   planPulseCardRatingWithReason,
   pulseMailSource,
-  pulseRankingFeedback,
   type ReadPulseCardRatings,
+  readPulseRankingFeedback,
 } from '@assistant/persistence';
-import { and, eq, gte, lt } from 'drizzle-orm';
+import { and, eq, gte, lt, or } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { lockPostgresPrivacyObservationFence } from './privacy-erasure-repository.js';
 import {
+  commitmentSnoozeReceipts,
+  commitments,
   conversations,
   messages,
   proactiveMoments,
@@ -83,34 +85,58 @@ export function createPostgresPulseCardRatingRepository(db: Db): PulseCardRating
 export function postgresPulseCardRatings(db: Db): ReadPulseCardRatings {
   return async ({ agentId, since, until, limit, source }) => {
     if (source === 'morning-stack') return [];
-    const deliveries = await db
-      .select({ rating: pulseCardRatings, moment: proactiveMoments, message: messages })
-      .from(pulseCardRatings)
-      .innerJoin(proactiveMoments, eq(proactiveMoments.id, pulseCardRatings.momentId))
-      .innerJoin(messages, eq(messages.id, pulseCardRatings.messageId))
-      .innerJoin(conversations, eq(conversations.id, messages.conversationId))
-      .where(
-        and(
-          eq(pulseCardRatings.agentId, agentId),
-          eq(conversations.agentId, agentId),
-          eq(conversations.channel, 'chat'),
-          gte(pulseCardRatings.deliveredAt, since),
-          lt(pulseCardRatings.deliveredAt, until),
-        ),
-      )
-      .limit(limit);
-    if (deliveries.length >= limit) throw new Error('Pulse rating read exceeded its bound');
-    return deliveries.flatMap(({ rating, moment, message }) => {
-      if (
-        message.createdAt.getTime() !== rating.deliveredAt.getTime() ||
-        !matchesPulseRatingDelivery(rating, moment, message)
-      )
-        return [];
-      const feedback =
-        source === 'pulse'
-          ? pulseRankingFeedback(rating, moment.kind, message, until)
-          : { kind: moment.kind, verdict: rating.verdict };
-      return feedback ? [feedback] : [];
-    });
+    return db.transaction(
+      async (tx) => {
+        const deliveries = await tx
+          .select({ rating: pulseCardRatings, moment: proactiveMoments, message: messages })
+          .from(pulseCardRatings)
+          .innerJoin(proactiveMoments, eq(proactiveMoments.id, pulseCardRatings.momentId))
+          .innerJoin(messages, eq(messages.id, pulseCardRatings.messageId))
+          .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+          .where(
+            and(
+              eq(pulseCardRatings.agentId, agentId),
+              eq(conversations.agentId, agentId),
+              eq(conversations.channel, 'chat'),
+              gte(pulseCardRatings.deliveredAt, since),
+              lt(pulseCardRatings.deliveredAt, until),
+            ),
+          )
+          .limit(limit);
+        if (deliveries.length >= limit) throw new Error('Pulse rating read exceeded its bound');
+        const visible = deliveries.flatMap(({ rating, moment, message }) =>
+          message.createdAt.getTime() === rating.deliveredAt.getTime() &&
+          matchesPulseRatingDelivery(rating, moment, message)
+            ? [{ rating, kind: moment.kind, message }]
+            : [],
+        );
+        if (source !== 'pulse')
+          return visible.map(({ rating, kind }) => ({ kind, verdict: rating.verdict }));
+        return readPulseRankingFeedback(visible, until, async (targets) => {
+          const receipts = await tx
+            .select({
+              operationId: commitmentSnoozeReceipts.operationId,
+              receipt: commitmentSnoozeReceipts.receipt,
+            })
+            .from(commitmentSnoozeReceipts)
+            .innerJoin(commitments, eq(commitments.id, commitmentSnoozeReceipts.commitmentId))
+            .where(
+              and(
+                eq(commitments.agentId, agentId),
+                or(
+                  ...targets.map(({ id, operationId }) =>
+                    and(
+                      eq(commitmentSnoozeReceipts.commitmentId, id),
+                      eq(commitmentSnoozeReceipts.operationId, operationId),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          return new Map(receipts.map(({ operationId, receipt }) => [operationId, receipt]));
+        });
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
   };
 }

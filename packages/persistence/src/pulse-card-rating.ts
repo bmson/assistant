@@ -1,7 +1,14 @@
 import { morningGiftIdeaKey, storedBirthdayGiftReference } from './birthday-gift-idea.js';
 import { isMorningCalendarChangeKey } from './calendar-change-digest.js';
+import { type CommitmentReminderDecision, commitmentCardBinding } from './commitment-resolution.js';
+import {
+  COMMITMENT_NOTIFICATION_SNOOZE_MS,
+  commitmentSnoozeOperationId,
+  sameCommitmentSnooze,
+} from './commitment-snooze.js';
 import { morningGiftThanksKey, storedGiftThankYouReference } from './gift-thank-you.js';
 import { isMorningCalendarFindingKey, savedMorningStackParts } from './notifications.js';
+import { commitmentDueMomentKey } from './pulse.js';
 import type { PulseMailFeedbackReason, PulseMailFeedbackReceipt } from './pulse-mail-feedback.js';
 import { savedPulseMailSnoozedAt } from './pulse-mail-resolution.js';
 import type { Records } from './records.js';
@@ -70,26 +77,61 @@ type PulseRankingFeedback = {
   snoozed?: true;
 };
 
-/** Called for a visible, owner-bound saved Pulse delivery. Explicit ratings take precedence. */
-export function pulseRankingFeedback(
-  rating: PulseCardRating,
-  kind: string,
-  message: Records['messages'],
+/** Read feedback for visible, owner-bound Pulse deliveries. Explicit ratings take precedence. */
+export async function readPulseRankingFeedback(
+  deliveries: readonly { rating: PulseCardRating; kind: string; message: Records['messages'] }[],
   until: Date,
-): PulseRankingFeedback | null {
-  if (
-    rating.ratedAt instanceof Date &&
-    +rating.ratedAt >= +rating.deliveredAt &&
-    +rating.ratedAt < +until &&
-    isPulseCardVerdict(rating.verdict)
-  )
-    return { kind, verdict: rating.verdict };
-
-  const snoozedAt =
-    kind === 'mail-action' ? savedPulseMailSnoozedAt(message, rating.agentId) : undefined;
-  return snoozedAt !== undefined && snoozedAt >= +rating.deliveredAt && snoozedAt < +until
-    ? { kind, verdict: null, snoozed: true }
-    : null;
+  readCommitmentReceipts: (
+    targets: CommitmentReminderDecision[],
+  ) => Promise<ReadonlyMap<string, unknown>>,
+): Promise<PulseRankingFeedback[]> {
+  const feedback: PulseRankingFeedback[] = [];
+  const commitmentCards: { target: CommitmentReminderDecision; deliveredAt: Date }[] = [];
+  const inWindow = (at: number, deliveredAt: Date) => at >= +deliveredAt && at < +until;
+  for (const { rating, kind, message } of deliveries) {
+    if (
+      rating.ratedAt instanceof Date &&
+      inWindow(+rating.ratedAt, rating.deliveredAt) &&
+      isPulseCardVerdict(rating.verdict)
+    ) {
+      feedback.push({ kind, verdict: rating.verdict });
+    } else if (kind === 'mail-action') {
+      const at = savedPulseMailSnoozedAt(message, rating.agentId);
+      if (at !== undefined && inWindow(at, rating.deliveredAt))
+        feedback.push({ kind, verdict: null, snoozed: true });
+    } else if (kind === 'commitment-due' && Array.isArray(message.parts)) {
+      const card = message.parts.find(
+        (part) => part?.type === 'data-card' && part.data?.id === rating.cardId,
+      )?.data;
+      const binding = commitmentCardBinding.safeParse(card?.commitmentAction);
+      if (
+        !binding.success ||
+        card.dueAt !== binding.data.dueAt ||
+        rating.cardId !== commitmentDueMomentKey(binding.data.id, new Date(binding.data.dueAt))
+      )
+        continue;
+      commitmentCards.push({
+        target: {
+          ...binding.data,
+          operationId: commitmentSnoozeOperationId(rating.agentId, binding.data),
+        },
+        deliveredAt: rating.deliveredAt,
+      });
+    }
+  }
+  if (!commitmentCards.length) return feedback;
+  const receipts = await readCommitmentReceipts(commitmentCards.map(({ target }) => target));
+  for (const { target, deliveredAt } of commitmentCards) {
+    const receipt = sameCommitmentSnooze(receipts.get(target.operationId), target);
+    if (!receipt) continue;
+    const wake = Date.parse(receipt.snoozedUntil);
+    if (
+      wake < Date.parse(target.dueAt) &&
+      inWindow(wake - COMMITMENT_NOTIFICATION_SNOOZE_MS, deliveredAt)
+    )
+      feedback.push({ kind: 'commitment-due', verdict: null, snoozed: true });
+  }
+  return feedback;
 }
 
 const rankedCards = {
