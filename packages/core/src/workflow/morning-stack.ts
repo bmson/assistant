@@ -264,8 +264,8 @@ export function selectMorningStack(input: {
   // Preserve the due-this-morning invoice even when timed items fill the stack.
   const bill = input.groundedBill;
   const invoice = bill
-    ? [
-        moment(
+    ? (() => {
+        const card = moment(
           bill.momentKey,
           'email',
           -Infinity,
@@ -277,9 +277,18 @@ export function selectMorningStack(input: {
           'Review the invoice.',
           timeZone,
           scoreEligibleMoment('bill-due', { urgency: 1, confidence: 1, novelty: 1, preference: 1 }),
-        ),
-      ]
-    : [];
+        );
+        return bill.paymentPage
+          ? {
+              ...card,
+              part: {
+                ...card.part,
+                data: { ...card.part.data, billPaymentPage: bill.paymentPage },
+              },
+            }
+          : card;
+      })()
+    : null;
   const shipments = input.deliveries.map(({ momentKey, shipmentReference, deliveryDate }) =>
     withDeliveryDate(
       moment(
@@ -585,7 +594,7 @@ export function selectMorningStack(input: {
   });
 
   const ranked = [
-    ...invoice,
+    ...(invoice ? [invoice] : []),
     ...shipments,
     ...commitments,
     ...calendarMoments,

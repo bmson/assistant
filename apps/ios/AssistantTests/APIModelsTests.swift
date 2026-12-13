@@ -4,6 +4,35 @@ import CoreLocation
 @testable import Assistant
 
 extension APIModelsTests {
+    func testSavedBillPaymentPageRequiresAnExactIssuerDestination() throws {
+        func card(_ url: String, host: String = "example.test", category: String = "email") -> [String: JSONValue] {
+            [
+                "kind": .string("proactive-alert"),
+                "id": .string("bill-due:\(String(repeating: "a", count: 64)):due-day:2027-01-27"),
+                "category": .string(category),
+                "billPaymentPage": .object(["host": .string(host), "url": .string(url)])
+            ]
+        }
+        let href = "https://example.test/billing/pay"
+        let page = try XCTUnwrap(SavedBillPaymentPage(card: card(href)))
+        XCTAssertEqual(page.host, "example.test")
+        XCTAssertEqual(page.url.absoluteString, href)
+        for invalid in [
+            "http://example.test/billing/pay",
+            "https://example.test.evil.test/pay",
+            "https://example.test@other.test/pay",
+            "https://example.test:443/pay",
+            "https://example.test/%2fpay",
+            href + "?redirect=other.test",
+            href + "#pay",
+            href + "\n"
+        ] {
+            XCTAssertNil(SavedBillPaymentPage(card: card(invalid)), invalid)
+        }
+        XCTAssertNil(SavedBillPaymentPage(card: card(href, host: "other.test")))
+        XCTAssertNil(SavedBillPaymentPage(card: card(href, category: "event")))
+    }
+
     func testTodayFormatsWholeSecondCalendarTimestampsInOwnerZone() throws {
         let zone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
         let wholeSeconds = TodayView.timeLabel("2026-03-08T11:00:00Z", zone: zone)

@@ -2,7 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   admittedBillEmailEvidence,
   awarenessTaskSchedule,
+  type BillPaymentPage,
   billDueMomentKey,
+  billPaymentPageFromSource,
   type CalendarRecoveryObservation,
   calendarRecoveryCursor,
   commitmentDueMomentKey,
@@ -56,6 +58,7 @@ import type {
   Transaction,
 } from '@google-cloud/firestore';
 import { readFirestoreEmailBillStatus } from './bill-email-evidence.js';
+import { readFirestoreDeliveryText } from './briefing.js';
 import { firestoreLeaveTripAuthority, readFirestoreLeaveTrip } from './leave-trips.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
@@ -714,6 +717,7 @@ export class FirestorePulseRepository implements PulseRepository {
       let renewalWitness: ReturnType<typeof renewalNoModelDispatchWitness> | undefined;
       let resolutionPart: ReturnType<typeof pulseMailResolutionPart> = null;
       let notice = input.notice;
+      let paymentPage: BillPaymentPage | null = null;
       let summary = input.moment.summary;
       const recheckRenewal = this.recheckRenewal;
       if (input.renewalDigest) {
@@ -884,6 +888,21 @@ export class FirestorePulseRepository implements PulseRepository {
               .kind !== 'due'
           )
             return { status: 'stale-source' };
+          if (input.moment.kind === 'bill-due') {
+            const text = await readFirestoreDeliveryText(
+              this.store,
+              input.agentId,
+              current,
+              tx,
+              true,
+            );
+            if (text !== null)
+              paymentPage = billPaymentPageFromSource(
+                invoice,
+                text,
+                current.emailContentProvenance,
+              );
+          }
         }
       }
       const prefs = await tx.get(this.store.doc('notificationPrefs', input.agentId));
@@ -1038,13 +1057,34 @@ export class FirestorePulseRepository implements PulseRepository {
       if (publishedTrip) tx.set(this.store.doc('leaveTrips', input.agentId), publishedTrip);
       if (suggestion)
         tx.create(this.store.doc('suggestions', suggestion.id), encodeRecord(suggestion));
+      const extraParts = paymentPage
+        ? notice.extraParts.map((part) => {
+            if (
+              !part ||
+              typeof part !== 'object' ||
+              !('type' in part) ||
+              part.type !== 'data-card' ||
+              !('data' in part) ||
+              !part.data ||
+              typeof part.data !== 'object' ||
+              !('kind' in part.data) ||
+              part.data.kind !== 'proactive-alert' ||
+              !('id' in part.data) ||
+              part.data.id !== input.moment.key ||
+              !('category' in part.data) ||
+              part.data.category !== 'email'
+            )
+              return part;
+            return { ...part, data: { ...part.data, billPaymentPage: paymentPage } };
+          })
+        : notice.extraParts;
       notices.appendNoticeInTransaction(tx, destination, {
         id: messageId,
         text: notice.text,
         ...(input.taskId ? { taskId: input.taskId } : {}),
         now: input.now,
         extraParts: [
-          ...notice.extraParts,
+          ...extraParts,
           ...(renewalWitness ? [renewalWitness] : []),
           ...(resolutionPart ? [resolutionPart] : []),
           ...(suggestion

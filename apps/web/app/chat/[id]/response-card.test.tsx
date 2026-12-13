@@ -16,6 +16,44 @@ vi.mock('../pulse-rating-actions', () => ({ pulseCardRatingAction: vi.fn() }));
 vi.mock('../news-feedback-actions', () => ({ newsStoryFeedbackAction: vi.fn() }));
 vi.mock('../bill-notice-actions', () => ({ savedBillNoticeAction: vi.fn() }));
 
+describe('saved bill payment pages', () => {
+  const card = {
+    id: `bill-due:${'a'.repeat(64)}:due-day:2027-01-27`,
+    kind: 'proactive-alert',
+    category: 'email',
+    title: 'Invoice SYN-104',
+    billPaymentPage: { host: 'example.test', url: 'https://example.test/billing/pay' },
+  };
+
+  const render = (value = card, messageId: string | null = 'saved-invoice') =>
+    renderToStaticMarkup(
+      <ResponseCards
+        cards={[value]}
+        conversationId="notifications"
+        messageId={messageId ?? undefined}
+        timeZone="UTC"
+      />,
+    );
+
+  it('labels the exact issuer destination in a saved bill card', () => {
+    const html = render();
+    expect(html).toContain('href="https://example.test/billing/pay"');
+    expect(html).toContain('Open payment page at example.test');
+  });
+
+  it('omits transient, malformed and non-bill links', () => {
+    expect(render(card, null)).not.toContain('Open payment page');
+    expect(render({ ...card, category: 'event' })).not.toContain('Open payment page');
+    expect(render({ ...card, id: 'bill-due:invalid' })).not.toContain('Open payment page');
+    expect(
+      render({
+        ...card,
+        billPaymentPage: { ...card.billPaymentPage, url: 'https://example.test@other.test/pay' },
+      }),
+    ).not.toContain('Open payment page');
+  });
+});
+
 describe('saved Drive modification time', () => {
   function render(modifiedTime: string | undefined, timeZone = 'America/Los_Angeles') {
     const card = {

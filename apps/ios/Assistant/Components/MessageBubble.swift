@@ -369,6 +369,7 @@ struct MessageBubble: View {
                     savedMessageId: message.isDurableLogRow ? message.id : nil,
                     invitationRsvpOpenApprovals: openApprovals,
                     proactiveMailSources: proactiveMailSources,
+                    billPaymentPages: billPaymentPages,
                     securityReviewCardIds: securityReviewCardIds,
                     pulseRatingCardIDs: pulseRatingCardIDs
                 )
@@ -400,6 +401,16 @@ struct MessageBubble: View {
                   data["pulseMailSource"]?.string == nil else { return nil }
             return data["id"]?.string
         })
+    }
+
+    private var billPaymentPages: [String: SavedBillPaymentPage] {
+        guard message.isDurableLogRow else { return [:] }
+        let pages = message.parts.compactMap { part -> (String, SavedBillPaymentPage)? in
+            guard part.type == "data-card", let data = part.data?.objectValue,
+                  let id = data["id"]?.string, let page = SavedBillPaymentPage(card: data) else { return nil }
+            return (id, page)
+        }
+        return Dictionary(pages, uniquingKeysWith: { first, _ in first })
     }
 
     private var proactiveMailSources: [String: ProactiveMailSource] {
@@ -2940,6 +2951,30 @@ enum CalendarEventProjection {
     }
 }
 
+struct SavedBillPaymentPage {
+    let url: URL
+    let host: String
+
+    init?(card: [String: JSONValue]) {
+        guard card["kind"]?.string == "proactive-alert", card["category"]?.string == "email",
+              let id = card["id"]?.string,
+              id.range(of: #"\Abill-due:[a-f0-9]{64}(?::due-day:[0-9]{4}-[0-9]{2}-[0-9]{2})?\z"#,
+                       options: .regularExpression) != nil,
+              let page = card["billPaymentPage"]?.objectValue, page.count == 2,
+              let host = page["host"]?.string, host.utf8.count <= 253,
+              host.range(of: #"\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\z"#,
+                         options: .regularExpression) != nil,
+              let href = page["url"]?.string, href.utf8.count <= 512 else { return nil }
+        let origin = "https://\(host)"
+        guard href.hasPrefix(origin),
+              href.dropFirst(origin.count).range(of: #"\A/(?:[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*/?)?\z"#,
+                                                options: .regularExpression) != nil,
+              let url = URL(string: href) else { return nil }
+        self.host = host
+        self.url = url
+    }
+}
+
 struct ProactiveMailSource {
     let url: URL
     let label: String
@@ -2992,6 +3027,7 @@ struct RichResponseCards: View {
     let savedMessageId: String?
     let invitationRsvpOpenApprovals: (() -> Void)?
     let proactiveMailSources: [String: ProactiveMailSource]
+    let billPaymentPages: [String: SavedBillPaymentPage]
     let securityReviewCardIds: Set<String>
     let pulseRatingCardIDs: Set<String>
 
@@ -3003,7 +3039,8 @@ struct RichResponseCards: View {
          deliveryNotice: DeliveryNoticeContext? = nil,
          savedMessageId: String? = nil,
          invitationRsvpOpenApprovals: (() -> Void)? = nil,
-         proactiveMailSources: [String: ProactiveMailSource] = [:], securityReviewCardIds: Set<String> = [],
+         proactiveMailSources: [String: ProactiveMailSource] = [:],
+         billPaymentPages: [String: SavedBillPaymentPage] = [:], securityReviewCardIds: Set<String> = [],
          pulseRatingCardIDs: Set<String> = []) {
         self.cards = cards
         self.onSend = onSend
@@ -3015,6 +3052,7 @@ struct RichResponseCards: View {
         self.savedMessageId = savedMessageId
         self.invitationRsvpOpenApprovals = invitationRsvpOpenApprovals
         self.proactiveMailSources = proactiveMailSources
+        self.billPaymentPages = billPaymentPages
         self.securityReviewCardIds = securityReviewCardIds
         self.pulseRatingCardIDs = pulseRatingCardIDs
     }
@@ -4366,6 +4404,13 @@ struct RichResponseCards: View {
         }
     }
 
+    @ViewBuilder
+    private func billPaymentLink(_ id: String) -> some View {
+        if let page = billPaymentPages[id] {
+            proactiveSourceLink(page.url, label: "Open payment page at \(page.host)")
+        }
+    }
+
     private func proactiveAlertCard(
         id: String,
         category: String,
@@ -4392,6 +4437,7 @@ struct RichResponseCards: View {
                     VStack(alignment: .leading, spacing: 10) {
                         alert
                         proactiveSourceLink(source.url, label: source.label)
+                        billPaymentLink(id)
                     }
                 }
                 .id("\(deliveryNotice.messageId)/\(id)")
@@ -4401,6 +4447,7 @@ struct RichResponseCards: View {
             if let source = proactiveMailSources[id] {
                 proactiveSourceLink(source.url, label: source.label)
             }
+            billPaymentLink(id)
             if let messageId = savedMessageId, let signalId = proactiveMailSources[id]?.invitationRsvpSignalId {
                 InvitationRsvpRow(messageId: messageId, signalId: signalId, openApprovals: invitationRsvpOpenApprovals)
                     .id("\(messageId)/\(signalId)")

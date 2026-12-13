@@ -4,6 +4,7 @@ import {
   billDueMomentKey,
   extractBillEmailEvidence,
 } from './bill-email-evidence.js';
+import type { BillPaymentPage } from './bill-notice.js';
 import { deliveryMorning } from './briefing-delivery.js';
 import { emailProvenanceText, emailTextHash } from './email-provenance-text.js';
 import { ownerLocalDay } from './nudge-policy.js';
@@ -20,6 +21,7 @@ export interface GroundedBill {
   channelMessageId: string;
   momentKey: string;
   revision: string;
+  paymentPage?: BillPaymentPage;
   invoice: Extract<BillEmailEvidence, { kind: 'invoice' }>;
 }
 
