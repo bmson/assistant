@@ -68,6 +68,8 @@ export interface SalienceContext {
 export interface EventSalience {
   event: BriefingCalendarEvent;
   score: number;
+  /** Set from the complete source window before salience removes any rows. */
+  verifiedHouseholdOverlap?: true;
   /** Owner-facing phrases, already written the way the digest should say them. */
   reasons: string[];
 }
@@ -269,6 +271,7 @@ export function salientEvents(
         ? {
             ...score,
             score: Math.max(score.score, SALIENCE_THRESHOLD),
+            verifiedHouseholdOverlap: true as const,
             reasons: [
               ...score.reasons,
               'two confirmed commitments overlap for the same household member',

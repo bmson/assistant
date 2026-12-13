@@ -96,7 +96,6 @@ import { canonicalEventIdentity } from '../workflow/calendar-occurrence-identity
 import { calendarSourceInstant } from '../workflow/calendar-read-window.js';
 import {
   canonicalOccurrenceGroups,
-  corroboratedSubjectOverlaps,
   verifiedPersonalCommitment,
 } from '../workflow/calendar-relationship.js';
 import type { ResponseCard } from '../workflow/response-cards.js';
@@ -690,7 +689,6 @@ export function eventLeadMoments(
   collectSource = false,
 ): PulseMoment[] {
   if (!rankingDedupeV2) return legacyEventLeadMoments(salient, now, collectSource);
-  const sharedSubject = corroboratedSubjectOverlaps(salient.map(({ event }) => event));
   const candidates: Array<{ event: BriefingCalendarEvent; moment: PulseMoment }> = [];
   for (const scored of salient) {
     // This path has no booking-source reconciliation. Keep the calendar row in
@@ -761,7 +759,7 @@ export function eventLeadMoments(
         sourceConfidence: 0.5,
         ...(verifiedPersonalCommitment({ ...scored.event }) && {
           leadFactors: {
-            consequence: sharedSubject.has(scored.event) || travels ? 3 : 2,
+            consequence: scored.verifiedHouseholdOverlap || travels ? 3 : 2,
             urgency: 0.5 + 0.5 * urgency,
             confidence: 1,
           },
