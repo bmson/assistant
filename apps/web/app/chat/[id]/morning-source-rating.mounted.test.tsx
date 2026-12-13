@@ -17,10 +17,12 @@ it('mounts reason ratings for only the exact saved source-backed Morning rows', 
   const rsvp = `rsvp-pending:first:${'b'.repeat(64)}`;
   const shipping = 'gift-ship-by:advance:00000000-0000-4000-8000-000000000003:2030-04-24';
   const order = 'occasion-lead:gift-order:00000000-0000-4000-8000-000000000004:2030-04-25';
+  const delivery = 'delivery-today:gmail:fictional-delivery';
   const fixtures = [
     { type: 'attention', title: 'School deadlines', id: school },
     { type: 'attention', title: 'RSVP reminders', id: rsvp },
     { type: 'upcoming', title: 'People and important dates', id: shipping },
+    { type: 'upcoming', title: 'Other deliveries today', id: delivery },
   ];
   const rate = vi.mocked(pulseCardRatingAction);
   rate.mockImplementation(async (_, choice) => ({
@@ -53,7 +55,7 @@ it('mounts reason ratings for only the exact saved source-backed Morning rows', 
                 type,
                 title,
                 items: (id === shipping ? [shipping, order] : [id]).map((publishedMomentKey) => ({
-                  title,
+                  title: publishedMomentKey === order ? 'Order a gift' : title,
                   publishedMomentKey,
                 })),
               })),
@@ -66,14 +68,15 @@ it('mounts reason ratings for only the exact saved source-backed Morning rows', 
     await mount('legacy');
     await mount('duplicate', [school, school]);
     expect(rate).not.toHaveBeenCalled();
-    await mount('issued', [school, rsvp, shipping, order]);
+    const issued = [school, rsvp, shipping, order, delivery];
+    await mount('issued', issued);
     expect(rate.mock.calls).toEqual(
-      [school, rsvp, shipping, order].map((cardId) => [{ conversationId, messageId, cardId }]),
+      issued.map((cardId) => [{ conversationId, messageId, cardId }]),
     );
     const row = [...container.querySelectorAll('li')].find(({ textContent }) =>
-      textContent?.includes('RSVP reminders'),
+      textContent?.includes('Other deliveries today'),
     );
-    if (!row) throw new Error('Missing RSVP row');
+    if (!row) throw new Error('Missing overflow delivery row');
     const click = (name: string) =>
       act(async () =>
         [...row.querySelectorAll('button')]
@@ -89,7 +92,7 @@ it('mounts reason ratings for only the exact saved source-backed Morning rows', 
     });
     await click('Save feedback');
     expect(rate).toHaveBeenLastCalledWith(
-      { conversationId, messageId, cardId: rsvp },
+      { conversationId, messageId, cardId: delivery },
       {
         verdict: 'not_useful',
         expectedRevision: 0,

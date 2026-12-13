@@ -301,6 +301,7 @@ export async function runLeaveTripWake(
               kind: 'proactive-alert',
               id: key,
               category: 'event',
+              pulseRatingAvailable: true,
               urgencyLabel: 'Leave by',
               title,
               summary,

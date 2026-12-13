@@ -12,6 +12,7 @@ import {
   getTaskDetailWithRepository,
   listActivityWithRepository,
   morningStackCandidateActivityView,
+  proactiveKindLabel,
   proactivePublishingCostsView,
   pulseCandidateActivityView,
   raiseTaskBudgetWithRepository,
@@ -207,9 +208,17 @@ export async function getActivityProactivePublications(asOf: Date) {
     const { id } = await getAgentIdentity();
     const [claims, evidence] = await Promise.allSettled([
       firestoreSavedPulseDeliveryClaims(store)(id, asOf),
-      readFirestoreProactivePublicationEvidence(store, id, asOf),
+      readFirestoreProactivePublicationEvidence(store, id, asOf, 'activity'),
     ]);
-    if (claims.status !== 'fulfilled') return { deliveries: null, publishingCosts: null };
+    const pulsePhoneOutcomes =
+      evidence.status === 'fulfilled'
+        ? (evidence.value.pulsePhoneOutcomes?.map(({ kind, ...counts }) => ({
+            label: proactiveKindLabel(kind),
+            ...counts,
+          })) ?? null)
+        : null;
+    if (claims.status !== 'fulfilled')
+      return { deliveries: null, publishingCosts: null, pulsePhoneOutcomes };
     const publications = evidence.status === 'fulfilled' ? evidence.value.publications : null;
     const missingKinds = evidence.status === 'fulfilled' ? evidence.value.missingKinds : [];
     const scheduled = savedScheduledPublicationClaims(
@@ -229,11 +238,12 @@ export async function getActivityProactivePublications(asOf: Date) {
     return {
       deliveries,
       publishingCosts,
+      pulsePhoneOutcomes,
       scheduledCoverageUnavailable: publications === null || missingKinds.length > 0,
       missingPublicationKinds: missingKinds,
     };
   } catch {
-    return { deliveries: null, publishingCosts: null };
+    return { deliveries: null, publishingCosts: null, pulsePhoneOutcomes: null };
   }
 }
 

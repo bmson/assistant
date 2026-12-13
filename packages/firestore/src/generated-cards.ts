@@ -38,6 +38,7 @@ function validateInput(input: GeneratedCardPersistInput): void {
     !input.revisionId ||
     !input.sourceFingerprint ||
     !input.sourceLabel ||
+    (input.emailCompositionCost && (!input.emailObserverEffectFence || !input.emailCardSourceId)) ||
     input.spec === null ||
     input.spec === undefined
   )
@@ -220,7 +221,15 @@ export class FirestoreGeneratedCardRepository implements GeneratedCardRepository
           createdAt: now,
         });
         tx.create(cardRef, encodeRecord(card));
-        tx.create(revisionRef, encodeRecord(revision));
+        tx.create(
+          revisionRef,
+          encodeRecord({
+            ...revision,
+            ...(emailPublication && input.emailCompositionCost
+              ? { emailCompositionCost: input.emailCompositionCost }
+              : {}),
+          }),
+        );
         return { card, revision };
       }
 

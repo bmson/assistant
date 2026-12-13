@@ -121,6 +121,47 @@ describe('two-week calendar digest reconciliation', () => {
     expect(calendarDigestInterrupts(observation(limit, null, now - 3_600_001), clock)).toEqual([]);
   });
 
+  it('requires two known materially different venues for a same-start interrupt', () => {
+    const clock = new Date(now);
+    const previous = {
+      ...practice.event,
+      start: new Date(now + 12 * 3_600_000).toISOString(),
+      end: new Date(now + 13 * 3_600_000).toISOString(),
+    };
+    const candidates = (location: string | null) => {
+      const current = { ...previous, location };
+      return calendarDigestInterrupts(
+        {
+          authority: {
+            sourceId: practice.sourceId,
+            selectionRevision: 'one',
+            calendarIds: [practice.calendarId],
+          },
+          erasureFence: null,
+          observedAt: now,
+          state: {
+            baseline: [],
+            changes: [
+              {
+                previous,
+                current,
+                detectedAt: now,
+                occurrence: { ...moved, updatedAt: now, event: current },
+              },
+            ],
+          },
+        },
+        clock,
+      );
+    };
+    expect(candidates('  SOUTH   Field ')).toEqual([]);
+    expect(candidates(null)).toEqual([]);
+    const [locationOnly] = candidates('North Field');
+    expect(locationOnly).toMatchObject({ kind: 'calendar-moved', venueMove: true });
+    expect(locationOnly?.keys).toEqual([locationOnly?.momentKey]);
+    expect(locationOnly?.momentKey).toMatch(/^calendar-moved:d2:[a-f0-9]{64}$/);
+  });
+
   it('keeps the same move eligible for Morning after the old time passes', () => {
     const oldStart = now + 60_000;
     const newStart = now + 3 * 24 * 3_600_000;

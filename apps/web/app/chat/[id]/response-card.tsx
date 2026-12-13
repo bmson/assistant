@@ -725,6 +725,8 @@ function briefingSourceKey(section: Raw, item: Raw) {
     return /^rsvp-pending:(?:first|deadline):/.test(key) ? key : undefined;
   if (section.type === 'upcoming' && section.title === 'People and important dates')
     return /^(?:gift-ship-by:advance:|occasion-lead:gift-order:)/.test(key) ? key : undefined;
+  if (section.type === 'upcoming' && section.title === 'Other deliveries today')
+    return /^delivery-today:gmail:[^\s/]{1,180}$/.test(key) ? key : undefined;
 }
 
 function BriefingList({
@@ -1175,7 +1177,7 @@ function briefingMorningSourceRatingIds(data: Raw, sections: Raw[]) {
     !/^briefing-[0-9a-f-]{36}$/.test(str(data.id)) ||
     !Array.isArray(ids) ||
     !ids.length ||
-    ids.length > 21 ||
+    ids.length > 28 ||
     new Set(ids).size !== ids.length
   )
     return;
@@ -1899,6 +1901,14 @@ function ProactiveAlertCard({
       ) : null}
       {messageId && str(data.id).startsWith('bill-due:')
         ? sourceMessageLink({ href: data.billSourceURL }, 'Open bill email')
+        : null}
+      {messageId &&
+      category === 'email' &&
+      /^renewal:monthly-rating:[a-f0-9]{64}$/u.test(str(data.id))
+        ? sourceMessageLink(
+            data.source,
+            data.urgencyLabel === 'Price change' ? 'Open price change email' : 'Open renewal email',
+          )
         : null}
       {paymentPage ? (
         <div className="mt-3">

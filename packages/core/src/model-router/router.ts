@@ -122,6 +122,11 @@ export interface CallOptions {
   /** @internal Shared across router-owned retries. */
   [estimatedCostAttemptState]?: { dispatched: boolean };
   taskId?: string;
+  /** Observe the accounting IDs of provider attempts for an owned, task-free operation. */
+  operationAccounting?: {
+    key: string;
+    onDispatch: (reservationId: string) => void;
+  };
   modelOverride?: string;
   /** Use this role's configured fallback model even when the budget is healthy. */
   forceFallback?: boolean;
@@ -1556,6 +1561,7 @@ export class ModelRouter {
       provider: connectionIdForModel(route.modelId),
       model: route.modelId,
       role,
+      ...(opts.operationAccounting ? { operationKey: opts.operationAccounting.key } : {}),
       requestDigest: createHash('sha256')
         .update(
           JSON.stringify({ system: opts.system, prompt: opts.prompt, messages: opts.messages }),
@@ -1587,6 +1593,7 @@ export class ModelRouter {
     if (!began) {
       throw new Error('Provider attempt reservation was already dispatched or closed');
     }
+    opts.operationAccounting?.onDispatch(reservationId);
   }
 
   /**

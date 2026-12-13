@@ -2,6 +2,7 @@ import {
   commitmentSnoozeReceiptId,
   isPulseCardVerdict,
   isPulseMailFeedbackReason,
+  isReasonedCalendarPulseKind,
   isScheduledCardRatingSource,
   matchesPulseRatingDelivery,
   newsDigestKind,
@@ -48,7 +49,15 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
           if (conversation.get('channel') !== 'chat') return null;
           const binding = decodeRecord<ScheduledCardRatings>(delivery.data());
           const saved = decodeRecord<Records['messages']>(message.data());
-          const cards = await readScheduledCardRatings(tx, this.store, agentId, binding, saved);
+          const cards = await readScheduledCardRatings(
+            tx,
+            this.store,
+            agentId,
+            binding,
+            saved,
+            true,
+            cardId,
+          );
           const matched = cards.find(({ card }) => card.cardId === cardId);
           if (
             !matched ||
@@ -92,6 +101,12 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
           !persisted ||
           persisted.id !== rating.momentId ||
           !matchesPulseRatingDelivery(rating, persisted, savedMessage)
+        )
+          return null;
+        if (
+          isReasonedCalendarPulseKind(persisted.kind) &&
+          (conversation.get('channel') !== 'chat' ||
+            (choice?.verdict === 'not_useful' && !choice.reason))
         )
           return null;
         if (choice) await assertPrivacyErasureInactiveInTransaction(tx, this.store, agentId);

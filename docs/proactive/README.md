@@ -102,6 +102,8 @@ The monthly digest includes standalone price changes supported by a readable, au
 
 On Firestore, the owner can separately turn on **Weekly renewal reminders** in Settings. Weekly Review can then save a reminder exactly three owner-local days before a confirmed renewal. Sunday uses the usual review at 18:00. Monday through Saturday have a renewal-only slot at 18:00. Monday recovery and Monday evening share the same receipt. The supplemental slot stays quiet when the grant or source is unavailable and never changes the Sunday review decision. The reminder links to the admitted Gmail message, and the monthly digest retains its separate opt-in. New three-day reminders support private feedback on each saved renewal while the original grant and mail source are current. Activity counts the feedback under Three-day renewal reminders.
 
+New Firestore monthly renewal digests show a separate saved card for each renewal and price change. The owner can leave private feedback on one card while the original monthly occurrence and its Gmail source remain authorized. The digest’s publication history and the separate three-day renewal reminders keep their own receipts.
+
 Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 2–4 days, L 1–2 weeks.
 
 People recognizes common household labels on existing cards without rewriting the directory on read. Explicit owner saves normalize equivalent role wording while preserving distinctions such as daughter, child and stepdaughter. Custom relationship labels remain editable.
@@ -155,7 +157,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | Selected household school sources and attribution in Settings                |
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | Sunday and morning care reconcile time away, rota and caregiver coverage     |
 | C8  | Relationship cadence                                                   | 4     | M    | C4         | in review (mail, confirmed meetings, owner-reported texts)                   |
-| D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1, C2     | Partial. Verified overlaps, selected Calendar changes within 24h and leads.  |
+| D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1, C2     | Partial. Staged conflicts, Calendar changes within 24h and qualified leads.  |
 | D2  | 14-day change detection and change digest                              | 3     | M    | D1         | [operator opt-in](d2-calendar-change-digest.md)                              |
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | Household conflict review, timed trip estimates and approved handoffs        |
 | D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | [installed worker, synthetic qualification](d4-leave-times.md)               |
@@ -172,7 +174,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked Calendar changes and conflicts. [Wake](g2-derived-health.md)          |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics, monthly digest; weekly renewal lead in review              |
-| E4  | Card actions                                                           | 3     | M    | —          | Private feedback on saved Morning, Evening rain and T−3 renewal rows.        |
+| E4  | Card actions                                                           | 3     | M    | —          | Private feedback on Calendar alerts, shipments, weather and renewals.        |
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | iPhone quiet hours and daily alert limit, with routine Pulse kinds in review |
 | E6  | Internal notices out of the owner's chats                              | 3     | S    | A4         | in progress (Activity diagnostics and Calendar owner notices)                |
 | E7  | Per-person and per-day views                                           | 4     | M    | C6         | Person agenda, confirmed occasions and iPhone Today view                     |
@@ -191,8 +193,10 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar](g4-household-consent.md) and [Mail](g4-household-mail.md) consent |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | Weekly audit and ranked miss stages. Authorized operating week remains open  |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Pulse holds, card ratings and email card production.                   |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Exact Pulse push outcomes, ratings and saved publication costs.        |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
+
+When Morning verifies two accepted Calendar commitments overlap, it can save an advance card up to 14 days out and a separate card on the day. Both ask the owner to review the invitations. The agenda still covers 36 hours. Private entries stay labeled Busy.
 
 When ranked Pulse saves a card, Activity shows why the other ranked candidates waited. A Calendar move uses the closer known upcoming time from its previous and replacement slots when ranking competing updates.
 
@@ -204,11 +208,15 @@ In Firestore Activity, email watch suggestions have their own counts for saved p
 
 H3 Activity verifies ranked Morning Briefing weather, commitment and invoice deliveries from the saved card and its occurrence evidence. On Firestore, ranked birthday reminders, school pickup changes and care plans count as delivered when their receipts name the exact saved briefing. RSVP reminders and new school-form notices use the exact saved occurrence, including RSVP and school forms in briefing sections and next-day school forms in Evening Look-ahead. Activity counts a weather occurrence when its receipt matches the exact saved Evening Look-ahead section. Those weather occurrences share the whole briefing’s model cost. A card without the required receipt remains record-only. The briefing retains its publication cost. Costs also verifies saved curiosity questions against their scheduled task and records a no-model run only when the saved witness and usage ledger agree.
 
+Activity reports Apple Push acknowledgments, terminal skips or failures, and unknown outcomes by kind for saved scheduled Pulse cards with exact push targets. A settled outbox leg must match the owner, task, conversation and saved message. Multiple devices count once. Initial alert holds, in-app delivery and model spend have their own evidence. Device display remains unverified.
+
 On Firestore, Activity groups new reminder holds under Scheduled reminders when the ambient policy checked the exact saved occurrence. The in-app reminder remains visible when quiet hours, the sleep window or the daily alert limit hold the phone alert. Older evaluations without that link stay in the unlinked count.
 
 The reminder push results show one outcome per saved reminder. Exact settled push receipts can confirm Apple Push acknowledgment, a send-time sleep-window skip, or another final skip or failure. Missing, ambiguous and legacy receipts without the saved reminder link remain unknown. Initial policy holds keep their own count.
 
 For generated email cards, Activity distinguishes creation in Cards from the saved Chat notice and explicit dismissal. Current observer receipts identify the daily work limit and model-budget holds. Pending or ambiguous work has no settled outcome. Older cards without the original observer and first-revision evidence do not count.
+
+Costs reads the model ledger for the original generated email card even when its Chat notice was held or failed. It attributes only the reservations recorded on the first immutable revision. Follow-up edits and older cards without original accounting evidence add no attributable charge. Unsettled attempts remain unknown.
 
 On Firestore, Activity counts a saved application confirmation result when its Chat message, originating task and authenticated confirmation source still match. Costs uses the originating task’s recorded model ledger and reports unknown when evidence is missing. The result status describes the tracked update attempt.
 

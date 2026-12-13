@@ -101,7 +101,7 @@ async function currentGeneratedMailCardSourceId(
   return chat.get('id') === sourceChatId && chat.get('agentId') === work.agentId ? sourceId : null;
 }
 
-async function witnessedMailCard(
+export async function witnessedMailCard(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
@@ -138,6 +138,7 @@ async function witnessedMailCard(
         'sourceKind',
         'channelMessageId',
         'privacyGeneration',
+        'emailCompositionCost',
       ],
     },
   );
@@ -150,7 +151,7 @@ async function witnessedMailCard(
     return null;
   const work = currentCardObserver(workDoc, agentId, generation);
   return work && (await currentGeneratedMailCardSourceId(tx, store, work, sourceId))
-    ? publication.data
+    ? { ...publication.data, emailCompositionCost: revision.get('emailCompositionCost') as unknown }
     : null;
 }
 
@@ -380,6 +381,35 @@ function cardObserverOutcome(
   return null;
 }
 
+export async function recentMailCardCandidates(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  since: Date,
+  asOf: Date,
+) {
+  const cards = await tx.get(
+    store
+      .collection('generatedCards')
+      .where('createdAt', '>=', since)
+      .where('createdAt', '<', asOf)
+      .select('id', 'agentId', 'emailPublication')
+      .limit(briefingCostMessageReadLimit + 1),
+  );
+  if (cards.size > briefingCostMessageReadLimit) return null;
+  const candidates = cards.docs.flatMap((card) => {
+    const id: unknown = card.get('id');
+    return typeof id === 'string' &&
+      id.length > 0 &&
+      card.get('agentId') === agentId &&
+      card.get('emailPublication') &&
+      card.id === documentKey(id)
+      ? [{ id, card }]
+      : [];
+  });
+  return candidates.length <= briefingCostReadLimit ? candidates : null;
+}
+
 export async function firestoreGeneratedMailCardActivity(
   store: InstallationStore,
   agentId: string,
@@ -392,15 +422,8 @@ export async function firestoreGeneratedMailCardActivity(
         agentId,
       );
       const since = pulseDeliveryWindowStart(asOf);
-      const [cards, work] = await Promise.all([
-        tx.get(
-          store
-            .collection('generatedCards')
-            .where('createdAt', '>=', since)
-            .where('createdAt', '<', asOf)
-            .select('id', 'agentId', 'emailPublication')
-            .limit(briefingCostMessageReadLimit + 1),
-        ),
+      const [newCards, work] = await Promise.all([
+        recentMailCardCandidates(tx, store, agentId, since, asOf),
         tx.get(
           store
             .collection('emailObserverWork')
@@ -430,25 +453,11 @@ export async function firestoreGeneratedMailCardActivity(
         witnesses.set(id, read);
         return read;
       };
-      const newCards =
-        cards.size <= briefingCostMessageReadLimit
-          ? cards.docs.flatMap((card) => {
-              const id: unknown = card.get('id');
-              return typeof id === 'string' &&
-                id.length > 0 &&
-                card.get('agentId') === agentId &&
-                card.get('emailPublication') &&
-                card.id === documentKey(id)
-                ? [{ id, card }]
-                : [];
-            })
-          : null;
-      const producedRows =
-        newCards && newCards.length <= briefingCostReadLimit
-          ? (await Promise.all(newCards.map(({ id, card }) => witness(id, card)))).filter(
-              (row) => row !== null,
-            )
-          : null;
+      const producedRows = newCards
+        ? (await Promise.all(newCards.map(({ id, card }) => witness(id, card)))).filter(
+            (row) => row !== null,
+          )
+        : null;
       const counts = { observerCap: 0, modelBudget: 0, unresolved: 0 };
       const producedWork = new Set(producedRows?.map(({ observerWorkId }) => observerWorkId));
       const produced = producedRows === null ? null : producedWork.size;

@@ -3101,6 +3101,7 @@ struct SavedReminderOccurrenceReadback: Decodable, Sendable {
     struct State: Decodable, Sendable {
         enum Status: String, Decodable, Sendable {
             case open, snoozed, done, unavailable
+            case doneOnly = "done-only"
             case followUpSent = "follow-up-sent"
         }
 

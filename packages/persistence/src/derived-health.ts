@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { nextCivilDay } from './evening-look-ahead.js';
+import { scoreEligibleMoment } from './moment-framework.js';
 import { ownerLocalDay, ownerLocalMinutes } from './nudge-policy.js';
 import { civilMidnight } from './phone-calendar-sharing.js';
 
@@ -88,7 +89,21 @@ export type DerivedHealthRecord = z.infer<typeof derivedHealthRecord>;
 
 export const WAKE_WINDOW_MS = 15 * 60_000;
 
-export function timelySleepSummary(record: DerivedHealthRecord, timeZone: string, now: Date) {
+function uniqueSleepInstant(day: string, minute: number, timeZone: string) {
+  // Try both clock-change offsets. Repeated or skipped civil minutes are ambiguous.
+  const dayStarts = new Set([
+    civilMidnight(day, timeZone),
+    civilMidnight(nextCivilDay(day), timeZone) - 86_400_000,
+  ]);
+  const matches = [...dayStarts]
+    .map((start) => new Date(start + minute * 60_000))
+    .filter(
+      (at) => ownerLocalDay(timeZone, at) === day && ownerLocalMinutes(timeZone, at) === minute,
+    );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function timelySleepObservation(record: DerivedHealthRecord, timeZone: string, now: Date) {
   const day = ownerLocalDay(timeZone, now);
   const entry = record.summaries.find(
     ({ date, summary }) => date === day && summary.kind === 'sleepWake',
@@ -100,25 +115,21 @@ export function timelySleepSummary(record: DerivedHealthRecord, timeZone: string
     Date.parse(entry.expiresAt) <= +now
   )
     return null;
-  const minute = entry.summary.wakeMinute;
-  // Try both clock-change offsets. Repeated or skipped civil minutes are ambiguous.
-  const dayStarts = new Set([
-    civilMidnight(day, timeZone),
-    civilMidnight(nextCivilDay(day), timeZone) - 86_400_000,
-  ]);
-  const matches = [...dayStarts]
-    .map((start) => new Date(start + minute * 60_000))
-    .filter(
-      (at) => ownerLocalDay(timeZone, at) === day && ownerLocalMinutes(timeZone, at) === minute,
-    );
-  const wake = matches.length === 1 ? matches[0] : undefined;
+  const wake = uniqueSleepInstant(day, entry.summary.wakeMinute, timeZone);
   const receipt = Date.parse(entry.receivedAt);
   if (!wake || receipt < +wake || receipt - +wake > WAKE_WINDOW_MS || receipt > +now) return null;
-  return {
-    estimatedWakeAt: wake,
-    asleepMinutes: entry.summary.asleepMinutes,
-    observationKey: createHash('sha256').update(JSON.stringify(entry)).digest('hex'),
-  };
+  return { entry, summary: entry.summary, estimatedWakeAt: wake };
+}
+
+export function timelySleepSummary(record: DerivedHealthRecord, timeZone: string, now: Date) {
+  const observed = timelySleepObservation(record, timeZone, now);
+  return observed
+    ? {
+        estimatedWakeAt: observed.estimatedWakeAt,
+        asleepMinutes: observed.summary.asleepMinutes,
+        observationKey: createHash('sha256').update(JSON.stringify(observed.entry)).digest('hex'),
+      }
+    : null;
 }
 
 export function earlyBriefingGrant(value: unknown, occurrenceId: string, now: Date) {
@@ -229,6 +240,44 @@ export function pruneDerivedHealth(state: DerivedHealthRecord | null, now: Date)
     return { ...rest, summaries, ...(activeClaim ? { earlyBriefing } : {}) };
 }
 
+function privateShortNightScore(
+  record: DerivedHealthRecord,
+  context: HealthContext,
+  optedIn: boolean,
+) {
+  const grant = record.consent.sleepWake;
+  if (!optedIn || !grant?.enabled || !grant.briefingEnabled) return 0;
+  const { timeZone, now } = context;
+  const observed = timelySleepObservation(record, timeZone, now);
+  if (!observed) return 0;
+  const { sleepStartMinute, sleepEndMinute, wakeMinute, asleepMinutes } = observed.summary;
+  if (
+    sleepStartMinute === null ||
+    wakeMinute === null ||
+    sleepEndMinute !== wakeMinute ||
+    asleepMinutes === null ||
+    asleepMinutes <= 0 ||
+    asleepMinutes >= 6 * 60
+  )
+    return 0;
+
+  const day = observed.entry.date;
+  const startDay =
+    sleepStartMinute > wakeMinute
+      ? ownerLocalDay(timeZone, new Date(civilMidnight(day, timeZone) - 1))
+      : day;
+  const start = uniqueSleepInstant(startDay, sleepStartMinute, timeZone);
+  const dayEnd = civilMidnight(nextCivilDay(day), timeZone);
+  const wake = +observed.estimatedWakeAt;
+  return scoreEligibleMoment('sleep-aware-nudge', {
+    urgency: (dayEnd - +now) / (dayEnd - wake),
+    confidence: start && wake - +start >= asleepMinutes * 60_000 ? 1 : 0,
+    // The owner explicitly reopened this private read. It has no delivery history.
+    novelty: 1,
+    preference: Number(optedIn),
+  });
+}
+
 export function readDerivedHealth(
   current: DerivedHealthRecord | null,
   context: HealthContext,
@@ -237,17 +286,12 @@ export function readDerivedHealth(
   const state = current?.scope === context.scope ? current : null;
   const ours = state?.publisher === context.publisher ? state : null;
   const active = (pruneDerivedHealth(ours, context.now) ?? ours)?.summaries ?? [];
-  const sleepGrant = ours?.consent.sleepWake;
-  const duration =
-    ours && shortNightEnabled && sleepGrant?.enabled && sleepGrant.briefingEnabled
-      ? timelySleepSummary(ours, context.timeZone, context.now)?.asleepMinutes
-      : null;
   return {
     ownerId: context.ownerId,
     scope: context.scope,
     timeZone: context.timeZone,
     revision: state?.revision ?? null,
-    ...(typeof duration === 'number' && duration > 0 && duration < 6 * 60
+    ...(ours && privateShortNightScore(ours, context, shortNightEnabled) > 0
       ? { suggestLighterDay: true as const }
       : {}),
     kinds: derivedHealthKinds.map((kind) => {

@@ -27,7 +27,7 @@ export type ReminderOccurrenceTarget = {
   cardId?: string;
 };
 export type ReminderOccurrenceState =
-  | { status: 'open' | 'done' | 'follow-up-sent' | 'unavailable' }
+  | { status: 'open' | 'done-only' | 'done' | 'follow-up-sent' | 'unavailable' }
   | { status: 'snoozed'; wakeAt: string };
 export interface ReminderOccurrenceActions {
   readonly kind: 'reminder-occurrence-actions';

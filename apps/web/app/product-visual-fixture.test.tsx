@@ -604,6 +604,18 @@ vi.mock('@/lib/task-activity', () => ({
   listTaskActivity: async () => data().activity,
   getActivityProactivePublications: vi.fn(async () => ({
     publishingCosts: null,
+    pulsePhoneOutcomes: state.empty
+      ? []
+      : [
+          {
+            label: 'Commitments due',
+            saved: 5,
+            acknowledged: 1,
+            skipped: 1,
+            failed: 1,
+            unknown: 2,
+          },
+        ],
     deliveries: state.empty
       ? { delivered: 0, recordOnly: 0, byKind: [] }
       : {
@@ -1298,6 +1310,7 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
   vi.mocked(getActivityProactivePublications).mockResolvedValueOnce({
     deliveries: null,
     publishingCosts: null,
+    pulsePhoneOutcomes: null,
   });
   const { default: Page } = await import('./tasks/page');
   const html = renderToString(await Page({ searchParams: Promise.resolve({}) }));
@@ -1401,9 +1414,63 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   expect(text).toContain('$0.017000 model cost per priced suggestion');
   expect(text).toContain('1 with unknown model cost');
   expect(html).toContain('Phone alerts held');
+  expect(html).toContain('Pulse push results');
+  expect(html).toContain('Acknowledged by Apple Push');
+  expect(html).toContain('Unknown push outcome');
   expect(text).toContain('3 created in Cards · 2 verified Chat notices · 1 dismissed');
   expect(text).toContain(
     '1 held by the daily work limit · 2 held by the model budget · 4 without a settled outcome',
+  );
+});
+
+it('shows exact generated email card costs alongside unknown historical cards', async () => {
+  const { proactivePublishingCostsView } = await vi.importActual<
+    typeof import('@assistant/application/tasks')
+  >('@assistant/application/tasks');
+  const { ProactivePublishingCosts } = await import('./tasks/proactive-publications');
+  const group = {
+    kind: 'generated-email-card',
+    taskId: null,
+    messageId: null,
+    canonicalPublication: true,
+    noModelDispatch: false,
+    taskDone: true,
+    cardKeys: [],
+  } as const;
+  const costs = proactivePublishingCostsView(
+    [],
+    [
+      {
+        ...group,
+        cardKeys: [],
+        cardId: 'new-card',
+        publicationKey: 'generated-email-card:new-card',
+        attempts: [{ id: 'attempt', status: 'reconciled', attemptStartedAt: new Date(visualNow) }],
+        events: [
+          {
+            id: 'event',
+            reservationId: 'attempt',
+            usd: '0.034000',
+            evidence: { basis: 'provider_reported' },
+          },
+        ],
+      },
+      {
+        ...group,
+        cardKeys: [],
+        cardId: 'earlier-card',
+        publicationKey: 'generated-email-card:earlier-card',
+        attempts: [],
+        events: [],
+      },
+    ],
+  );
+  const html = renderToString(<ProactivePublishingCosts publishingCosts={costs} />).replaceAll(
+    '<!-- -->',
+    '',
+  );
+  expect(html).toMatch(
+    /Generated email cards<\/th><td>2<\/td><td>1<\/td><td>0<\/td><td>1<\/td><td>\$0\.034000/u,
   );
 });
 

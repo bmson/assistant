@@ -1,5 +1,6 @@
 import {
   isPulseMailFeedbackReason,
+  isReasonedCalendarPulseKind,
   matchesPulseRatingDelivery,
   type PulseCardRatingRepository,
   planPulseCardRatingWithReason,
@@ -51,6 +52,12 @@ export function createPostgresPulseCardRatingRepository(db: Db): PulseCardRating
         const [row] = await (choice ? query.for('update') : query);
         if (!row || !matchesPulseRatingDelivery(row.rating, row.moment, row.message)) return null;
 
+        if (
+          isReasonedCalendarPulseKind(row.moment.kind) &&
+          choice?.verdict === 'not_useful' &&
+          !choice.reason
+        )
+          return null;
         const boundMail = pulseMailSource(row.message) !== undefined;
         if (boundMail && choice?.reason) return null;
         const [stored] = boundMail

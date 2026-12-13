@@ -555,6 +555,24 @@ describe.each(drivers)('G2 canonical consent on %s', (driver) => {
       expect(await enableSuggestion(true)).toBe(true);
       const permitted = await read(init);
       expect(permitted.suggestLighterDay).toBe(true);
+      const inconsistentSleep = { ...sleepSummary, sleepStartMinute: 390 };
+      const reportSleep = (summary: typeof sleepSummary) =>
+        mutation(PUT, 'PUT', init, {
+          ...identity,
+          revision: sleepGrant?.revision,
+          date: '2026-12-01',
+          summary,
+        });
+      expect((await reportSleep(inconsistentSleep)).status).toBe(200);
+      const persistedBeforeRead = await loadRaw();
+      const inconsistentRead = await read(init);
+      expect(inconsistentRead).not.toHaveProperty('suggestLighterDay');
+      expect(controls(inconsistentRead, 'sleepWake')?.latest).toMatchObject({
+        summary: inconsistentSleep,
+      });
+      expect(await loadRaw()).toEqual(persistedBeforeRead);
+      expect((await reportSleep(sleepSummary)).status).toBe(200);
+      expect((await read(init)).suggestLighterDay).toBe(true);
       const controlsOnly = await GET(new Request(`${url}?view=controls`, init));
       expect(controlsOnly.status).toBe(200);
       expect(controlsOnly.headers.get('cache-control')).toBe('no-store');

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { BirthdayGiftReference, BirthdayGiftTarget } from './birthday-gift-idea.js';
 import type {
   BriefingSchoolCarePublication,
@@ -9,8 +10,10 @@ import type { GiftThankYouReference } from './gift-thank-you.js';
 import type { GroundedBill, GroundedBillWindow } from './grounded-bill.js';
 import type { HouseholdHandoffPublication } from './household-handoff.js';
 import type { InvitationReminder, InvitationReminderSlot } from './invitation-reminder.js';
+import { inMomentHorizon } from './moment-framework.js';
 import type { MorningStackCandidateCounts } from './morning-stack-activity.js';
 import type { NewsBriefingFence } from './news-briefing.js';
+import { ownerLocalDay } from './nudge-policy.js';
 import type { BirthdayReminder } from './occasion-reminders.js';
 import type { SchoolDeadlinePublication } from './school-deadline-reminder.js';
 /**
@@ -72,7 +75,63 @@ export interface OwnerNoticeRepository {
 
 export const MAX_MORNING_STACK_CARDS = 7;
 
-export type MorningCalendarFinding = { key: string; endsAt: string };
+export type MorningCalendarConflictPhase = 'advance' | 'day-of';
+export type MorningCalendarSelection = { connectionId: string | null; revision: string | null };
+
+export type MorningCalendarFinding = {
+  key: string;
+  endsAt: string;
+  conflict?: {
+    pairKey: string;
+    phase: MorningCalendarConflictPhase;
+    startsAt: string;
+    timeZone: string;
+    selection?: MorningCalendarSelection;
+  };
+};
+
+export function morningCalendarConflictPhase(startsAt: string, timeZone: string, now: Date) {
+  const start = new Date(startsAt);
+  if (!inMomentHorizon(start, now, 'digest')) return null;
+  return ownerLocalDay(timeZone, start) === ownerLocalDay(timeZone, now) ? 'day-of' : 'advance';
+}
+
+export function morningCalendarConflictPhaseKey(
+  pairKey: string,
+  phase: MorningCalendarConflictPhase,
+) {
+  const digest = createHash('sha256')
+    .update(JSON.stringify([pairKey, phase]))
+    .digest('hex');
+  return `morning-calendar-conflict:${digest}`;
+}
+
+export function morningCalendarFindingHistoryKeys({ key, conflict }: MorningCalendarFinding) {
+  return conflict?.phase === 'advance' ? [key, conflict.pairKey] : [key];
+}
+
+export function inactiveMorningCalendarFindings(
+  findings: readonly MorningCalendarFinding[],
+  prior: ReadonlySet<string>,
+  now: Date,
+  timeZone?: unknown,
+  selection?: MorningCalendarSelection,
+) {
+  return findings.flatMap((finding) => {
+    const { key, endsAt, conflict } = finding;
+    return Date.parse(endsAt) <= +now ||
+      morningCalendarFindingHistoryKeys(finding).some((alias) => prior.has(alias)) ||
+      (conflict &&
+        (conflict.timeZone !== timeZone ||
+          morningCalendarConflictPhase(conflict.startsAt, conflict.timeZone, now) !==
+            conflict.phase ||
+          (conflict.selection &&
+            (conflict.selection.connectionId !== selection?.connectionId ||
+              conflict.selection.revision !== selection?.revision))))
+      ? [key]
+      : [];
+  });
+}
 
 export function isMorningCalendarFindingKey(key: string) {
   return /^(?:morning-calendar-conflict|conflict-proposal):[a-f0-9]{64}$/.test(key);
@@ -146,6 +205,32 @@ export function validateMorningCalendarLeadKeys(input: OwnerNoticeDecisionFenceI
   return keys;
 }
 
+export function validateMorningCalendarFindings(input: OwnerNoticeDecisionFenceInput) {
+  const findings = input.morningCalendarFindings ?? [];
+  if (!findings.length) return findings;
+  const ranked = input.taskId && savedMorningStackParts(input.extraParts, input.taskId);
+  if (
+    !input.deduplicateBriefing ||
+    !ranked ||
+    findings.length > MAX_MORNING_STACK_CARDS ||
+    new Set(findings.map(({ key }) => key)).size !== findings.length ||
+    findings.some(
+      ({ key, endsAt, conflict }) =>
+        !isMorningCalendarFindingKey(key) ||
+        !ranked.cards.some((card) => card.id === key && card.category === 'event') ||
+        !Number.isFinite(Date.parse(endsAt)) ||
+        (conflict &&
+          (!/^morning-calendar-conflict:[a-f0-9]{64}$/.test(conflict.pairKey) ||
+            !['advance', 'day-of'].includes(conflict.phase) ||
+            key !== morningCalendarConflictPhaseKey(conflict.pairKey, conflict.phase) ||
+            !(Date.parse(conflict.startsAt) < Date.parse(endsAt)) ||
+            conflict.timeZone !== ranked.timeZone)),
+    )
+  )
+    throw new Error('Invalid ranked Calendar finding');
+  return findings;
+}
+
 export interface OwnerNoticeDecisionFenceInput {
   schoolAuditAttempt?: string;
   agentId: string;
@@ -160,6 +245,7 @@ export interface OwnerNoticeDecisionFenceInput {
     scope: string;
   };
   evening?: import('./evening-look-ahead.js').EveningPublicationFence;
+  eveningTravelRating?: { cardId: string; grantId: string };
   eveningWeather?: import('./evening-look-ahead.js').EveningWeatherFence;
   morningWeather?: import('./evening-look-ahead.js').MorningWeatherFence;
   extraParts?: readonly unknown[];

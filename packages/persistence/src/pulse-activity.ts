@@ -22,7 +22,11 @@ const candidate = z.strictObject({
   kind: z
     .string()
     .refine(
-      (kind) => isPulseMomentKind(kind) || kind === 'trip-pack' || kind === 'thanksgiving-pack',
+      (kind) =>
+        isPulseMomentKind(kind) ||
+        kind === 'conflict-proposal' ||
+        kind === 'trip-pack' ||
+        kind === 'thanksgiving-pack',
     ),
   hold: z.enum(pulseCandidateHoldReasons).nullable(),
 });

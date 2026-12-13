@@ -119,10 +119,9 @@ async function readEveningTravel(
   timeZone: string,
   now: Date,
 ) {
-  const travel = await deps
+  return deps
     .householdTravelReader?.({ agentId, timeZone, now, slot: 'evening' })
     .catch(() => null);
-  return travel && (await travel.stillCurrent().catch(() => false)) ? travel.part : null;
 }
 
 async function publishComposedEvening(
@@ -205,17 +204,13 @@ async function publishComposedEvening(
         details: [{ label: 'Due date', value: item.cutoff.iso }],
       },
     }));
-    const travelPart = await readEveningTravel(deps, agentId, schedule.timeZone, startedAt);
+    const travel = await readEveningTravel(deps, agentId, schedule.timeZone, startedAt);
     const primaryParts = [commitment, calendar, school, mail].flatMap(
       (finding) => finding?.extraParts ?? [],
     );
-    const supportingParts = [
-      ...overlaps,
-      ...(travelPart ? [travelPart] : []),
-      ...care,
-      ...deadlineCards,
-    ];
-    const hasOtherFindings = primaryParts.length > 0 || supportingParts.length > 0;
+    const hasOtherFindings =
+      primaryParts.length + overlaps.length + care.length + deadlineCards.length > 0 ||
+      Boolean(travel);
     let rain = hasOtherFindings ? null : await readRain();
     if (!hasOtherFindings && !rain?.extraParts?.length) return quiet();
     // The evening must independently earn its delivery. Issuing the optional link
@@ -235,7 +230,19 @@ async function publishComposedEvening(
       : null;
     // Calendar, venue authorization and forecast freshness can change while resolving other findings.
     if (hasOtherFindings || canReadLink) rain = await readRain();
-    const parts = [...primaryParts, ...(rain?.extraParts ?? []), ...supportingParts];
+    const currentTravel =
+      travel && (await travel.stillCurrent().catch(() => false)) ? travel : null;
+    if (travel && !currentTravel)
+      candidates?.note('conference-heads-up', travel.part.data.id, 'source-changed');
+    const travelPart = currentTravel?.part;
+    const parts = [
+      ...primaryParts,
+      ...(rain?.extraParts ?? []),
+      ...overlaps,
+      ...(travelPart ? [travelPart] : []),
+      ...care,
+      ...deadlineCards,
+    ];
     if (!parts.length) return quiet();
     candidates?.noteParts('evening-calendar', calendar?.extraParts);
     candidates?.noteParts('evening-school-closure', school?.extraParts);
@@ -270,6 +277,9 @@ async function publishComposedEvening(
         delivery: mail?.evening?.delivery,
       },
       eveningWeather: rain?.eveningWeather,
+      ...(currentTravel && {
+        eveningTravelRating: { cardId: currentTravel.part.data.id, grantId: currentTravel.grantId },
+      }),
       schoolDeadlines: deadlines ?? undefined,
       suggestionSourceRefs: [],
       requiredSuggestionSourceRefs: [],
@@ -402,7 +412,9 @@ export async function runEveningLookAhead(
       const card = deps.calendarReader
         ? await eveningCalendarCard(deps.calendarReader, schedule, now, agentId).catch(() => null)
         : null;
-      const travelPart = await readEveningTravel(deps, agentId, schedule.timeZone, now);
+      const travel = await readEveningTravel(deps, agentId, schedule.timeZone, now);
+      const travelPart =
+        travel && (await travel.stillCurrent().catch(() => false)) ? travel.part : null;
       if (card || travelPart)
         await emit({
           agentId,

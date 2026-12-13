@@ -152,6 +152,7 @@ async function deliver(
     data?: Record<string, string>;
     purpose?: 'answer-ready' | 'watchdog-outage' | 'health-canary' | 'leave-by';
     healthCanaryDay?: string;
+    calendarConflictCutoffAt?: number;
     urgency?: 'ambient';
   },
   applicationConfirmationNoticeFence?: import('@assistant/persistence').ApplicationConfirmationNoticeFence,
@@ -228,6 +229,7 @@ async function sendPushOutboxLeg(
     data?: unknown;
     purpose?: unknown;
     healthCanaryDay?: unknown;
+    calendarConflictCutoffAt?: unknown;
     urgency?: unknown;
   } | null;
   if (
@@ -248,6 +250,16 @@ async function sendPushOutboxLeg(
   );
   if (!device) return { status: 'skipped', reason: 'push-device-no-longer-active' };
   const now = new Date(Math.max(startedAt.getTime(), Date.now()));
+  const conflictCutoff = alert.calendarConflictCutoffAt;
+  if (
+    conflictCutoff !== undefined &&
+    (alert.category !== PULSE_REVIEW_CATEGORY ||
+      alert.urgency !== 'ambient' ||
+      typeof conflictCutoff !== 'number' ||
+      !Number.isSafeInteger(conflictCutoff) ||
+      +now >= conflictCutoff)
+  )
+    return { status: 'skipped', reason: 'calendar-conflict-expired' };
 
   // The outbox hashes the episode identity. Older rows without a purpose
   // can only be recognized by their fixed text and main-chat destination.
@@ -359,6 +371,8 @@ async function sendPushOutboxLeg(
       };
     }
   }
+  if (typeof conflictCutoff === 'number' && Date.now() >= conflictCutoff)
+    return { status: 'skipped', reason: 'calendar-conflict-expired' };
   try {
     const result = await deps.apns.send({
       ...(ambient ? { retryBeforeDispatch: false } : {}),
@@ -368,7 +382,13 @@ async function sendPushOutboxLeg(
       body: healthCanary ? HEALTH_CANARY_PUSH_TEXT : watchdog ? WATCHDOG_BODY : alert.body,
       category: privateNotice ? UPDATE_CATEGORY : omitSnooze ? COMMITMENT_CATEGORY : alert.category,
       // The outbox owns retries so each attempt uses a fresh policy decision.
-      ...(privateNotice ? { expiresAt: 0 } : expiresAt !== undefined ? { expiresAt } : {}),
+      // A timing-only conflict is useful now. Do not store it at APNs,
+      // and do not disclose the appointment time in its expiry header.
+      ...(privateNotice || conflictCutoff !== undefined
+        ? { expiresAt: 0 }
+        : expiresAt !== undefined
+          ? { expiresAt }
+          : {}),
       ...(privateNotice
         ? { data: privatePushRoute(row.agentId, healthCanary) }
         : pushData && typeof pushData === 'object'
@@ -585,6 +605,21 @@ export async function notifyOwnerByPush(
   ) {
     return notificationLeg('push', 'skipped', 'saved-message-destination-invalid');
   }
+  const conflict = savedMessage?.calendarConflict;
+  if (
+    savedMessage &&
+    conflict &&
+    (savedMessage.kind !== 'pulse-review' ||
+      savedMessage.invoiceSnoozeCardId ||
+      savedMessage.reminderOccurrenceActions ||
+      input.purpose ||
+      input.urgency !== 'ambient' ||
+      !/^calendar-conflict:[a-f0-9]{64}$/u.test(conflict.cardId) ||
+      savedMessage.messageId !== pulseNoticeMessageId(agent.id, conflict.cardId) ||
+      !Number.isSafeInteger(conflict.cutoffAt) ||
+      conflict.cutoffAt <= Date.now())
+  )
+    return notificationLeg('push', 'skipped', 'calendar-conflict-target-invalid-or-expired');
   const invoiceSnoozeCardId = savedMessage?.invoiceSnoozeCardId;
   const invoiceActions =
     savedMessage?.kind === 'pulse-review' &&
@@ -651,6 +686,7 @@ export async function notifyOwnerByPush(
             ? 'Your reply is ready.'
             : plain(shipmentData ? `Delivery today. ${input.text}` : input.text),
       ...(healthCanaryDay ? { purpose: 'health-canary' as const, healthCanaryDay } : {}),
+      ...(conflict ? { calendarConflictCutoffAt: conflict.cutoffAt } : {}),
       ...(watchdog ? { purpose: 'watchdog-outage' as const } : {}),
       ...(input.urgency === 'ambient' ? { urgency: 'ambient' as const } : {}),
       ...(answerReady ? { purpose: 'answer-ready' as const } : {}),

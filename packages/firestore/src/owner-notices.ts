@@ -47,12 +47,12 @@ import {
   householdHandoffNoticePart,
   householdHandoffPublicationCurrent,
   INVITATION_REMINDER_LIMIT,
+  inactiveMorningCalendarFindings,
   inactiveSchoolDeadlineIds,
   inactiveWeatherEvidence,
   inMomentHorizon,
   invitationReminderWindowOpen,
   isMorningCalendarChangeKey,
-  isMorningCalendarFindingKey,
   isScheduledMorningStackActivityTask,
   MAX_MORNING_STACK_CARDS,
   matchesApplicationConfirmationNoticeLineage,
@@ -60,6 +60,7 @@ import {
   momentReceiptId,
   morningBirthdayKey,
   morningCalendarChangeIsAdvance,
+  morningCalendarFindingHistoryKeys,
   morningCommitmentCardId,
   morningCommitmentIsCurrent,
   morningCommitmentSourceIds,
@@ -82,6 +83,7 @@ import {
   savedMorningStackParts,
   schoolDeadlineMomentKey,
   securityIncidentId,
+  validateMorningCalendarFindings,
   validateMorningCalendarLeadKeys,
 } from '@assistant/persistence';
 import { type DocumentSnapshot, Timestamp, type Transaction } from '@google-cloud/firestore';
@@ -92,6 +94,7 @@ import { conversationDocument } from './conversation-document.js';
 import { readFirestoreGiftThankYou } from './gift-thank-you.js';
 import { readFirestoreHouseholdCalendarInTransaction } from './google-calendar-connections.js';
 import { readFirestoreGroundedBillNomination } from './grounded-bill.js';
+import { firestoreEveningTravelRatingCurrent } from './leave-trips.js';
 import { messageRecord } from './messages.js';
 import { readFirestoreMorningCalendarChanges } from './morning-calendar-changes.js';
 import type { MorningSourceRatingProof } from './morning-source-ratings.js';
@@ -361,6 +364,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
     input: {
       id: string;
       text: string;
+      textPart?: string;
       taskId?: string;
       extraParts: readonly unknown[];
       now: Date;
@@ -413,6 +417,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         : (renewals ?? school);
     if (ratings)
       tx.create(this.store.doc('pulseCardRatings', input.id), encodeRecord(ratings.binding));
+    const textPart = input.textPart ?? input.text;
     const message = messageRecord(
       {
         conversationId: destination.row.id,
@@ -420,7 +425,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         role: 'assistant',
         origin: 'assistant',
         parts: [
-          ...(input.text ? [{ type: 'text', text: input.text }] : []),
+          ...(textPart ? [{ type: 'text', text: textPart }] : []),
           ...(ratings?.parts ?? input.extraParts),
         ],
         text: input.text,
@@ -643,7 +648,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       throw new Error('Owner notice is outside the configured installation');
     const calendarLeadKeys = validateMorningCalendarLeadKeys(input);
     const rankedReceiptKeys = additionalRankedReceiptKeys(input);
-    const calendarFindings = input.morningCalendarFindings ?? [];
+    const calendarFindings = validateMorningCalendarFindings(input);
     const calendarChanges = input.morningCalendarChangeKeys ?? [];
     if (
       calendarChanges.length > MAX_MORNING_STACK_CARDS ||
@@ -653,17 +658,6 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       )
     )
       throw new Error('Invalid ranked Calendar change');
-    if (
-      calendarFindings.length > MAX_MORNING_STACK_CARDS ||
-      new Set(calendarFindings.map(({ key }) => key)).size !== calendarFindings.length ||
-      calendarFindings.some(
-        ({ key, endsAt }) =>
-          !isMorningCalendarFindingKey(key) ||
-          !rankedReceiptKeys.includes(key) ||
-          !Number.isFinite(Date.parse(endsAt)),
-      )
-    )
-      throw new Error('Invalid ranked Calendar finding');
     if (
       input.morningWeather &&
       (!input.taskId || !input.deduplicateBriefing || input.eveningWeather)
@@ -730,15 +724,21 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         if (saved) return { status: 'posted', ...saved, replayed: true };
       }
       // Preserve the first saved message when different tasks reselect the same occurrence.
-      const earlierRanked = rankedReceiptKeys.length
+      const rankedHistoryKeys = [
+        ...new Set([
+          ...rankedReceiptKeys,
+          ...calendarFindings.flatMap(morningCalendarFindingHistoryKeys),
+        ]),
+      ];
+      const earlierRanked = rankedHistoryKeys.length
         ? await tx.getAll(
-            ...rankedReceiptKeys.map((key) =>
+            ...rankedHistoryKeys.map((key) =>
               this.store.doc('commitmentDigestMentions', momentReceiptId(this.agentId, key)),
             ),
           )
         : [];
       const priorRankedKeys = new Set(
-        rankedReceiptKeys.filter((_, index) => earlierRanked[index]?.exists),
+        rankedHistoryKeys.filter((_, index) => earlierRanked[index]?.exists),
       );
       const rankedReceipts = rankedReceiptKeys.flatMap((momentKey) =>
         priorRankedKeys.has(momentKey) ? [] : [{ momentKey }],
@@ -953,16 +953,28 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         weather.occurrences.length
           ? weather
           : undefined;
-      const weatherRatingTask =
-        combinedWeather && input.taskId
+      const travelRating = input.evening?.combined ? input.eveningTravelRating : undefined;
+      const eveningRatingTask =
+        (combinedWeather || travelRating) && input.taskId
           ? decodeRecord<Records['tasks'] | undefined>(
               (await tx.get(this.store.doc('tasks', input.taskId))).data(),
             )
           : undefined;
-      const weatherRatingTaskMatches =
-        weatherRatingTask?.id === input.taskId &&
-        weatherRatingTask?.agentId === this.agentId &&
-        hasEveningCommitmentCheck(weatherRatingTask);
+      const eveningRatingTaskMatches =
+        eveningRatingTask?.id === input.taskId &&
+        eveningRatingTask?.agentId === this.agentId &&
+        hasEveningCommitmentCheck(eveningRatingTask);
+      const liveTravelRating =
+        travelRating &&
+        eveningRatingTaskMatches &&
+        (await firestoreEveningTravelRatingCurrent(
+          this.store,
+          tx,
+          this.agentId,
+          travelRating.grantId,
+        ))
+          ? travelRating
+          : undefined;
       const weatherKeys =
         weather?.occurrences.map((id) => eveningWeatherMomentKey(weather.tomorrow, id)) ?? [];
       const weatherClaims = weatherKeys.map((key) => ({
@@ -1246,7 +1258,8 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           inactiveDeliveryKeys.push(momentKey);
           continue;
         }
-        if (!isEvening)
+        if (!isEvening) {
+          morningSourceRatings.set(momentKey, { kind: 'delivery-today', delivery });
           deliveryMoments.push({
             id,
             agentId: this.agentId,
@@ -1256,6 +1269,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             pinged: false,
             deliveredAt: input.now,
           });
+        }
       }
       const school = input.schoolDeadlines;
       const schoolPref = school
@@ -1569,6 +1583,9 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             new Set(calendarChanges),
           )
         : [];
+      const conflictCalendar = calendarFindings.some(({ conflict }) => conflict?.selection)
+        ? (await readFirestoreHouseholdCalendarInTransaction(tx, this.store, this.agentId)).base
+        : null;
       const publicationNow = this.store.now();
       const currentCalendarChangeKeys = new Set(
         currentCalendarChanges
@@ -1578,11 +1595,18 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       const inactiveMorningCalendarChangeKeys = calendarChanges.filter(
         (key) => priorRankedKeys.has(key) || !currentCalendarChangeKeys.has(key),
       );
-      const inactiveMorningCalendarFindingKeys = calendarFindings
-        .filter(
-          ({ key, endsAt }) => priorRankedKeys.has(key) || Date.parse(endsAt) <= +publicationNow,
-        )
-        .map(({ key }) => key);
+      const inactiveMorningCalendarFindingKeys = inactiveMorningCalendarFindings(
+        calendarFindings,
+        priorRankedKeys,
+        publicationNow,
+        owner.timezone,
+        conflictCalendar
+          ? {
+              connectionId: conflictCalendar.connection?.id ?? null,
+              revision: conflictCalendar.household?.revision ?? null,
+            }
+          : { connectionId: null, revision: null },
+      );
       const inactiveWeatherOccurrences = inactiveWeatherAt?.(publicationNow) ?? [];
       for (const { id, dueAt } of commitmentDigests) {
         if (!inMomentHorizon(dueAt, publicationNow, 'digest'))
@@ -1793,7 +1817,8 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
               publicationNow,
               ordinaryRatingTaskMatches ? ordinaryCommitmentRatings : undefined,
               ordinaryRatingTaskMatches ? morningSourceRatings : undefined,
-              weatherRatingTaskMatches ? combinedWeather : undefined,
+              eveningRatingTaskMatches ? combinedWeather : undefined,
+              liveTravelRating,
             )
           : null;
       const message = this.appendNoticeInTransaction(tx, destination, {
@@ -1873,7 +1898,10 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           }),
         );
       for (const moment of deliveryMoments)
-        tx.create(this.store.doc('proactiveMoments', moment.id), encodeRecord(moment));
+        tx.create(
+          this.store.doc('proactiveMoments', moment.id),
+          encodeRecord({ ...moment, messageId }),
+        );
       if (grounded && groundedMoment) {
         tx.create(
           groundedMoment,

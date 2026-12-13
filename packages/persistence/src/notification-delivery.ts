@@ -71,8 +71,11 @@ export function isPulseReviewNotificationCard(card: {
   switch (card.category) {
     case 'event':
       // Practice changes use the originating mail key, but are event cards.
-      return /^(event-lead|calendar-(unverified|cancelled|moved|declined)|mail-action|leave-by):.+/.test(
-        card.id,
+      return (
+        /^calendar-conflict:[a-f0-9]{64}$/u.test(card.id) ||
+        /^(event-lead|calendar-(unverified|cancelled|moved|declined)|mail-action|leave-by):.+/.test(
+          card.id,
+        )
       );
     case 'email':
       return card.id.startsWith('bill-due:');
@@ -94,6 +97,8 @@ export interface SavedMessageNotificationTarget {
   reminderOccurrenceActions?: true | 'done-only';
   /** Only an active version-zero invoice in this saved Pulse review can carry Snooze. */
   invoiceSnoozeCardId?: string;
+  /** Internal cutoff for an initial or retried phone interruption. */
+  calendarConflict?: { cardId: string; cutoffAt: number };
 }
 
 export function isSavedNotificationMessageId(

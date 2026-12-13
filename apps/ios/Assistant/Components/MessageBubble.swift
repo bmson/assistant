@@ -429,6 +429,11 @@ struct MessageBubble: View {
                 href = data["billSourceURL"]?.string
                 label = "Open bill email"
                 signalId = nil
+            } else if data["kind"]?.string == "proactive-alert", category == "email",
+                      id.range(of: #"^renewal:monthly-rating:[a-f0-9]{64}$"#, options: .regularExpression) != nil {
+                href = source?["href"]?.string
+                label = data["urgencyLabel"]?.string == "Price change" ? "Open price change email" : "Open renewal email"
+                signalId = nil
             } else if id.hasPrefix("mail-action:"), category == "event" {
                 href = data["practiceSourceURL"]?.string
                 label = "Open practice change email"
@@ -1665,6 +1670,8 @@ enum MessageResponseCard: Identifiable {
                     return key.hasPrefix("rsvp-pending:") ? key : nil
                 case ("upcoming", "People and important dates"):
                     return key.hasPrefix("gift-ship-by:advance:") || key.hasPrefix("occasion-lead:gift-order:") ? key : nil
+                case ("upcoming", "Other deliveries today"):
+                    return key.range(of: #"^delivery-today:gmail:[^\s/]{1,180}$"#, options: .regularExpression) != nil ? key : nil
                 default:
                     return nil
                 }
@@ -1898,7 +1905,7 @@ enum MessageResponseCard: Identifiable {
             }
             if !self.isWeeklyReview, data["presentation"] == nil, id.hasPrefix("briefing-"),
                UUID(uuidString: taskID) != nil,
-               case let .array(markers)? = data["morningSourceRatingIds"], (1...21).contains(markers.count) {
+               case let .array(markers)? = data["morningSourceRatingIds"], (1...28).contains(markers.count) {
                 let ids = Set(markers.compactMap(\.string))
                 self.morningSourceRatingIDs = ids.count == markers.count && ids.allSatisfy { id in
                     morningSourceKeys.filter { $0 == id }.count == 1

@@ -567,7 +567,7 @@ private final class MorningCommitmentFixture {
             return encode(BootstrapResponse(generatedAt: expectedUpdatedAt,
                 identity: .init(id: "synthetic-morning-owner", name: "Assistant", avatarUrl: nil),
                 shell: .init(dashboard: .init(pendingApprovals: 0, needsAttention: 0, presence: .idle),
-                    memoryHealth: .init(totalUsable: 0, notYetOrganized: 0, ownerConfirmed: 0, lastOrganizedAt: nil)),
+                    memoryHealth: .init(totalUsable: 0, notYetOrganized: 0, awaitingReview: 0, ownerConfirmed: 0, lastOrganizedAt: nil)),
                 conversation: conversation))
         case ("GET", "/api/mobile/v1/chats/" + conversationID) where url.query == nil:
             return encode(conversation)

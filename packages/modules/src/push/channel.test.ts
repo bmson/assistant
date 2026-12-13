@@ -251,6 +251,62 @@ describe('push navigation identity', () => {
     );
   });
 
+  it('keeps a conflict push out of APNs storage and expires a retry at overlap start', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const now = Date.parse('2027-02-10T15:00:00Z');
+      const cutoffAt = now + 60_000;
+      vi.setSystemTime(now);
+      const { deps: base, send, rows } = channel();
+      const deps = { ...base, admitAmbientSleepWindow: async () => ({ deliver: true }) };
+      const agentId = '00000000-0000-4000-8000-000000000004';
+      deps.owner = async () => ({ id: agentId, name: 'Fixture Owner' });
+      const cardId = 'calendar-conflict:' + 'a'.repeat(64);
+      const messageId = pulseNoticeMessageId(agentId, cardId);
+      const input = {
+        urgency: 'ambient' as const,
+        deliveryKey: notificationDeliveryKey('pulse-notice', cardId),
+        text: 'Two Calendar invitations you accepted overlap. Review them in Calendar.',
+        conversationId,
+        savedMessageTarget: {
+          kind: 'pulse-review' as const,
+          agentId,
+          conversationId,
+          messageId,
+          calendarConflict: { cardId, cutoffAt },
+        },
+      };
+      send.mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        unregistered: false,
+        reason: 'FixtureBusy',
+      });
+      await notifyOwnerByPush(deps, input);
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          category: 'ASSISTANT_PULSE_REVIEW',
+          expiresAt: 0,
+          data: { route: 'chat', agentId, conversationId, messageId, messageKind: 'pulse-review' },
+        }),
+      );
+      vi.setSystemTime(cutoffAt);
+      expect(await drainPushNotificationOutbox(deps)).toBe(1);
+      expect([...rows.values()][0]).toMatchObject({ status: 'skipped', retryable: false });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect((await notifyOwnerByPush(deps, input)).legs).toEqual([
+        {
+          channel: 'push',
+          status: 'skipped',
+          reason: 'calendar-conflict-target-invalid-or-expired',
+        },
+      ]);
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('offers stable invoice Snooze only for the exact saved Pulse invoice target', async () => {
     const { deps, send } = channel();
     const agentId = '00000000-0000-4000-8000-000000000004';

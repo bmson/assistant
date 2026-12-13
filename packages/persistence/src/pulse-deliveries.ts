@@ -60,7 +60,8 @@ export function publishedPulseNoticeId(
 ): string | undefined {
   if (
     (isTextOnlyProactiveNotice(kind) && momentKey.startsWith(`${kind}:`)) ||
-    (kind === 'renewal' && /^renewal:digest:[0-9]{4}-(?:0[1-9]|1[0-2])$/.test(momentKey))
+    (kind === 'renewal' && /^renewal:digest:[0-9]{4}-(?:0[1-9]|1[0-2])$/.test(momentKey)) ||
+    (kind === 'conflict-proposal' && /^calendar-conflict:[a-f0-9]{64}$/u.test(momentKey))
   )
     return pulseNoticeMessageId(agentId, momentKey);
 }

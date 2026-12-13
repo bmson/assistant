@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { getChatConversationView, pulseCardRating } from '@assistant/application/chat';
 import { resetConfigForTest } from '@assistant/config';
+import { type ExecutorDeps, executeTask } from '@assistant/core';
 import { runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
   agents,
@@ -7,28 +9,38 @@ import {
   commitmentDigestMentions,
   commitments,
   conversations,
+  createPostgresApplicationChatPersistence,
   createPostgresExecutionPersistence,
+  createPostgresPulseCardRatingRepository,
   createPostgresScheduleRepository,
   createPostgresSettingsRepository,
   type Db,
+  googleCalendarConnections,
+  googleHouseholdCalendarChoices,
   messages,
   proactiveMoments,
   schedules,
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
+  FirestoreApplicationChatPersistence,
+  FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
   FirestoreSettingsRepository,
 } from '@assistant/firestore';
 import {
   awarenessTaskSchedule,
+  calendarConflictInterruptKey,
   commitmentDigestMomentKey,
   commitmentDueMomentKey,
   DAILY_BRIEFING,
+  GOOGLE_CALENDAR_READ_SCOPE,
+  type GoogleCalendarConnectionState,
   inMomentHorizon,
   momentReceiptId,
   PROACTIVE_AWARENESS_SCHEDULE,
   type Records,
+  type SavedMessageNotificationTarget,
   scoreMoment,
 } from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
@@ -41,9 +53,19 @@ import {
   postgresPulseRepository,
   runPulse,
 } from '../../../packages/core/src/proactive/pulse.js';
-import { runBriefing } from '../../../packages/core/src/workflow/briefing.js';
+import {
+  type BriefingCalendarEvent,
+  runBriefing,
+} from '../../../packages/core/src/workflow/briefing.js';
+import {
+  findConflicts,
+  morningCalendarConflictKey,
+} from '../../../packages/core/src/workflow/calendar-conflicts.js';
 import { decodeRecord, encodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import { notifyOwnerByPush } from '../../../packages/modules/src/push/channel.js';
+import { capturePush, replayAmbientSleepAdmission } from './capture-push.fixture.js';
+import { policyGatedOutOfBand } from './deps.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 const START = Date.parse('2030-04-01T12:00:00Z');
@@ -70,6 +92,377 @@ describe('D1 moment framework', () => {
   });
 
   for (const driver of ['postgres', 'firestore'] as const) {
+    it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+      `saves an exact day-of Calendar conflict through scheduled Pulse on ${driver}`,
+      async () => {
+        let now = new Date('2030-04-03T06:20:00Z');
+        const isolated = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
+        const db = isolated?.db ?? (undefined as unknown as Db);
+        const store = driver === 'firestore' ? emulatorStore(() => now) : null;
+        try {
+          vi.useFakeTimers({ toFake: ['Date'] });
+          const setClock = (when: string) => {
+            now = new Date(when);
+            vi.setSystemTime(now);
+          };
+          setClock(now.toISOString());
+          vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'false');
+          resetConfigForTest();
+          const agentId = store ? randomUUID() : await assertPostgresInstallationOwner(db);
+          const owner = {
+            id: agentId,
+            name: 'Fixture Owner',
+            email: 'owner@example.test',
+            timezone: 'America/Los_Angeles',
+            workspacePrefix: 'd1-conflict',
+          };
+          if (store) await store.doc('agents', agentId).set(encodeRecord(owner));
+          else {
+            await db.update(agents).set({ timezone: owner.timezone }).where(eq(agents.id, agentId));
+            await db.delete(schedules).where(eq(schedules.agentId, agentId));
+          }
+          const persistence = store
+            ? createFirestoreExecutionPersistence(store, agentId, SPACE)
+            : createPostgresExecutionPersistence(db);
+          const settings = store
+            ? new FirestoreSettingsRepository(store, agentId)
+            : createPostgresSettingsRepository(db);
+          const scheduler = store
+            ? new FirestoreScheduleRepository(store)
+            : createPostgresScheduleRepository(db);
+          const connectionId = randomUUID();
+          const calendarId = 'fictional-selected-detail';
+          let revision = randomUUID();
+          const choice = { id: calendarId, purpose: 'household' as const };
+          const selection = { connectionId, revision, choices: [choice] };
+          const connection: GoogleCalendarConnectionState = {
+            version: 1,
+            adopted: true,
+            ownerId: agentId,
+            revision: 1,
+            flow: null,
+            connection: {
+              id: connectionId,
+              credentialVersion: 0,
+              status: 'connected',
+              account: { subject: 'fictional-owner', email: owner.email },
+              scopes: [GOOGLE_CALENDAR_READ_SCOPE],
+              connectedAt: now.toISOString(),
+              refreshLease: null,
+              refreshTokenEncrypted: 'fixture',
+              accessTokenEncrypted: null,
+              accessTokenExpiresAt: null,
+            },
+          };
+          if (store) {
+            await store
+              .doc('googleCalendarConnections', agentId)
+              .set(encodeRecord({ agentId, state: connection }));
+            await store
+              .doc('googleHouseholdCalendarChoices', agentId)
+              .set(encodeRecord({ agentId, settings: selection }));
+          } else {
+            await db.insert(googleCalendarConnections).values({ agentId, state: connection });
+            await db
+              .insert(googleHouseholdCalendarChoices)
+              .values({ agentId, settings: selection });
+          }
+          const changeChoice = async (purpose: 'household' | 'ignore') => {
+            const next = randomUUID();
+            expect(
+              await persistence.googleCalendarConnection?.saveHousehold(
+                agentId,
+                connectionId,
+                revision,
+                {
+                  revision: next,
+                  choices: [{ id: calendarId, purpose }],
+                },
+              ),
+            ).toBe(true);
+            revision = next;
+          };
+          const makePair = (overlap: string, id: string): BriefingCalendarEvent[] =>
+            [-30, 0].map((offset, index) => ({
+              calendarId,
+              calendar: 'Fictional private Calendar',
+              eventId: `${id}-${index}`,
+              start: new Date(Date.parse(overlap) + offset * 60_000).toISOString(),
+              end: new Date(Date.parse(overlap) + (offset + 60) * 60_000).toISOString(),
+              summary: index ? 'Fictional orientation' : 'Private appointment',
+              visibility: index ? 'public' : 'private',
+              allDay: false,
+              status: 'confirmed',
+              blocksTime: true,
+              ownerParticipation: {
+                status: 'accepted',
+                basis: 'attendee-email',
+                identityVerified: true,
+              },
+            }));
+          let pair = makePair('2030-04-03T08:00:00Z', 'other-local-day');
+          let complete = true;
+          let alterRecheck: (() => Promise<BriefingCalendarEvent[]>) | undefined;
+          let reads = 0;
+          const pulseConflictCalendarReader: NonNullable<PulseDeps['pulseConflictCalendarReader']> =
+            vi.fn(async ({ agentId: scope, timeMin, timeMax }) => {
+              expect(scope).toBe(agentId);
+              expect(+timeMax - +timeMin).toBe(6 * HOUR);
+              const observed = { connectionId, revision };
+              const events = ++reads === 2 && alterRecheck ? await alterRecheck() : pair;
+              return { events, complete, selection: observed };
+            });
+          const phonePayloads: string[] = [];
+          const policy = persistence.nudgePolicy;
+          if (!policy) throw new Error('Missing ordinary nudge policy');
+          const apns = capturePush(phonePayloads);
+          const notifyOwner = policyGatedOutOfBand(policy, async () => owner, {
+            notifyOwner: (input) =>
+              notifyOwnerByPush(
+                {
+                  apns,
+                  owner: async () => owner,
+                  devices: {
+                    listActive: async () => [{ token: 'fictional-device', environment: 'sandbox' }],
+                    invalidate: async () => {},
+                  },
+                  notificationOutbox: persistence.notificationOutbox,
+                  admitAmbientSleepWindow: replayAmbientSleepAdmission(policy, owner, () => now),
+                },
+                input,
+              ),
+            notifyApprovals: async () => {},
+          }).notifyOwner;
+          await scheduler.ensure({
+            agentId,
+            name: 'pulse',
+            nextRunAt: now,
+            cron: '*/20 * * * *',
+            taskTemplate: { type: 'scheduled', job: 'pulse.check' },
+          });
+          const run = async (when: string) => {
+            setClock(when);
+            reads = 0;
+            const occurrence = (await runScheduleBatch(scheduler, owner.timezone, { now })).find(
+              ({ schedule }) => schedule === 'pulse',
+            );
+            if (!occurrence) throw new Error('Missing ordinary scheduled Pulse occurrence');
+            const task = await persistence.tasks.getTask(occurrence.taskId);
+            if (!task) throw new Error('Missing scheduled Pulse task');
+            const runtime: ExecutorDeps = {
+              db,
+              persistence,
+              router: {} as ExecutorDeps['router'],
+              dispatcher: { toolDefs: () => [] } as unknown as ExecutorDeps['dispatcher'],
+              pulseConflictCalendarReader,
+              notifyOwner,
+            };
+            const result = await executeTask(runtime, task.id);
+            expect(result.outcome, result.detail).toBe('done');
+            return { task, summary: result.detail };
+          };
+          const ledger = async () =>
+            store
+              ? (
+                  await store
+                    .collection('proactiveMoments')
+                    .where('kind', '==', 'conflict-proposal')
+                    .get()
+                ).docs.map((doc) => decodeRecord<Records['proactiveMoments']>(doc.data()))
+              : db
+                  .select()
+                  .from(proactiveMoments)
+                  .where(eq(proactiveMoments.kind, 'conflict-proposal'));
+          expect((await run('2030-04-03T06:20:00Z')).summary).toContain('no-candidates');
+          expect(reads).toBe(0);
+          vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
+          resetConfigForTest();
+          expect((await run('2030-04-03T06:40:00Z')).summary).toContain('no-candidates');
+          expect(reads).toBe(1);
+          pair = makePair('2030-04-03T19:00:00Z', 'verified-conflict');
+          const [matching] = findConflicts(pair, owner.timezone);
+          const pairKey = matching && morningCalendarConflictKey(matching);
+          if (!pairKey) throw new Error('Missing accepted pair');
+          const key = calendarConflictInterruptKey(pairKey);
+          expect((await run('2030-04-03T12:40:00Z')).summary).toContain('no-candidates');
+          complete = false;
+          expect((await run('2030-04-03T13:00:00Z')).summary).toContain('no-candidates');
+          complete = true;
+          pair[1]!.ownerParticipation = {
+            status: 'declined',
+            basis: 'attendee-email',
+            identityVerified: true,
+          };
+          expect((await run('2030-04-03T13:20:00Z')).summary).toContain('no-candidates');
+          pair = makePair('2030-04-03T19:00:00Z', 'verified-conflict');
+          alterRecheck = async () => makePair('2030-04-03T21:00:00Z', 'verified-conflict');
+          expect((await run('2030-04-03T13:40:00Z')).summary).toContain('no-candidates');
+          alterRecheck = async () => {
+            await changeChoice('ignore');
+            return pair;
+          };
+          expect((await run('2030-04-03T14:00:00Z')).summary).toContain('stale-source');
+          expect(reads).toBe(2);
+          alterRecheck = undefined;
+          await changeChoice('household');
+          await settings.patchPulseKindPreferences(agentId, { 'event-lead': false });
+          expect((await run('2030-04-03T14:20:00Z')).summary).toContain('no-candidates');
+          expect(reads).toBe(0);
+          expect(await ledger()).toEqual([]);
+          expect(phonePayloads).toEqual([]);
+          await settings.patchPulseKindPreferences(agentId, { 'event-lead': true });
+          const delivered = await run('2030-04-03T14:40:00Z');
+          expect(delivered.summary).toContain('conflict-proposal delivered + pinged');
+          expect(reads).toBe(2);
+          expect(await ledger()).toEqual([
+            expect.objectContaining({
+              agentId,
+              momentKey: key,
+              kind: 'conflict-proposal',
+              pinged: true,
+            }),
+          ]);
+          expect(phonePayloads).toHaveLength(1);
+          const wire = JSON.parse(phonePayloads[0]!) as {
+            aps: { category: string };
+            route: string;
+            agentId: string;
+            conversationId: string;
+            messageId: string;
+            messageKind: 'pulse-review';
+          };
+          expect(wire).toMatchObject({
+            aps: { category: 'ASSISTANT_PULSE_REVIEW' },
+            route: 'chat',
+            agentId,
+            messageKind: 'pulse-review',
+          });
+          const target: SavedMessageNotificationTarget = {
+            kind: wire.messageKind,
+            agentId,
+            conversationId: wire.conversationId,
+            messageId: wire.messageId,
+          };
+          const chat = store
+            ? new FirestoreApplicationChatPersistence(store, agentId)
+            : createPostgresApplicationChatPersistence(db);
+          const opened = await getChatConversationView(chat, wire.conversationId, {
+            savedMessageTarget: target,
+          });
+          expect(opened?.notificationMessageId).toBe(wire.messageId);
+          const saved = JSON.stringify(opened?.messages.find(({ id }) => id === wire.messageId));
+          expect(saved).toContain(key);
+          expect(saved).toContain('Review the two invitations in Calendar.');
+          expect(saved).toContain('"pulseRatingAvailable":true');
+          const ratings = store
+            ? new FirestorePulseCardRatingRepository(store)
+            : createPostgresPulseCardRatingRepository(db);
+          const ratingTarget = { ...target, cardId: key };
+          const vote = {
+            operationId: randomUUID(),
+            expectedRevision: 0,
+            verdict: 'not_useful',
+          } as const;
+          expect(await pulseCardRating(chat, ratings, ratingTarget, vote)).toBeNull();
+          expect(
+            await ratings.rating(
+              { ...ratingTarget, agentId: randomUUID() },
+              {
+                ...vote,
+                reason: 'already_knew',
+              },
+            ),
+          ).toBeNull();
+          const savedVote = { ...vote, reason: 'already_knew' } as const;
+          const result = await pulseCardRating(chat, ratings, ratingTarget, savedVote);
+          expect(result).toMatchObject({
+            receipt: { revision: 1, verdict: 'not_useful' },
+            feedback: { operationId: vote.operationId, reason: savedVote.reason },
+            conflict: false,
+          });
+          expect(await pulseCardRating(chat, ratings, ratingTarget)).toEqual(result);
+          expect(await pulseCardRating(chat, ratings, ratingTarget, savedVote)).toEqual(result);
+          expect(
+            await chat.setMessageHidden(agentId, target.conversationId, target.messageId, true),
+          ).toBe(true);
+          expect(await pulseCardRating(chat, ratings, ratingTarget)).toBeNull();
+          expect(
+            await chat.setMessageHidden(agentId, target.conversationId, target.messageId, false),
+          ).toBe(true);
+          for (const privateDetail of [
+            'Private appointment',
+            'Fictional orientation',
+            calendarId,
+            'verified-conflict-0',
+          ]) {
+            expect(saved).not.toContain(privateDetail);
+            expect(phonePayloads[0]).not.toContain(privateDetail);
+          }
+          expect(
+            (
+              await getChatConversationView(chat, wire.conversationId, {
+                savedMessageTarget: { ...target, agentId: randomUUID() },
+              })
+            )?.notificationMessageId,
+          ).not.toBe(wire.messageId);
+
+          expect((await run('2030-04-03T15:20:00Z')).summary).toContain('min-gap');
+          expect((await run('2030-04-03T16:00:00Z')).summary).toContain('already-said');
+          pair = makePair('2030-04-03T20:00:00Z', 'other-conflict');
+          await settings.updateDailyAlertCap(agentId, 1);
+          expect((await run('2030-04-03T16:20:00Z')).summary).toContain('daily-cap');
+          expect(await ledger()).toHaveLength(1);
+          expect(phonePayloads).toHaveLength(1);
+          await settings.updateDailyAlertCap(agentId, null);
+          await settings.updateQuietHours(agentId, { quietStartMin: 300, quietEndMin: 720 });
+          pair = makePair('2030-04-05T19:00:00Z', 'quiet-conflict');
+          const quiet = await run('2030-04-05T14:40:00Z');
+          expect(quiet.summary).toContain('conflict-proposal delivered');
+          expect(quiet.summary).not.toContain('pinged');
+          expect(await ledger()).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                kind: 'conflict-proposal',
+                deliveredAt: now,
+                pinged: false,
+              }),
+            ]),
+          );
+          expect(await settings.countHeldPings(agentId, new Date(+now - HOUR))).toMatchObject({
+            quietHours: 1,
+          });
+          expect(phonePayloads).toHaveLength(1);
+          pair = makePair('2030-04-07T14:40:01Z', 'expired-during-read');
+          alterRecheck = async () => {
+            setClock('2030-04-07T14:40:01Z');
+            return pair;
+          };
+          const expired = await run('2030-04-07T14:40:00Z');
+          expect(expired.summary).toContain('stale-source');
+          expect(reads).toBe(2);
+          expect(await ledger()).toHaveLength(2);
+          expect(phonePayloads).toHaveLength(1);
+          console.info(
+            'D1_CONFLICT_INTERRUPT_READBACK',
+            JSON.stringify({
+              driver,
+              key,
+              target,
+              deliveredTask: delivered.task.id,
+              quietTask: quiet.task.id,
+              pushes: phonePayloads.length,
+            }),
+          );
+        } finally {
+          vi.useRealTimers();
+          vi.unstubAllEnvs();
+          resetConfigForTest();
+          if (store) await disposeStore(store);
+          await isolated?.close();
+        }
+      },
+    );
+
     it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
       `reopens a 14-day promise and its independent six-hour interrupt on ${driver}`,
       async () => {

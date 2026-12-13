@@ -203,6 +203,7 @@ export interface ExecutorDeps {
   newsBriefingReader?: NewsBriefingReader;
   isWakeBriefAuthorized?: WakeBriefAuthorization;
   calendarReader?: BriefingCalendarReader;
+  pulseConflictCalendarReader?: import('../../proactive/pulse.js').PulseConflictCalendarReader;
   thanksgivingPackSources?: ThanksgivingPackSources;
   weeklyRenewalRuntime?: import('../../proactive/weekly-signal-collection.js').WeeklySignalRuntime;
   weeklySchoolRuntime?: import('../../proactive/weekly-signal-collection.js').WeeklySignalRuntime;

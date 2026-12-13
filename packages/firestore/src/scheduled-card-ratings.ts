@@ -7,6 +7,7 @@ import {
   isScheduledMorningStackActivityTask,
   type MorningCommitmentRowAction,
   momentReceiptId,
+  monthlyRenewalRatingKind,
   morningCommitmentSourceIds,
   morningCommitmentSourceIsVisible,
   morningGiftIdeaKey,
@@ -36,6 +37,8 @@ import {
   savedEveningWeatherRatingRows,
 } from './evening-weather-card-ratings.js';
 import { readFirestoreGiftThankYou } from './gift-thank-you.js';
+import { firestoreEveningTravelRatingCurrent } from './leave-trips.js';
+import { liveMonthlyRenewalRatings } from './monthly-renewal-ratings.js';
 import { resolveFirestoreMorningCalendarChanges } from './morning-calendar-changes.js';
 import {
   liveMorningSourceRatingKeys,
@@ -61,9 +64,11 @@ type ScheduledRating = PulseCardRatingState & {
   cardId: string;
   feedback?: PulseMailFeedbackReceipt;
   ordinaryCommitmentRevision?: string;
+  monthlyRenewalRevision?: string;
   morningSourceProof?: MorningSourceRatingProof;
   weeklyRenewalSource?: WeeklyRenewalRatingSource;
   eveningWeatherProof?: EveningWeatherRatingProof;
+  eveningTravelGrantId?: string;
   schoolLeadProof?: SchoolLeadRatingProof;
 };
 
@@ -92,8 +97,11 @@ export function prepareScheduledCardRatings(
   ordinaryProofs?: ReadonlyMap<string, OrdinaryCommitmentRatingProof>,
   sourceProofs?: ReadonlyMap<string, MorningSourceRatingProof>,
   eveningWeather?: EveningWeatherFence,
+  eveningTravel?: { cardId: string; grantId: string },
 ) {
-  const selected = scheduledRatingCards(source, parts, taskId);
+  const selected = scheduledRatingCards(source, parts, taskId).filter(
+    ({ cardId, kind }) => kind !== 'conference-heads-up' || cardId === eveningTravel?.cardId,
+  );
   const envelope =
     source === 'morning-stack' ? savedOrdinaryMorningCommitmentRatingRows(parts, taskId) : null;
   const ordinary = (envelope?.rows ?? []).flatMap(({ cardId, expectedUpdatedAt }) => {
@@ -104,9 +112,14 @@ export function prepareScheduledCardRatings(
   });
   const sourceEnvelope =
     source === 'morning-stack' ? morningSourceRatingEnvelope(parts, taskId) : null;
-  const sources = (sourceEnvelope?.rows ?? []).flatMap(({ cardId, kind }) => {
+  const sourceMarkers = new Set<number>();
+  const embeddedSourceIds: string[] = [];
+  const sources = (sourceEnvelope?.rows ?? []).flatMap(({ cardId, kind, standalone }) => {
     const proof = sourceProofs?.get(cardId);
-    return proof?.kind === kind ? [{ cardId, morningSourceProof: proof }] : [];
+    if (proof?.kind !== kind) return [];
+    if (standalone) sourceMarkers.add(standalone.index);
+    else embeddedSourceIds.push(cardId);
+    return [{ cardId, morningSourceProof: proof }];
   });
   const weatherEnvelope =
     source === 'evening-look-ahead' && eveningWeather
@@ -128,15 +141,21 @@ export function prepareScheduledCardRatings(
     messageId,
     taskId,
     deliveredAt,
-    cards: [...selected.map(({ cardId }) => ({ cardId })), ...ordinary, ...sources, ...weather].map(
-      (card) => ({
-        ...card,
-        verdict: null,
-        revision: 0,
-        operationId: null,
-        ratedAt: null,
-      }),
-    ),
+    cards: [
+      ...selected.map(({ cardId }) => ({
+        cardId,
+        ...(eveningTravel?.cardId === cardId && { eveningTravelGrantId: eveningTravel.grantId }),
+      })),
+      ...ordinary,
+      ...sources,
+      ...weather,
+    ].map((card) => ({
+      ...card,
+      verdict: null,
+      revision: 0,
+      operationId: null,
+      ratedAt: null,
+    })),
   };
   return {
     binding,
@@ -144,6 +163,7 @@ export function prepareScheduledCardRatings(
       const target = targets.get(index);
       if (
         !target &&
+        !sourceMarkers.has(index) &&
         envelope?.index !== index &&
         sourceEnvelope?.index !== index &&
         weatherEnvelope?.index !== index
@@ -152,7 +172,7 @@ export function prepareScheduledCardRatings(
       const cardPart = part as { type: string; data: Record<string, unknown> };
       const data = { ...cardPart.data };
       if (target?.kind === newsDigestKind) data.newsDigestRatingId = target.cardId;
-      else if (target) data.pulseRatingAvailable = true;
+      else if (target || sourceMarkers.has(index)) data.pulseRatingAvailable = true;
       if (envelope?.index === index) {
         delete data.ordinaryCommitmentRatingIds;
         if (ordinary.length)
@@ -160,7 +180,7 @@ export function prepareScheduledCardRatings(
       }
       if (sourceEnvelope?.index === index) {
         delete data.morningSourceRatingIds;
-        if (sources.length) data.morningSourceRatingIds = sources.map(({ cardId }) => cardId);
+        if (embeddedSourceIds.length) data.morningSourceRatingIds = embeddedSourceIds;
       }
       if (weatherEnvelope?.index === index) {
         delete data.eveningWeatherRatingIds;
@@ -289,6 +309,7 @@ export async function readScheduledCardRatings(
   binding: ScheduledCardRatings,
   message: Records['messages'],
   includeOrdinary = true,
+  requestedCardId?: string,
 ) {
   if (
     binding.agentId !== agentId ||
@@ -326,6 +347,14 @@ export async function readScheduledCardRatings(
     (binding.source === 'weekly-review' && binding.weeklyRenewalGrant)
       ? savedWeeklyRenewalRatingCards(message.parts, task)
       : null;
+  const monthly =
+    binding.source === 'monthly-renewal'
+      ? binding.cards.map((card) => ({
+          cardId: card?.cardId ?? '',
+          kind: monthlyRenewalRatingKind,
+          monthlyRenewal: true as const,
+        }))
+      : [];
   const weeklySchool =
     binding.source === 'weekly-review' ? savedWeeklySchoolRatingRows(message.parts, task) : null;
   const weather =
@@ -335,6 +364,7 @@ export async function readScheduledCardRatings(
     ...ordinary.map(({ cardId }) => ({ cardId, kind: 'commitment-due', ordinary: true as const })),
     ...sources.map(({ cardId, kind }) => ({ cardId, kind, ordinarySource: true as const })),
     ...(weekly?.cards ?? []).map((entry) => ({ ...entry, weeklyRenewal: true as const })),
+    ...monthly,
     ...(weeklySchool?.rows ?? []).map((entry) => ({ ...entry, weeklySchool: true as const })),
     ...weather.map(({ cardId }) => ({
       cardId,
@@ -344,6 +374,9 @@ export async function readScheduledCardRatings(
   ];
   if (binding.cards.length !== selected.length || !selected.length) return [];
   const liveWeekly = weekly ? await liveWeeklyRenewalRatingKeys(tx, store, binding, weekly) : null;
+  const liveMonthly = monthly.length
+    ? await liveMonthlyRenewalRatings(tx, store, binding, message, task, requestedCardId)
+    : [];
   const liveSchoolLeads =
     binding.source === 'school-care-lead'
       ? await liveSchoolLeadRatingKeys(tx, store, agentId, task, message, binding, primary)
@@ -488,6 +521,11 @@ export async function readScheduledCardRatings(
       )
     : null;
 
+  const travelIndex = selected.findIndex(({ kind }) => kind === 'conference-heads-up');
+  const travelGrant = binding.cards[travelIndex]?.eveningTravelGrantId;
+  const liveTravel =
+    typeof travelGrant === 'string' &&
+    (await firestoreEveningTravelRatingCurrent(store, tx, agentId, travelGrant));
   return selected.flatMap((entry, index) => {
     const { cardId, kind } = entry;
     const isOrdinaryCommitment = 'ordinary' in entry;
@@ -499,10 +537,12 @@ export async function readScheduledCardRatings(
       ('ordinarySource' in entry && !liveSources?.has(cardId)) ||
       ('eveningWeather' in entry && !liveWeather?.has(cardId)) ||
       ('weeklyRenewal' in entry && !liveWeekly?.has(cardId)) ||
+      ('monthlyRenewal' in entry && liveMonthly[index]?.cardId !== cardId) ||
       ('weeklySchool' in entry && !liveWeeklySchool?.has(cardId)) ||
       (binding.source === 'school-care-lead' && !liveSchoolLeads?.has(cardId)) ||
       (kind === 'change-digest' && !liveChanges.has(cardId)) ||
       (kind === 'conflict-proposal' && !savedConflicts.has(cardId)) ||
+      (kind === 'conference-heads-up' && (index !== travelIndex || !liveTravel)) ||
       (giftKeys.includes(cardId) && !liveGifts?.has(cardId)) ||
       (card.verdict !== null && !isPulseCardVerdict(card.verdict)) ||
       !Number.isSafeInteger(card.revision) ||

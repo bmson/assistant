@@ -221,6 +221,7 @@ export function householdTravelReviewReader(
         },
       },
       startsAt: target.start,
+      grantId: plan.grantId,
       sources: [target, event].map(({ calendarId, eventId, start }) => ({
         calendarId,
         eventId,

@@ -94,6 +94,38 @@ it('uses the exact Chat card and the same operation as the notification', async 
   expect(state).toHaveBeenLastCalledWith({ ...target, cardId });
 });
 
+it('reopens a fired follow-up and uses its original Done operation', async () => {
+  const identity = { ...target, cardId };
+  const operationId = reminderOccurrenceOperation(identity, 'done');
+  const receipt = { operationId, decision: 'done', wakeAt: null };
+  const chat = new Request(`${endpoint}${params}&cardId=${cardId}`);
+  state.mockResolvedValue({ status: 'done-only' });
+  expect(await (await GET(chat)).json()).toEqual({
+    state: { status: 'done-only' },
+    writesPaused: false,
+    confirmed: false,
+  });
+
+  decide.mockResolvedValue(receipt);
+  state.mockResolvedValue({ status: 'done' });
+  expect(await (await post({ decision: 'done' }, cardId)).json()).toEqual({
+    state: { status: 'done' },
+    writesPaused: false,
+    confirmed: true,
+  });
+  expect(decide).toHaveBeenCalledExactlyOnceWith(identity, { operationId, decision: 'done' });
+  expect(await (await GET(chat)).json()).toEqual({
+    state: { status: 'done' },
+    writesPaused: false,
+    confirmed: false,
+  });
+  expect(state).toHaveBeenLastCalledWith(identity);
+  read.mockResolvedValue(receipt);
+  expect(
+    await (await GET(new Request(`${endpoint}${params}&operationId=${operationId}`))).json(),
+  ).toEqual(receipt);
+});
+
 it('protects Chat writes during a pause and rejects unchecked card requests', async () => {
   config.mockReturnValue({ RESTORE_REHEARSAL: false, ASSISTANT_RELEASE_WRITES_PAUSED: true });
   state.mockResolvedValue({ status: 'open' });

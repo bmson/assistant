@@ -73,7 +73,7 @@ export function firestoreReminderOccurrenceActions(
     tx: Transaction,
     target: ReminderOccurrenceTarget,
     message: Records['messages'],
-    allowFollowUp = false,
+    allowFollowUp: boolean,
   ) {
     const delivery = await readDelivery(tx, target, message);
     if (!delivery) return null;
@@ -197,10 +197,11 @@ export function firestoreReminderOccurrenceActions(
           )
         )
           return { status: 'done' };
-        const current = await readSource(tx, target, saved.message);
+        const current = await readSource(tx, target, saved.message, true);
         if (!current) return null;
-        const { cancelled, receipts } = current.source;
+        const { cancelled, doneOnly, receipts } = current.source;
         if (cancelled) return { status: 'unavailable' };
+        if (doneOnly) return { status: 'done-only' };
         if (!receipts.snooze) return { status: 'open' };
         const child = await readFollowUp(tx, target, current.schedule.id, receipts.snooze.wakeAt);
         if (child?.template.reminderDeliveredAt) return { status: 'follow-up-sent' };

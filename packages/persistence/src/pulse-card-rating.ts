@@ -18,10 +18,13 @@ import { commitmentDueMomentKey } from './pulse.js';
 import type { PulseMailFeedbackReason, PulseMailFeedbackReceipt } from './pulse-mail-feedback.js';
 import { savedPulseMailSnoozedAt } from './pulse-mail-resolution.js';
 import type { Records } from './records.js';
+import { monthlyRenewalRatingKind } from './renewal-schedule.js';
 import { weeklyRenewalRatingKind } from './weekly-review.js';
 
 const ratingCardCategories = {
   'event-lead': 'event',
+  'leave-by': 'event',
+  'conflict-proposal': 'event',
   'bill-due': 'email',
   'mail-action': 'email',
   'practice-change': 'event',
@@ -257,6 +260,7 @@ const eveningCards = {
   'evening-calendar': ['event', 'evening-calendar'],
   'evening-calendar-conflict': ['event', 'evening-calendar-conflict'],
   'evening-care': ['event', 'evening-care'],
+  'conference-heads-up': ['event', 'conference-heads-up'],
   'evening-commitment': ['commitment', 'evening-commitment'],
   'evening-delivery': ['event', 'evening-delivery'],
   'evening-school-closure': ['event', 'evening-school-closure'],
@@ -271,6 +275,7 @@ export const scheduledRatingKinds: ReadonlySet<string> = new Set([
   'school-day-change',
   'break-coverage',
   weeklyRenewalRatingKind,
+  monthlyRenewalRatingKind,
 ]);
 
 const scheduledRatingSources = [
@@ -280,6 +285,7 @@ const scheduledRatingSources = [
   'school-care-lead',
   'weekly-review',
   'weekly-renewal',
+  'monthly-renewal',
 ] as const;
 export type ScheduledCardRatingSource = (typeof scheduledRatingSources)[number];
 
@@ -307,7 +313,13 @@ export function scheduledRatingCards(
     const news = savedMorningNewsSection(parts, taskId);
     return news ? [...ranked, { ...news, kind: newsDigestKind }] : ranked;
   }
-  if (source === 'weekly-renewal' || source === 'weekly-review' || !Array.isArray(parts)) return [];
+  if (
+    source === 'weekly-renewal' ||
+    source === 'weekly-review' ||
+    source === 'monthly-renewal' ||
+    !Array.isArray(parts)
+  )
+    return [];
   const counts = new Map<string, number>();
   for (const part of parts) {
     if (part?.type === 'data-card' && typeof part.data?.id === 'string') {
@@ -352,6 +364,8 @@ export function scheduledRatingCards(
       if (card.category !== category || card.id.length <= prefix.length + 1) return [];
       kind = cardKind;
     }
+    if (kind === 'conference-heads-up' && !/^conference-heads-up:[a-f0-9]{64}$/.test(card.id))
+      return [];
     return [
       { cardId: card.id as string, kind, index, available: card.pulseRatingAvailable === true },
     ];
@@ -366,12 +380,27 @@ export function isPulseCardVerdict(verdict: unknown): verdict is PulseCardVerdic
   return verdict === 'useful' || verdict === 'not_useful';
 }
 
+/** These two direct Calendar notices have always used occurrence-specific identities. */
+export function isReasonedCalendarPulseKind(kind: unknown) {
+  return kind === 'leave-by' || kind === 'conflict-proposal';
+}
+
 /** Exactly one rendered card in the committed notice must carry this occurrence key. */
 export function isPulseRatingCard(parts: unknown, cardId: string, kind: unknown): boolean {
   if (!isPulseRatingKind(kind) || !Array.isArray(parts)) return false;
   const matches = parts.filter((part) => part?.type === 'data-card' && part.data?.id === cardId);
   if (matches.length !== 1) return false;
   const card = matches[0].data;
+  if (
+    isReasonedCalendarPulseKind(kind) &&
+    (card.pulseRatingAvailable !== true ||
+      !(
+        kind === 'leave-by'
+          ? /^leave-by:[a-f0-9]{64}:[a-f0-9]{64}$/u
+          : /^calendar-conflict:[a-f0-9]{64}$/u
+      ).test(cardId))
+  )
+    return false;
   return (
     card.kind === 'proactive-alert' &&
     card.category === ratingCardCategories[kind] &&
