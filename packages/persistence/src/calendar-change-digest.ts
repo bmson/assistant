@@ -282,6 +282,14 @@ export function pastPulseCalendarChangeKeys(change: CalendarDigestChange): strin
   return [...new Set(starts.map((start) => `calendar-moved:${identity}:${start}`))];
 }
 
+/** The first key is the current receipt. Older destination-only receipts cannot be bound to a revision. */
+export function calendarDigestPulseKeys(item: { key: string; change: CalendarDigestChange }) {
+  const legacyKeys = pastPulseCalendarChangeKeys(item.change);
+  return item.change.current && legacyKeys.length && isMorningCalendarChangeKey(item.key)
+    ? [`calendar-moved:d2:${item.key.slice('change-digest:'.length)}`, ...legacyKeys]
+    : legacyKeys;
+}
+
 export type CalendarDigestInterruptWitness = {
   digestKey: string;
   observedAt: number;
@@ -304,7 +312,7 @@ export function calendarDigestInterrupts(digest: CalendarDigestRead, now: Date) 
         +at - change.occurrence.updatedAt > 3_600_000
       )
         return [];
-      const keys = pastPulseCalendarChangeKeys(change);
+      const keys = calendarDigestPulseKeys(item);
       const [momentKey] = keys;
       if (!momentKey) return [];
       return [

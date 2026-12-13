@@ -1015,56 +1015,79 @@ export function calendarChangeMoments(
   });
 }
 
-/** Detail remains in the revocable Calendar changes view; this alert carries only the change kind. */
-function calendarDigestInterruptMoments(
-  digest: CalendarDigestRead,
+/** Coalesce exact overlap with the direct reader while keeping its established presentation. */
+function mergeCalendarDigestInterrupts(
+  digest: CalendarDigestRead | void,
   now: Date,
   calendarChanges: readonly CalendarChange[],
-): PulseMoment[] {
-  return calendarDigestInterrupts(digest, now).flatMap(
-    ({ change, kind, momentKey, startsAt, witness }) => {
-      const { calendarId, providerEventId } = change.occurrence;
-      // The narrow direct reader keeps its existing message and occurrence when both paths saw a change.
+  directMoments: readonly PulseMoment[],
+) {
+  const direct = [...directMoments];
+  const extra: PulseMoment[] = [];
+  const directKeys = new Map<string, string>();
+  if (!digest) return { direct, extra, directKeys };
+  for (const { change, kind, momentKey, startsAt, witness } of calendarDigestInterrupts(
+    digest,
+    now,
+  )) {
+    const { calendarId, providerEventId } = change.occurrence;
+    const index = calendarChanges.findIndex(
+      (item) =>
+        (item.kind === 'moved' || item.kind === 'cancelled') &&
+        item.calendarId === calendarId &&
+        item.eventId === providerEventId,
+    );
+    const previous = direct[index];
+    const directChange = calendarChanges[index];
+    if (previous && directChange) {
       if (
-        calendarChanges.some(
-          (item) =>
-            item.kind !== 'unverified' &&
-            item.kind !== 'declined' &&
-            item.calendarId === calendarId &&
-            item.eventId === providerEventId,
-        )
-      )
-        return [];
-      const moved = kind === 'calendar-moved';
-      const summary = 'Review Calendar changes for the latest details.';
-      const title = moved
-        ? 'A selected Calendar event moved'
-        : 'A selected Calendar event was cancelled';
-      return [
-        {
-          kind,
+        kind === 'calendar-moved' &&
+        directChange.kind === 'moved' &&
+        previous.card.kind === 'proactive-alert' &&
+        calendarSourceInstant(directChange.start) === Date.parse(change.current?.start ?? '') &&
+        directChange.previousStart &&
+        calendarSourceInstant(directChange.previousStart) === Date.parse(change.previous.start)
+      ) {
+        directKeys.set(momentKey, previous.key);
+        direct[index] = {
+          ...previous,
           key: momentKey,
-          text: `${title}. ${summary}`,
-          priority: moved ? MOVED_PRIORITY : CANCELLED_OR_LEAD_PRIORITY,
-          urgency: timeUrgency(
-            new Date(startsAt).toISOString(),
-            now,
-            MOMENT_HORIZON_HOURS.interrupt * 60,
-          ),
-          relevance: 1 - (startsAt - +now) / (24 * 3_600_000),
           calendarDigestInterrupt: witness,
-          card: {
-            kind: 'proactive-alert',
-            id: momentKey,
-            category: 'event',
-            urgencyLabel: moved ? 'Moved' : 'Cancelled',
-            title,
-            summary,
-          },
-        },
-      ];
-    },
-  );
+          card: { ...previous.card, id: momentKey },
+        };
+      }
+      // If exact agreement is absent, keep the ordinary direct result alone.
+      continue;
+    }
+    // Detail remains in the revocable Calendar changes view.
+    const moved = kind === 'calendar-moved';
+    const summary = 'Review Calendar changes for the latest details.';
+    const title = moved
+      ? 'A selected Calendar event moved'
+      : 'A selected Calendar event was cancelled';
+    extra.push({
+      kind,
+      key: momentKey,
+      text: `${title}. ${summary}`,
+      priority: moved ? MOVED_PRIORITY : CANCELLED_OR_LEAD_PRIORITY,
+      urgency: timeUrgency(
+        new Date(startsAt).toISOString(),
+        now,
+        MOMENT_HORIZON_HOURS.interrupt * 60,
+      ),
+      relevance: 1 - (startsAt - +now) / (24 * 3_600_000),
+      calendarDigestInterrupt: witness,
+      card: {
+        kind: 'proactive-alert',
+        id: momentKey,
+        category: 'event',
+        urgencyLabel: moved ? 'Moved' : 'Cancelled',
+        title,
+        summary,
+      },
+    });
+  }
+  return { direct, extra, directKeys };
 }
 
 /**
@@ -1723,7 +1746,7 @@ export async function runPulse(
       heldBy: null,
     };
 
-    let observedDigest: CalendarDigestRead | void = undefined;
+    let observedDigest: CalendarDigestRead | void;
     if (!opts.awarenessScheduleId && deps.observeCalendarDigest) {
       await deps.heartbeat?.();
       try {
@@ -1856,10 +1879,11 @@ export async function runPulse(
             calendar.complete,
           )
         : [];
-    const changedCalendarMoments = calendarChangeMoments(
+    const digestMoments = mergeCalendarDigestInterrupts(
+      observedDigest,
+      now,
       calendarChanges,
-      agent.timezone,
-      rankingDedupeV2 ? now : undefined,
+      calendarChangeMoments(calendarChanges, agent.timezone, rankingDedupeV2 ? now : undefined),
     );
     if (observeChanges && calendar && store.recordCalendarRecovery) {
       const observed = calendarChanges.flatMap((change, index) => {
@@ -1872,12 +1896,19 @@ export async function runPulse(
           (change.kind === 'moved' && !isCalendarObservationDate(change.previousStart ?? ''))
         )
           return [];
-        const moment = changedCalendarMoments[index];
+        const moment = digestMoments.direct[index];
         return moment
           ? [
               {
                 event: calendarRecoveryHash(change.calendarId, change.eventId),
                 moment: calendarRecoveryHash(moment.key),
+                ...(moment.calendarDigestInterrupt
+                  ? {
+                      legacyMoment: calendarRecoveryHash(
+                        digestMoments.directKeys.get(moment.key) ?? moment.key,
+                      ),
+                    }
+                  : {}),
                 matchingFact: calendarRecoveryFact(change.kind, change.summary, change.start),
                 kind: change.kind,
                 observedAt: now.getTime(),
@@ -1894,13 +1925,15 @@ export async function runPulse(
     const acknowledgedCalendarKeys = new Set<string>();
     const saveCalendarSnapshot = async (disabledKeys: string[]) => {
       if (!calendar || !observeChanges) return;
+      const directKeys = (keys: Iterable<string>) =>
+        new Set([...keys].map((key) => digestMoments.directKeys.get(key) ?? key));
       await store.syncCalendarSnapshot(agent.id, {
         ...calendarSnapshotForDelivery({
           events: observedCalendarEvents,
           previous: previousCalendar,
           changes: calendarChanges,
-          acknowledgedKeys: acknowledgedCalendarKeys,
-          disabledKeys: new Set(disabledKeys),
+          acknowledgedKeys: directKeys(acknowledgedCalendarKeys),
+          disabledKeys: directKeys(disabledKeys),
           timeZone: agent.timezone,
         }),
         staleBefore: new Date(now.getTime() - SNAPSHOT_STALE_HOURS * 3600_000),
@@ -2056,10 +2089,8 @@ export async function runPulse(
               verifiedPersonalCommitment({ ...event }),
           )
         : selectedLeads),
-      ...changedCalendarMoments,
-      ...(observedDigest
-        ? calendarDigestInterruptMoments(observedDigest, now, calendarChanges)
-        : []),
+      ...digestMoments.direct,
+      ...digestMoments.extra,
       ...mail.map((row) => ({
         ...mailMoment(row, agent.timezone, now),
         emailSource: {
