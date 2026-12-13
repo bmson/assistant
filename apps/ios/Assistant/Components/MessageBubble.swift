@@ -429,6 +429,11 @@ struct MessageBubble: View {
                 href = data["billSourceURL"]?.string
                 label = "Open bill email"
                 signalId = nil
+            } else if data["kind"]?.string == "proactive-alert", category == "email",
+                      id.range(of: #"^renewal:monthly-rating:[a-f0-9]{64}$"#, options: .regularExpression) != nil {
+                href = source?["href"]?.string
+                label = data["urgencyLabel"]?.string == "Price change" ? "Open price change email" : "Open renewal email"
+                signalId = nil
             } else if id.hasPrefix("mail-action:"), category == "event" {
                 href = data["practiceSourceURL"]?.string
                 label = "Open practice change email"

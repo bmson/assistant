@@ -69,6 +69,7 @@ import {
   readFirestoreHouseholdCalendarInTransaction,
 } from './google-calendar-connections.js';
 import { firestoreLeaveTripAuthority, readFirestoreLeaveTrip } from './leave-trips.js';
+import { prepareMonthlyRenewalRatings } from './monthly-renewal-ratings.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
 import { firestorePulseCardRatings } from './pulse-card-ratings.js';
@@ -145,6 +146,8 @@ export class FirestorePulseRepository implements PulseRepository {
       taskId: string;
       occurrenceId: string;
       leaseToken: string;
+      /** Existing callers supplied this lease only for an untouched first execution. */
+      noModelDispatch?: boolean;
     },
   ) {
     this.packs = new FirestoreSituationPackReadRepository(store);
@@ -779,6 +782,7 @@ export class FirestorePulseRepository implements PulseRepository {
         publishedTrip = publishedLeaveTrip(leaveTrip, input.leaveTripSource, randomUUID());
       }
       let renewalWitness: ReturnType<typeof renewalNoModelDispatchWitness> | undefined;
+      let monthlyRatings: ReturnType<typeof prepareMonthlyRenewalRatings> = null;
       let resolutionPart: ReturnType<typeof pulseMailResolutionPart> = null;
       let notice = input.notice;
       let paymentPage: BillPaymentPage | null = null;
@@ -828,11 +832,19 @@ export class FirestorePulseRepository implements PulseRepository {
             task.get('leaseToken') === execution.leaseToken &&
             lockedUntil instanceof Date &&
             lockedUntil > this.store.now()
-          )
-            renewalWitness = renewalNoModelDispatchWitness(
-              execution.taskId,
-              execution.occurrenceId,
+          ) {
+            monthlyRatings = prepareMonthlyRenewalRatings(
+              decodeRecord<Records['tasks']>(task.data()),
+              messageId,
+              input.now,
+              batch.items,
             );
+            if (execution.noModelDispatch !== false)
+              renewalWitness = renewalNoModelDispatchWitness(
+                execution.taskId,
+                execution.occurrenceId,
+              );
+          }
         }
       }
       if (input.bookingSource) {
@@ -1113,6 +1125,11 @@ export class FirestorePulseRepository implements PulseRepository {
         );
       }
       tx.create(ref, encodeRecord(row));
+      if (monthlyRatings)
+        tx.create(
+          this.store.doc('pulseCardRatings', messageId),
+          encodeRecord(monthlyRatings.binding),
+        );
       if (isPulseRatingCard(input.notice.extraParts, input.moment.key, input.moment.kind))
         tx.create(
           this.store.doc('pulseCardRatings', messageId),
@@ -1155,10 +1172,12 @@ export class FirestorePulseRepository implements PulseRepository {
       notices.appendNoticeInTransaction(tx, destination, {
         id: messageId,
         text: notice.text,
+        ...(monthlyRatings ? { textPart: input.notice.text } : {}),
         ...(input.taskId ? { taskId: input.taskId } : {}),
         now: input.now,
         extraParts: [
           ...extraParts,
+          ...(monthlyRatings?.parts ?? []),
           ...(renewalWitness ? [renewalWitness] : []),
           ...(resolutionPart ? [resolutionPart] : []),
           ...(suggestion

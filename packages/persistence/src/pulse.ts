@@ -315,7 +315,11 @@ export function renewalDigestMomentKey(timeZone: string, now: Date): string {
   return `renewal:digest:${ownerLocalDay(timeZone, now).slice(0, 7)}`;
 }
 
-type RenewalDigestItem = { fence: PulseRenewalFence; text: string };
+export type RenewalDigestItem = {
+  fence: PulseRenewalFence;
+  text: string;
+  card?: { title: string; summary: string; urgencyLabel: string };
+};
 const RENEWAL_LEDGER_PREFIX = 'renewal-items:v1:';
 export const RENEWAL_LEDGER_LIMIT = 5_000;
 
@@ -332,11 +336,8 @@ export async function prepareRenewalDigestNotice(
   for (const { momentKey, summary } of history) {
     delivered.add(momentKey);
     if (!momentKey.startsWith('renewal:digest:')) continue;
-    if (!summary.startsWith(RENEWAL_LEDGER_PREFIX))
-      throw new Error('Missing renewal digest delivery ledger');
-    const keys: unknown = JSON.parse(summary.slice(RENEWAL_LEDGER_PREFIX.length));
-    if (!Array.isArray(keys) || keys.some((key) => !isRenewalItemKey(key)))
-      throw new Error('Invalid renewal digest delivery ledger');
+    const keys = renewalDigestLedgerKeys(summary);
+    if (!keys) throw new Error('Invalid renewal digest delivery ledger');
     for (const key of keys) delivered.add(key);
   }
   const unseen = input.renewalDigest.filter(
@@ -365,6 +366,7 @@ export async function prepareRenewalDigestNotice(
     throw new Error('Renewal digest exceeded pulse part bounds');
   return {
     status: 'ready' as const,
+    items,
     summary:
       RENEWAL_LEDGER_PREFIX +
       JSON.stringify(items.map(({ fence }) => renewalMomentKey(input.agentId, fence))),
@@ -374,6 +376,16 @@ export async function prepareRenewalDigestNotice(
 
 function isRenewalItemKey(key: unknown): key is string {
   return typeof key === 'string' && /^renewal:(?:price-change:)?[a-f0-9]{64}$/u.test(key);
+}
+
+export function renewalDigestLedgerKeys(summary: unknown): string[] | null {
+  if (typeof summary !== 'string' || !summary.startsWith(RENEWAL_LEDGER_PREFIX)) return null;
+  try {
+    const keys: unknown = JSON.parse(summary.slice(RENEWAL_LEDGER_PREFIX.length));
+    return Array.isArray(keys) && keys.every(isRenewalItemKey) ? keys : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Source observation and its inert proposal; no external effect is authorized here. */

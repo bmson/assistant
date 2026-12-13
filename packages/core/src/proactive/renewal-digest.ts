@@ -4,6 +4,7 @@ import {
   type PulseRenewalCheck,
   type PulseRenewalFence,
   type PulseRepository,
+  type RenewalDigestItem,
   type RenewalFact,
   renewalDigestMomentKey,
   renewalFact,
@@ -214,38 +215,50 @@ function inline(text: string): string {
   return text.replace(/\s+/g, ' ').replace(/[\\*`_{}[\]()<>#!|~]/g, '\\$&');
 }
 
-function renderRenewal(fact: RenewalFact, fence: PulseRenewalFence): string {
+function renderRenewal(fact: RenewalFact, fence: PulseRenewalFence) {
   const date = (day: string) =>
     new Intl.DateTimeFormat('en-US', {
       dateStyle: 'long',
       timeZone: 'UTC',
     }).format(new Date(`${day}T00:00:00.000Z`));
-  const subscription = `${inline(fact.issuer)} says ${inline(fact.subscriptionReference)}`;
-  const lines =
+  const urgencyLabel = fact.renewalDate === null ? 'Price change' : 'Upcoming renewal';
+  const description = (issuer: string, reference: string) =>
     fact.renewalDate === null
-      ? ['**Price change**', `${subscription} has a price change.`]
-      : ['**Upcoming renewal**', `${subscription} renews on ${date(fact.renewalDate)}.`];
+      ? `${issuer} says ${reference} has a price change.`
+      : `${issuer} says ${reference} renews on ${date(fact.renewalDate)}.`;
+  const details: string[] = [];
   if (fact.currency && fact.newAmountMinor != null) {
     const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: fact.currency });
     const digits = currency.resolvedOptions().maximumFractionDigits ?? 2;
     const unit = fact.cadence ? ` per ${fact.cadence}` : '';
     const money = (minor: number) => `${currency.format(minor / 10 ** digits)} ${fact.currency}`;
-    lines.push(
+    details.push(
       fact.previousAmountMinor == null
         ? `Stated renewal price: ${money(fact.newAmountMinor)}${unit}`
         : `Stated price change: ${money(fact.previousAmountMinor)} to ${money(fact.newAmountMinor)}${unit}`,
     );
   }
   if (fact.renewalDate === null) {
-    lines.push(
+    details.push(
       fact.effectiveDate
         ? `Effective on ${date(fact.effectiveDate)}.`
         : 'Effective date not stated.',
     );
   }
   const emailLabel = fact.renewalDate === null ? 'Open price change email' : 'Open renewal email';
-  lines.push(`[${emailLabel}](https://mail.google.com/mail/u/0/#all/${fence.providerMessageId})`);
-  return lines.join('\n\n');
+  return {
+    text: [
+      `**${urgencyLabel}**`,
+      description(inline(fact.issuer), inline(fact.subscriptionReference)),
+      ...details,
+      `[${emailLabel}](https://mail.google.com/mail/u/0/#all/${fence.providerMessageId})`,
+    ].join('\n\n'),
+    card: {
+      title: `${fact.issuer} · ${fact.subscriptionReference}`,
+      urgencyLabel,
+      summary: [description(fact.issuer, fact.subscriptionReference), ...details].join(' '),
+    },
+  };
 }
 
 type RenewalOutcome = PulseNoticeOutcome | { status: 'missing-source' | 'conflicting-facts' };
@@ -264,7 +277,7 @@ export async function runRenewalDigest(
   if (!(await reads.mayReadMail(owner.agentId))) return { status: 'permission-revoked' };
   const groups = await currentFacts(reads, owner, now);
   const outcomes: RenewalOutcome[] = [];
-  const renewalDigest: { fence: PulseRenewalFence; text: string }[] = [];
+  const renewalDigest: RenewalDigestItem[] = [];
   for (const group of groups.values()) {
     const [fact] = group.values();
     if (group.size !== 1 || !fact) {
@@ -276,7 +289,7 @@ export async function runRenewalDigest(
       outcomes.push({ status: 'missing-source' });
       continue;
     }
-    renewalDigest.push({ fence, text: renderRenewal(fact, fence) });
+    renewalDigest.push({ fence, ...renderRenewal(fact, fence) });
   }
   if (renewalDigest.length)
     outcomes.push(

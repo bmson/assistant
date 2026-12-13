@@ -102,6 +102,8 @@ The monthly digest includes standalone price changes supported by a readable, au
 
 On Firestore, the owner can separately turn on **Weekly renewal reminders** in Settings. Weekly Review can then save a reminder exactly three owner-local days before a confirmed renewal. Sunday uses the usual review at 18:00. Monday through Saturday have a renewal-only slot at 18:00. Monday recovery and Monday evening share the same receipt. The supplemental slot stays quiet when the grant or source is unavailable and never changes the Sunday review decision. The reminder links to the admitted Gmail message, and the monthly digest retains its separate opt-in. New three-day reminders support private feedback on each saved renewal while the original grant and mail source are current. Activity counts the feedback under Three-day renewal reminders.
 
+New Firestore monthly renewal digests show a separate saved card for each renewal and price change. The owner can leave private feedback on one card while the original monthly occurrence and its Gmail source remain authorized. The digest’s publication history and the separate three-day renewal reminders keep their own receipts.
+
 Status values: `open`, `in progress`, `in review`, `done`. Size: S ≤ 1 day, M 2–4 days, L 1–2 weeks.
 
 People recognizes common household labels on existing cards without rewriting the directory on read. Explicit owner saves normalize equivalent role wording while preserving distinctions such as daughter, child and stepdaughter. Custom relationship labels remain editable.

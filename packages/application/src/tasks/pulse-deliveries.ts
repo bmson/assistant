@@ -54,6 +54,7 @@ const labels = {
   'sweep-recovery': 'Scheduled checks resumed',
   'watchdog-outage': 'Watchdog outage',
   renewal: 'Monthly renewals',
+  'monthly-renewal': 'Monthly renewal cards',
   'weekly-review': 'Weekly reviews',
   'weekly-renewal-lead': 'Three-day renewal briefings',
   'weekly-renewal-reminder': 'Three-day renewal reminders',
