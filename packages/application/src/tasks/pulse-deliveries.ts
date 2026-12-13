@@ -1,4 +1,6 @@
 import {
+  type MorningStackActivityKind,
+  type MorningStackCandidateCounts,
   type PulseActivityEvidence,
   type PulseCandidateHold,
   type PulseDeliveryClaim,
@@ -54,6 +56,27 @@ const labels = {
 
 export function proactiveKindLabel(kind: string): string {
   return Object.hasOwn(labels, kind) ? labels[kind as keyof typeof labels] : labels.other;
+}
+
+export function morningStackCandidateActivityView(checks: readonly MorningStackCandidateCounts[]) {
+  const totals = new Map<MorningStackActivityKind, MorningStackCandidateCounts[number]>();
+  for (const counts of checks) {
+    for (const row of counts) {
+      const total = totals.get(row.kind) ?? {
+        kind: row.kind,
+        produced: 0,
+        capacityHeld: 0,
+        scoreHeld: 0,
+      };
+      total.produced += row.produced;
+      total.capacityHeld += row.capacityHeld;
+      total.scoreHeld += row.scoreHeld;
+      totals.set(row.kind, total);
+    }
+  }
+  return [...totals.values()]
+    .map(({ kind, ...counts }) => ({ label: proactiveKindLabel(kind), ...counts }))
+    .sort((left, right) => left.label.localeCompare(right.label));
 }
 
 export function verifiedProactiveCohort(rows: readonly PulseDeliveryClaim[]) {

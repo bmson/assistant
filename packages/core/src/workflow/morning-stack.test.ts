@@ -1,5 +1,53 @@
+import { savedMorningStackActivity } from '@assistant/persistence';
 import { expect, it } from 'vitest';
 import { selectMorningStack } from './morning-stack.js';
+
+it('replays unique candidate counts across the seven-card limit without exposing sources', () => {
+  const invitations = Array.from({ length: 9 }, (_, i) => ({
+    signalId: `signal-${i}`,
+    momentKey: `rsvp-pending:${i}`,
+    title: 'Reply to the invitation',
+    providerMessageId: `mail-${i}`,
+    eventDate: null,
+    deadline: '2026-03-09',
+  }));
+  const stack = selectMorningStack({
+    now: new Date('2026-03-08T08:00:00Z'),
+    timeZone: 'UTC',
+    rankingV2: true,
+    invitations: [...invitations, ...invitations],
+    deliveries: [],
+    groundedBill: null,
+    commitments: [],
+    calendar: [],
+    calendarLeadKeys: new Map(),
+    alreadyLedCalendar: new Set(),
+    schoolPickups: [],
+    schoolCare: [],
+    morningWeather: [],
+    birthdayReminders: [],
+    calendarBirthdays: [],
+    schoolDeadlines: [],
+    displayEvent: (event) => event,
+  });
+  expect(stack.cards).toHaveLength(7);
+  const data = {
+    kind: 'briefing',
+    id: 'briefing-task',
+    timeZone: 'UTC',
+    morningStackCount: stack.cards.length,
+    morningStackActivity: stack.activity,
+  };
+  const envelope = { type: 'data-card', data };
+  const parts = [envelope, ...stack.cards];
+  expect(savedMorningStackActivity(parts, 'task')).toEqual([
+    { kind: 'rsvp-pending', produced: 9, capacityHeld: 2, scoreHeld: 0 },
+  ]);
+  expect(savedMorningStackActivity(parts, 'other-task')).toBeUndefined();
+  expect(savedMorningStackActivity(parts.slice(0, -1), 'task')).toBeUndefined();
+  expect(savedMorningStackActivity([...parts, envelope], 'task')).toBeUndefined();
+  expect(savedMorningStackActivity([...parts.slice(0, -1), parts[1]], 'task')).toBeUndefined();
+});
 
 it.each([
   ['spring forward', '2026-03-08T14:45:00Z', '2026-03-09T03:00:00Z', '2026-03-09'],

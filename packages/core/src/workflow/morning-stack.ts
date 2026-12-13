@@ -19,6 +19,8 @@ import {
   MAX_MORNING_STACK_CARDS,
   type MorningCalendarChange,
   type MorningCalendarFinding,
+  type MorningStackActivityKind,
+  type MorningStackCandidateCounts,
   morningBirthdayKey,
   morningCalendarBirthdayKey,
   morningGiftIdeaKey,
@@ -46,6 +48,7 @@ export const MORNING_STACK_TARGET = 3;
 const text = (value: string) => truncateAtBoundary(collapseWhitespace(value), 180);
 
 function moment(
+  activityKind: MorningStackActivityKind,
   id: string,
   category:
     | 'calendar'
@@ -67,6 +70,7 @@ function moment(
   return {
     due,
     score,
+    activityKind,
     calendarLeadKey,
     part: {
       type: 'data-card' as const,
@@ -206,10 +210,11 @@ function birthdayMoment(
   id: string,
   display: { title: string; detail: string },
   timeZone: string,
-  kind: 'occasion-lead' | 'gift-ship-by',
+  kind: 'occasion-lead' | 'gift-ship-by' | 'morning-calendar-birthday',
   urgency: number,
 ) {
   const candidate = moment(
+    kind,
     id,
     'occasion',
     Infinity,
@@ -217,7 +222,12 @@ function birthdayMoment(
     display.detail,
     '',
     timeZone,
-    scoreEligibleMoment(kind, { urgency, confidence: 1, novelty: 1, preference: 1 }),
+    scoreEligibleMoment(kind === 'morning-calendar-birthday' ? 'occasion-lead' : kind, {
+      urgency,
+      confidence: 1,
+      novelty: 1,
+      preference: 1,
+    }),
   );
   candidate.part.data.details = [];
   return candidate;
@@ -327,6 +337,7 @@ export function selectMorningStack(input: {
   const invoice = bill
     ? (() => {
         const card = moment(
+          'bill-due',
           bill.momentKey,
           'email',
           -Infinity,
@@ -353,6 +364,7 @@ export function selectMorningStack(input: {
   const shipments = input.deliveries.map(({ momentKey, shipmentReference, deliveryDate }) =>
     withDeliveryDate(
       moment(
+        'delivery-today',
         momentKey,
         'email',
         Infinity,
@@ -377,6 +389,7 @@ export function selectMorningStack(input: {
     const due = row.dueAt.toISOString();
     return [
       moment(
+        'commitment-due',
         morningCommitmentKey(row),
         'commitment',
         input.promiseNomination === morningPromiseRevision(row) ? -1 : row.dueAt.getTime(),
@@ -431,6 +444,7 @@ export function selectMorningStack(input: {
       .digest('hex');
     return [
       moment(
+        'morning-calendar',
         `morning-calendar:${key}`,
         'calendar',
         Date.parse(event.start),
@@ -452,6 +466,7 @@ export function selectMorningStack(input: {
 
   const calendarFindings = (input.calendarFindings ?? []).map((finding) => {
     const candidate = moment(
+      'conflict-proposal',
       finding.source.key,
       'event',
       Date.parse(finding.startsAt),
@@ -481,6 +496,7 @@ export function selectMorningStack(input: {
   // The saved shell carries no provider details. Chat resolves the exact selected source.
   const calendarChanges = (input.calendarChanges ?? []).map(({ key, startsAt }) =>
     moment(
+      'change-digest',
       key,
       'event',
       Date.parse(startsAt),
@@ -502,6 +518,7 @@ export function selectMorningStack(input: {
       const { title, detail, ...source } = schoolPickupDisplay(row);
       const due = new Date(row.pickupAt);
       const candidate = moment(
+        'morning-school-pickup',
         morningSchoolPickupKey(row),
         'school',
         +due,
@@ -526,6 +543,7 @@ export function selectMorningStack(input: {
     .map(({ item, source }) => {
       const due = new Date(source.endsAt);
       const candidate = moment(
+        'morning-school-care',
         morningSchoolCareKey({ item, source }),
         'school',
         +due,
@@ -558,6 +576,7 @@ export function selectMorningStack(input: {
   const weatherMoments = input.morningWeather.map(({ item, evidence }) => {
     const startsAt = new Date(evidence.eventStartsAt);
     const candidate = moment(
+      'weather-impact',
       morningWeatherCardId(today, evidence.occurrence),
       'weather',
       +startsAt,
@@ -617,7 +636,7 @@ export function selectMorningStack(input: {
       morningCalendarBirthdayKey(item.birthdaySource),
       item,
       timeZone,
-      'occasion-lead',
+      'morning-calendar-birthday',
       1,
     );
     return {
@@ -632,6 +651,7 @@ export function selectMorningStack(input: {
   const giftIdeas = input.giftIdea
     ? [
         moment(
+          'occasion-lead',
           morningGiftIdeaKey(input.giftIdea),
           'occasion',
           civilMidnight(input.giftIdea.due, timeZone),
@@ -651,6 +671,7 @@ export function selectMorningStack(input: {
   const giftThanks = input.giftThanks
     ? [
         moment(
+          'thank-you',
           morningGiftThanksKey(input.giftThanks),
           'occasion',
           civilMidnight(input.giftThanks.arrival, timeZone),
@@ -677,6 +698,7 @@ export function selectMorningStack(input: {
     const urgency =
       item.deadline === today ? 1 : Math.max(0.5, horizonUrgency(new Date(due), now, 'digest'));
     const candidate = moment(
+      'rsvp-pending',
       item.momentKey,
       'invitation',
       due,
@@ -708,6 +730,7 @@ export function selectMorningStack(input: {
     const { title, detail, date, precision, source } = schoolDeadlineDisplay(item);
     const due = civilMidnight(date, timeZone);
     const candidate = moment(
+      'school-form-deadline',
       schoolDeadlineMomentKey(item),
       'school',
       due,
@@ -774,7 +797,27 @@ export function selectMorningStack(input: {
       return true;
     })
     .slice(0, MAX_MORNING_STACK_CARDS);
+  const selectedIds = new Set(selected.map(({ part }) => part.data.id));
+  const candidates = new Map<string, (typeof ranked)[number]>();
+  for (const candidate of ranked) {
+    const id = candidate.part.data.id;
+    const previous = candidates.get(id);
+    if (!previous || (input.rankingV2 && previous.score <= 0 && candidate.score > 0))
+      candidates.set(id, candidate);
+  }
+  const counts = new Map<MorningStackActivityKind, MorningStackCandidateCounts[number]>();
+  for (const [id, candidate] of candidates) {
+    const kind = candidate.activityKind;
+    const row = counts.get(kind) ?? { kind, produced: 0, capacityHeld: 0, scoreHeld: 0 };
+    row.produced++;
+    if (!selectedIds.has(id)) {
+      if (input.rankingV2 && candidate.score <= 0) row.scoreHeld++;
+      else row.capacityHeld++;
+    }
+    counts.set(kind, row);
+  }
   return {
+    activity: [...counts.values()],
     cards: selected.map(({ part }) => part),
     calendarLeadKeys: selected.flatMap(({ calendarLeadKey }) =>
       calendarLeadKey ? [calendarLeadKey] : [],

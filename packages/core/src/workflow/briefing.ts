@@ -32,6 +32,7 @@ import type {
   BriefingSchoolPickupPublication,
   BriefingSchoolPickupReader,
   HouseholdCalendarConsumerLink,
+  MorningStackCandidateCounts,
   NewsBriefingResult,
 } from '@assistant/persistence';
 import {
@@ -567,6 +568,7 @@ export interface BriefingResult {
   personalOccasions?: number;
   openCommitments?: number;
   morningStackCount?: number;
+  morningStackActivity?: MorningStackCandidateCounts;
 }
 
 export interface CalendarConflict {
@@ -1502,6 +1504,7 @@ async function composeBriefing(
       if (saved) {
         result.delivered = true;
         result.morningStackCount = saved.morningStackCount;
+        result.morningStackActivity = saved.morningStackActivity;
         result.outcome = { kind: 'delivered', messageId: saved.messageId };
         return result;
       }
@@ -2242,8 +2245,8 @@ async function composeBriefing(
     }
     let calendarFindings: RankedCalendarFinding[] = [];
     const inactiveCalendarFindings = new Set<string>();
-    const selectStack = () =>
-      morningStack
+    const selectStack = () => {
+      const selection = morningStack
         ? selectMorningStack({
             rankingV2,
             now,
@@ -2268,7 +2271,10 @@ async function composeBriefing(
             schoolDeadlines: rankingV2 ? schoolDeadlines : [],
             displayEvent: displayCalendarEvent,
           })
-        : { cards: [], calendarLeadKeys: [] };
+        : { cards: [], calendarLeadKeys: [], activity: [] };
+      if (morningStack) result.morningStackActivity = selection.activity;
+      return selection;
+    };
     const outdoorEvents = visibleOutdoorForecastEvents(
       outdoorCalendar?.events ?? [],
       now,
@@ -3111,7 +3117,9 @@ async function composeBriefing(
             ].filter((section): section is BriefingSection => section !== undefined)
           : []),
       ],
-      ...(morningStack ? { morningStackCount: stack.cards.length } : {}),
+      ...(morningStack
+        ? { morningStackCount: stack.cards.length, morningStackActivity: stack.activity }
+        : {}),
     });
     let card = buildCard();
 
@@ -3252,6 +3260,11 @@ async function composeBriefing(
           stack = current;
           result.composedFallback = true;
           lead = fallbackLead();
+        } else if (!isDeepStrictEqual(current.activity, stack.activity)) {
+          // A held candidate can disappear without changing any visible card.
+          stack = current;
+          card = buildCard();
+          parts[0] = { type: 'data-card', data: card };
         }
       }
       if (refreshPickup || refreshCare || outdoorCalendar || result.composedFallback) {
@@ -3629,6 +3642,8 @@ async function composeBriefing(
       result.morningStackCount = publicationReceipt.replayed
         ? publicationReceipt.morningStackCount
         : stack.cards.length;
+    if (publicationReceipt.replayed)
+      result.morningStackActivity = publicationReceipt.morningStackActivity;
     if (publicationReceipt.messageId)
       result.outcome = { kind: 'delivered', messageId: publicationReceipt.messageId };
     // A household coverage review belongs in the scheduled stack. An independently
