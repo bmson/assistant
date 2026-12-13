@@ -31,8 +31,8 @@ import {
   FirestorePulseCardRatingRepository,
   FirestorePulseRepository,
   FirestoreSettingsRepository,
-  firestorePulseCostPublications,
 } from '@assistant/firestore';
+import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
 import {
   GOOGLE_CALENDAR_READ_SCOPE,
   type GoogleCalendarConnectionRepository,
