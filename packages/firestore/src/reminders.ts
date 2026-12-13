@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   type AppendMessageInput,
+  currentSnoozedReminderText,
   REMINDER_SCHEDULE_PREFIX,
   type Records,
   type ReminderDeliveryInput,
@@ -9,12 +10,20 @@ import {
   type ReminderRepository,
   reminderScheduleIsActive,
   reminderScheduleTemplate,
+  SNOOZED_REMINDER_SCHEDULE_PREFIX,
+  savedReminderMessageParts,
   type TaskLease,
 } from '@assistant/persistence';
 import { messageRecord } from './messages.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { decodeRecord, encodeRecord, type InstallationStore } from './store.js';
+
+export function reminderDeliveryReceiptKey(reminderId: string, occurrenceId: string) {
+  return createHash('sha256')
+    .update(JSON.stringify([reminderId, occurrenceId]))
+    .digest('hex');
+}
 
 /** Cancellation and durable delivery serialize on the same schedule document. */
 export class FirestoreReminderRepository implements ReminderRepository {
@@ -94,9 +103,7 @@ export class FirestoreReminderRepository implements ReminderRepository {
       !input.occurrenceId
     )
       throw new Error('Invalid reminder delivery');
-    const key = createHash('sha256')
-      .update(JSON.stringify([input.reminderId, input.occurrenceId]))
-      .digest('hex');
+    const key = reminderDeliveryReceiptKey(input.reminderId, input.occurrenceId);
     const messageId = randomUUID();
     const scheduleRef = this.store.doc('schedules', input.reminderId);
     return this.store.db.runTransaction(async (tx) => {
@@ -135,7 +142,27 @@ export class FirestoreReminderRepository implements ReminderRepository {
         lease.lockedUntil <= now
       )
         return null;
-      const message = messageRecord(input.message, messageId, now);
+      const template = reminderScheduleTemplate(row.taskTemplate);
+      let messageInput = input.message;
+      if (row.name.startsWith(SNOOZED_REMINDER_SCHEDULE_PREFIX)) {
+        if (
+          typeof template.snoozedReminderMessageId !== 'string' ||
+          typeof template.snoozedReminderSourceScheduleId !== 'string'
+        )
+          return null;
+        const [parent, original] = await tx.getAll(
+          this.store.doc('messages', template.snoozedReminderMessageId),
+          this.store.doc('schedules', template.snoozedReminderSourceScheduleId),
+        );
+        const text = currentSnoozedReminderText(
+          row,
+          decodeRecord<Records['messages'] | undefined>(parent?.data()),
+          decodeRecord<Records['schedules'] | undefined>(original?.data()),
+        );
+        if (!text || template.conversationId !== messageInput.conversationId) return null;
+        messageInput = { ...messageInput, text, parts: savedReminderMessageParts(lease.id, text) };
+      }
+      const message = messageRecord(messageInput, messageId, now);
       tx.create(this.store.doc('messages', messageId), encodeRecord(message));
       tx.create(this.store.doc('reminderDeliveries', key), {
         scheduleId: row.id,
@@ -144,7 +171,6 @@ export class FirestoreReminderRepository implements ReminderRepository {
         messageId,
         createdAt: now,
       });
-      const template = reminderScheduleTemplate(row.taskTemplate);
       tx.update(scheduleRef, {
         updatedAt: now,
         ...(template.reminderKind === 'once' || template.reminderKind === 'event_completion'
@@ -194,6 +220,11 @@ export class FirestoreReminderDeliveryRepository implements ReminderDeliveryRepo
         text: input.text,
       },
     });
-    return messageId ? { delivered: true, conversationId, messageId } : { delivered: false };
+    if (!messageId) return { delivered: false };
+    const message = await this.store.doc('messages', messageId).get();
+    const text: unknown = message.get('text');
+    return message.get('hiddenAt') === null && typeof text === 'string'
+      ? { delivered: true, conversationId, messageId, text }
+      : { delivered: false };
   }
 }

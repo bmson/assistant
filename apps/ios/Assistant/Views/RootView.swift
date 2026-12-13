@@ -290,19 +290,20 @@ struct RootView: View {
                 model.returnToChat()
             }
         }
-        .alert(model.mailNotificationReceipt?.title ?? (model.notificationDeliveryFeedback != nil ? "Delivery notice" : "Commitment"), isPresented: Binding(
-            get: { model.mailNotificationReceipt != nil || model.commitmentNotificationFeedback != nil || model.notificationDeliveryFeedback != nil },
+        .alert(model.mailNotificationReceipt?.title ?? (model.notificationReminderFeedback != nil ? "Reminder" : model.notificationDeliveryFeedback != nil ? "Delivery notice" : "Commitment"), isPresented: Binding(
+            get: { model.mailNotificationReceipt != nil || model.commitmentNotificationFeedback != nil || model.notificationDeliveryFeedback != nil || model.notificationReminderFeedback != nil },
             set: {
                 if !$0 {
                     model.mailNotificationReceipt = nil
                     model.commitmentNotificationFeedback = nil
                     model.notificationDeliveryFeedback = nil
+                    model.notificationReminderFeedback = nil
                 }
             }
         )) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(model.mailNotificationReceipt?.message ?? model.notificationDeliveryFeedback ?? model.commitmentNotificationFeedback ?? "")
+            Text(model.mailNotificationReceipt?.message ?? model.notificationReminderFeedback ?? model.notificationDeliveryFeedback ?? model.commitmentNotificationFeedback ?? "")
         }
         .onReceive(NotificationManager.shared.$pendingDestination.compactMap { $0 }) { destination in
             Task {

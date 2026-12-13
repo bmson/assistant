@@ -89,6 +89,7 @@ export interface SavedMessageNotificationTarget {
   agentId: string;
   conversationId: string;
   messageId: string;
+  reminderOccurrenceActions?: true;
 }
 
 export function isSavedNotificationMessageId(

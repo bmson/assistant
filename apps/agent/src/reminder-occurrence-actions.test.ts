@@ -1,0 +1,298 @@
+import { randomUUID } from 'node:crypto';
+import { reminderOccurrences } from '@assistant/application/reminder-occurrences';
+import { claimTask, runDueSchedules } from '@assistant/core';
+import {
+  assertPostgresInstallationOwner,
+  conversations,
+  createPostgresExecutionPersistence,
+  createPostgresScheduleRepository,
+  type Db,
+  messages,
+  postgresReminderOccurrenceActions,
+  schedules,
+} from '@assistant/db';
+import { exportWorkspaceSnapshot } from '@assistant/db/workspace-migration';
+import {
+  createFirestoreExecutionPersistence,
+  FirestoreScheduleRepository,
+  firestoreReminderOccurrenceActions,
+} from '@assistant/firestore';
+import {
+  type Records,
+  type ReminderOccurrenceTarget,
+  reminderFollowUpScheduleId,
+  reminderOccurrenceOperation,
+} from '@assistant/persistence';
+import { and, eq } from 'drizzle-orm';
+import { expect, it, vi } from 'vitest';
+import { runCodeJob } from '../../../packages/core/src/memory/jobs.js';
+import { decodeRecord, encodeRecord } from '../../../packages/firestore/src/store.js';
+import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import { importWorkspaceBundle } from '../../../packages/firestore/src/workspace-migration.js';
+import { notifyOwnerByPush } from '../../../packages/modules/src/push/channel.js';
+import { capturePush, replayAmbientSleepAdmission } from './capture-push.fixture.js';
+import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+
+const hour = 3_600_000;
+const text = 'Check the fictional rehearsal booking.';
+const space = { provider: 'synthetic', model: 'fixture', dimensions: 1536, revision: '1' };
+
+for (const driver of ['postgres', 'firestore'] as const) {
+  it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+    `settles an exact reminder occurrence, fixed wake and delivery race on ${driver}`,
+    async () => {
+      if (!process.env.ASSISTANT_TEST_TARGET_TOKEN) throw new Error('Disposable target required');
+      let now = new Date('2026-12-20T12:00:00.000Z');
+      const sql = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
+      const store = driver === 'firestore' ? emulatorStore(() => now) : null;
+      const db = sql?.db;
+      vi.useFakeTimers({ toFake: ['Date'] });
+      function at(next: Date) {
+        now = next;
+        vi.setSystemTime(next);
+      }
+      at(now);
+      try {
+        const firestore = () => {
+          if (!store) throw new Error('Missing store');
+          return store;
+        };
+        const owner = db ? await assertPostgresInstallationOwner(db) : randomUUID();
+        const chat = {
+          id: randomUUID(),
+          agentId: owner,
+          channel: 'chat' as const,
+          trust: 'owner' as const,
+          title: 'Fictional schedule chat',
+          isPrimary: true,
+          createdAt: now,
+          updatedAt: now,
+        };
+        if (db) {
+          await db.update(schedules).set({ enabled: false });
+          await db.insert(conversations).values(chat);
+        } else {
+          if (!store) throw new Error('Missing store');
+          await store
+            .doc('agents', owner)
+            .set({ id: owner, name: 'Fictional owner', timezone: 'UTC' });
+          await store.doc('conversations', chat.id).set(encodeRecord(chat));
+        }
+
+        const persistence = db
+          ? createPostgresExecutionPersistence(db)
+          : createFirestoreExecutionPersistence(firestore(), owner, space);
+        const scheduler = db
+          ? createPostgresScheduleRepository(db)
+          : new FirestoreScheduleRepository(firestore());
+        const actions = reminderOccurrences(
+          db
+            ? postgresReminderOccurrenceActions(db, () => now)
+            : firestoreReminderOccurrenceActions(firestore()),
+          owner,
+        );
+        const readSchedule = async (id: string) =>
+          db
+            ? (await db.select().from(schedules).where(eq(schedules.id, id)))[0]
+            : decodeRecord<Records['schedules'] | undefined>(
+                (await firestore().doc('schedules', id).get()).data(),
+              );
+        const readMessage = async (id: string) =>
+          db
+            ? (await db.select().from(messages).where(eq(messages.id, id)))[0]
+            : decodeRecord<Records['messages'] | undefined>(
+                (await firestore().doc('messages', id).get()).data(),
+              );
+        const notifications: Array<
+          Parameters<NonNullable<Parameters<typeof runCodeJob>[0]['notifyOwner']>>[0]
+        > = [];
+        const pushes: string[] = [];
+        const notifyOwner: NonNullable<Parameters<typeof runCodeJob>[0]['notifyOwner']> = async (
+          input,
+        ) => {
+          notifications.push(input);
+          const outcome = await notifyOwnerByPush(
+            {
+              owner: async () => ({ id: owner, name: 'Fictional owner', timezone: 'UTC' }),
+              apns: capturePush(pushes),
+              notificationOutbox: persistence.notificationOutbox,
+              devices: {
+                listActive: async () => [{ token: 'synthetic-reminder', environment: 'sandbox' }],
+                invalidate: async () => {},
+              },
+              admitAmbientSleepWindow: replayAmbientSleepAdmission(
+                persistence.nudgePolicy,
+                { id: owner, timezone: 'UTC' },
+                () => now,
+              ),
+            },
+            input,
+          );
+          expect(outcome.legs).toEqual([{ channel: 'push', status: 'delivered' }]);
+          return outcome;
+        };
+        const runtime = { db: (db ?? {}) as Db, router: {} as never, persistence, notifyOwner };
+        const runTask = async (taskId: string) => {
+          const task = await claimTask(persistence.tasks, taskId);
+          if (!task) throw new Error('Missing scheduled task lease');
+          return runCodeJob(runtime, 'reminder.notify', task);
+        };
+        const due = () => runDueSchedules(scheduler, 'UTC', { now, isJobEnabled: () => true });
+        async function parent() {
+          const schedule = await scheduler.ensure({
+            agentId: owner,
+            name: `reminder:test-${randomUUID()}`,
+            cron: '0 0 * * *',
+            nextRunAt: now,
+            taskTemplate: {
+              type: 'scheduled',
+              job: 'reminder.notify',
+              reminderKind: 'recurring',
+              reminderText: text,
+              conversationId: chat.id,
+            },
+          });
+          const [tick] = await due();
+          if (!tick) throw new Error('Expected original scheduled occurrence');
+          await runTask(tick.taskId);
+          const target = notifications.at(-1)?.savedMessageTarget;
+          if (!target?.reminderOccurrenceActions)
+            throw new Error('Expected committed actionable notification');
+          const after = await readSchedule(schedule.id);
+          return { target, schedule, after };
+        }
+        const choice = (target: ReminderOccurrenceTarget, decision: 'snooze' | 'done') => ({
+          decision,
+          operationId: reminderOccurrenceOperation(target, decision),
+        });
+
+        const a = await parent();
+        const snooze = choice(a.target, 'snooze');
+        const done = choice(a.target, 'done');
+        const payload = JSON.parse(pushes.at(-1) ?? '{}');
+        expect(payload).toMatchObject({
+          aps: { category: 'ASSISTANT_REMINDER_OCCURRENCE' },
+          agentId: owner,
+          conversationId: chat.id,
+          messageId: a.target.messageId,
+          reminderSnoozeOperationId: snooze.operationId,
+          reminderDoneOperationId: done.operationId,
+        });
+        expect(await actions.decide({ ...a.target, agentId: randomUUID() }, snooze)).toBeNull();
+        expect(await actions.decide({ ...a.target, messageId: randomUUID() }, snooze)).toBeNull();
+        expect(
+          await actions.decide(a.target, { ...snooze, operationId: done.operationId }),
+        ).toBeNull();
+        const [first, duplicate] = await Promise.all([
+          actions.decide(a.target, snooze),
+          actions.decide(a.target, snooze),
+        ]);
+        const wake = new Date(+now + hour);
+        expect(first).toMatchObject({ wakeAt: wake.toISOString() });
+        expect(duplicate).toEqual(first);
+        const child = await readSchedule(reminderFollowUpScheduleId(a.target));
+        expect(child?.nextRunAt).toEqual(wake);
+        expect(child?.taskTemplate).toMatchObject({ reminderText: 'Snoozed reminder' });
+        expect(JSON.stringify(child?.taskTemplate)).not.toContain(text);
+        expect(await readSchedule(a.schedule.id)).toEqual(a.after);
+        at(wake);
+        const [queued] = await due();
+        if (!queued) throw new Error('Expected only the one snoozed follow-up');
+        const alreadyRunning = await claimTask(persistence.tasks, queued.taskId);
+        if (!alreadyRunning) throw new Error('Expected a live follow-up lease before Done');
+        const before = pushes.length;
+        const completion = await actions.decide(a.target, done);
+        expect(completion).toMatchObject({ decision: 'done', wakeAt: null });
+        expect(await actions.decide(a.target, done)).toEqual(completion);
+        await runCodeJob(runtime, 'reminder.notify', alreadyRunning);
+        expect(pushes).toHaveLength(before);
+        expect(await actions.decide(a.target, snooze)).toEqual(first);
+        expect(await actions.read(a.target, snooze.operationId)).toEqual(first);
+        expect(await readSchedule(a.schedule.id)).toEqual(a.after);
+
+        const b = await parent();
+        const bSnooze = choice(b.target, 'snooze');
+        const later = await actions.decide(b.target, bSnooze);
+        expect(later).toMatchObject({ wakeAt: new Date(+now + hour).toISOString() });
+        at(new Date(+now + hour));
+        const [woke] = await due();
+        if (!woke) throw new Error('Expected one successful follow-up');
+        await runTask(woke.taskId);
+        expect(JSON.parse(pushes.at(-1) ?? '{}')).toMatchObject({
+          aps: { category: 'ASSISTANT_UPDATE', alert: { body: text } },
+        });
+        expect(await actions.decide(b.target, choice(b.target, 'done'))).toBeNull();
+        expect(await actions.read(b.target, bSnooze.operationId)).toEqual(later);
+        if (sql && process.env.FIRESTORE_EMULATOR_HOST) {
+          const imported = emulatorStore(() => now);
+          try {
+            const target = {
+              projectId: 'demo-assistant-test',
+              databaseId: '(default)',
+              installationId: imported.installationId,
+            };
+            const bundle = await exportWorkspaceSnapshot({
+              databaseUrl: sql.databaseUrl,
+              agentId: owner,
+              target,
+              tables: ['agents', 'conversations', 'tasks', 'messages', 'schedules'],
+            });
+            await importWorkspaceBundle(imported, bundle, {
+              sourceAgentId: owner,
+              target,
+              mode: 'write',
+            });
+            await expect(
+              firestoreReminderOccurrenceActions(imported).read(b.target, bSnooze.operationId),
+            ).resolves.toEqual(later);
+            expect((await imported.collection('reminderDeliveries').get()).size).toBe(0);
+          } finally {
+            await disposeStore(imported);
+          }
+        }
+
+        const c = await parent();
+        const cChoice = choice(c.target, 'snooze');
+        await actions.decide(c.target, cChoice);
+        const old = await readMessage(c.target.messageId);
+        expect(old).toBeDefined();
+        if (db)
+          await db
+            .update(messages)
+            .set({ hiddenAt: now })
+            .where(and(eq(messages.conversationId, chat.id), eq(messages.id, c.target.messageId)));
+        else await firestore().doc('messages', c.target.messageId).update({ hiddenAt: now });
+        expect(await actions.read(c.target, cChoice.operationId)).toBeNull();
+        expect(await actions.decide(c.target, choice(c.target, 'done'))).toBeNull();
+        if (db)
+          await db
+            .delete(messages)
+            .where(and(eq(messages.conversationId, chat.id), eq(messages.id, c.target.messageId)));
+        else await firestore().doc('messages', c.target.messageId).delete();
+        expect(await actions.read(c.target, cChoice.operationId)).toBeNull();
+
+        const sent = pushes.length;
+        at(new Date(+now + hour));
+        const [withdrawn] = await due();
+        if (!withdrawn) throw new Error('Expected the already queued reference-only schedule');
+        await runTask(withdrawn.taskId);
+        expect(pushes).toHaveLength(sent);
+
+        const completed = await parent();
+        const initialDone = choice(completed.target, 'done');
+        expect(await actions.decide(completed.target, initialDone)).toMatchObject({
+          decision: 'done',
+        });
+        expect(
+          await actions.decide(completed.target, choice(completed.target, 'snooze')),
+        ).toBeNull();
+        expect(await readSchedule(reminderFollowUpScheduleId(completed.target))).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+        if (sql) await sql.close();
+        if (store) await disposeStore(store);
+      }
+    },
+    60_000,
+  );
+}
