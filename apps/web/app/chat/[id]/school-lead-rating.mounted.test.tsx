@@ -6,6 +6,8 @@ import { pulseCardRatingAction } from '../pulse-rating-actions';
 import { ResponseCards } from './response-card';
 
 vi.mock('../pulse-rating-actions', () => ({ pulseCardRatingAction: vi.fn() }));
+vi.mock('../news-feedback-actions', () => ({ newsStoryFeedbackAction: vi.fn() }));
+vi.mock('../bill-notice-actions', () => ({ savedBillNoticeAction: vi.fn() }));
 
 it('reads feedback only for the independently identified saved care lead cards', async () => {
   const conversationId = '00000000-0000-4000-8000-000000000001';
