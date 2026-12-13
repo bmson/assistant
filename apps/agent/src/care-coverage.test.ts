@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { handleChatTurn } from '@assistant/application';
 import { createGoogleHouseholdCalendarService } from '@assistant/application/google-household-calendar';
+import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import { createSchoolRhythmService } from '@assistant/application/school-rhythm';
 import { savedPulseDeliveriesView } from '@assistant/application/tasks';
 import { createWeeklyCarePlanService } from '@assistant/application/weekly-care-plan';
@@ -45,7 +46,9 @@ import {
   createFirestoreSchoolRhythmRepository,
   createFirestoreWeeklyCarePlanRepository,
   FirestoreApplicationChatPersistence,
+  FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
+  firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
   prepareRestoredHouseholdCalendarConsent as prepareFirestoreCalendarConsent,
   readFirestoreSavedBriefing,
@@ -1750,6 +1753,59 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             const afterLead = new Date(+leadAt + 60_000);
             expect(await gapClaims(afterLead)).toEqual([expectedGapClaim(fridayGapKey)]);
             expect(await gapClaims(afterLead, randomUUID())).toEqual([]);
+            const ratings = actualStore && new FirestorePulseCardRatingRepository(actualStore);
+            const leadGap = message && {
+              agentId: ownerId,
+              conversationId: message.conversationId,
+              messageId: message.id,
+              cardId: `break-coverage:${fridayGapKey}`,
+            };
+            if (actualStore && ratings && leadGap && leadCase === 'timely') {
+              const choice = {
+                verdict: 'not_useful' as const,
+                expectedRevision: 0,
+                reason: 'already_knew' as const,
+                operationId: randomUUID(),
+              };
+              const rated = await ratings.rating(leadGap, choice);
+              expect(rated).toMatchObject({
+                receipt: { verdict: 'not_useful', revision: 1 },
+                feedback: { reason: 'already_knew', operationId: choice.operationId },
+              });
+              expect(await ratings.rating(leadGap, choice)).toEqual(rated);
+              expect(
+                await ratings.rating({ ...leadGap, agentId: randomUUID() }, choice),
+              ).toBeNull();
+              const closureKey = createHash('sha256')
+                .update(JSON.stringify(['school-closure', childId, friday]))
+                .digest('hex');
+              expect(
+                await ratings.rating({
+                  ...leadGap,
+                  cardId: `school-closure:${closureKey}`,
+                }),
+              ).toMatchObject({ receipt: { revision: 0, verdict: null } });
+              expect(
+                await pulseCardRatingsView(
+                  firestorePulseCardRatings(actualStore),
+                  ownerId,
+                  afterLead,
+                ),
+              ).toContainEqual({
+                label: 'School break coverage',
+                eligible: 1,
+                rated: 1,
+                useful: 0,
+              });
+            } else if (sql) {
+              expect(message?.parts).not.toEqual(
+                expect.arrayContaining([
+                  expect.objectContaining({
+                    data: expect.objectContaining({ pulseRatingAvailable: true }),
+                  }),
+                ]),
+              );
+            }
 
             const reminderAt = new Date('2026-11-20T16:00:00Z');
             const reminderCursor = `school-care-reminder-v1:${ownerId}`;
@@ -1839,8 +1895,28 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               };
               await rewriteReceipt(message.id);
               expect(await gapClaims(afterReminder)).toEqual([]);
+              if (ratings && leadGap) {
+                expect(
+                  await ratings.rating({
+                    ...leadGap,
+                    messageId: followUp.id,
+                    cardId: `break-coverage:${fridayReminderKey}`,
+                  }),
+                ).toBeNull();
+              }
               await rewriteReceipt(followUp.id);
               expect(await gapClaims(afterReminder)).toEqual([expectedGapClaim(fridayReminderKey)]);
+              if (ratings && leadGap) {
+                const target = {
+                  ...leadGap,
+                  messageId: followUp.id,
+                  cardId: `break-coverage:${fridayReminderKey}`,
+                };
+                expect(await ratings.rating(target)).toMatchObject({
+                  receipt: { revision: 0, verdict: null },
+                });
+                expect(await ratings.rating({ ...target, cardId: leadGap.cardId })).toBeNull();
+              }
             }
             await reminderRun.executor.weeklyReviewJob?.(reminderRun.task);
             expect(await readReminder()).toEqual(reminder);
@@ -1879,6 +1955,19 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 ),
                 { mode: 0o600 },
               );
+            }
+            if (ratings && leadGap) {
+              await savePlan(null);
+              expect(await ratings.rating(leadGap)).toBeNull();
+              const [followUp] = reminder.summaries;
+              if (!followUp) throw new Error('Missing saved follow-up');
+              expect(
+                await ratings.rating({
+                  ...leadGap,
+                  messageId: followUp.id,
+                  cardId: `break-coverage:${fridayReminderKey}`,
+                }),
+              ).toBeNull();
             }
             return;
           }

@@ -44,6 +44,7 @@ import {
   savedMorningSourceRatingRows,
 } from './morning-source-ratings.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
+import { liveSchoolLeadRatingKeys, type SchoolLeadRatingProof } from './school-lead-ratings.js';
 import { decodeRecord, type InstallationStore } from './store.js';
 import {
   liveWeeklyRenewalRatingKeys,
@@ -58,6 +59,7 @@ type ScheduledRating = PulseCardRatingState & {
   morningSourceProof?: MorningSourceRatingProof;
   weeklyRenewalSource?: WeeklyRenewalRatingSource;
   eveningWeatherProof?: EveningWeatherRatingProof;
+  schoolLeadProof?: SchoolLeadRatingProof;
 };
 
 export type ScheduledCardRatings = {
@@ -331,6 +333,10 @@ export async function readScheduledCardRatings(
   ];
   if (binding.cards.length !== selected.length || !selected.length) return [];
   const liveWeekly = weekly ? await liveWeeklyRenewalRatingKeys(tx, store, binding, weekly) : null;
+  const liveSchoolLeads =
+    binding.source === 'school-care-lead'
+      ? await liveSchoolLeadRatingKeys(tx, store, agentId, task, message, binding, primary)
+      : null;
 
   if (binding.source === 'morning-stack') {
     if (briefingMessageKey(binding.taskId) !== message.id || !scheduledBriefingIdentity(task))
@@ -470,6 +476,7 @@ export async function readScheduledCardRatings(
       ('ordinarySource' in entry && !liveSources?.has(cardId)) ||
       ('eveningWeather' in entry && !liveWeather?.has(cardId)) ||
       (binding.source === 'weekly-renewal' && !liveWeekly?.has(cardId)) ||
+      (binding.source === 'school-care-lead' && !liveSchoolLeads?.has(cardId)) ||
       (kind === 'change-digest' && !liveChanges.has(cardId)) ||
       (kind === 'conflict-proposal' && !savedConflicts.has(cardId)) ||
       (giftKeys.includes(cardId) && !liveGifts?.has(cardId)) ||
