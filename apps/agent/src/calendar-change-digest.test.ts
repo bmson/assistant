@@ -738,13 +738,27 @@ describe('D2 through the normal schedule and code job', () => {
               readFirestoreMorningCalendarChanges(tx, firestore, id, nextMorning),
             );
             expect(eligible).toEqual([{ key: change?.key, startsAt: instant(replacementAt) }]);
-            await firestore
-              .collection('proactiveMoments')
-              .doc(randomUUID())
-              .set({
-                agentId: id,
-                momentKey: `calendar-moved:${school}:${old.providerEventId}:${instant(replacementAt)}`,
-              });
+            const pulse = persistence.pulse;
+            if (!pulse) throw new Error('Missing Firestore Pulse repository');
+            const noticeAt = new Date(checkedAt + 1);
+            const notice = await pulse.admitNotice({
+              agentId: id,
+              now: noticeAt,
+              observationFence: await pulse.observationFence(id),
+              pacing: {
+                gapSince: new Date(+noticeAt - 60 * minute),
+                windowSince: new Date(+noticeAt - 24 * 60 * minute),
+                dailyCap: 5,
+              },
+              moment: {
+                kind: 'calendar-moved',
+                key: `calendar-moved:${school}:${old.providerEventId}:${instant(replacementAt)}`,
+                summary: 'Fixture practice moved.',
+              },
+              notice: { text: 'Fixture practice moved.', extraParts: [] },
+            });
+            if (notice.status !== 'persisted') throw new Error('Missing saved Pulse notice');
+            expect((await firestore.doc('messages', notice.messageId).get()).exists).toBe(true);
             expect(
               await firestore.db.runTransaction((tx) =>
                 readFirestoreMorningCalendarChanges(tx, firestore, id, nextMorning),

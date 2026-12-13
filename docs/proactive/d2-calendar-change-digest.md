@@ -10,6 +10,8 @@ D2 reads explicitly selected detail calendars on the connected personal account 
 
 An incomplete window or absent event establishes no cancellation. The reader follows pages within its budget and verifies missing prior occurrences by exact ID when possible. A source revision requires an authoritative update time and revision identifier. Unorderable revisions and cancellation stubs missing those fields are held pending positive evidence. Provider errors and exhausted page budgets report partial coverage. Provider outages and arbitrary owner cron settings can exceed the latency target.
 
+The ranked Morning Stack on Firestore uses the next upcoming time affected by a verified move. Once the original time passes, a replacement more than 24 hours away can enter the Stack if the matching Pulse notice has not already been saved. The change keeps its source revision and original before-and-after details.
+
 Run the following from an isolated checkout with a disposable PostgreSQL target and a loopback Firestore emulator. The standalone browser check uses a synthetic owner session and the same web artifact layout as the container.
 
 ```sh
