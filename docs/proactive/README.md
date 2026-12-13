@@ -210,6 +210,8 @@ H3 Activity verifies ranked Morning Briefing weather, commitment and invoice del
 
 Activity reports Apple Push acknowledgments, terminal skips or failures, and unknown outcomes by kind for saved scheduled Pulse cards with exact push targets. A settled outbox leg must match the owner, task, conversation and saved message. Multiple devices count once. Initial alert holds, in-app delivery and model spend have their own evidence. Device display remains unverified.
 
+Activity also counts one push outcome per saved Morning Briefing, including briefings whose alert opens a shipment card. Older, absent or ambiguous outbox receipts remain unknown. The combined Evening Look-ahead stays in Chat.
+
 On Firestore, Activity groups new reminder holds under Scheduled reminders when the ambient policy checked the exact saved occurrence. The in-app reminder remains visible when quiet hours, the sleep window or the daily alert limit hold the phone alert. Older evaluations without that link stay in the unlinked count.
 
 The reminder push results show one outcome per saved reminder. Exact settled push receipts can confirm Apple Push acknowledgment, a send-time sleep-window skip, or another final skip or failure. Missing, ambiguous and legacy receipts without the saved reminder link remain unknown. Initial policy holds keep their own count.

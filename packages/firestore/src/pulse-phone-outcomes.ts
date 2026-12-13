@@ -3,20 +3,23 @@ import {
   isPulseReviewNotificationCard,
   notificationDeliveryKey,
   notificationOutboxDeliveryKey,
-  notificationOutboxLegId,
   type PulseRatingKind,
   type Records,
   savedLeaveTripPhoneDeliveryKey,
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
-import { decodeRecord, documentKey, type InstallationStore } from './store.js';
-
-type Outcome = 'acknowledged' | 'skipped' | 'failed' | 'unknown';
+import {
+  exactSettledPushLeg,
+  type SettledPushCounts,
+  type SettledPushOutcome,
+  settledPushLegFields,
+  summarizeSettledPushLegs,
+} from './settled-push-outcomes.js';
+import type { InstallationStore } from './store.js';
 
 export type PulsePhoneOutcomeCounts = {
   kind: PulseRatingKind;
-  saved: number;
-} & Record<Outcome, number>;
+} & SettledPushCounts;
 
 type Target = {
   kind: PulseRatingKind;
@@ -99,44 +102,10 @@ function settledPush(
   owner: string,
   target: Target,
   asOf: Date,
-): Outcome {
-  const legKey: unknown = leg.get('legKey');
-  if (typeof legKey !== 'string' || !/^push:[a-f0-9]{64}$/u.test(legKey)) return 'unknown';
-  const legId = notificationOutboxLegId(owner, key, legKey);
-  const created = decodeRecord<Date | undefined>(leg.get('createdAt'));
-  const finished = decodeRecord<Date | undefined>(leg.get('finishedAt'));
-  const attempts: unknown = leg.get('attempts');
-  if (
-    leg.get('id') !== legId ||
-    leg.id !== documentKey(legId) ||
-    leg.get('agentId') !== owner ||
-    leg.get('deliveryKey') !== key ||
-    leg.get('payload.urgency') !== 'ambient' ||
-    !matchesTarget(leg, target, owner) ||
-    !(created instanceof Date && finished instanceof Date) ||
-    !(target.message.createdAt <= created && created <= finished && finished < asOf) ||
-    typeof attempts !== 'number' ||
-    !Number.isSafeInteger(attempts) ||
-    attempts < 1 ||
-    leg.get('retryable') !== false ||
-    leg.get('leaseToken') !== null ||
-    leg.get('leaseUntil') !== null
-  )
-    return 'unknown';
-
-  const status: unknown = leg.get('status');
-  const acknowledgment: unknown = leg.get('providerMessageId');
-  if (status === 'skipped' || status === 'failed')
-    return acknowledgment === null ? status : 'unknown';
-  return status === 'delivered' && typeof acknowledgment === 'string' && acknowledgment.trim()
-    ? 'acknowledged'
+): SettledPushOutcome {
+  return matchesTarget(leg, target, owner)
+    ? exactSettledPushLeg(leg, key, owner, target.message.createdAt, asOf)
     : 'unknown';
-}
-
-function summarizeLegs(results: readonly Outcome[]): Outcome {
-  if (results.includes('acknowledged')) return 'acknowledged';
-  if (!results.length || results.includes('unknown')) return 'unknown';
-  return results.includes('failed') ? 'failed' : 'skipped';
 }
 
 /** Read only the canonical push legs for the already qualified saved Pulse cohort. */
@@ -167,7 +136,7 @@ export async function readPulsePhoneOutcomes(
     } else byKey.set(key, target);
   }
   const keys = [...byKey.keys()];
-  const legs = new Map<string, Outcome[]>();
+  const legs = new Map<string, SettledPushOutcome[]>();
   const batchSize = 30;
   for (let i = 0; i < keys.length; i += batchSize) {
     const batch = keys.slice(i, i + batchSize);
@@ -177,12 +146,7 @@ export async function readPulsePhoneOutcomes(
         .collection('notificationOutbox')
         .where('deliveryKey', 'in', batch)
         .select(
-          'id',
-          'agentId',
-          'deliveryKey',
-          'adapter',
-          'legKey',
-          'payload.urgency',
+          ...settledPushLegFields,
           'payload.purpose',
           'payload.category',
           'payload.data.route',
@@ -194,14 +158,6 @@ export async function readPulsePhoneOutcomes(
           'payload.data.commitmentMessageId',
           'payload.data.commitmentId',
           'payload.data.commitmentDueAt',
-          'createdAt',
-          'finishedAt',
-          'attempts',
-          'status',
-          'retryable',
-          'leaseToken',
-          'leaseUntil',
-          'providerMessageId',
         )
         .limit(maxLegs + 1),
     );
@@ -229,7 +185,7 @@ export async function readPulsePhoneOutcomes(
       unknown: 0,
     };
     row.saved++;
-    row[summarizeLegs((key && legs.get(key)) || [])]++;
+    row[summarizeSettledPushLegs((key && legs.get(key)) || [])]++;
     counts.set(kind, row);
   }
   return [...counts.values()];

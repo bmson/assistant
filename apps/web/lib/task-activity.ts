@@ -217,8 +217,10 @@ export async function getActivityProactivePublications(asOf: Date) {
             ...counts,
           })) ?? null)
         : null;
+    const morningPhoneOutcomes =
+      evidence.status === 'fulfilled' ? evidence.value.morningPhoneOutcomes : null;
     if (claims.status !== 'fulfilled')
-      return { deliveries: null, publishingCosts: null, pulsePhoneOutcomes };
+      return { deliveries: null, publishingCosts: null, pulsePhoneOutcomes, morningPhoneOutcomes };
     const publications = evidence.status === 'fulfilled' ? evidence.value.publications : null;
     const missingKinds = evidence.status === 'fulfilled' ? evidence.value.missingKinds : [];
     const scheduled = savedScheduledPublicationClaims(
@@ -239,11 +241,17 @@ export async function getActivityProactivePublications(asOf: Date) {
       deliveries,
       publishingCosts,
       pulsePhoneOutcomes,
+      morningPhoneOutcomes,
       scheduledCoverageUnavailable: publications === null || missingKinds.length > 0,
       missingPublicationKinds: missingKinds,
     };
   } catch {
-    return { deliveries: null, publishingCosts: null, pulsePhoneOutcomes: null };
+    return {
+      deliveries: null,
+      publishingCosts: null,
+      pulsePhoneOutcomes: null,
+      morningPhoneOutcomes: null,
+    };
   }
 }
 

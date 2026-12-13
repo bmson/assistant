@@ -604,6 +604,9 @@ vi.mock('@/lib/task-activity', () => ({
   listTaskActivity: async () => data().activity,
   getActivityProactivePublications: vi.fn(async () => ({
     publishingCosts: null,
+    morningPhoneOutcomes: state.empty
+      ? { saved: 0, acknowledged: 0, skipped: 0, failed: 0, unknown: 0 }
+      : { saved: 3, acknowledged: 1, skipped: 1, failed: 0, unknown: 1 },
     pulsePhoneOutcomes: state.empty
       ? []
       : [
@@ -1311,10 +1314,12 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
     deliveries: null,
     publishingCosts: null,
     pulsePhoneOutcomes: null,
+    morningPhoneOutcomes: null,
   });
   const { default: Page } = await import('./tasks/page');
   const html = renderToString(await Page({ searchParams: Promise.resolve({}) }));
   expect(html).toContain('Pulse delivery counts are unavailable.');
+  expect(html).toContain('Morning Briefing push results are unavailable.');
   expect(html).not.toContain('0 saved Chat deliveries');
 });
 
@@ -1415,6 +1420,7 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   expect(text).toContain('1 with unknown model cost');
   expect(html).toContain('Phone alerts held');
   expect(html).toContain('Pulse push results');
+  expect(html).toContain('Morning Briefing push results');
   expect(html).toContain('Acknowledged by Apple Push');
   expect(html).toContain('Unknown push outcome');
   expect(text).toContain('3 created in Cards · 2 verified Chat notices · 1 dismissed');
