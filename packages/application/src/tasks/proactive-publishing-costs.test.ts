@@ -8,6 +8,7 @@ import {
 } from '@assistant/persistence';
 import { expect, it } from 'vitest';
 import { proactivePublishingCostsView } from './proactive-publishing-costs.js';
+import { savedPulseDeliveriesView } from './pulse-deliveries.js';
 
 const publication: BriefingCostPublication = {
   kind: 'morning-briefing',
@@ -102,6 +103,119 @@ it('counts ranked Calendar birthdays only from the exact saved source', () => {
     byKind: [{ label: 'Calendar birthdays', saved: 1, shared: 1, unknown: 0 }],
   });
   expect(briefingCostPublication({ ...message, hiddenAt: new Date() }, task, owner)).toBeNull();
+});
+
+const newsTask = {
+  id: 'news-task',
+  agentId: 'news-owner',
+  createdAt: new Date('2026-12-10T15:45:00Z'),
+  type: 'scheduled',
+  trust: 'assistant',
+  status: 'done',
+  parentTaskId: null,
+  externalEventId: 'schedule:news-schedule:2026-12-10T15:45:00.000Z',
+  trigger: {
+    source: 'schedule',
+    externalEventId: 'schedule:news-schedule:2026-12-10T15:45:00.000Z',
+    payload: {
+      schedule: DAILY_BRIEFING,
+      job: 'briefing.compose',
+      scheduleId: 'news-schedule',
+      occurrenceId: 'schedule:news-schedule:2026-12-10T15:45:00.000Z',
+    },
+  },
+};
+const newsSection = {
+  type: 'news',
+  title: 'Personal news',
+  items: [
+    { title: 'Library exhibit opens', url: null, reason: { kind: 'topic', value: 'Archives' } },
+    { title: 'North Harbor routes', url: null, reason: { kind: 'place', value: 'North Harbor' } },
+  ],
+};
+const newsMomentKey = 'news-digest:news-task';
+const newsEnvelope = (sections: unknown[]) => ({
+  type: 'data-card',
+  data: { kind: 'briefing', id: 'briefing-news-task', timeZone: 'UTC', sections },
+});
+const newsMessage = {
+  id: 'briefing:news-task',
+  taskId: newsTask.id,
+  role: 'assistant',
+  origin: 'assistant',
+  hiddenAt: null,
+  channelMessageId: null,
+  parts: [{ type: 'text', text: 'Your briefing' }, newsEnvelope([newsSection])],
+};
+
+it.each([newsMessage, { ...newsMessage, id: 'db-news-message', channelMessageId: newsMessage.id }])(
+  'counts saved news once and shares its briefing model cost for $id',
+  async (message) => {
+    const saved = briefingCostPublication(message, newsTask, newsTask.agentId);
+    if (!saved) throw new Error('Missing news publication');
+    const receipt = {
+      ...saved,
+      events: [
+        {
+          id: 'briefing-cost',
+          reservationId: null,
+          usd: '0.010000',
+          evidence: { basis: 'provider_reported' as const },
+        },
+      ],
+      attempts: [],
+    };
+    expect(receipt.cardKeys).toEqual([newsMomentKey]);
+    const claims = savedScheduledPublicationClaims([receipt, receipt]);
+    expect(
+      await savedPulseDeliveriesView(async () => claims, newsTask.agentId, newsTask.createdAt),
+    ).toMatchObject({
+      delivered: 2,
+      byKind: [
+        { label: 'Morning Briefing', delivered: 1, recordOnly: 0 },
+        { label: 'Personal news', delivered: 1, recordOnly: 0 },
+      ],
+    });
+    expect(proactivePublishingCostsView([], [receipt, receipt])).toMatchObject({
+      briefing: { saved: 1, known: 1, reportedMicros: 10_000 },
+      byKind: [{ label: 'Personal news', saved: 1, shared: 1, unknown: 0 }],
+    });
+  },
+);
+
+it('requires valid news in the canonical briefing envelope for a verified owner task', () => {
+  const spoofed = { type: 'data-card', data: { kind: 'proactive-alert', id: newsMomentKey } };
+  const sibling = newsEnvelope([newsSection]);
+  for (const parts of [
+    [newsEnvelope([]), spoofed],
+    [newsEnvelope([]), { ...sibling, data: { ...sibling.data, id: 'another-briefing' } }],
+    [newsEnvelope([newsSection]), sibling],
+    [newsEnvelope([newsSection, newsSection])],
+    [newsEnvelope([{ ...newsSection, items: [] }])],
+    [newsEnvelope([{ ...newsSection, items: [{ title: 'No reason' }] }])],
+  ]) {
+    const publication = briefingCostPublication(
+      { ...newsMessage, parts },
+      newsTask,
+      newsTask.agentId,
+    );
+    expect(publication?.cardKeys).not.toContain(newsMomentKey);
+  }
+  expect(briefingCostPublication(newsMessage, newsTask, 'different-owner')).toBeNull();
+  expect(
+    briefingCostPublication({ ...newsMessage, hiddenAt: new Date() }, newsTask, newsTask.agentId),
+  ).toBeNull();
+  expect(
+    briefingCostPublication(
+      { ...newsMessage, id: 'unbound-news-message' },
+      newsTask,
+      newsTask.agentId,
+    )?.cardKeys,
+  ).not.toContain(newsMomentKey);
+  expect(
+    briefingCostPublication(newsMessage, { ...newsTask, trust: 'owner' }, newsTask.agentId)
+      ?.cardKeys,
+  ).not.toContain(newsMomentKey);
 });
 
 it('counts a renewal with task evidence once and retains other saved renewals with unknown cost', () => {
