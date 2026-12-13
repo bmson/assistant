@@ -77,6 +77,42 @@ describe('two-week calendar digest reconciliation', () => {
     ).not.toBe(first?.key);
   });
 
+  it('keeps the same move eligible for Morning after the old time passes', () => {
+    const oldStart = now + 60_000;
+    const newStart = now + 3 * 24 * 3_600_000;
+    const previous = {
+      ...practice.event,
+      start: new Date(oldStart).toISOString(),
+      end: new Date(oldStart + 3_600_000).toISOString(),
+    };
+    const current = {
+      ...moved.event,
+      start: new Date(newStart).toISOString(),
+      end: new Date(newStart + 3_600_000).toISOString(),
+    };
+    const change = {
+      previous,
+      current,
+      detectedAt: now,
+      occurrence: { ...moved, updatedAt: now, event: current },
+    };
+    const digest: CalendarDigestRead = {
+      authority: {
+        sourceId: practice.sourceId,
+        selectionRevision: 'one',
+        calendarIds: [practice.calendarId],
+      },
+      erasureFence: null,
+      state: { baseline: [], changes: [change] },
+    };
+    const expectedKey = currentMorningCalendarChanges(digest, new Date(now))[0]?.key;
+    expect(expectedKey).toMatch(/^change-digest:/);
+    expect(upcomingMorningCalendarChanges(digest, new Date(oldStart))).toEqual([]);
+    expect(upcomingMorningCalendarChanges(digest, new Date(oldStart + 1))).toEqual([
+      { key: expectedKey, startsAt: current.start, change },
+    ]);
+  });
+
   it('seeds the inclusive endpoint silently and groups the time and place change', () => {
     const baseline = reconcileCalendarDigest(empty, [practice], now);
     expect(baseline).toEqual({ baseline: [practice], changes: [] });
