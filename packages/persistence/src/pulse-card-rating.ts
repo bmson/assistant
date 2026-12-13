@@ -108,6 +108,79 @@ export function rankedMorningRatingCards(parts: unknown, taskId: string) {
   });
 }
 
+const eveningCards = {
+  'evening-calendar': ['event', 'evening-calendar'],
+  'evening-calendar-conflict': ['event', 'evening-calendar-conflict'],
+  'evening-care': ['event', 'evening-care'],
+  'evening-commitment': ['commitment', 'evening-commitment'],
+  'evening-delivery': ['event', 'evening-delivery'],
+  'evening-school-closure': ['event', 'evening-school-closure'],
+  'evening-school-deadline': ['event', 'school-form-deadline'],
+} as const;
+
+export const scheduledRatingKinds: ReadonlySet<string> = new Set([
+  ...rankedMorningRatingKinds,
+  ...Object.values(eveningCards).map(([, kind]) => kind),
+  'scheduled-reminder',
+]);
+
+const scheduledRatingSources = [
+  'morning-stack',
+  'evening-look-ahead',
+  'scheduled-reminder',
+] as const;
+export type ScheduledCardRatingSource = (typeof scheduledRatingSources)[number];
+
+export function isScheduledCardRatingSource(source: unknown): source is ScheduledCardRatingSource {
+  return scheduledRatingSources.some((candidate) => candidate === source);
+}
+
+export function isCombinedEveningRatingMessageId(id: string) {
+  return /^evening-look-ahead:combined:[A-Za-z0-9_-]{1,128}:\d{4}-\d{2}-\d{2}$/.test(id);
+}
+
+export function scheduledRatingCards(
+  source: ScheduledCardRatingSource,
+  parts: unknown,
+  taskId: string,
+) {
+  if (source === 'morning-stack') return rankedMorningRatingCards(parts, taskId);
+  if (!Array.isArray(parts)) return [];
+  const counts = new Map<string, number>();
+  for (const part of parts) {
+    if (part?.type === 'data-card' && typeof part.data?.id === 'string') {
+      const id = part.data.id;
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+  }
+  return parts.flatMap((part, index) => {
+    const card = part?.data;
+    if (
+      part?.type !== 'data-card' ||
+      card?.kind !== 'proactive-alert' ||
+      typeof card.id !== 'string' ||
+      counts.get(card.id) !== 1 ||
+      typeof card.title !== 'string' ||
+      !card.title.trim()
+    )
+      return [];
+    let kind: string;
+    if (source === 'scheduled-reminder') {
+      if (card.id !== `reminder-fired:${taskId}` || card.category !== 'commitment') return [];
+      kind = 'scheduled-reminder';
+    } else {
+      const prefix = card.id.split(':', 1)[0] as keyof typeof eveningCards;
+      if (!Object.hasOwn(eveningCards, prefix)) return [];
+      const [category, cardKind] = eveningCards[prefix];
+      if (card.category !== category || card.id.length <= prefix.length + 1) return [];
+      kind = cardKind;
+    }
+    return [
+      { cardId: card.id as string, kind, index, available: card.pulseRatingAvailable === true },
+    ];
+  });
+}
+
 export function isPulseRatingKind(kind: unknown): kind is PulseRatingKind {
   return pulseRatingKinds.some((candidate) => candidate === kind);
 }

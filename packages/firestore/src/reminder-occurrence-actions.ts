@@ -4,6 +4,7 @@ import {
   type ReminderOccurrenceChoice,
   type ReminderOccurrenceState,
   type ReminderOccurrenceTarget,
+  reminderDeliveryReceiptKey,
   reminderFollowUpScheduleId,
   reminderOccurrenceOperation,
   reminderOccurrenceSource,
@@ -15,7 +16,6 @@ import {
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
-import { reminderDeliveryReceiptKey } from './reminders.js';
 import { scheduleNameKey } from './schedules.js';
 import { decodeRecord, encodeRecord, type InstallationStore } from './store.js';
 

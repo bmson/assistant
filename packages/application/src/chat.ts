@@ -28,6 +28,7 @@ import {
   birthdayGiftPartType,
   giftThankYouPartType,
   hasEmailBodyBinding,
+  isCombinedEveningRatingMessageId,
   isEmailApprovalTool,
   isPulseCardVerdict,
   isPulseMailFeedbackReason,
@@ -310,9 +311,10 @@ export async function pulseCardRating(
     typeof target.conversationId !== 'string' ||
     !UUID_RE.test(target.conversationId) ||
     typeof messageId !== 'string' ||
-    !UUID_RE.test(
+    (!UUID_RE.test(
       repository.supportsRankedBriefings ? messageId.replace(/^briefing:/, '') : messageId,
-    ) ||
+    ) &&
+      !(repository.supportsRankedBriefings && isCombinedEveningRatingMessageId(messageId))) ||
     typeof target.cardId !== 'string' ||
     !target.cardId ||
     target.cardId.length > 4096 ||

@@ -1,5 +1,6 @@
 import {
   isPulseMailFeedbackReason,
+  isScheduledCardRatingSource,
   matchesPulseRatingDelivery,
   type PulseCardRating,
   type PulseCardRatingChoice,
@@ -11,7 +12,7 @@ import {
   type Records,
 } from '@assistant/persistence';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
-import { type RankedMorningRatings, readRankedMorningRatings } from './ranked-morning-ratings.js';
+import { readScheduledCardRatings, type ScheduledCardRatings } from './scheduled-card-ratings.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
 
 export class FirestorePulseCardRatingRepository implements PulseCardRatingRepository {
@@ -39,11 +40,11 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
           !delivery?.exists
         )
           return null;
-        if (delivery.get('source') === 'morning-stack') {
+        if (isScheduledCardRatingSource(delivery.get('source'))) {
           if (conversation.get('channel') !== 'chat') return null;
-          const binding = decodeRecord<RankedMorningRatings>(delivery.data());
+          const binding = decodeRecord<ScheduledCardRatings>(delivery.data());
           const saved = decodeRecord<Records['messages']>(message.data());
-          const cards = await readRankedMorningRatings(tx, this.store, agentId, binding, saved);
+          const cards = await readScheduledCardRatings(tx, this.store, agentId, binding, saved);
           const matched = cards.find(({ card }) => card.cardId === cardId);
           if (
             !matched ||
@@ -135,15 +136,15 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             .limit(limit),
         );
         if (snapshot.size >= limit) throw new Error('Pulse rating read exceeded its bound');
-        const ratedBriefings = snapshot.docs.flatMap((doc) => {
-          if (doc.get('source') !== 'morning-stack') return [];
-          const binding = decodeRecord<RankedMorningRatings>(doc.data());
+        const scheduled = snapshot.docs.flatMap((doc) => {
+          if (!isScheduledCardRatingSource(doc.get('source'))) return [];
+          const binding = decodeRecord<ScheduledCardRatings>(doc.data());
           return typeof binding.messageId === 'string' && doc.id === documentKey(binding.messageId)
             ? [binding]
             : [];
         });
         const ratings = snapshot.docs.flatMap((doc) => {
-          if (doc.get('source') === 'morning-stack') return [];
+          if (isScheduledCardRatingSource(doc.get('source'))) return [];
           const rating = decodeRecord<PulseCardRating>(doc.data());
           return rating.agentId === agentId &&
             typeof rating.messageId === 'string' &&
@@ -159,7 +160,7 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
         const refs = [
           ...ratings.map(({ momentId }) => store.doc('proactiveMoments', momentId)),
           ...ratings.map(({ messageId }) => store.doc('messages', messageId)),
-          ...ratedBriefings.map(({ messageId }) => store.doc('messages', messageId)),
+          ...scheduled.map(({ messageId }) => store.doc('messages', messageId)),
         ];
         if (!refs.length) return [];
         const docs = await tx.getAll(...refs);
@@ -187,13 +188,13 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             return [];
           return [{ kind: moment.kind, verdict: rating.verdict, chatId: message.conversationId }];
         });
-        const ranked = await Promise.all(
-          ratedBriefings.map(async (binding, i) => {
+        const rated = await Promise.all(
+          scheduled.map(async (binding, i) => {
             const message = decodeRecord<Records['messages'] | undefined>(
               docs[2 * ratings.length + i]?.data(),
             );
-            if (!message || !message.conversationId) return [];
-            const cards = await readRankedMorningRatings(tx, store, agentId, binding, message);
+            if (!message?.conversationId) return [];
+            const cards = await readScheduledCardRatings(tx, store, agentId, binding, message);
             return cards.map(({ card, kind }) => ({
               kind,
               verdict: card.verdict,
@@ -201,7 +202,7 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             }));
           }),
         );
-        deliveries.push(...ranked.flat());
+        deliveries.push(...rated.flat());
         if (!deliveries.length) return [];
         const chatIds = [...new Set(deliveries.map(({ chatId }) => chatId))];
         const chats = await tx.getAll(...chatIds.map((id) => store.doc('conversations', id)));

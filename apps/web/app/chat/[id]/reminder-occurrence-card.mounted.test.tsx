@@ -3,6 +3,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
+import { pulseCardRatingAction } from '../pulse-rating-actions';
 import { ResponseCards } from './response-card';
 
 vi.mock('../pulse-rating-actions', () => ({ pulseCardRatingAction: vi.fn() }));
@@ -15,6 +16,8 @@ it('recovers the saved wake time and marks only the current occurrence done', as
   const messageId = '00000000-0000-4000-8000-000000000002';
   const cardId = 'reminder-fired:00000000-0000-4000-8000-000000000003';
   const identity = { conversationId, messageId, cardId };
+  const rating = vi.mocked(pulseCardRatingAction);
+  rating.mockResolvedValue({ receipt: { revision: 0, verdict: null }, conflict: false });
   const wakeAt = '2026-11-01T09:15:00.000Z';
   let state: 'open' | 'snoozed' | 'done' = 'open';
   const action = vi.fn(async (url: string, init?: RequestInit) => {
@@ -52,6 +55,7 @@ it('recovers the saved wake time and marks only the current occurrence done', as
               category: 'commitment',
               id: cardId,
               title: 'Fictional reminder',
+              pulseRatingAvailable: true,
             },
             {
               kind: 'proactive-alert',
@@ -65,6 +69,8 @@ it('recovers the saved wake time and marks only the current occurrence done', as
     );
   try {
     await open('original');
+    expect(rating.mock.calls).toEqual([[identity]]);
+    expect(button('Not useful')).toBeDefined();
     const snooze = button('Snooze for 1 hour');
     expect(snooze).toBeDefined();
     await act(async () => snooze?.click());
@@ -78,6 +84,7 @@ it('recovers the saved wake time and marks only the current occurrence done', as
     await act(async () => done?.click());
     expect(element.querySelector('[role="status"]')?.textContent).toBe('Done.');
     expect(button('Mark done')).toBeUndefined();
+    expect(button('Not useful')).toBeDefined();
     expect(element.textContent).toContain('Neighboring notice');
     const decisions = action.mock.calls
       .filter(([, init]) => init?.method === 'POST')
