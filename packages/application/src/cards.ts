@@ -159,6 +159,7 @@ export function dismissSavedCard(
   repository: GeneratedCardRepository,
   agentId: string,
   cardId: string,
+  expectedRevisionId?: string,
 ): Promise<boolean> {
-  return repository.dismiss(agentId, cardId);
+  return repository.dismiss(agentId, cardId, undefined, expectedRevisionId);
 }

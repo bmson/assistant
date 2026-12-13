@@ -357,14 +357,23 @@ export function createPostgresGeneratedCardRepository(db: Db): GeneratedCardRepo
         .orderBy(desc(tasks.createdAt), desc(tasks.id));
     },
 
-    async dismiss(agentId, cardId, now = new Date()): Promise<boolean> {
+    async dismiss(agentId, cardId, now = new Date(), expectedRevisionId): Promise<boolean> {
       if (!agentId || !cardId || !Number.isFinite(now.getTime())) return false;
-      const [updated] = await db
-        .update(generatedCards)
-        .set({ status: 'dismissed', dismissedAt: now, updatedAt: now })
-        .where(and(eq(generatedCards.id, cardId), eq(generatedCards.agentId, agentId)))
-        .returning({ id: generatedCards.id });
-      return Boolean(updated);
+      return db.transaction(async (tx) => {
+        const ownerCard = and(eq(generatedCards.id, cardId), eq(generatedCards.agentId, agentId));
+        const [card] = await tx
+          .select({ status: generatedCards.status, revisionId: generatedCards.currentRevisionId })
+          .from(generatedCards)
+          .where(ownerCard)
+          .for('update');
+        if (!card || (expectedRevisionId && card.revisionId !== expectedRevisionId)) return false;
+        if (card.status !== 'dismissed')
+          await tx
+            .update(generatedCards)
+            .set({ status: 'dismissed', dismissedAt: now, updatedAt: now })
+            .where(ownerCard);
+        return true;
+      });
     },
   };
 }

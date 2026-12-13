@@ -6,8 +6,13 @@ import type {
   GeneratedCardRepository,
   Records,
 } from '@assistant/persistence';
-import { emailObserverPreparedCardMatches } from '@assistant/persistence';
+import {
+  EmailObserverEffectFenceRejectedError,
+  emailObserverPreparedCardMatches,
+  generatedMailCardPublication,
+} from '@assistant/persistence';
 import { Filter } from '@google-cloud/firestore';
+import { generatedMailCardSourceIsCurrent } from './generated-mail-card-dismissals.js';
 import {
   assertPrivacyErasureGenerationInTransaction,
   privacyErasureIsActive,
@@ -162,6 +167,25 @@ export class FirestoreGeneratedCardRepository implements GeneratedCardRepository
           effectWork.status !== 'prepared')
       )
         throw new Error('Email observer card effect claim expired before card write');
+      const emailPublication =
+        input.emailCardSourceId && effectWork
+          ? generatedMailCardPublication.parse({
+              observerWorkId: effectWork.id,
+              sourceId: input.emailCardSourceId,
+              firstRevisionId: input.revisionId,
+            })
+          : undefined;
+      if (
+        emailPublication &&
+        effectWork &&
+        !(await generatedMailCardSourceIsCurrent(
+          tx,
+          this.store,
+          effectWork,
+          emailPublication.sourceId,
+        ))
+      )
+        throw new EmailObserverEffectFenceRejectedError();
       if (!card) {
         const sameId = await tx.get(cardRef);
         const sameRevision = await tx.get(revisionRef);
@@ -180,6 +204,7 @@ export class FirestoreGeneratedCardRepository implements GeneratedCardRepository
           sourceFingerprint: input.sourceFingerprint,
           currentRevisionId: input.revisionId,
           dismissedAt: null,
+          ...(emailPublication ? { emailPublication } : {}),
         };
         const revision: Revision = {
           id: input.revisionId,
@@ -209,6 +234,21 @@ export class FirestoreGeneratedCardRepository implements GeneratedCardRepository
       const incomingSnapshot = await tx.get(revisionRef);
       if (incomingSnapshot.exists && decodeRevision(incomingSnapshot.data()).cardId !== card.id)
         throw new Error('Generated card revision belongs to another card');
+      if (
+        emailPublication &&
+        card.emailPublication?.observerWorkId === emailPublication.observerWorkId &&
+        card.emailPublication.firstRevisionId === emailPublication.firstRevisionId &&
+        card.emailPublication.sourceId === emailPublication.sourceId
+      ) {
+        if (!incomingSnapshot.exists)
+          throw new Error('Generated mail card first revision is missing');
+        const first = decodeRevision(incomingSnapshot.data());
+        if (first.cardId !== card.id || first.version !== 1 || !sameSpec(first.spec, input.spec))
+          throw new Error('Generated mail card publication no longer matches its first revision');
+        return { card, revision: first };
+      }
+      if (card.emailPublication && input.emailObserverEffectFence && card.status === 'dismissed')
+        return { card, revision: current };
       if (sameSpec(current.spec, input.spec)) {
         if (!keySnapshot.exists)
           tx.set(keyRef, {
@@ -362,7 +402,12 @@ export class FirestoreGeneratedCardRepository implements GeneratedCardRepository
       );
   }
 
-  async dismiss(agentId: string, cardId: string, now = this.store.now()): Promise<boolean> {
+  async dismiss(
+    agentId: string,
+    cardId: string,
+    now = this.store.now(),
+    expectedRevisionId?: string,
+  ): Promise<boolean> {
     if (!agentId || !cardId || !Number.isFinite(now.getTime())) return false;
     return this.store.db.runTransaction(async (tx) => {
       const ref = this.store.doc('generatedCards', cardId);
@@ -378,8 +423,32 @@ export class FirestoreGeneratedCardRepository implements GeneratedCardRepository
         return false;
       if (!snapshot.exists) return false;
       const card = decodeCard(snapshot.data());
-      if (card.agentId !== agentId) return false;
-      tx.update(ref, encodeRecord({ status: 'dismissed', dismissedAt: now, updatedAt: now }));
+      if (card.agentId !== agentId || card.id !== cardId) return false;
+      const publication = generatedMailCardPublication.safeParse(card.emailPublication);
+      if (card.status === 'dismissed')
+        return (
+          !expectedRevisionId ||
+          card.currentRevisionId === expectedRevisionId ||
+          (publication.success &&
+            publication.data.firstDismissal?.revisionId === expectedRevisionId)
+        );
+      if (expectedRevisionId && card.currentRevisionId !== expectedRevisionId) return false;
+      tx.update(
+        ref,
+        encodeRecord({
+          status: 'dismissed',
+          dismissedAt: now,
+          updatedAt: now,
+          ...(card.status === 'active' && publication.success && !publication.data.firstDismissal
+            ? {
+                emailPublication: {
+                  ...publication.data,
+                  firstDismissal: { revisionId: card.currentRevisionId, dismissedAt: now },
+                },
+              }
+            : {}),
+        }),
+      );
       return true;
     });
   }

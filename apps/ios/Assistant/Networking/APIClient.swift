@@ -1294,13 +1294,15 @@ struct APIClient: Sendable, GoogleCalendarConnectionService, McpSignInOptionsSer
         return try await perform(request, as: SituationCommandResult.self)
     }
 
-    func dismissCard(id: String) async throws {
+    func dismissCard(id: String, expectedRevisionId: String? = nil) async throws {
         var request = makeRequest(
             url: configuration.baseURL.appending(path: "api/mobile/v1/cards/\(id)")
         )
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.httpBody = try JSONEncoder().encode(["action": "dismiss"])
+        var body = ["action": "dismiss"]
+        if let expectedRevisionId { body["expectedRevisionId"] = expectedRevisionId }
+        request.httpBody = try JSONEncoder().encode(body)
         _ = try await perform(request, as: OkPayload.self)
     }
 

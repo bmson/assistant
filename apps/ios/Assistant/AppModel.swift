@@ -4249,7 +4249,7 @@ final class AppModel {
     func dismissCard(_ card: SavedCardRecord) async -> Bool {
         return enqueueEdit("Dismiss card", resources: [.cards], patch: { state in
             state.savedCards.removeAll { $0.id == card.id }
-        }) { try await $0.dismissCard(id: card.id) }
+        }) { try await $0.dismissCard(id: card.id, expectedRevisionId: card.revisionId) }
     }
 
     func uploadDocument(data: Data, name: String, title: String, mime: String) async -> Bool {

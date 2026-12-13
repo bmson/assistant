@@ -4,21 +4,24 @@ const mocks = vi.hoisted(() => ({
   owner: vi.fn(),
   identity: vi.fn(),
   refresh: vi.fn(),
+  dismiss: vi.fn(),
   revalidate: vi.fn(),
   cardRefresh: {},
+  cards: {},
 }));
 vi.mock('@/auth', () => ({ requireOwner: mocks.owner }));
 vi.mock('@/lib/server', () => ({
   getAgentIdentity: mocks.identity,
   getCardRefresh: () => mocks.cardRefresh,
+  getGeneratedCards: () => mocks.cards,
 }));
 vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidate }));
 vi.mock('@assistant/application/cards', () => ({
   requestSavedCardRefresh: mocks.refresh,
-  dismissSavedCard: vi.fn(),
+  dismissSavedCard: mocks.dismiss,
 }));
 
-import { refreshSavedCardInline } from './actions';
+import { dismissCard, refreshSavedCardInline } from './actions';
 
 const id = '11111111-2222-4333-8444-555555555555';
 beforeEach(() => {
@@ -26,6 +29,20 @@ beforeEach(() => {
   mocks.owner.mockResolvedValue(undefined);
   mocks.identity.mockResolvedValue({ id: 'owner-agent' });
   mocks.refresh.mockResolvedValue({ ok: true, taskId: 'task-1', refreshState: 'refreshing' });
+});
+
+it('dismisses the exact saved card revision with the authenticated owner identity', async () => {
+  const form = new FormData();
+  const revisionId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  form.set('cardId', id);
+  form.set('revisionId', revisionId);
+  mocks.owner.mockRejectedValueOnce(new Error('Unauthorized'));
+  await expect(dismissCard(form)).rejects.toThrow('Unauthorized');
+  expect(mocks.dismiss).not.toHaveBeenCalled();
+
+  await dismissCard(form);
+  expect(mocks.dismiss).toHaveBeenCalledWith(mocks.cards, 'owner-agent', id, revisionId);
+  expect(mocks.revalidate).toHaveBeenCalledWith('/cards');
 });
 
 describe('saved-card refresh action', () => {

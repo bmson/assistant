@@ -98,7 +98,21 @@ describe('PostgreSQL generated-card repository', () => {
       );
       expect(await repository.get(randomUUID(), revised.card.id)).toBeNull();
       expect(await repository.dismiss(randomUUID(), revised.card.id)).toBe(false);
-      expect(await repository.dismiss(agent.id, revised.card.id)).toBe(true);
+      const dismissedAt = new Date();
+      expect(
+        await repository.dismiss(agent.id, revised.card.id, dismissedAt, results[0].revision.id),
+      ).toBe(false);
+      expect(
+        await repository.dismiss(agent.id, revised.card.id, dismissedAt, revised.revision.id),
+      ).toBe(true);
+      expect(
+        await repository.dismiss(agent.id, revised.card.id, new Date(+dismissedAt + 60_000)),
+      ).toBe(true);
+      const [dismissed] = await db
+        .select()
+        .from(generatedCards)
+        .where(eq(generatedCards.id, revised.card.id));
+      expect(dismissed?.dismissedAt).toEqual(dismissedAt);
       expect(await repository.list(agent.id, new Date(), [revised.card.id])).toEqual([]);
 
       await expect(

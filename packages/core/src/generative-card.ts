@@ -178,6 +178,8 @@ type FactSpec = z.infer<typeof FactSchema>;
 
 export interface GeneratedCardPayload extends Record<string, unknown> {
   kind: 'generated-card';
+  /** Passed only to the durable mail notifier after a witnessed card write. */
+  witnessedEmailPublication?: true;
   id: string;
   revisionId: string;
   spec: GenerativeCardSpecV1;
@@ -1159,6 +1161,7 @@ export async function persistGeneratedCard(
     agentId: string;
     conversationId?: string | null;
     emailObserverEffectFence?: import('@assistant/persistence').EmailObserverEffectFence;
+    emailCardSourceId?: string;
     payload: GeneratedCardPayload;
     evidence?: ActionEvidence[];
     sourceText?: string;
@@ -1221,7 +1224,10 @@ export async function persistGeneratedCard(
     targetRevisionId: input.refreshCardRevisionId,
     touch: Boolean(input.refreshCardId),
     ...(input.emailObserverEffectFence
-      ? { emailObserverEffectFence: input.emailObserverEffectFence }
+      ? {
+          emailObserverEffectFence: input.emailObserverEffectFence,
+          emailCardSourceId: input.emailCardSourceId,
+        }
       : {}),
   });
   return {
@@ -1230,6 +1236,12 @@ export async function persistGeneratedCard(
     revisionId: result.revision.id,
     spec,
     sourceFingerprint: result.card.sourceFingerprint,
+    ...(input.emailObserverEffectFence &&
+    result.card.emailPublication?.observerWorkId === input.emailObserverEffectFence.id &&
+    result.card.emailPublication.firstRevisionId === input.payload.revisionId &&
+    result.card.emailPublication.sourceId === input.emailCardSourceId
+      ? { witnessedEmailPublication: true as const }
+      : {}),
     updatedAt: result.card.updatedAt.toISOString(),
     stale: false,
     refreshState: 'idle',

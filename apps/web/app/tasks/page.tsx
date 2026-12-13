@@ -413,6 +413,17 @@ export default async function TasksPage({
               </p>
             ),
           )}
+          {planReview?.mailCards ? (
+            <p className="mt-1 text-sm text-muted">
+              {planReview.mailCards.eligible
+                ? `${planReview.mailCards.label} · ${planReview.mailCards.dismissed} of ${planReview.mailCards.eligible} dismissed`
+                : 'Saved email cards · No verified deliveries in the last 24 hours.'}
+            </p>
+          ) : planReview?.mailCards === null ? (
+            <p className="mt-1 text-sm text-muted">
+              Saved email card dismissal counts are unavailable.
+            </p>
+          ) : null}
           {planReview?.scheduledKinds === null ? (
             <p className="mt-1 text-sm text-muted">
               Morning Briefing suggestion counts are unavailable.

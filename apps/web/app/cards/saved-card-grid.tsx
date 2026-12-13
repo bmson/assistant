@@ -71,6 +71,7 @@ export function SavedCardGrid({ cards, timeZone }: { cards: Card[]; timeZone: st
           />
           <form action={dismissCard} className="mt-2 flex justify-end px-1">
             <input type="hidden" name="cardId" value={card.id} />
+            <input type="hidden" name="revisionId" value={card.revisionId} />
             <button type="submit" className={btnSm.outline}>
               <Archive className="size-3" aria-hidden="true" />
               Dismiss

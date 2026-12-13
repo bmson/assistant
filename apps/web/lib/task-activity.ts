@@ -27,6 +27,7 @@ import { loadConfig } from '@assistant/config';
 import {
   FirestoreTaskActivityCommandRepository,
   FirestoreTaskActivityRepository,
+  firestoreGeneratedMailCardDismissals,
   firestorePlanReviewDismissals,
   firestorePulseCardRatings,
   firestorePulsePhoneHoldClaims,
@@ -169,7 +170,7 @@ export async function getActivityPlanReviewDismissals(asOf: Date) {
     const { id } = await getAgentIdentity();
     const store = getFirestoreInstallationStore();
     const read = firestorePlanReviewDismissals(store);
-    const [base, otherKinds, scheduled] = await Promise.all([
+    const [base, otherKinds, scheduled, mailCards] = await Promise.all([
       read(id, asOf),
       Promise.all(
         (Object.keys(planningSuggestions) as (keyof typeof planningSuggestions)[]).map(
@@ -177,13 +178,19 @@ export async function getActivityPlanReviewDismissals(asOf: Date) {
         ),
       ),
       firestoreScheduledSuggestionDismissals(store)(id, asOf).catch(() => null),
+      firestoreGeneratedMailCardDismissals(store)(id, asOf).catch(() => null),
     ]);
     const scheduledKinds =
       scheduled?.map(({ kind, ...counts }) => ({
         label: scheduledSuggestionKinds[kind],
         ...counts,
       })) ?? null;
-    return { ...base, otherKinds, scheduledKinds };
+    return {
+      ...base,
+      otherKinds,
+      scheduledKinds,
+      mailCards: mailCards && { label: 'Saved email cards', ...mailCards },
+    };
   } catch {
     return null;
   }

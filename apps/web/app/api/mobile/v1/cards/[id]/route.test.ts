@@ -109,7 +109,15 @@ describe('saved card refresh transport', () => {
     const response = await post('dismiss');
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true });
-    expect(mocks.dismiss).toHaveBeenCalledWith(mocks.cards, 'owner-agent', id);
+    expect(mocks.dismiss).toHaveBeenCalledWith(mocks.cards, 'owner-agent', id, undefined);
+    expect(mocks.refresh).not.toHaveBeenCalled();
+  });
+
+  it('binds dismissal to the viewed revision and rejects a stale target', async () => {
+    mocks.dismiss.mockResolvedValue(false);
+    const response = await post('dismiss', id, { expectedRevisionId: 'revision-7' });
+    expect(response.status).toBe(404);
+    expect(mocks.dismiss).toHaveBeenCalledWith(mocks.cards, 'owner-agent', id, 'revision-7');
     expect(mocks.refresh).not.toHaveBeenCalled();
   });
 });

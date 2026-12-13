@@ -600,6 +600,7 @@ function firestoreDashboardOwnerNotifier(deps: AgentDeps): OwnerNotifier {
       deliveryKey,
       emailObserverEffectFence,
       applicationConfirmationNoticeFence,
+      generatedMailCardNotice,
     }) => {
       if (purpose === 'answer-ready' || purpose === 'health-canary')
         return notificationLeg('dashboard', 'skipped', 'already-in-source-conversation');
@@ -621,6 +622,9 @@ function firestoreDashboardOwnerNotifier(deps: AgentDeps): OwnerNotifier {
         conversationId: destinationId,
         ...(taskId ? { taskId } : {}),
         text,
+        ...(emailObserverEffectFence && generatedMailCardNotice
+          ? { extraParts: [generatedMailCardNotice] }
+          : {}),
         deliveryKey:
           deliveryKey ?? notificationDeliveryKey('dashboard-notice', taskId ?? agentId, text),
         ...(emailObserverEffectFence ? { emailObserverEffectFence } : {}),

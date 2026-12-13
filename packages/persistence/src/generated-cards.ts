@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { notificationDeliveryKey } from './notification-delivery.js';
 import type { Records } from './records.js';
 
 /** Optional atomic write fence for a card effect produced by a durable email observer. */
@@ -70,6 +72,8 @@ export interface GeneratedCardPersistInput {
   targetRevisionId?: string;
   touch?: boolean;
   emailObserverEffectFence?: EmailObserverEffectFence;
+  /** Canonical source admitted by the durable mail observer. */
+  emailCardSourceId?: string;
 }
 
 export interface GeneratedCardPersistResult {
@@ -100,5 +104,47 @@ export interface GeneratedCardRepository {
   /** Latest refresh attempts for the requested owner-scoped cards. */
   listRefreshes(agentId: string, cardIds: string[]): Promise<GeneratedCardRefresh[]>;
   /** Dismiss only a card belonging to the requested agent. */
-  dismiss(agentId: string, cardId: string, now?: Date): Promise<boolean>;
+  dismiss(
+    agentId: string,
+    cardId: string,
+    now?: Date,
+    expectedRevisionId?: string,
+  ): Promise<boolean>;
 }
+
+const cardId = z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
+export const generatedMailCardPublication = z
+  .object({
+    observerWorkId: cardId,
+    sourceId: z.string().min(1).max(200),
+    firstRevisionId: cardId,
+    firstDismissal: z.object({ revisionId: cardId, dismissedAt: z.date() }).strict().optional(),
+  })
+  .strict();
+export type GeneratedMailCardPublication = z.infer<typeof generatedMailCardPublication>;
+
+export const generatedMailCardNoticePartType = 'data-generated-mail-card-publication';
+const generatedMailCardNoticePart = z
+  .object({
+    type: z.literal(generatedMailCardNoticePartType),
+    data: z.object({ cardId, revisionId: cardId }).strict(),
+  })
+  .strict();
+export type GeneratedMailCardNoticePart = z.infer<typeof generatedMailCardNoticePart>;
+
+export function readGeneratedMailCardNoticePart(parts: unknown) {
+  if (!Array.isArray(parts)) return null;
+  const matches = parts.filter((part) => part?.type === generatedMailCardNoticePartType);
+  if (matches.length !== 1) return null;
+  const part = generatedMailCardNoticePart.safeParse(matches[0]);
+  return part.success ? part.data : null;
+}
+
+export function generatedMailCardDeliveryKey(agentId: string, sourceId: string) {
+  return notificationDeliveryKey('email-observer', agentId, sourceId, 'google.email-card', '1');
+}
+
+export type ReadGeneratedMailCardDismissals = (
+  agentId: string,
+  asOf: Date,
+) => Promise<{ eligible: number; dismissed: number }>;

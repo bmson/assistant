@@ -83,6 +83,7 @@ export interface OwnerNotifier {
     pulseCommitmentTarget?: PulseCommitmentNotificationTarget;
     savedMessageTarget?: SavedMessageNotificationTarget;
     savedCardTarget?: { agentId: string; cardId: string };
+    generatedMailCardNotice?: import('@assistant/persistence').GeneratedMailCardNoticePart;
     callCheckinTarget?: { agentId: string; callId: string; checkinId: string; revision: number };
     shipmentTarget?: ShipmentNotificationTarget;
     urgency?: OwnerNoticeUrgency;

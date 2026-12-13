@@ -3,14 +3,20 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   type AppendMessageInput,
   EmailObserverEffectFenceRejectedError,
+  generatedMailCardDeliveryKey,
+  generatedMailCardNoticePartType,
+  generatedMailCardPublication,
   type MessageRepository,
   matchesApplicationConfirmationNoticeLineage,
   notificationDashboardMessageId,
+  notificationOutboxDeliveryKey,
   type Records,
+  readGeneratedMailCardNoticePart,
   recallSurfaceRefs,
   type SavedNoticeLookup,
   WeeklyCarePlanChanged,
 } from '@assistant/persistence';
+import { generatedMailCardSourceIsCurrent } from './generated-mail-card-dismissals.js';
 import { firestoreConfirmedCareCurrent } from './household-calendar-consent.js';
 import {
   assertPrivacyErasureGenerationInTransaction,
@@ -159,6 +165,41 @@ export class FirestoreMessageRepository implements MessageRepository {
           throw new Error('Channel message ID belongs to another conversation');
         }
         return undefined;
+      }
+      if (
+        input.parts.some(
+          (part) => (part as { type?: unknown } | null)?.type === generatedMailCardNoticePartType,
+        )
+      ) {
+        const marker = readGeneratedMailCardNoticePart(input.parts);
+        if (
+          !fence ||
+          !work ||
+          !outbox ||
+          !marker ||
+          work.id !== fence.producerWorkId ||
+          work.agentId !== fence.agentId
+        )
+          throw new EmailObserverEffectFenceRejectedError();
+        const card = await tx.get(this.store.doc('generatedCards', marker.data.cardId));
+        const publication = generatedMailCardPublication.safeParse(
+          decodeRecord(card.get('emailPublication')),
+        );
+        if (
+          !publication.success ||
+          card.get('id') !== marker.data.cardId ||
+          card.get('agentId') !== fence.agentId ||
+          card.get('status') !== 'active' ||
+          publication.data.observerWorkId !== work.id ||
+          publication.data.firstRevisionId !== marker.data.revisionId ||
+          outbox.deliveryKey !==
+            notificationOutboxDeliveryKey(
+              fence.agentId,
+              generatedMailCardDeliveryKey(fence.agentId, publication.data.sourceId),
+            ) ||
+          !(await generatedMailCardSourceIsCurrent(tx, this.store, work, publication.data.sourceId))
+        )
+          throw new EmailObserverEffectFenceRejectedError();
       }
       const now = this.store.now();
       const row = messageRecord(input, id, now);
