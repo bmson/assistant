@@ -2744,7 +2744,10 @@ async function composeBriefing(
     const unrankedSchool = () => {
       const items = schoolDeadlines
         .filter((item) => !rankedCard(schoolDeadlineMomentKey(item)))
-        .map(schoolDeadlineDisplay);
+        .map((item) => ({
+          ...schoolDeadlineDisplay(item),
+          publishedMomentKey: schoolDeadlineMomentKey(item),
+        }));
       return items.length
         ? { type: 'attention' as const, title: 'School deadlines', items }
         : undefined;
@@ -2752,7 +2755,10 @@ async function composeBriefing(
     const unrankedInvitations = () => {
       const items = invitationReminders
         .filter(({ momentKey }) => !rankedCard(momentKey))
-        .map(invitationReminderDisplay);
+        .map((item) => ({
+          ...invitationReminderDisplay(item),
+          publishedMomentKey: item.momentKey,
+        }));
       return items.length
         ? { type: 'attention' as const, title: 'RSVP reminders', items }
         : undefined;

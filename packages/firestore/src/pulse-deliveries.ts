@@ -25,6 +25,7 @@ import {
   type RankedMorningStack,
   rankedMorningStack,
   readRankedMorningDeliveryClaims,
+  savedSchoolDeadlineMatches,
 } from './ranked-morning-deliveries.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
@@ -63,7 +64,8 @@ async function savedShipmentAndRankedMorningClaims(
     )
       continue;
     const stack = rankedMorningStack(row);
-    if (stack?.cards.length) ranked.push({ message: row, stack });
+    if (stack && (stack.cards.length || stack.invitationKeys.length))
+      ranked.push({ message: row, stack });
     const keys = shipmentNoticeKeys(row.parts);
     if (keys.length) {
       const chatKeys = keysByChat.get(row.conversationId) ?? new Set<string>();
@@ -263,6 +265,19 @@ export function firestoreSavedPulseDeliveryClaims(
             if (kind === shipmentDeliveryKind) {
               shipmentClaims.add(momentKey);
               return { momentKey, kind, hasSavedNotice: shipments.has(momentKey) };
+            }
+            if (kind === 'school-form-deadline' && moment.messageId !== undefined) {
+              const notice =
+                typeof moment.messageId === 'string' && moment.messageId
+                  ? await savedOwnedChatNotice(tx, store, moment.messageId, agentId)
+                  : null;
+              return {
+                momentKey,
+                kind,
+                hasSavedNotice:
+                  notice?.createdAt.getTime() === moment.deliveredAt.getTime() &&
+                  savedSchoolDeadlineMatches(notice, agentId, momentKey),
+              };
             }
             if (isTextOnlyProactiveNotice(kind) || kind === 'renewal') {
               const id = publishedPulseNoticeId(agentId, kind, momentKey);
