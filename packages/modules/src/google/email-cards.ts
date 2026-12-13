@@ -15,7 +15,10 @@ import type {
   GeneratedCardRepository,
   NotificationsConversationRepository,
 } from '@assistant/persistence';
-import { notificationDeliveryKey } from '@assistant/persistence';
+import {
+  generatedMailCardDeliveryKey,
+  generatedMailCardNoticePartType,
+} from '@assistant/persistence';
 import { z } from 'zod';
 import type { InboundEmailEvent, OwnerNotifier } from '../platform.js';
 
@@ -175,20 +178,23 @@ export async function applyPreparedEmailCard(
     evidence,
     sourceText: `Email: ${source.subject}`.slice(0, 2000),
     emailObserverEffectFence: effectFence,
+    emailCardSourceId: source.sourceId,
   });
   if (saved.id === composed.id) {
-    const deliveryKey = notificationDeliveryKey(
-      'email-observer',
-      source.agentId,
-      source.sourceId,
-      'google.email-card',
-      '1',
-    );
+    const deliveryKey = generatedMailCardDeliveryKey(source.agentId, source.sourceId);
     const delivery = await deps.notifyOwner({
       text: `Saved “${saved.spec.title}” from your email to your Cards page.`,
       urgency: 'ambient',
       deliveryKey,
       savedCardTarget: { agentId: source.agentId, cardId: saved.id },
+      ...(saved.witnessedEmailPublication
+        ? {
+            generatedMailCardNotice: {
+              type: generatedMailCardNoticePartType,
+              data: { cardId: saved.id, revisionId: composed.revisionId },
+            },
+          }
+        : {}),
       emailObserverEffectFence: effectFence,
     });
     if (!delivery) return 'unknown';

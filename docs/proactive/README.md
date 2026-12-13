@@ -187,7 +187,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar](g4-household-consent.md) and [Mail](g4-household-mail.md) consent |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | Weekly audit and ranked miss stages. Authorized operating week remains open  |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Pulse holds, news ratings and scheduled proposal dismissals.           |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Pulse holds, news ratings and saved card dismissals.                   |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
 
 When ranked Pulse saves a card, Activity shows why the other ranked candidates waited.

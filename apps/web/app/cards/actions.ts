@@ -10,9 +10,15 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-
 export async function dismissCard(formData: FormData): Promise<void> {
   await requireOwner();
   const cardId = String(formData.get('cardId') ?? '');
+  const revisionId = formData.get('revisionId');
+  if (
+    !UUID_RE.test(cardId) ||
+    (revisionId !== null && (typeof revisionId !== 'string' || !UUID_RE.test(revisionId)))
+  )
+    return;
   const agent = await getAgentIdentity();
-  if (!agent.id || !cardId) return;
-  await dismissSavedCard(getGeneratedCards(), agent.id, cardId);
+  if (!agent.id) return;
+  await dismissSavedCard(getGeneratedCards(), agent.id, cardId, revisionId ?? undefined);
   revalidatePath('/cards');
 }
 

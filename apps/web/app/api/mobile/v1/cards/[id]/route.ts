@@ -58,7 +58,9 @@ export async function POST(
       ? mobileJson(result, { status: 202 })
       : mobileJson({ error: result.error }, { status: result.status });
   }
-  const dismissed = agent.id ? await dismissSavedCard(getGeneratedCards(), agent.id, id) : false;
+  const dismissed = agent.id
+    ? await dismissSavedCard(getGeneratedCards(), agent.id, id, body.expectedRevisionId)
+    : false;
   return dismissed
     ? mobileJson({ ok: true })
     : mobileJson({ error: 'card not found' }, { status: 404 });

@@ -1,6 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { createFirestoreExecutionPersistence, createInstallationStore } from '@assistant/firestore';
+import {
+  createFirestoreExecutionPersistence,
+  createInstallationStore,
+  firestoreGeneratedMailCardDismissals,
+} from '@assistant/firestore';
+import {
+  type EmailObserverClaim,
+  type EmailObserverSource,
+  emailObserverSourceId,
+  emailObserverWorkId,
+  generatedMailCardDeliveryKey,
+  notificationDashboardMessageId,
+  notificationLeg,
+  notificationOutboxDeliveryKey,
+} from '@assistant/persistence';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { firestoreEmailIngestId } from '../../../packages/firestore/src/email-ingest-id.js';
+import { applyPreparedEmailCard } from '../../../packages/modules/src/google/email-cards.js';
 import { type AgentDeps, agentServices } from './deps.js';
 
 const emulatorHost = process.env.FIRESTORE_EMULATOR_HOST ?? '';
@@ -24,6 +40,276 @@ describe.skipIf(!localEmulator)(
     afterAll(async () => {
       await store.db.recursiveDelete(store.root);
       await store.db.terminate();
+    });
+
+    it('binds only new durable mail cards to saved Chat and preserves their first dismissal', async () => {
+      const owner = randomUUID();
+      const primaryId = randomUUID();
+      const cardStore = createInstallationStore({
+        projectId: 'demo-assistant-test',
+        installationId: `mail-cards-${randomUUID()}`,
+      });
+      const worker = createFirestoreExecutionPersistence(cardStore, owner, {
+        provider: 'synthetic',
+        model: 'mail-card-fixture',
+        dimensions: 1536,
+        revision: 'test',
+      });
+      const phone = vi.fn(async () => notificationLeg('push', 'held', 'quiet-hours'));
+      const deps = {
+        config: { PERSISTENCE_DRIVER: 'firestore', FIRESTORE_AGENT_ID: owner },
+        firestoreStore: cardStore,
+        persistence: worker,
+        modules: { emailObservers: [] },
+        outOfBandNotifier: { notifyOwner: phone, notifyApprovals: phone },
+        db: new Proxy(
+          {},
+          {
+            get: () => {
+              throw new Error('PostgreSQL must be unreachable');
+            },
+          },
+        ),
+      } as unknown as AgentDeps;
+      const notifier = agentServices(deps).ownerNotifier;
+      const read = () =>
+        firestoreGeneratedMailCardDismissals(cardStore)(owner, new Date(Date.now() + 1_000));
+      const zero = { eligible: 0, dismissed: 0 };
+      const eligible = { eligible: 1, dismissed: 0 };
+      const dismissed = { eligible: 1, dismissed: 1 };
+      const spec = {
+        version: 1,
+        title: 'Booking fixture',
+        icon: 'hotel',
+        accent: 'mint',
+        accessibilityLabel: 'Booking fixture',
+        sourceLabel: 'Email',
+        facts: [
+          { id: 'date', label: 'Check-in', value: 'October 9', source: 'Email', sensitive: false },
+        ],
+        blocks: [{ type: 'facts', factIds: ['date'] }],
+        actions: [],
+        refreshable: false,
+      };
+      async function work(fingerprint: string) {
+        const channelMessageId = `gmail:${randomUUID()}`;
+        const sourceId = emailObserverSourceId(owner, channelMessageId);
+        const workId = emailObserverWorkId(owner, channelMessageId, 'google.email-card', 1);
+        const source: EmailObserverSource = {
+          agentId: owner,
+          sourceId,
+          messageId: null,
+          from: 'room@example.test',
+          subject: 'Fixture reservation',
+          body: 'Fixture room reservation for October 9.',
+          contentTrust: 'known',
+          authenticated: true,
+          origin: null,
+          ingestMode: 'direct',
+          sourceVerification: 'authenticated',
+          hasExternalOrUnknown: false,
+        };
+        const claim = {
+          id: workId,
+          agentId: owner,
+          sourceKey: channelMessageId,
+          channelMessageId,
+          sourceKind: 'automated_source',
+          observerKey: 'google.email-card',
+          observerVersion: 1,
+          claimToken: randomUUID(),
+          claimGeneration: 1,
+          privacyGeneration: null,
+        } as EmailObserverClaim;
+        const prepared = {
+          kind: 'generated-card',
+          id: randomUUID(),
+          revisionId: randomUUID(),
+          spec,
+          sourceFingerprint: fingerprint,
+          grounding: 'evidence',
+        };
+        const bodyRef = cardStore.doc('emailObserverSources', sourceId);
+        const workRef = cardStore.doc('emailObserverWork', workId);
+        const ingestRef = cardStore.doc('emailIngest', firestoreEmailIngestId(channelMessageId));
+        await Promise.all([
+          ingestRef.set({
+            agentId: owner,
+            channelMessageId,
+            admittedSourceId: sourceId,
+            admittedSourceKind: 'automated_source',
+            ingestMode: 'direct',
+            authenticated: true,
+          }),
+          bodyRef.set({
+            id: sourceId,
+            agentId: owner,
+            sourceKey: channelMessageId,
+            channelMessageId,
+            privacyGeneration: null,
+            body: source.body,
+          }),
+          workRef.set({
+            ...claim,
+            status: 'prepared',
+            preparedResult: prepared,
+            leaseExpiresAt: new Date(Date.now() + 60_000),
+          }),
+        ]);
+        return {
+          source,
+          claim,
+          prepared,
+          bodyRef,
+          workRef,
+          ingestRef,
+          publish: () =>
+            applyPreparedEmailCard(
+              {
+                router: deps.router,
+                generatedCards: worker.generatedCards,
+                notifications: worker.notifications,
+                notifyOwner: notifier.notifyOwner,
+              },
+              source,
+              claim,
+              prepared,
+            ),
+        };
+      }
+      try {
+        await Promise.all([
+          cardStore.doc('agents', owner).set({ id: owner, timezone: 'UTC' }),
+          cardStore.doc('conversations', primaryId).set({
+            id: primaryId,
+            agentId: owner,
+            channel: 'chat',
+            isPrimary: true,
+            archivedAt: null,
+          }),
+        ]);
+        const manualId = randomUUID();
+        const manualFingerprint = 'a'.repeat(64);
+        const manual = await worker.generatedCards.createOrRevise({
+          agentId: owner,
+          id: manualId,
+          revisionId: randomUUID(),
+          conversationId: primaryId,
+          sourceFingerprint: manualFingerprint,
+          sourceLabel: 'Email',
+          spec,
+          expiresAt: null,
+        });
+        expect(await (await work(manualFingerprint)).publish()).toBe('complete');
+        expect(await worker.generatedCards.dismiss(owner, manualId)).toBe(true);
+        expect(await read()).toEqual(zero);
+        expect(
+          (await cardStore.doc('generatedCards', manual.card.id).get()).get('emailPublication'),
+        ).toBeUndefined();
+        const pending = await work('b'.repeat(64));
+        await pending.bodyRef.delete();
+        await expect(pending.publish()).rejects.toThrow('Email observer effect fence');
+        expect(await read()).toEqual(zero);
+
+        const current = await work('c'.repeat(64));
+        const { id, revisionId } = current.prepared;
+        const complete = worker.notificationOutbox.complete.bind(worker.notificationOutbox);
+        const settle = vi
+          .spyOn(worker.notificationOutbox, 'complete')
+          .mockImplementationOnce(async (completion) => {
+            expect(completion.status).toBe('delivered');
+            expect(await read()).toEqual(eligible);
+            return complete(completion);
+          });
+        expect(await current.publish()).toBe('complete');
+        expect(settle).toHaveBeenCalledOnce();
+        expect(await read()).toEqual(eligible);
+        const ownerKey = notificationOutboxDeliveryKey(
+          owner,
+          generatedMailCardDeliveryKey(owner, current.source.sourceId),
+        );
+        const channelId = notificationDashboardMessageId(owner, ownerKey, 'dashboard');
+        const channel = await cardStore.doc('messageChannelIds', channelId).get();
+        const messageId = channel.get('messageId');
+        expect(channel.get('conversationId')).toBe(primaryId);
+        const published = await worker.generatedCards.get(owner, id);
+        expect(published?.card.conversationId).not.toBe(primaryId);
+        expect(published?.revision.id).toBe(revisionId);
+        expect(await current.publish()).toBe('complete');
+        expect(
+          (await cardStore.collection('messages').where('channelMessageId', '==', channelId).get())
+            .size,
+        ).toBe(1);
+        expect(await read()).toEqual(eligible);
+        expect(phone).toHaveBeenCalled();
+
+        const card = cardStore.doc('generatedCards', id);
+        const now = new Date();
+        expect(await worker.generatedCards.dismiss(randomUUID(), id, now, revisionId)).toBe(false);
+        expect(await worker.generatedCards.dismiss(owner, id, now, randomUUID())).toBe(false);
+        expect(await worker.generatedCards.dismiss(owner, id, now, revisionId)).toBe(true);
+        expect(
+          await worker.generatedCards.dismiss(owner, id, new Date(+now + 30_000), revisionId),
+        ).toBe(true);
+        expect((await card.get()).get('emailPublication.firstDismissal.revisionId')).toBe(
+          revisionId,
+        );
+        expect(
+          (await card.get()).get('emailPublication.firstDismissal.dismissedAt').toDate(),
+        ).toEqual(now);
+        expect(await worker.generatedCards.get(owner, id)).toBeNull();
+        expect(await read()).toEqual(dismissed);
+
+        expect(await (await work('c'.repeat(64))).publish()).toBe('complete');
+        expect(await worker.generatedCards.get(owner, id)).toBeNull();
+        const revised = await worker.generatedCards.createOrRevise({
+          agentId: owner,
+          id: randomUUID(),
+          revisionId: randomUUID(),
+          conversationId: primaryId,
+          sourceFingerprint: 'c'.repeat(64),
+          sourceLabel: 'Email',
+          spec: { ...spec, title: 'Explicit owner re-save' },
+          expiresAt: null,
+        });
+        expect(revised.card.id).toBe(id);
+        expect(revised.revision.id).not.toBe(revisionId);
+        expect(await worker.generatedCards.dismiss(owner, id, new Date(), revisionId)).toBe(false);
+        expect(await current.publish()).toBe('complete');
+        expect(
+          (await card.get()).get('emailPublication.firstDismissal.dismissedAt').toDate(),
+        ).toEqual(now);
+        expect(await read()).toEqual(dismissed);
+        const message = cardStore.doc('messages', messageId);
+        const copyId = randomUUID();
+        const copiedMessage = cardStore.doc('messages', copyId);
+        await copiedMessage.set({ ...(await message.get()).data(), id: copyId });
+        await message.update({ hiddenAt: now });
+        expect(await read()).toEqual(zero);
+        await message.update({ hiddenAt: null });
+        await copiedMessage.delete();
+        const admission = (await current.ingestRef.get()).data();
+        if (!admission) throw new Error('Expected canonical provider admission');
+        const copiedIngest = cardStore.doc('emailIngest', randomUUID());
+        await copiedIngest.set(admission);
+        await current.ingestRef.delete();
+        expect(await read()).toEqual(zero);
+        await current.ingestRef.set(admission);
+        await copiedIngest.delete();
+        expect(await read()).toEqual(dismissed);
+        await current.workRef.update({
+          status: 'complete',
+          preparedResult: null,
+          deliveryKey: null,
+        });
+        expect(await read()).toEqual(dismissed);
+        await current.bodyRef.delete();
+        expect(await read()).toEqual(zero);
+        console.log('H3_GENERATED_MAIL_CARD_DISMISSAL', id, revisionId, messageId);
+      } finally {
+        await cardStore.db.recursiveDelete(cardStore.root);
+        await cardStore.db.terminate();
+      }
     });
 
     it('delivers owner updates and approval summaries into the owner chat without SQL', async () => {

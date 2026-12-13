@@ -87,6 +87,7 @@ import {
 } from '@assistant/persistence';
 import { FieldPath, type Transaction } from '@google-cloud/firestore';
 import { conversationDocument } from './conversation-document.js';
+import { firestoreEmailIngestId } from './email-ingest-id.js';
 import { findFirestoreGiftContact } from './gift-arrival-source.js';
 import { messageRecord } from './messages.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
@@ -116,12 +117,6 @@ function dateFromFirestore(value: unknown): Date | null {
     }
   }
   return null;
-}
-
-function uuidFrom(parts: unknown[]): string {
-  const hex = createHash('sha256').update(JSON.stringify(parts)).digest('hex');
-  const variant = ((Number.parseInt(hex[16] ?? '0', 16) & 0x3) | 0x8).toString(16);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
 function normalizeObserverSnapshot(observers: EmailAdmissionCommitInput['observers']) {
@@ -217,7 +212,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         const channelMessageId: unknown = message.get('channelMessageId');
         if (typeof channelMessageId !== 'string') return null;
         const ingest = await this.store
-          .doc('emailIngest', uuidFrom(['email-ingest', channelMessageId]))
+          .doc('emailIngest', firestoreEmailIngestId(channelMessageId))
           .get();
         if (ingest.get('mailbox') !== mailbox) return null;
         return readEmailReplyBinding(
@@ -282,7 +277,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       if (String(owner.get('email')).toLowerCase() !== mailbox) return false;
       const read = async (providerId: string, targetId?: string) => {
         const ingest = await tx.get(
-          this.store.doc('emailIngest', uuidFrom(['email-ingest', `gmail:${providerId}`])),
+          this.store.doc('emailIngest', firestoreEmailIngestId(`gmail:${providerId}`)),
         );
         const source = ingest.exists ? decodeRecord<Records['emailIngest']>(ingest.data()) : null;
         if (!source?.admittedSourceId || source.admittedSourceKind !== 'message') return null;
@@ -771,7 +766,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
 
   async ingestRecord(channelMessageId: string): Promise<EmailIngestRecord | null> {
     const byId = await this.store
-      .doc('emailIngest', uuidFrom(['email-ingest', channelMessageId]))
+      .doc('emailIngest', firestoreEmailIngestId(channelMessageId))
       .get();
     const snapshot = byId.exists ? byId : (await this.ingestQuery(channelMessageId).get()).docs[0];
     if (!snapshot?.exists) return null;
@@ -1031,7 +1026,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       input.directRecoveryReason != null
     )
       throw new Error('Forwarded email cannot carry direct recovery metadata');
-    const id = uuidFrom(['email-ingest', input.channelMessageId]);
+    const id = firestoreEmailIngestId(input.channelMessageId);
     const ref = this.store.doc('emailIngest', id);
     await this.store.db.runTransaction(async (tx) => {
       await this.assertOperationalInTransaction(tx);
@@ -1122,7 +1117,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       throw new Error('Direct email provenance is invalid or inconsistent');
     if (input.directRouting === 'needs_attention' || input.directRecoveryReason != null)
       throw new Error('Direct recovery terminal state cannot be set during ingest creation');
-    const id = uuidFrom(['email-ingest', input.channelMessageId]);
+    const id = firestoreEmailIngestId(input.channelMessageId);
     const ref = this.store.doc('emailIngest', id);
     await this.store.db.runTransaction(async (tx) => {
       await this.assertOperationalInTransaction(tx);
@@ -1668,7 +1663,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       throw new Error('Automated email source body exceeds its durable bound');
     const snapshot = normalizeObserverSnapshot(input.observers);
     const registryHash = observerSnapshotHash(snapshot);
-    const ingestRef = this.store.doc('emailIngest', uuidFrom(['email-ingest', channelMessageId]));
+    const ingestRef = this.store.doc('emailIngest', firestoreEmailIngestId(channelMessageId));
     return this.store.db.runTransaction(async (tx) => {
       await this.assertOperationalInTransaction(tx);
       await assertPrivacyErasureGenerationInTransaction(
@@ -2533,7 +2528,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       )
         return null;
       const ingestSnapshot = await tx.get(
-        this.store.doc('emailIngest', uuidFrom(['email-ingest', work.channelMessageId])),
+        this.store.doc('emailIngest', firestoreEmailIngestId(work.channelMessageId)),
       );
       if (!ingestSnapshot?.exists) return null;
       const ingest = decodeRecord<Records['emailIngest']>(ingestSnapshot.data());
@@ -2984,7 +2979,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
   ): Promise<string | null> {
     if (input.agentId !== this.agentId)
       throw new Error('Email ingest is outside the configured owner');
-    const id = uuidFrom(['email-ingest', input.channelMessageId]);
+    const id = firestoreEmailIngestId(input.channelMessageId);
     const ref = this.store.doc('emailIngest', id);
     return this.store.db.runTransaction(async (tx) => {
       await this.assertOperationalInTransaction(tx);
@@ -3568,7 +3563,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
   }
 
   private async currentEmailObligation(tx: Transaction, channelMessageId: string) {
-    const ref = this.store.doc('emailIngest', uuidFrom(['email-ingest', channelMessageId]));
+    const ref = this.store.doc('emailIngest', firestoreEmailIngestId(channelMessageId));
     const snapshot = await tx.get(ref);
     if (!snapshot.exists) return null;
     const row = decodeRecord<Records['emailIngest']>(snapshot.data());

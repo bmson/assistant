@@ -259,6 +259,7 @@ export interface Records {
     sourceFingerprint: string;
     currentRevisionId: string;
     dismissedAt: Date | null;
+    emailPublication?: import('./generated-cards.js').GeneratedMailCardPublication;
   };
   generatedCardRevisions: {
     id: string;

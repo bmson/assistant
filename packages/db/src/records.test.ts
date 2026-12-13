@@ -59,7 +59,8 @@ it('keeps portable record types compatible with all PostgreSQL tables', () => {
     typeof schema.channelBindings.$inferSelect
   >();
   expectTypeOf<Records['messages']>().toEqualTypeOf<typeof schema.messages.$inferSelect>();
-  expectTypeOf<Records['generatedCards']>().toEqualTypeOf<
+  // Firestore records the exact email publication without adding a PostgreSQL column.
+  expectTypeOf<Omit<Records['generatedCards'], 'emailPublication'>>().toEqualTypeOf<
     typeof schema.generatedCards.$inferSelect
   >();
   expectTypeOf<Records['generatedCardRevisions']>().toEqualTypeOf<
