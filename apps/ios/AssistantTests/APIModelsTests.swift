@@ -2527,6 +2527,7 @@ final class APIModelsTests: XCTestCase {
         let school = "school-form-deadline:" + String(repeating: "a", count: 64)
         let rsvp = "rsvp-pending:first:" + String(repeating: "b", count: 64)
         let shipping = "gift-ship-by:advance:40d70cba-a79c-4d4c-ba1b-62fda185a8bd:2030-02-12"
+        let order = "occasion-lead:gift-order:00000000-0000-4000-8000-000000000003:2030-02-19"
         func section(_ kind: String, _ title: String, _ key: String) -> JSONValue {
             .object([
                 "type": .string(kind), "title": .string(title),
@@ -2537,7 +2538,12 @@ final class APIModelsTests: XCTestCase {
         let sections = [
             schoolSection,
             section("attention", "RSVP reminders", rsvp),
-            section("upcoming", "People and important dates", shipping),
+            .object([
+                "type": .string("upcoming"), "title": .string("People and important dates"),
+                "items": .array([shipping, order].map { id in
+                    .object(["title": .string("Gift reminder"), "publishedMomentKey": .string(id)])
+                }),
+            ]),
         ]
         func parsed(_ markers: [String], _ sections: [JSONValue]) throws -> MessageResponseCard.BriefingCard {
             try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
@@ -2546,7 +2552,7 @@ final class APIModelsTests: XCTestCase {
                 "sections": .array(sections),
             ]))
         }
-        XCTAssertEqual(try parsed([school, rsvp, shipping], sections).morningSourceRatingIDs, [school, rsvp, shipping])
+        XCTAssertEqual(try parsed([school, rsvp, shipping, order], sections).morningSourceRatingIDs, [school, rsvp, shipping, order])
         XCTAssertTrue(try parsed([], sections).morningSourceRatingIDs.isEmpty)
         XCTAssertTrue(try parsed([school], sections + [schoolSection]).morningSourceRatingIDs.isEmpty)
         XCTAssertTrue(try parsed([shipping], [section("attention", "Needs you", shipping)]).morningSourceRatingIDs.isEmpty)

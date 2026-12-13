@@ -47,6 +47,7 @@ import {
 } from '@assistant/firestore';
 import {
   admittedBillEmailEvidence,
+  type BirthdayGiftReference,
   billDueMomentKey,
   birthdayGiftPartType,
   birthdayGiftPlanOrigin,
@@ -72,6 +73,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { runPulse } from '../../../packages/core/src/proactive/pulse.js';
 import { readRatingPreferences } from '../../../packages/core/src/proactive/rating-preferences.js';
 import type { HouseholdHandoffReader } from '../../../packages/core/src/workflow/household-conflict.js';
+import { readFirestoreBirthdayOrderFeedbackAuthority } from '../../../packages/firestore/src/birthday-gift-idea.js';
 import { savedMorningSourceRatingRows } from '../../../packages/firestore/src/morning-source-ratings.js';
 import {
   decodeRecord,
@@ -2043,6 +2045,8 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             );
             const birthday = await confirmedBirthday(22);
             await store.doc('occasions', birthday.id).update({ shippingLeadDays: 4 });
+            const orderBirthday = await confirmedBirthday(25);
+
             // Seven directly source-backed, imminent promises compete through the ordinary ranker.
             for (let i = 0; i < 7; i++) {
               const prompt = {
@@ -2091,6 +2095,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             expect(overflow.receipt.morningStackCount).toBe(7);
             expect(rows.map(({ kind }) => kind).sort()).toEqual([
               'gift-ship-by',
+              'occasion-lead',
               'rsvp-pending',
               'school-form-deadline',
             ]);
@@ -2135,6 +2140,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               'School form deadlines',
               'RSVP reminders',
               'Gift shipping reminders',
+              'Occasion reminders',
             ])
               expect(activity).toContainEqual({ label, eligible: 1, rated: 1, useful: 0 });
             const binding = await store.doc('pulseCardRatings', overflow.receipt.messageId).get();
@@ -2167,6 +2173,75 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             expect(
               await pulseCardRating(chat, repository, overflowTarget(birthdayRow.cardId)),
             ).not.toBeNull();
+            const order = savedVotes.find(({ kind }) => kind === 'occasion-lead');
+            if (!order?.voted?.feedback) throw new Error('Missing exact order feedback');
+            const cards = binding.get('cards') as {
+              cardId: string;
+              morningSourceProof?: { gift?: BirthdayGiftReference };
+            }[];
+            const gift = cards.find(({ cardId }) => cardId === order.target.cardId)
+              ?.morningSourceProof?.gift;
+            expect(gift).toMatchObject({
+              occasionId: orderBirthday.id,
+              birthday: '2027-02-15',
+              due: '2027-02-05',
+              stage: 'order',
+            });
+            if (!gift) throw new Error('Missing saved order authority');
+            const operation = { ...choice, operationId: order.voted.feedback.operationId };
+            setClock('2027-02-06T08:05:00.000Z');
+            // Reopen the prior day's exact order receipt against preferences that are current now.
+            expect(await pulseCardRating(chat, repository, order.target, operation)).toEqual(
+              order.voted,
+            );
+            await editor.forgetMemory(gift.memoryId);
+            expect(await pulseCardRating(chat, repository, order.target, operation)).toBeNull();
+            expect(
+              await pulseCardRating(chat, repository, overflowTarget(birthdayRow.cardId)),
+            ).not.toBeNull();
+            expect(
+              await editor.createMemory({
+                content: 'Studio Fixture 25 likes birdwatching.',
+                domain: 'preferences',
+                importance: '3',
+                pinned: false,
+                subjectContactId: orderBirthday.contactId,
+              }),
+            ).toEqual({});
+            const replacement = await store.db.runTransaction(
+              (tx) =>
+                readFirestoreBirthdayOrderFeedbackAuthority(
+                  store,
+                  tx,
+                  agentId,
+                  gift,
+                  deliveredAt,
+                  clock,
+                ),
+              { readOnly: true },
+            );
+            expect(replacement?.reference.memoryId).toEqual(expect.any(String));
+            expect(replacement?.reference.memoryId).not.toBe(gift.memoryId);
+            expect(await pulseCardRating(chat, repository, order.target)).toBeNull();
+            expect(await pulseCardRating(chat, repository, order.target, operation)).toBeNull();
+            expect(
+              await pulseCardRating(chat, repository, overflowTarget(birthdayRow.cardId)),
+            ).not.toBeNull();
+            expect(
+              (await store.doc('pulseCardRatings', order.target.messageId).get()).get('cards'),
+            ).toEqual(cards);
+            console.info(
+              'E4_BIRTHDAY_ORDER_RATING_READBACK',
+              JSON.stringify({
+                target: order.target,
+                receipt: order.voted,
+                publishedAt: deliveredAt,
+                reopenedAt: clock,
+                originalAuthority: gift,
+                replacementAuthority: replacement?.reference,
+                independentShippingCardId: birthdayRow.cardId,
+              }),
+            );
             await store.doc('occasions', birthday.id).update({ ownerConfirmed: false });
             expect(
               await pulseCardRating(chat, repository, overflowTarget(birthdayRow.cardId)),

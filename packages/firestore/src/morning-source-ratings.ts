@@ -1,4 +1,5 @@
 import {
+  type BirthdayGiftReference,
   type BirthdayReminder,
   birthdayReminderIsCurrent,
   birthdayStackLeadMomentKey,
@@ -7,10 +8,12 @@ import {
   momentReceiptId,
   type Records,
   type SchoolDeadlineCandidate,
+  sameBirthdayGift,
   savedMorningStackParts,
   schoolDeadlineMomentKey,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
+import { readFirestoreBirthdayOrderFeedbackAuthority } from './birthday-gift-idea.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
 import { readFirestoreSchoolDeadlines } from './school-deadline-briefing.js';
 import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
@@ -31,7 +34,13 @@ export type MorningSourceRatingProof =
       since?: Date;
     }
   | { kind: 'rsvp-pending'; signalId: string; slot: InvitationReminderSlot }
-  | { kind: 'gift-ship-by'; reminder: BirthdayReminder; timeZone: string };
+  | { kind: 'gift-ship-by'; reminder: BirthdayReminder; timeZone: string }
+  | {
+      kind: 'occasion-lead';
+      reminder: BirthdayReminder;
+      timeZone: string;
+      gift: BirthdayGiftReference;
+    };
 
 type Row = { title?: unknown; publishedMomentKey?: unknown; source?: { href?: unknown } };
 const sectionsForRating = [
@@ -52,6 +61,12 @@ const sectionsForRating = [
     type: 'upcoming',
     kind: 'gift-ship-by',
     key: /^gift-ship-by:advance:/,
+  },
+  {
+    title: 'People and important dates',
+    type: 'upcoming',
+    kind: 'occasion-lead',
+    key: /^occasion-lead:gift-order:/,
   },
 ] as const;
 
@@ -74,23 +89,23 @@ export function morningSourceRatingEnvelope(parts: readonly unknown[], taskId: s
       for (const row of section.items) count(row?.publishedMomentKey);
   }
   const rows = sections.flatMap((section) => {
-    const expected = sectionsForRating.find(
+    const matches = sectionsForRating.filter(
       ({ type, title }) => section?.type === type && section.title === title,
     );
     if (
-      !expected ||
+      !matches.length ||
       !Array.isArray(section?.items) ||
       section.items.length > 7 ||
       sections.filter(
-        (candidate) => candidate?.type === expected.type && candidate.title === expected.title,
+        (candidate) => candidate?.type === section.type && candidate?.title === section.title,
       ).length !== 1
     )
       return [];
     return section.items.flatMap((row) => {
       const cardId = row?.publishedMomentKey;
-      return typeof cardId === 'string' &&
-        cardId.length <= 256 &&
-        expected.key.test(cardId) &&
+      if (typeof cardId !== 'string' || cardId.length > 256) return [];
+      const expected = matches.find(({ key }) => key.test(cardId));
+      return expected &&
         counts.get(cardId) === 1 &&
         typeof row.title === 'string' &&
         row.title.trim()
@@ -212,7 +227,7 @@ export async function liveMorningSourceRatingKeys(
       }
       const { reminder, timeZone } = proof;
       if (
-        reminder.stage !== 'ship-ahead' ||
+        reminder.stage !== (proof.kind === 'occasion-lead' ? 'order' : 'ship-ahead') ||
         owner.timezone !== timeZone ||
         birthdayStackLeadMomentKey(reminder) !== cardId
       )
@@ -231,7 +246,8 @@ export async function liveMorningSourceRatingKeys(
       ]);
       const name = contact.get('name');
       const contactOwner = contact.get('agentId');
-      return contact.get('id') === reminder.contactId &&
+      const current =
+        contact.get('id') === reminder.contactId &&
         (contactOwner === undefined || contactOwner === agentId) &&
         typeof name === 'string' &&
         birthdayReminderIsCurrent(
@@ -240,9 +256,18 @@ export async function liveMorningSourceRatingKeys(
           name,
           message.createdAt,
           timeZone,
-        )
-        ? cardId
-        : null;
+        );
+      if (!current) return null;
+      if (proof.kind === 'gift-ship-by') return cardId;
+      const gift = await readFirestoreBirthdayOrderFeedbackAuthority(
+        store,
+        tx,
+        agentId,
+        proof.gift,
+        message.createdAt,
+        store.now(),
+      );
+      return gift && sameBirthdayGift(gift.reference, proof.gift) ? cardId : null;
     }),
   );
   for (const cardId of matches) if (cardId) live.add(cardId);

@@ -724,7 +724,7 @@ function briefingSourceKey(section: Raw, item: Raw) {
   if (section.type === 'attention' && section.title === 'RSVP reminders')
     return /^rsvp-pending:(?:first|deadline):/.test(key) ? key : undefined;
   if (section.type === 'upcoming' && section.title === 'People and important dates')
-    return /^gift-ship-by:advance:/.test(key) ? key : undefined;
+    return /^(?:gift-ship-by:advance:|occasion-lead:gift-order:)/.test(key) ? key : undefined;
 }
 
 function BriefingList({

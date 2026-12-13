@@ -1652,7 +1652,7 @@ enum MessageResponseCard: Identifiable {
                 case ("attention", "RSVP reminders"):
                     return key.hasPrefix("rsvp-pending:") ? key : nil
                 case ("upcoming", "People and important dates"):
-                    return key.hasPrefix("gift-ship-by:advance:") ? key : nil
+                    return key.hasPrefix("gift-ship-by:advance:") || key.hasPrefix("occasion-lead:gift-order:") ? key : nil
                 default:
                     return nil
                 }

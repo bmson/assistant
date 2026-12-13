@@ -772,16 +772,22 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           (contact.get('agentId') !== undefined && contact.get('agentId') !== this.agentId) ||
           typeof name !== 'string' ||
           typeof timeZone !== 'string' ||
-          !birthdayReminderIsCurrent(source, rows, name, input.now, timeZone) ||
-          (source.stage === 'order' &&
-            !(await readFirestoreBirthdayGift(
-              this.store,
-              tx,
-              this.agentId,
-              birthdayGiftOrderTarget(source),
-              input.now,
-            )))
+          !birthdayReminderIsCurrent(source, rows, name, input.now, timeZone)
         ) {
+          inactiveBirthdayReminderKeys.push(source.key);
+          continue;
+        }
+        const orderGift =
+          source.stage === 'order'
+            ? await readFirestoreBirthdayGift(
+                this.store,
+                tx,
+                this.agentId,
+                birthdayGiftOrderTarget(source),
+                input.now,
+              )
+            : null;
+        if (source.stage === 'order' && !orderGift) {
           inactiveBirthdayReminderKeys.push(source.key);
           continue;
         }
@@ -798,6 +804,13 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
                 kind: 'gift-ship-by',
                 reminder: source,
                 timeZone,
+              });
+            else if (orderGift)
+              morningSourceRatings.set(momentKey, {
+                kind: 'occasion-lead',
+                reminder: source,
+                timeZone,
+                gift: orderGift.reference,
               });
           }
         }
