@@ -146,7 +146,8 @@ export class FirestorePulseRepository implements PulseRepository {
       taskId: string;
       occurrenceId: string;
       leaseToken: string;
-      noModelDispatch: boolean;
+      /** Existing callers supplied this lease only for an untouched first execution. */
+      noModelDispatch?: boolean;
     },
   ) {
     this.packs = new FirestoreSituationPackReadRepository(store);
@@ -838,7 +839,7 @@ export class FirestorePulseRepository implements PulseRepository {
               input.now,
               batch.items,
             );
-            if (execution.noModelDispatch)
+            if (execution.noModelDispatch !== false)
               renewalWitness = renewalNoModelDispatchWitness(
                 execution.taskId,
                 execution.occurrenceId,
