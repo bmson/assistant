@@ -2363,6 +2363,37 @@ describe('saved card time authority', () => {
   });
 });
 
+describe('legacy saved card details', () => {
+  const instant = '2026-11-26T07:45:00Z';
+  const details = [
+    { label: 'Time', value: instant },
+    { label: 'Civil date', value: '2026-11-26' },
+    { label: 'Location', value: 'Fictional library' },
+  ];
+  it.each([
+    { kind: 'status', id: 'calendar-updated-old', title: 'Calendar event updated', details },
+    { kind: 'resource', id: 'booking-resource', title: 'Booking', details },
+    {
+      kind: 'proactive-alert',
+      id: 'event-lead:fixture',
+      title: 'Appointment',
+      details,
+      timeZone: 'Invalid/Zone',
+    },
+  ])('resolves a saved $kind detail in the owner zone', (card) => {
+    const local = renderToStaticMarkup(
+      <ResponseCards cards={[card]} timeZone="America/Los_Angeles" />,
+    );
+    expect(local).toContain('Nov 25, 2026, 11:45 PM GMT-8');
+    expect(local).toContain('2026-11-26');
+    expect(local).toContain('Fictional library');
+    expect(local).not.toContain(instant);
+    const unavailable = renderToStaticMarkup(<ResponseCards cards={[card]} timeZone="" />);
+    expect(unavailable).toContain('Time unavailable');
+    expect(unavailable).not.toContain(instant);
+  });
+});
+
 describe('saved generated card clocks', () => {
   function render(timeZone: string) {
     const facts = [

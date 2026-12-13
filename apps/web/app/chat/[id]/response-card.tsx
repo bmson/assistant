@@ -73,9 +73,9 @@ import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import { ConfirmCalendarEncounter } from '@/app/people/reconnect-encounter';
 import {
-  generatedCardFactLabel,
   ownerCardTimeLabel,
   savedAgendaClock,
+  savedCardFactLabel,
   savedCardInstant,
   savedCardRangeLabels,
   savedCardTemporalLabel,
@@ -296,18 +296,26 @@ function CardLink({ href, label }: { href: string; label: string }) {
   );
 }
 
-function DetailRows({ items }: { items: Array<{ label: string; value: string }> }) {
+function DetailRows({
+  items,
+  timeZone = '',
+  cardTimeZone,
+}: {
+  items: Array<{ label: string; value: string }>;
+  timeZone?: string;
+  cardTimeZone?: string;
+}) {
   if (items.length === 0) return null;
   return (
     <dl className="flex flex-wrap gap-x-5 gap-y-1">
       {items.map((item) => (
         <div
-          key={`${item.label}-${item.value}`}
+          key={`${item.label}-${savedCardFactLabel(item.value, timeZone, cardTimeZone)}`}
           className="flex min-w-0 items-baseline gap-1.5 text-xs"
         >
           <dt className="text-muted">{item.label}</dt>
           <dd className="min-w-0 break-words font-medium text-strong [overflow-wrap:anywhere]">
-            {item.value}
+            {savedCardFactLabel(item.value, timeZone, cardTimeZone)}
           </dd>
         </div>
       ))}
@@ -1591,6 +1599,8 @@ function ProactiveAlertCard({
       {clocks.length || details.length > 0 ? (
         <div className="mt-3 border-t border-edge/55 pt-3">
           <DetailRows
+            timeZone={timeZone}
+            cardTimeZone={cardTimeZone}
             items={[
               ...clocks,
               ...details.filter(
@@ -1901,7 +1911,7 @@ function SheetRowsCard({ data }: { data: Raw }) {
   );
 }
 
-function ResourceCard({ data }: { data: Raw }) {
+function ResourceCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const details = pairs(data.details);
   const open = link(data.link);
   return (
@@ -1915,11 +1925,11 @@ function ResourceCard({ data }: { data: Raw }) {
       {str(data.subtitle) ? <p className="mt-1 text-sm text-muted">{str(data.subtitle)}</p> : null}
       {details.length ? (
         <div className="mt-3">
-          <DetailRows items={details.slice(0, 4)} />
+          <DetailRows items={details.slice(0, 4)} timeZone={timeZone} />
         </div>
       ) : null}
       <CardOverflow count={Math.max(0, details.length - 4)}>
-        <DetailRows items={details.slice(4)} />
+        <DetailRows items={details.slice(4)} timeZone={timeZone} />
       </CardOverflow>
       {open ? (
         <div className="mt-3">
@@ -2012,13 +2022,13 @@ function AvailabilityCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   );
 }
 
-function StatusCard({ data }: { data: Raw }) {
+function StatusCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const openLink = link(data.link);
   return (
     <CardShell icon={CheckCircle2} label={str(data.title) || 'Done'}>
       {str(data.detail) ? <p className="text-sm text-strong">{str(data.detail)}</p> : null}
       <div className="mt-1.5">
-        <DetailRows items={pairs(data.details)} />
+        <DetailRows items={pairs(data.details)} timeZone={timeZone} />
       </div>
       {openLink ? (
         <div className="mt-2.5">
@@ -2413,7 +2423,7 @@ function GeneratedCard({
     .map((item) => str(item.value));
   const scrubText = (value: unknown) =>
     publicCardText(str(value) || undefined, privateValues) ?? '';
-  const publicText = (value: unknown) => generatedCardFactLabel(scrubText(value), timeZone);
+  const publicText = (value: unknown) => savedCardFactLabel(scrubText(value), timeZone);
   const revealKey = (id: unknown) => {
     const item = facts.get(str(id));
     return generatedFactRevealKey(revision, str(item?.id), str(item?.value));
@@ -2529,7 +2539,7 @@ function GeneratedCard({
     const text = str(item.value);
     if (!sensitiveFact(item)) {
       const safe = scrubText(text);
-      const label = generatedCardFactLabel(safe, timeZone);
+      const label = savedCardFactLabel(safe, timeZone);
       return label !== safe && label !== 'Time unavailable' ? (
         <time dateTime={safe.trim()}>{label}</time>
       ) : (
@@ -2539,7 +2549,7 @@ function GeneratedCard({
     return (
       <SensitiveValue
         value={text}
-        displayValue={generatedCardFactLabel(text, timeZone)}
+        displayValue={savedCardFactLabel(text, timeZone)}
         label={publicText(item.label)}
         revealed={revealed.has(revealKey(item.id))}
         onToggle={() => toggleReveal(item.id)}
@@ -3397,13 +3407,13 @@ function ResponseCardView({
     case 'sheet-rows':
       return <SheetRowsCard data={data} />;
     case 'resource':
-      return <ResourceCard data={data} />;
+      return <ResourceCard data={data} timeZone={timeZone} />;
     case 'web-search-results':
       return <WebSearchCard data={data} />;
     case 'availability':
       return <AvailabilityCard data={data} timeZone={timeZone} />;
     case 'status':
-      return <StatusCard data={data} />;
+      return <StatusCard data={data} timeZone={timeZone} />;
     case 'reminder':
       return <ReminderCard data={data} timeZone={timeZone} />;
     case 'drive-results':

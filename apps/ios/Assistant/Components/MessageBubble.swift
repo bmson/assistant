@@ -4463,7 +4463,7 @@ struct RichResponseCards: View {
         let sections = card.blockSections
         return VStack(alignment: .leading, spacing: CardStyle.blockSpacing) {
             HStack(alignment: .top, spacing: 8) {
-                Text(generatedFactLabel(card.title)).assistantTextStyle(.title)
+                Text(cardFactLabel(card.title)).assistantTextStyle(.title)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: generatedSymbol(card.icon))
                     .font(.system(size: 20, weight: .regular))
@@ -4479,7 +4479,7 @@ struct RichResponseCards: View {
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             }
             if !card.subtitle.isEmpty {
-                Text(generatedFactLabel(card.subtitle)).assistantTextStyle(.supporting)
+                Text(cardFactLabel(card.subtitle)).assistantTextStyle(.supporting)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
             }
             ForEach(sections.preview) { block in
@@ -4529,7 +4529,7 @@ struct RichResponseCards: View {
                 Label("Share", systemImage: "square.and.arrow.up")
             }
             .buttonStyle(AssistantActionButtonStyle(kind: tiles.isEmpty ? .primary : .secondary, fillsWidth: tiles.isEmpty))
-            .accessibilityLabel("Share \(generatedFactLabel(card.title))")
+            .accessibilityLabel("Share \(cardFactLabel(card.title))")
             }
             .padding(.top, 24)
             .overlay(alignment: .top) { AssistantDivider().padding(.horizontal, -24) }
@@ -4538,7 +4538,7 @@ struct RichResponseCards: View {
         }
         .resultCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(generatedFactLabel(SpeakableText.safeAccessibilityLabel(for: card)))
+        .accessibilityLabel(cardFactLabel(SpeakableText.safeAccessibilityLabel(for: card)))
     }
 
     @ViewBuilder
@@ -4580,9 +4580,9 @@ struct RichResponseCards: View {
             if let id = block.values["titleFact"]?.string, let fact = facts[id] {
                 VStack(alignment: .leading, spacing: CardStyle.labelSpacing) {
                     if fact.sensitive {
-                        SensitiveCardValue(fact: fact, prominent: true, displayValue: generatedFactLabel(fact.value))
+                        SensitiveCardValue(fact: fact, prominent: true, displayValue: cardFactLabel(fact.value))
                     } else {
-                        Text(generatedFactLabel(fact.value))
+                        Text(cardFactLabel(fact.value))
                             .font(.title2.weight(.bold))
                             .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                             .fixedSize(horizontal: false, vertical: true)
@@ -4591,9 +4591,9 @@ struct RichResponseCards: View {
                     if let subtitleId = block.values["subtitleFact"]?.string,
                        let subtitle = facts[subtitleId] {
                         if subtitle.sensitive {
-                            SensitiveCardValue(fact: subtitle, displayValue: generatedFactLabel(subtitle.value))
+                            SensitiveCardValue(fact: subtitle, displayValue: cardFactLabel(subtitle.value))
                         } else {
-                            Text(generatedFactLabel(subtitle.value))
+                            Text(cardFactLabel(subtitle.value))
                                 .font(CardStyle.body)
                                 .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                                 .fixedSize(horizontal: false, vertical: true)
@@ -4700,9 +4700,9 @@ struct RichResponseCards: View {
         if fact.sensitive {
             // It used to be a disclosure labeled "Reveal" — no idea what it was
             // about to reveal, and no way to put the number away again.
-            SensitiveCardValue(fact: fact, prominent: prominent, displayValue: generatedFactLabel(fact.value))
+            SensitiveCardValue(fact: fact, prominent: prominent, displayValue: cardFactLabel(fact.value))
         } else {
-            Text(generatedFactLabel(fact.value))
+            Text(cardFactLabel(fact.value))
                 .font(prominent ? .title3.weight(.semibold) : CardStyle.value)
                 .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
@@ -4715,13 +4715,13 @@ struct RichResponseCards: View {
         value: MessageResponseCard.GeneratedFact?
     ) -> some View {
         VStack(spacing: 4) {
-            Text(generatedFactLabel(label?.value ?? "")).assistantTextStyle(.supporting).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-            Text(generatedFactLabel(value?.value ?? "")).font(.title2.monospaced().weight(.bold))
+            Text(cardFactLabel(label?.value ?? "")).assistantTextStyle(.supporting).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+            Text(cardFactLabel(value?.value ?? "")).font(.title2.monospaced().weight(.bold))
         }
         .frame(maxWidth: .infinity)
     }
 
-    private func generatedFactLabel(_ value: String) -> String {
+    private func cardFactLabel(_ value: String) -> String {
         GeneratedCardValue.factLabel(value, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone)
     }
 
@@ -4831,7 +4831,7 @@ struct RichResponseCards: View {
                         Text("\(detail.label): ")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                        Text(AssistantMarkdown.inlineAttributed(detail.value))
+                        Text(AssistantMarkdown.inlineAttributed(cardFactLabel(detail.value)))
                             .assistantTextStyle(.supporting)
                             .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                     }
@@ -5224,7 +5224,9 @@ struct ProactiveAlertContent: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(detail.label).assistantTextStyle(.supporting).fontWeight(.medium)
                             .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                        Text(AssistantMarkdown.inlineAttributed(detail.value)).assistantTextStyle(.body)
+                        Text(AssistantMarkdown.inlineAttributed(
+                            GeneratedCardValue.factLabel(detail.value, ownerTimeZoneID: timeZone?.identifier)
+                        )).assistantTextStyle(.body)
                             .foregroundStyle(AssistantTheme.ink(for: colorScheme))
                             .fixedSize(horizontal: false, vertical: true)
                     }
