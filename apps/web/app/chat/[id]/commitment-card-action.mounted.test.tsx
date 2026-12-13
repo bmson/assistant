@@ -3,6 +3,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
+import { pulseCardRatingAction } from '../pulse-rating-actions';
 import { ResponseCards } from './response-card';
 
 vi.mock('../pulse-rating-actions', () => ({ pulseCardRatingAction: vi.fn() }));
@@ -121,3 +122,110 @@ it.each([
     }
   },
 );
+
+it('opens private reason feedback only on the newly marked ordinary row after Done', async () => {
+  const conversationId = '00000000-0000-4000-8000-000000000001';
+  const taskId = '00000000-0000-4000-8000-000000000002';
+  const messageId = `briefing:${taskId}`;
+  const ids = [
+    'morning-commitment:00000000-0000-4000-8000-000000000003:1893456000000',
+    'morning-commitment:00000000-0000-4000-8000-000000000004:1893456000000',
+  ];
+  const target = { conversationId, messageId, cardId: ids[0]! };
+  const rating = vi.mocked(pulseCardRatingAction);
+  rating.mockReset();
+  let saved: Awaited<ReturnType<typeof pulseCardRatingAction>> = {
+    receipt: { revision: 0, verdict: null },
+    conflict: false,
+  };
+  rating.mockImplementation(async (_, choice) => {
+    if (choice?.reason)
+      saved = {
+        receipt: { revision: 1, verdict: choice.verdict },
+        feedback: { reason: choice.reason, operationId: choice.operationId, savedAt: new Date() },
+        conflict: false,
+      };
+    return saved;
+  });
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const fetchFixture = vi.fn(async (url: string) =>
+    Response.json(
+      new URL(url, 'http://localhost').searchParams.get('cardId') === target.cardId
+        ? { status: 'done' }
+        : { status: 'active', canSnooze: true },
+    ),
+  );
+  vi.stubGlobal('fetch', fetchFixture);
+  const element = document.createElement('div');
+  const root = createRoot(element);
+  const mount = (key: string, marker?: string[]) =>
+    act(async () =>
+      root.render(
+        <ResponseCards
+          key={key}
+          conversationId={conversationId}
+          messageId={messageId}
+          timeZone="UTC"
+          cards={[
+            {
+              kind: 'briefing',
+              id: `briefing-${taskId}`,
+              date: '2030-01-01',
+              ordinaryCommitmentRatingIds: marker,
+              sections: [
+                {
+                  type: 'attention',
+                  title: 'Commitments to follow through',
+                  items: ids.map((cardId, index) => ({
+                    title: index === 0 ? 'Return the studio pass' : 'Bring the library map',
+                    commitmentAction: { cardId },
+                  })),
+                },
+              ],
+            },
+          ]}
+        />,
+      ),
+    );
+  try {
+    await mount('legacy');
+    await mount('duplicate-marker', [target.cardId, target.cardId]);
+    expect(rating).not.toHaveBeenCalled();
+    await mount('issued', [target.cardId]);
+    expect(rating.mock.calls).toEqual([[target]]);
+    const [exact, neighbor] = [...element.querySelectorAll('li')];
+    expect(exact?.textContent).toContain('Done');
+    expect(neighbor?.textContent).toContain('Mark done');
+    expect(neighbor?.textContent).not.toContain('Not useful');
+    const click = (label: string) =>
+      act(async () =>
+        [...(exact?.querySelectorAll('button') ?? [])]
+          .find((button) => button.textContent === label)
+          ?.click(),
+      );
+    await click('Not useful');
+    const select = exact?.querySelector<HTMLSelectElement>('select[aria-label="Feedback reason"]');
+    if (!select) throw new Error('Missing private reason control');
+    await act(async () => {
+      select.value = 'already_knew';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await click('Save feedback');
+    expect(rating).toHaveBeenLastCalledWith(target, {
+      expectedRevision: 0,
+      verdict: 'not_useful',
+      reason: 'already_knew',
+      operationId: expect.any(String),
+    });
+    await mount('reopened', [target.cardId]);
+    expect(rating).toHaveBeenLastCalledWith(target);
+    expect(rating.mock.calls.filter(([, choice]) => choice)).toHaveLength(1);
+    expect(element.querySelector('button[aria-pressed="true"]')?.textContent).toBe('Not useful');
+    expect(element.textContent).toContain('Reason saved');
+    expect(fetchFixture.mock.calls.every(([url]) => url.includes('/commitment-card?'))).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    rating.mockReset();
+    vi.unstubAllGlobals();
+  }
+});

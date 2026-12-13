@@ -1626,6 +1626,7 @@ enum MessageResponseCard: Identifiable {
         let offersPhoneCalendarSync: Bool
         let householdCalendarLink: URL?
         let newsDigestRatingID: String?
+        let ordinaryCommitmentRatingIDs: Set<String>
         let sections: [Section]
 
         func agendaTimeLabel(for item: AgendaItem, ownerTimeZoneID: String?, locale: Locale = .current) -> String {
@@ -1639,6 +1640,8 @@ enum MessageResponseCard: Identifiable {
             var sections: [Section] = []
             var newsSectionCount = 0
             var hasNewsStories = false
+            var commitmentSectionCount = 0
+            var commitmentAnchors: [String] = []
             if case let .array(values)? = data["sections"] {
                 for value in values {
                     guard case let .object(section) = value else { continue }
@@ -1646,6 +1649,12 @@ enum MessageResponseCard: Identifiable {
                         guard case let .array(rows)? = section["items"] else { return [] }
                         return rows.compactMap { if case let .object(row) = $0 { return row } else { return nil } }
                     }()
+                    let isCommitmentSection = text(section, "type") == "attention" &&
+                        text(section, "title") == "Commitments to follow through"
+                    if isCommitmentSection {
+                        commitmentSectionCount += 1
+                        commitmentAnchors.append(contentsOf: items.compactMap(ChatMessage.savedMorningCommitmentActionID))
+                    }
                     switch text(section, "type") {
                     case "agenda":
                         let rows = items.enumerated().map { index, row in
@@ -1702,7 +1711,7 @@ enum MessageResponseCard: Identifiable {
                                 sourceURL: sourceURL,
                                 sourceLabel: sourceLabel,
                                 invitationRsvpSignalId: signalId?.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil ? signalId : nil,
-                                commitmentActionID: ChatMessage.savedMorningCommitmentActionID(item)
+                                commitmentActionID: isCommitmentSection ? ChatMessage.savedMorningCommitmentActionID(item) : nil
                             )
                         }
                             .filter { !$0.title.isEmpty }
@@ -1772,6 +1781,17 @@ enum MessageResponseCard: Identifiable {
                 self.newsDigestRatingID = "news-digest:\(taskID)"
             } else {
                 self.newsDigestRatingID = nil
+            }
+            if commitmentSectionCount == 1, data["presentation"] == nil, !self.isWeeklyReview,
+               id.hasPrefix("briefing-"), UUID(uuidString: taskID) != nil,
+               case let .array(markers)? = data["ordinaryCommitmentRatingIds"],
+               !markers.isEmpty, markers.count <= 5 {
+                let ids = Set(markers.compactMap(\.string))
+                self.ordinaryCommitmentRatingIDs = ids.count == markers.count && ids.allSatisfy { id in
+                    commitmentAnchors.filter { $0 == id }.count == 1
+                } ? ids : []
+            } else {
+                self.ordinaryCommitmentRatingIDs = []
             }
             self.sections = sections
         }

@@ -710,6 +710,12 @@ struct BriefingCardView: View {
                     try await model.savedCommitmentCard(messageId: messageId, cardId: cardId, action: action)
                 }
                 .id("\(messageId)/\(cardId)")
+                if card.ordinaryCommitmentRatingIDs.contains(cardId) {
+                    SavedPulseRatingAction { choice in
+                        try await model.pulseCardRating(messageId: messageId, cardId: cardId, choice: choice)
+                    }
+                    .id(["rating", messageId, cardId])
+                }
             }
         }
         let metadata = Text(item.meta)

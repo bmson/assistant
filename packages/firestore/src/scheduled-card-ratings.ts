@@ -4,9 +4,13 @@ import {
   isPulseCardVerdict,
   isPulseMailFeedbackReason,
   isScheduledMorningStackActivityTask,
+  type MorningCommitmentRowAction,
   momentReceiptId,
+  morningCommitmentSourceIds,
+  morningCommitmentSourceIsVisible,
   morningGiftIdeaKey,
   morningGiftThanksKey,
+  morningPromiseRevision,
   newsDigestKind,
   type PulseCardRatingState,
   type PulseMailFeedbackReceipt,
@@ -16,6 +20,7 @@ import {
   sameBirthdayGift,
   savedDeliveryNotice,
   savedDeliverySnoozedAt,
+  savedOrdinaryMorningCommitmentRatingRows,
   scheduledBriefingIdentity,
   scheduledRatingCards,
   storedBirthdayGiftReference,
@@ -31,6 +36,7 @@ import { decodeRecord, type InstallationStore } from './store.js';
 type ScheduledRating = PulseCardRatingState & {
   cardId: string;
   feedback?: PulseMailFeedbackReceipt;
+  ordinaryCommitmentRevision?: string;
 };
 
 export type ScheduledCardRatings = {
@@ -42,6 +48,11 @@ export type ScheduledCardRatings = {
   cards: ScheduledRating[];
 };
 
+export type OrdinaryCommitmentRatingProof = {
+  expectedUpdatedAt: string;
+  sourceRevision: string;
+};
+
 export function prepareScheduledCardRatings(
   source: ScheduledCardRatings['source'],
   agentId: string,
@@ -49,9 +60,18 @@ export function prepareScheduledCardRatings(
   taskId: string,
   parts: readonly unknown[],
   deliveredAt: Date,
+  ordinaryProofs?: ReadonlyMap<string, OrdinaryCommitmentRatingProof>,
 ) {
   const selected = scheduledRatingCards(source, parts, taskId);
-  if (!selected.length) return null;
+  const envelope =
+    source === 'morning-stack' ? savedOrdinaryMorningCommitmentRatingRows(parts, taskId) : null;
+  const ordinary = (envelope?.rows ?? []).flatMap(({ cardId, expectedUpdatedAt }) => {
+    const proof = ordinaryProofs?.get(cardId);
+    return proof?.expectedUpdatedAt === expectedUpdatedAt
+      ? [{ cardId, ordinaryCommitmentRevision: proof.sourceRevision }]
+      : [];
+  });
+  if (!selected.length && !ordinary.length) return null;
   const targets = new Map(selected.map((card) => [card.index, card]));
   const binding: ScheduledCardRatings = {
     source,
@@ -59,8 +79,8 @@ export function prepareScheduledCardRatings(
     messageId,
     taskId,
     deliveredAt,
-    cards: selected.map(({ cardId }) => ({
-      cardId,
+    cards: [...selected.map(({ cardId }) => ({ cardId })), ...ordinary].map((card) => ({
+      ...card,
       verdict: null,
       revision: 0,
       operationId: null,
@@ -71,15 +91,96 @@ export function prepareScheduledCardRatings(
     binding,
     parts: parts.map((part, index) => {
       const target = targets.get(index);
-      if (!target) return part;
+      if (!target && envelope?.index !== index) return part;
       const cardPart = part as { type: string; data: Record<string, unknown> };
-      const rating =
-        target.kind === newsDigestKind
-          ? { newsDigestRatingId: target.cardId }
-          : { pulseRatingAvailable: true };
-      return { ...cardPart, data: { ...cardPart.data, ...rating } };
+      const data = { ...cardPart.data };
+      if (target?.kind === newsDigestKind) data.newsDigestRatingId = target.cardId;
+      else if (target) data.pulseRatingAvailable = true;
+      if (envelope?.index === index) {
+        delete data.ordinaryCommitmentRatingIds;
+        if (ordinary.length)
+          data.ordinaryCommitmentRatingIds = ordinary.map(({ cardId }) => cardId);
+      }
+      return { ...cardPart, data };
     }),
   };
+}
+
+function ordinaryRatingRows(parts: unknown, taskId: string): MorningCommitmentRowAction[] {
+  if (!Array.isArray(parts)) return [];
+  const envelope = savedOrdinaryMorningCommitmentRatingRows(parts, taskId);
+  if (!envelope) return [];
+  const ids = envelope.marker;
+  if (!Array.isArray(ids) || !ids.length || ids.length > 5 || new Set(ids).size !== ids.length)
+    return [];
+  const rows = envelope.rows.filter(({ cardId }) => ids.includes(cardId));
+  return rows.length === ids.length ? rows : [];
+}
+
+async function liveOrdinaryCommitmentRatings(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  entries: readonly { row: MorningCommitmentRowAction; revision?: string }[],
+) {
+  const live = new Set<string>();
+  if (!entries.length) return live;
+  const erasure = await tx.get(store.doc('privacyErasureJobs', agentId));
+  if (
+    erasure.exists &&
+    (erasure.get('agentId') !== agentId || privacyErasureIsActive(erasure.get('status')))
+  )
+    return live;
+
+  const commitments = await tx.getAll(
+    ...entries.map(({ row }) => store.doc('commitments', row.id)),
+  );
+  const current = entries.flatMap(({ row, revision }, index) => {
+    const commitment = decodeRecord<Records['commitments'] | undefined>(commitments[index]?.data());
+    if (
+      !revision ||
+      commitment?.id !== row.id ||
+      commitment.agentId !== agentId ||
+      commitment.kind !== 'promise' ||
+      !(commitment.dueAt instanceof Date) ||
+      !Number.isFinite(+commitment.dueAt) ||
+      commitment.dueAt.toISOString() !== row.dueAt ||
+      !['open', 'stale', 'snoozed', 'resolved'].includes(commitment.status) ||
+      morningPromiseRevision(commitment) !== revision
+    )
+      return [];
+    const sourceIds = morningCommitmentSourceIds(commitment);
+    return sourceIds.length ? [{ cardId: row.cardId, commitment, sourceIds }] : [];
+  });
+  if (!current.length) return live;
+
+  const conversationIds = [...new Set(current.map(({ commitment }) => commitment.conversationId))];
+  const sourceIds = [...new Set(current.flatMap(({ sourceIds }) => sourceIds))];
+  const docs = await tx.getAll(
+    ...conversationIds.map((id) => store.doc('conversations', id)),
+    ...sourceIds.map((id) => store.doc('messages', id)),
+  );
+  const conversations = new Map(
+    conversationIds.map(
+      (id, index) =>
+        [id, decodeRecord<Records['conversations'] | undefined>(docs[index]?.data())] as const,
+    ),
+  );
+  const sources = docs
+    .slice(conversationIds.length)
+    .flatMap((doc) => (doc.exists ? [decodeRecord<Records['messages']>(doc.data())] : []));
+  for (const { cardId, commitment } of current) {
+    if (
+      morningCommitmentSourceIsVisible(
+        commitment,
+        agentId,
+        conversations.get(commitment.conversationId),
+        sources,
+      )
+    )
+      live.add(cardId);
+  }
+  return live;
 }
 
 async function liveGiftRatingKeys(
@@ -122,6 +223,7 @@ export async function readScheduledCardRatings(
   agentId: string,
   binding: ScheduledCardRatings,
   message: Records['messages'],
+  includeOrdinary = true,
 ) {
   if (
     binding.agentId !== agentId ||
@@ -137,9 +239,15 @@ export async function readScheduledCardRatings(
   )
     return [];
 
-  const selected = scheduledRatingCards(binding.source, message.parts, binding.taskId).filter(
+  const primary = scheduledRatingCards(binding.source, message.parts, binding.taskId).filter(
     ({ available }) => available,
   );
+  const ordinary =
+    binding.source === 'morning-stack' ? ordinaryRatingRows(message.parts, binding.taskId) : [];
+  const selected = [
+    ...primary,
+    ...ordinary.map((row) => ({ cardId: row.cardId, kind: 'commitment-due', row })),
+  ];
   if (binding.cards.length !== selected.length || !selected.length) return [];
   const taskDoc = await tx.get(store.doc('tasks', binding.taskId));
   const task = decodeRecord<Records['tasks'] | undefined>(taskDoc.data());
@@ -237,11 +345,28 @@ export async function readScheduledCardRatings(
     ? await liveGiftRatingKeys(tx, store, agentId, message, giftKeys)
     : null;
 
-  return selected.flatMap(({ cardId, kind }, index) => {
+  const isCanonicalMorning = isScheduledMorningStackActivityTask(task);
+  const liveOrdinary =
+    includeOrdinary && isCanonicalMorning && ordinary.length
+      ? await liveOrdinaryCommitmentRatings(
+          tx,
+          store,
+          agentId,
+          ordinary.map((row, index) => ({
+            row,
+            revision: binding.cards[primary.length + index]?.ordinaryCommitmentRevision,
+          })),
+        )
+      : null;
+
+  return selected.flatMap((entry, index) => {
+    const { cardId, kind } = entry;
+    const isOrdinaryCommitment = 'row' in entry;
     const card = binding.cards[index];
     if (
       card?.cardId !== cardId ||
-      (kind === newsDigestKind && !isScheduledMorningStackActivityTask(task)) ||
+      (kind === newsDigestKind && !isCanonicalMorning) ||
+      (isOrdinaryCommitment && !liveOrdinary?.has(cardId)) ||
       (kind === 'change-digest' && !liveChanges.has(cardId)) ||
       (kind === 'conflict-proposal' && !savedConflicts.has(cardId)) ||
       (giftKeys.includes(cardId) && !liveGifts?.has(cardId)) ||
