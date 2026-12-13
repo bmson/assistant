@@ -5,6 +5,7 @@ import {
   commitmentDueMomentKey,
   commitmentInterruptIsCurrent,
   currentAwarenessSchedule,
+  currentCalendarDigestInterrupt,
   emailIngestReadable,
   isLeaveTripOccurrence,
   isPulseKindDisabled,
@@ -31,6 +32,7 @@ import {
 import { and, count, eq, gte, inArray, isNull, like, lt, sql } from 'drizzle-orm';
 import { readPostgresEmailBillStatus } from './bill-email-evidence.js';
 import type { Db } from './client.js';
+import { readLockedPostgresCalendarDigest } from './google-calendar-connection-repository.js';
 import { postgresLeaveTripAuthority, readPostgresLeaveTrip } from './leave-trips.js';
 import { postgresPrivacyObservationFence } from './privacy-erasure-repository.js';
 import {
@@ -104,13 +106,24 @@ export function createPostgresPulseAdmissionRepository(
               return { status: 'permission-revoked' as const };
           }
         }
+        const calendar = input.calendarDigestInterrupt
+          ? currentCalendarDigestInterrupt(
+              await readLockedPostgresCalendarDigest(tx, input.agentId, fence),
+              input.calendarDigestInterrupt,
+              input.moment,
+              input.now,
+            )
+          : undefined;
+        if (input.calendarDigestInterrupt && !calendar) return { status: 'stale-source' as const };
         const [previous] = await tx
           .select({ id: proactiveMoments.id })
           .from(proactiveMoments)
           .where(
             and(
               eq(proactiveMoments.agentId, input.agentId),
-              eq(proactiveMoments.momentKey, input.moment.key),
+              calendar
+                ? inArray(proactiveMoments.momentKey, calendar.keys)
+                : eq(proactiveMoments.momentKey, input.moment.key),
             ),
           );
         if (input.commitmentDeadline) {

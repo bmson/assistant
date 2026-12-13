@@ -3,6 +3,7 @@ import {
   CALENDAR_DIGEST_LOOKAHEAD_MS,
   type CalendarDigestOccurrence,
   type CalendarDigestRead,
+  calendarDigestInterrupts,
   currentMorningCalendarChanges,
   reconcileCalendarDigest,
   upcomingMorningCalendarChanges,
@@ -75,6 +76,49 @@ describe('two-week calendar digest reconciliation', () => {
       currentMorningCalendarChanges(observation(afterBoundary, practice.event.start), clock)[0]
         ?.key,
     ).not.toBe(first?.key);
+  });
+
+  it('only admits a fresh positive change with a remaining slot at or within 24 hours', () => {
+    const clock = new Date(now);
+    const limit = now + 24 * 3_600_000;
+    const eventAt = (start: number) => ({
+      ...practice.event,
+      start: new Date(start).toISOString(),
+      end: new Date(start + 3_600_000).toISOString(),
+    });
+    const observation = (before: number, after: number | null, updatedAt = now) => {
+      const current = after === null ? null : eventAt(after);
+      return {
+        authority: {
+          sourceId: practice.sourceId,
+          selectionRevision: 'one',
+          calendarIds: [practice.calendarId],
+        },
+        erasureFence: null,
+        observedAt: now,
+        state: {
+          baseline: [],
+          changes: [
+            {
+              previous: eventAt(before),
+              current,
+              detectedAt: now,
+              occurrence: { ...moved, updatedAt, event: current },
+            },
+          ],
+        },
+      };
+    };
+    expect(calendarDigestInterrupts(observation(limit, limit + 1), clock)).toMatchObject([
+      { kind: 'calendar-moved', startsAt: limit },
+    ]);
+    expect(calendarDigestInterrupts(observation(limit + 1, limit), clock)).toHaveLength(1);
+    expect(calendarDigestInterrupts(observation(limit + 1, limit + 2), clock)).toEqual([]);
+    expect(calendarDigestInterrupts(observation(now - 1, limit + 1), clock)).toEqual([]);
+    expect(calendarDigestInterrupts(observation(limit, null), clock)).toMatchObject([
+      { kind: 'calendar-cancelled', startsAt: limit },
+    ]);
+    expect(calendarDigestInterrupts(observation(limit, null, now - 3_600_001), clock)).toEqual([]);
   });
 
   it('keeps the same move eligible for Morning after the old time passes', () => {

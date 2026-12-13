@@ -7,6 +7,7 @@ import {
 } from './bill-email-evidence.js';
 import type { BillNoticeScope } from './bill-notice.js';
 import type { BriefingBookingOccurrence } from './briefing.js';
+import type { CalendarDigestInterruptWitness } from './calendar-change-digest.js';
 import type { CalendarRecoveryObservation } from './calendar-recovery.js';
 import { commitmentIsActive } from './commitment-maintenance.js';
 import type { FixedLeaveLead, LeaveTripAdmission } from './leave-trip.js';
@@ -393,6 +394,7 @@ export interface PulseNoticeInput {
   /** Recheck the current ingested source and owner decision inside admission. */
   emailSource?: PulseEmailSourceFence;
   commitmentDeadline?: PulseCommitment;
+  calendarDigestInterrupt?: CalendarDigestInterruptWitness;
   leaveTripSource?: LeaveTripAdmission;
   fixedLeaveLead?: FixedLeaveLead & { allowWhileTripPending?: boolean };
   renewalDigest?: readonly RenewalDigestItem[];

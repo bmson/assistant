@@ -12,6 +12,7 @@ import {
   commitmentInterruptIsCurrent,
   commitmentIsActive,
   currentAwarenessSchedule,
+  currentCalendarDigestInterrupt,
   emailBookingOccurrenceId,
   emailIngestReadable,
   isLeaveTripOccurrence,
@@ -61,6 +62,7 @@ import type {
 import { readFirestoreEmailBillStatus } from './bill-email-evidence.js';
 import { firestoreBillNotice } from './bill-notice.js';
 import { readFirestoreDeliveryText } from './briefing.js';
+import { readFirestoreCalendarDigest } from './google-calendar-connections.js';
 import { firestoreLeaveTripAuthority, readFirestoreLeaveTrip } from './leave-trips.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
@@ -660,6 +662,26 @@ export class FirestorePulseRepository implements PulseRepository {
       }
       // Imported ledger-only claims are inert: their notice history is unknown.
       if (byId.exists || !byKey.empty) return { status: 'already-said' };
+      if (input.calendarDigestInterrupt) {
+        const calendar = currentCalendarDigestInterrupt(
+          await readFirestoreCalendarDigest(tx, this.store, input.agentId),
+          input.calendarDigestInterrupt,
+          input.moment,
+          input.now,
+        );
+        if (!calendar) return { status: 'stale-source' };
+        const aliases = calendar.keys.filter((key) => key !== input.moment.key);
+        if (aliases.length) {
+          const prior = await tx.get(
+            this.store
+              .collection('proactiveMoments')
+              .where('agentId', '==', input.agentId)
+              .where('momentKey', 'in', aliases)
+              .limit(1),
+          );
+          if (!prior.empty) return { status: 'already-said' };
+        }
+      }
       if (input.recoveryMailKeys?.length) {
         const alreadyReported = await tx.get(
           this.store
