@@ -1,5 +1,6 @@
 import type { BriefingRunOutcome } from './briefing.js';
 import type { TaskLease, TaskLeaseRepository } from './contracts.js';
+import type { PulseCandidateObservation } from './pulse-activity.js';
 import type { Records } from './records.js';
 import type { TaskActivityDiagnostic } from './task-activity.js';
 import type { TaskCreateInput, TaskCreateResult } from './task-creation.js';
@@ -23,6 +24,7 @@ export interface TaskOutcome {
   progress?: string;
   briefingOutcome?: BriefingRunOutcome;
   pulseCompleted?: boolean;
+  pulseCandidates?: PulseCandidateObservation[];
 }
 export interface TaskBudgetIncrease {
   agentId: string;

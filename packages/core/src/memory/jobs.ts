@@ -298,6 +298,7 @@ export interface CodeJobOutcome {
   runAfter?: Date;
   summary: string;
   pulseCompleted?: boolean;
+  pulseCandidates?: import('@assistant/persistence').PulseCandidateObservation[];
   briefingOutcome?: import('@assistant/persistence').BriefingRunOutcome;
 }
 
@@ -868,10 +869,12 @@ export async function runCodeJob(
         taskId: task.id,
         now: deps.weeklySignalRuntime?.now(),
         awarenessScheduleId: scheduleId,
+        recordCandidateActivity: deps.persistence?.driver === 'firestore',
       });
       const coverage = review.groundedCoverage;
       return {
         done: true,
+        pulseCandidates: review.candidateObservations,
         summary: `Life awareness: ${review.delivered ?? (review.heldBy === 'no-candidates' ? 'no qualifying observation' : review.heldBy)}. ${coverage ? `Calendar ${coverage.calendar}; mail ${coverage.mail}; due commitments checked.` : 'Source scan held by pacing.'}`,
       };
     }
@@ -883,19 +886,20 @@ export async function runCodeJob(
         observer(deps.weeklySignalRuntime),
         observer(deps.weeklyCommitmentRuntime),
       ]);
+      const result = await runPulse(
+        { ...deps, weeklyAuditObserver, weeklyCommitmentObserver },
+        {
+          taskId: task.id,
+          agentId: task.agentId,
+          now: (deps.weeklySignalRuntime ?? deps.weeklyCommitmentRuntime)?.now(),
+          recordCandidateActivity: deps.persistence?.driver === 'firestore',
+        },
+      );
       return {
         done: true,
-        summary: pulseSummary(
-          await runPulse(
-            { ...deps, weeklyAuditObserver, weeklyCommitmentObserver },
-            {
-              taskId: task.id,
-              agentId: task.agentId,
-              now: (deps.weeklySignalRuntime ?? deps.weeklyCommitmentRuntime)?.now(),
-            },
-          ),
-        ),
+        summary: pulseSummary(result),
         pulseCompleted: true,
+        pulseCandidates: result.candidateObservations,
       };
     }
     case 'reconnect.weekly': {

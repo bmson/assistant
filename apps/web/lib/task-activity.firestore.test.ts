@@ -6,7 +6,7 @@ import {
   FirestoreReminderRepository,
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
-import { briefingCostReadLimit } from '@assistant/persistence';
+import { briefingCostReadLimit, momentReceiptId } from '@assistant/persistence';
 import { Timestamp } from '@google-cloud/firestore';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -152,6 +152,60 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
       actions: [{ id: 'activity-tool', completed: true }],
     });
     expect(await activity.getTaskActivityDetail(foreignTaskId)).toBeNull();
+  });
+
+  it('counts a Pulse occurrence once across recorded checks and reads only owned completed firings', async () => {
+    const asOf = new Date('2026-09-21T00:00:00Z');
+    const scheduleId = randomUUID();
+    const key = momentReceiptId(agentId, 'synthetic-bill');
+    const write = async (
+      recordedAt: string,
+      hold: 'daily-cap' | 'kind-disabled' | null,
+      options: { owner?: string; name?: string; key?: string } = {},
+    ) => {
+      const id = randomUUID();
+      const occurrence = `schedule:${scheduleId}:${recordedAt}`;
+      await store.doc('tasks', id).set({
+        id,
+        agentId: options.owner ?? agentId,
+        type: 'scheduled',
+        status: 'done',
+        trust: 'assistant',
+        externalEventId: occurrence,
+        parentTaskId: null,
+        trigger: {
+          source: 'schedule',
+          externalEventId: occurrence,
+          payload: {
+            schedule: options.name ?? 'pulse',
+            scheduleId,
+            job: 'pulse.check',
+            occurrenceId: occurrence,
+          },
+        },
+        pulseActivity: {
+          version: 1,
+          recordedAt: new Date(recordedAt),
+          candidates: [{ key: options.key ?? key, kind: 'bill-due', hold }],
+        },
+      });
+      return id;
+    };
+    const ids = await Promise.all([
+      write('2026-09-20T00:00:00Z', 'daily-cap'),
+      write('2026-09-20T13:00:00Z', 'kind-disabled'),
+      write('2026-09-20T14:00:00Z', null),
+      write('2026-09-21T00:00:00Z', 'daily-cap', { key: 'a'.repeat(64) }),
+      write('2026-09-20T12:00:00Z', 'daily-cap', { name: 'unrelated', key: 'b'.repeat(64) }),
+      write('2026-09-20T12:00:00Z', 'daily-cap', { owner: randomUUID(), key: 'c'.repeat(64) }),
+    ]);
+    try {
+      expect(await activity.getActivityPulseCandidates(asOf)).toEqual([
+        { label: 'Bills due', produced: 1, held: [{ label: 'Kind turned off', count: 1 }] },
+      ]);
+    } finally {
+      await Promise.all(ids.map((id) => store.doc('tasks', id).delete()));
+    }
   });
 
   it('counts one saved reminder in Activity and separates its publication cost', async () => {

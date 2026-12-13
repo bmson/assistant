@@ -1,4 +1,6 @@
 import {
+  type PulseActivityEvidence,
+  type PulseCandidateHold,
   type PulseDeliveryClaim,
   pulseDeliveryReadLimit,
   type ReadSavedPulseDeliveryClaims,
@@ -100,4 +102,39 @@ export async function savedPulseDeliveriesView(
       return count ? [{ label, ...count }] : [];
     }),
   };
+}
+
+const candidateHoldLabels = {
+  'kind-disabled': 'Kind turned off',
+  'daily-cap': 'Daily Pulse limit',
+  'min-gap': 'Minimum time between Pulse cards',
+  'stale-source': 'Source changed',
+  'permission-revoked': 'Permission ended',
+} satisfies Record<PulseCandidateHold, string>;
+
+export function pulseCandidateActivityView(runs: readonly PulseActivityEvidence[]) {
+  const byKind = new Map<string, Map<string, PulseCandidateHold | null>>();
+  for (const run of [...runs].sort((left, right) => +left.recordedAt - +right.recordedAt)) {
+    for (const { kind, key, hold } of run.candidates) {
+      const observed = byKind.get(kind) ?? new Map<string, PulseCandidateHold | null>();
+      observed.set(key, hold ?? observed.get(key) ?? null);
+      byKind.set(kind, observed);
+    }
+  }
+  return [...byKind.entries()]
+    .map(([kind, observed]) => {
+      const counts = new Map<PulseCandidateHold, number>();
+      for (const hold of observed.values()) {
+        if (hold) counts.set(hold, (counts.get(hold) ?? 0) + 1);
+      }
+      return {
+        label: proactiveKindLabel(kind),
+        produced: observed.size,
+        held: [...counts.entries()].map(([hold, count]) => ({
+          label: candidateHoldLabels[hold],
+          count,
+        })),
+      };
+    })
+    .sort((left, right) => left.label.localeCompare(right.label));
 }
