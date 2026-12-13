@@ -14,6 +14,11 @@ import {
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
 import {
+  readMorningBriefingPhoneOutcomes,
+  type SavedMorningMessage,
+} from './morning-briefing-phone-outcomes.js';
+import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
+import {
   decodeRecord,
   documentKey,
   type InstallationStore,
@@ -62,7 +67,15 @@ async function savedCombinedEveningWeatherKeys(
 export function firestoreBriefingCostPublications(
   store: InstallationStore,
 ): ReadBriefingCostPublications {
-  return (agentId, asOf) =>
+  const read = firestoreBriefingPublicationEvidence(store);
+  return async (agentId, asOf) => (await read(agentId, asOf)).publications;
+}
+
+export function firestoreBriefingPublicationEvidence(
+  store: InstallationStore,
+  includePhoneOutcomes = false,
+) {
+  return (agentId: string, asOf: Date) =>
     store.db.runTransaction(
       async (tx) => {
         const snapshot = await tx.get(
@@ -107,6 +120,7 @@ export function firestoreBriefingCostPublications(
         if (candidates.length > briefingCostReadLimit)
           throw new Error('Briefing publication read exceeded its bound');
 
+        const morningMessages = new Map<string, SavedMorningMessage | null>();
         const result = await Promise.all(
           candidates.map(async (message) => {
             const [chat, taskDoc] = await tx.getAll(
@@ -153,6 +167,16 @@ export function firestoreBriefingCostPublications(
             }
             const publication = briefingCostPublication(message, task, agentId);
             if (!publication) return null;
+            if (
+              includePhoneOutcomes &&
+              publication.kind === 'morning-briefing' &&
+              publication.canonicalPublication &&
+              message.createdAt instanceof Date
+            )
+              morningMessages.set(
+                publication.publicationKey,
+                morningMessages.has(publication.publicationKey) ? null : message,
+              );
             const eveningWeatherKeys =
               publication.kind === 'evening-look-ahead'
                 ? await savedCombinedEveningWeatherKeys(
@@ -183,7 +207,20 @@ export function firestoreBriefingCostPublications(
               : readFirestorePublicationCosts(tx, store, costPublication);
           }),
         );
-        return result.filter((entry) => entry !== null);
+        const morningPhoneOutcomes = includePhoneOutcomes
+          ? await assertPrivacyErasureInactiveInTransaction(tx, store, agentId)
+              .then(() =>
+                readMorningBriefingPhoneOutcomes(
+                  tx,
+                  store,
+                  agentId,
+                  morningMessages.values(),
+                  asOf,
+                ),
+              )
+              .catch(() => null)
+          : null;
+        return { publications: result.filter((entry) => entry !== null), morningPhoneOutcomes };
       },
       { readOnly: true },
     );

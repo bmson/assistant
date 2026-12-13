@@ -70,6 +70,7 @@ import {
   type MorningCalendarSelection,
   momentHorizonEnd,
   morningBirthdayKey,
+  morningBriefingNotificationKey,
   morningCalendarBirthdayKey,
   morningCalendarConflictPhase,
   morningCalendarConflictPhaseKey,
@@ -3697,6 +3698,9 @@ async function composeBriefing(
     const { messageId, shipmentCardId } = publicationReceipt;
     result.pinged = await pingOwner(deps.notifyOwner, {
       conversationId,
+      ...(opts.taskId && messageId
+        ? { deliveryKey: morningBriefingNotificationKey(opts.taskId, messageId) }
+        : {}),
       text: briefingHeadline({ ...result, personalOccasions: occasionItems(false).length }),
       ...(morningStack && shipmentCardId && messageId
         ? {
