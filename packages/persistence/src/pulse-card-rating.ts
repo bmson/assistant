@@ -22,6 +22,8 @@ import { weeklyRenewalRatingKind } from './weekly-review.js';
 
 const ratingCardCategories = {
   'event-lead': 'event',
+  'leave-by': 'event',
+  'conflict-proposal': 'event',
   'bill-due': 'email',
   'mail-action': 'email',
   'practice-change': 'event',
@@ -369,12 +371,27 @@ export function isPulseCardVerdict(verdict: unknown): verdict is PulseCardVerdic
   return verdict === 'useful' || verdict === 'not_useful';
 }
 
+/** These two direct Calendar notices have always used occurrence-specific identities. */
+export function isReasonedCalendarPulseKind(kind: unknown) {
+  return kind === 'leave-by' || kind === 'conflict-proposal';
+}
+
 /** Exactly one rendered card in the committed notice must carry this occurrence key. */
 export function isPulseRatingCard(parts: unknown, cardId: string, kind: unknown): boolean {
   if (!isPulseRatingKind(kind) || !Array.isArray(parts)) return false;
   const matches = parts.filter((part) => part?.type === 'data-card' && part.data?.id === cardId);
   if (matches.length !== 1) return false;
   const card = matches[0].data;
+  if (
+    isReasonedCalendarPulseKind(kind) &&
+    (card.pulseRatingAvailable !== true ||
+      !(
+        kind === 'leave-by'
+          ? /^leave-by:[a-f0-9]{64}:[a-f0-9]{64}$/u
+          : /^calendar-conflict:[a-f0-9]{64}$/u
+      ).test(cardId))
+  )
+    return false;
   return (
     card.kind === 'proactive-alert' &&
     card.category === ratingCardCategories[kind] &&

@@ -1,4 +1,5 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { getChatConversationView, pulseCardRating } from '@assistant/application/chat';
 import { revokeLeaveTrip, saveLeaveTrip } from '@assistant/application/leave-trip';
 import { updateSavedPlace } from '@assistant/application/saved-places';
 import { type Config, loadConfig, resetConfigForTest } from '@assistant/config';
@@ -7,11 +8,13 @@ import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
 import { leaveTripPushDeadline } from '@assistant/core/proactive/leave-trip';
 import {
   agents,
+  createPostgresApplicationChatPersistence,
   createPostgresGoogleCalendarConnectionRepository,
   createPostgresLeaveTripRepository,
   createPostgresNotificationOutboxRepository,
   createPostgresNudgePolicyRepository,
   createPostgresPulseAdmissionRepository,
+  createPostgresPulseCardRatingRepository,
   createPostgresSavedPlacesRepository,
   createPostgresSettingsRepository,
   messages,
@@ -23,7 +26,9 @@ import {
   createFirestoreGoogleCalendarConnectionRepository,
   createFirestoreLeaveTripRepository,
   createFirestoreSavedPlacesRepository,
+  FirestoreApplicationChatPersistence,
   FirestoreNotificationOutboxRepository,
+  FirestorePulseCardRatingRepository,
   FirestorePulseRepository,
   FirestoreSettingsRepository,
 } from '@assistant/firestore';
@@ -31,6 +36,7 @@ import {
   GOOGLE_CALENDAR_READ_SCOPE,
   type GoogleCalendarConnectionRepository,
   type LeaveTripRepository,
+  leaveTripMomentKey,
   leaveTripPushKey,
   type NotificationOutboxRepository,
   notificationOutboxDeliveryKey,
@@ -623,6 +629,57 @@ describe.each([
         expect(await state.readOutbox()).toMatchObject([
           { status: 'skipped', attempts: 1, result: { reason: 'quiet-hours' } },
         ]);
+
+        const deliveredTarget = notify.mock.calls[0]?.[0]?.savedMessageTarget;
+        if (deliveredTarget?.kind !== 'pulse-review') throw new Error('Missing exact trip card');
+        const tripCardId = leaveTripMomentKey(agentId, (await trip(trips, agentId)).plan);
+        const ratingTarget = { ...deliveredTarget, cardId: tripCardId };
+        const portsForRating = store
+          ? {
+              chat: new FirestoreApplicationChatPersistence(store, agentId),
+              ratings: new FirestorePulseCardRatingRepository(store),
+            }
+          : db && {
+              chat: createPostgresApplicationChatPersistence(db),
+              ratings: createPostgresPulseCardRatingRepository(db),
+            };
+        if (!portsForRating) throw new Error('Missing Chat fixture');
+        const { chat, ratings } = portsForRating;
+        const reopened = await getChatConversationView(chat, ratingTarget.conversationId, {
+          savedMessageTarget: deliveredTarget,
+        });
+        expect(reopened?.messages.find(({ id }) => id === ratingTarget.messageId)?.parts).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              data: expect.objectContaining({
+                id: tripCardId,
+                pulseRatingAvailable: true,
+              }),
+            }),
+          ]),
+        );
+        const vote = {
+          operationId: randomUUID(),
+          expectedRevision: 0,
+          verdict: 'not_useful',
+        } as const;
+        expect(await pulseCardRating(chat, ratings, ratingTarget, vote)).toBeNull();
+        const choice = { ...vote, reason: 'already_knew' } as const;
+        expect(
+          await pulseCardRating(chat, ratings, { ...ratingTarget, cardId: randomUUID() }, choice),
+        ).toBeNull();
+        const feedback = await pulseCardRating(chat, ratings, ratingTarget, choice);
+        expect(feedback).toMatchObject({
+          receipt: { revision: 1, verdict: 'not_useful' },
+          feedback: { operationId: vote.operationId, reason: choice.reason },
+          conflict: false,
+        });
+        expect(await pulseCardRating(chat, ratings, ratingTarget)).toEqual(feedback);
+        expect(await pulseCardRating(chat, ratings, ratingTarget, choice)).toEqual(feedback);
+        expect(await trip(trips, agentId)).toMatchObject({
+          status: 'published',
+          outcome: 'push-held',
+        });
 
         // Cancellation during a provider request closes the next authorized revision.
         raw.start.dateTime = '2026-12-02T17:10:00-06:00';

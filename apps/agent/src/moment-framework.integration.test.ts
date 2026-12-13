@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { getChatConversationView } from '@assistant/application/chat';
+import { getChatConversationView, pulseCardRating } from '@assistant/application/chat';
 import { resetConfigForTest } from '@assistant/config';
 import { type ExecutorDeps, executeTask } from '@assistant/core';
 import { runScheduleBatch } from '@assistant/core/workflow/schedules';
@@ -11,6 +11,7 @@ import {
   conversations,
   createPostgresApplicationChatPersistence,
   createPostgresExecutionPersistence,
+  createPostgresPulseCardRatingRepository,
   createPostgresScheduleRepository,
   createPostgresSettingsRepository,
   type Db,
@@ -23,6 +24,7 @@ import {
 import {
   createFirestoreExecutionPersistence,
   FirestoreApplicationChatPersistence,
+  FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
   FirestoreSettingsRepository,
 } from '@assistant/firestore';
@@ -351,6 +353,42 @@ describe('D1 moment framework', () => {
           const saved = JSON.stringify(opened?.messages.find(({ id }) => id === wire.messageId));
           expect(saved).toContain(key);
           expect(saved).toContain('Review the two invitations in Calendar.');
+          expect(saved).toContain('"pulseRatingAvailable":true');
+          const ratings = store
+            ? new FirestorePulseCardRatingRepository(store)
+            : createPostgresPulseCardRatingRepository(db);
+          const ratingTarget = { ...target, cardId: key };
+          const vote = {
+            operationId: randomUUID(),
+            expectedRevision: 0,
+            verdict: 'not_useful',
+          } as const;
+          expect(await pulseCardRating(chat, ratings, ratingTarget, vote)).toBeNull();
+          expect(
+            await ratings.rating(
+              { ...ratingTarget, agentId: randomUUID() },
+              {
+                ...vote,
+                reason: 'already_knew',
+              },
+            ),
+          ).toBeNull();
+          const savedVote = { ...vote, reason: 'already_knew' } as const;
+          const result = await pulseCardRating(chat, ratings, ratingTarget, savedVote);
+          expect(result).toMatchObject({
+            receipt: { revision: 1, verdict: 'not_useful' },
+            feedback: { operationId: vote.operationId, reason: savedVote.reason },
+            conflict: false,
+          });
+          expect(await pulseCardRating(chat, ratings, ratingTarget)).toEqual(result);
+          expect(await pulseCardRating(chat, ratings, ratingTarget, savedVote)).toEqual(result);
+          expect(
+            await chat.setMessageHidden(agentId, target.conversationId, target.messageId, true),
+          ).toBe(true);
+          expect(await pulseCardRating(chat, ratings, ratingTarget)).toBeNull();
+          expect(
+            await chat.setMessageHidden(agentId, target.conversationId, target.messageId, false),
+          ).toBe(true);
           for (const privateDetail of [
             'Private appointment',
             'Fictional orientation',
