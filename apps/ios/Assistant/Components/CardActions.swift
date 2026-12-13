@@ -653,6 +653,7 @@ struct SavedCommitmentCardAction: View {
 }
 
 struct SavedPulseRatingAction: View {
+    var question = "Was this card useful?"
     let load: (PulseCardRatingChoice?) async throws -> PulseCardRatingReadback?
     @State private var rating: PulseCardRatingReadback?
     @State private var pending = false
@@ -664,7 +665,7 @@ struct SavedPulseRatingAction: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let rating {
-                Text("Was this card useful?").font(.subheadline)
+                Text(question).font(.subheadline)
                 Button("Useful") { save(.useful) }
                     .buttonStyle(AssistantActionButtonStyle(kind: .neutral, compact: true))
                     .accessibilityAddTraits(rating.receipt.verdict == .useful ? .isSelected : [])

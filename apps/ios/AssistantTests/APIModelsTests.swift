@@ -2426,6 +2426,39 @@ final class APIModelsTests: XCTestCase {
         XCTAssertEqual(items.first?.title, "Design review")
     }
 
+    func testPersonalNewsRatingUsesExactBriefingOccurrenceAndOneNewsSection() throws {
+        let task = "40d70cba-a79c-4d4c-ba1b-62fda185a8bd"
+        let rating = "news-digest:\(task)"
+        let news: JSONValue = .object([
+            "type": .string("news"),
+            "title": .string("Personal news"),
+            "items": .array([.object(["title": .string("Library opens a new branch")])]),
+        ])
+        let other: JSONValue = .object([
+            "type": .string("attention"),
+            "title": .string("Commitments"),
+            "items": .array([.object(["title": .string("Return the library book")])]),
+        ])
+        let data: [String: JSONValue] = [
+            "id": .string("briefing-\(task)"),
+            "lead": .string("Two updates for this morning."),
+            "newsDigestRatingId": .string(rating),
+            "sections": .array([other, news]),
+        ]
+        let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: data))
+        XCTAssertEqual(card.newsDigestRatingID, rating)
+        XCTAssertEqual(card.sections.count, 2)
+        func parsed(_ changes: [String: JSONValue]) throws -> MessageResponseCard.BriefingCard {
+            try XCTUnwrap(MessageResponseCard.BriefingCard(data: data.merging(changes) { _, replacement in replacement }))
+        }
+        XCTAssertNil(try parsed(["newsDigestRatingId": .null]).newsDigestRatingID)
+        XCTAssertNil(try parsed(["newsDigestRatingId": .string("news-digest:other")]).newsDigestRatingID)
+        XCTAssertNil(try parsed(["sections": .array([other])]).newsDigestRatingID)
+        XCTAssertNil(try parsed(["sections": .array([news, news])]).newsDigestRatingID)
+        XCTAssertNil(try parsed(["presentation": .string("calendar-agenda")]).newsDigestRatingID)
+        XCTAssertNil(try parsed(["review": .string("weekly")]).newsDigestRatingID)
+    }
+
     func testWeeklyReviewUsesBriefingPresentation() throws {
         let data: [String: JSONValue] = [
             "kind": .string("briefing"),

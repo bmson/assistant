@@ -1624,6 +1624,7 @@ enum MessageResponseCard: Identifiable {
         let compactCoverage: String?
         let offersPhoneCalendarSync: Bool
         let householdCalendarLink: URL?
+        let newsDigestRatingID: String?
         let sections: [Section]
 
         func agendaTimeLabel(for item: AgendaItem, ownerTimeZoneID: String?, locale: Locale = .current) -> String {
@@ -1635,6 +1636,8 @@ enum MessageResponseCard: Identifiable {
             guard let id = data["id"]?.string else { return nil }
             func text(_ object: [String: JSONValue], _ key: String) -> String { object[key]?.string ?? "" }
             var sections: [Section] = []
+            var newsSectionCount = 0
+            var hasNewsStories = false
             if case let .array(values)? = data["sections"] {
                 for value in values {
                     guard case let .object(section) = value else { continue }
@@ -1716,6 +1719,10 @@ enum MessageResponseCard: Identifiable {
                         let itemCount = section["itemCount"]?.integerValue.flatMap {
                             $0 >= 0 && $0 <= 9_007_199_254_740_991 ? $0 : nil
                         }
+                        if kind == "news" {
+                            newsSectionCount += 1
+                            hasNewsStories = !rows.isEmpty
+                        }
                         if !rows.isEmpty || !overlaps.isEmpty {
                             sections.append(.list(
                                 kind: kind,
@@ -1755,6 +1762,14 @@ enum MessageResponseCard: Identifiable {
                 self.householdCalendarLink = url.url
             } else {
                 self.householdCalendarLink = nil
+            }
+            let taskID = String(id.dropFirst("briefing-".count))
+            if newsSectionCount == 1, hasNewsStories, self.presentation == nil, !self.isWeeklyReview,
+               id.hasPrefix("briefing-"), UUID(uuidString: taskID) != nil,
+               data["newsDigestRatingId"]?.string == "news-digest:\(taskID)" {
+                self.newsDigestRatingID = "news-digest:\(taskID)"
+            } else {
+                self.newsDigestRatingID = nil
             }
             self.sections = sections
         }

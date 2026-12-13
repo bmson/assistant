@@ -28,6 +28,7 @@ export function feedResponse(
 }
 
 export const serviceSecret = 'synthetic-d11-briefing-service-secret';
+export const newsMobileFixtureBearer = 'synthetic-only-personal-news-mobile-credential';
 const internalEndpoint = `${origin}/api/internal/briefing-news`;
 const newsFields = {
   topics: 'Robotics',
@@ -1091,13 +1092,41 @@ export async function qualifyScheduledNews(input: {
       expect(original).toHaveLength(2);
       const sibling = original.find((card) => card.cardId !== target.cardId);
       if (!sibling) throw new Error('Missing ranked rating beside Personal news');
-      expect(
-        await pulseCardRatingAction(target, {
-          verdict: 'useful',
-          expectedRevision: 0,
-          operationId: randomUUID(),
-        }),
-      ).toEqual({ receipt: { revision: 1, verdict: 'useful' }, conflict: false });
+      const { GET: readMobileRating, POST: saveMobileRating } = await import(
+        '../api/mobile/v1/chat/pulse-rating/route'
+      );
+      const ratingURL = new URL('/api/mobile/v1/chat/pulse-rating', origin);
+      ratingURL.search = new URLSearchParams(target).toString();
+      input.authenticate();
+      const mobileHeaders = { authorization: `Bearer ${newsMobileFixtureBearer}` };
+      const before = await readMobileRating(new Request(ratingURL, { headers: mobileHeaders }));
+      expect(before.status).toBe(200);
+      expect(await before.json()).toEqual({
+        receipt: { revision: 0, verdict: null },
+        conflict: false,
+      });
+
+      const choice = { verdict: 'useful', expectedRevision: 0, operationId: randomUUID() };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const response = await saveMobileRating(
+          new Request(ratingURL, {
+            method: 'POST',
+            headers: { ...mobileHeaders, 'content-type': 'application/json' },
+            body: JSON.stringify(choice),
+          }),
+        );
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({
+          receipt: { revision: 1, verdict: 'useful' },
+          conflict: false,
+        });
+      }
+      const reopened = await readMobileRating(new Request(ratingURL, { headers: mobileHeaders }));
+      expect(reopened.status).toBe(200);
+      expect(await reopened.json()).toEqual({
+        receipt: { revision: 1, verdict: 'useful' },
+        conflict: false,
+      });
       expect(await pulseCardRatingAction({ ...target, cardId: sibling.cardId })).toEqual({
         receipt: { revision: 0, verdict: null },
         conflict: false,
@@ -1140,6 +1169,14 @@ export async function qualifyScheduledNews(input: {
     expect(view.notificationMessageId).toBe(mixedMessageId);
     const opened = view.messages.find((message: { id: string }) => message.id === mixedMessageId);
     expect(persistence.savedNewsStories(opened?.parts)).toEqual(restoredQuery.stories);
+    if (store)
+      expect(opened?.parts).toContainEqual({
+        type: 'data-card',
+        data: expect.objectContaining({
+          kind: 'briefing',
+          newsDigestRatingId: persistence.newsDigestMomentKey(restoredQueryId),
+        }),
+      });
     expect(opened?.parts).toContainEqual({
       type: 'data-card',
       data: expect.objectContaining({

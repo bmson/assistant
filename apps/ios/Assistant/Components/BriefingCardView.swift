@@ -524,11 +524,18 @@ struct BriefingCardView: View {
                 }
             }
             .accessibilityElement(children: .combine)
-        case let .list(_, title, items, _, _, _, _, _):
+        case let .list(kind, title, items, _, _, _, _, _):
             VStack(alignment: .leading, spacing: 8) {
                 heading(title)
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     listRow(item)
+                }
+                if kind == "news", let cardID = card.newsDigestRatingID,
+                   let messageID = invitationRsvpMessageId, let model {
+                    SavedPulseRatingAction(question: "Was this Personal news section useful?") { choice in
+                        try await model.pulseCardRating(messageId: messageID, cardId: cardID, choice: choice)
+                    }
+                    .id([messageID, cardID])
                 }
             }
         }
