@@ -26,6 +26,7 @@ import {
   type ReminderOccurrenceTarget,
   reminderFollowUpScheduleId,
   reminderOccurrenceOperation,
+  reminderScheduleTemplate,
 } from '@assistant/persistence';
 import { and, eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
@@ -306,6 +307,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         await runTask(woke.taskId);
         const followUp = notifications.at(-1)?.savedMessageTarget;
         if (!followUp) throw new Error('Missing exact follow-up target');
+        const followUpCard = { ...followUp, cardId: `reminder-fired:${woke.taskId}` };
         const followUpDone = choice(followUp, 'done');
         const followUpPayload = JSON.parse(pushes.at(-1) ?? '{}');
         expect(followUp.messageId).not.toBe(b.target.messageId);
@@ -323,8 +325,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
           taskId: woke.taskId,
           text,
         });
+        if (store) {
+          expect(await actions.state(followUpCard)).toEqual({ status: 'done-only' });
+          expect(await actions.state({ ...followUpCard, agentId: randomUUID() })).toBeNull();
+          expect(await actions.state({ ...followUpCard, cardId: chatTarget.cardId })).toBeNull();
+        }
         expect(await actions.read(followUp, followUpDone.operationId)).toBeNull();
-        expect(await actions.decide(followUp, choice(followUp, 'snooze'))).toBeNull();
+        expect(await actions.decide(followUpCard, choice(followUp, 'snooze'))).toBeNull();
         expect(await actions.decide(followUp, choice(b.target, 'done'))).toBeNull();
         expect(
           await actions.decide({ ...followUp, conversationId: randomUUID() }, followUpDone),
@@ -339,17 +346,37 @@ for (const driver of ['postgres', 'firestore'] as const) {
         if (store) expect(await actions.state(b.target)).toEqual({ status: 'follow-up-sent' });
         expect(await actions.read(b.target, bSnooze.operationId)).toEqual(later);
         const parentBeforeDone = await readMessage(b.target.messageId);
+        const neighborBeforeDone = await readMessage(a.target.messageId);
         const setParentVisibility = async (hiddenAt: Date | null) => {
           if (db)
             await db.update(messages).set({ hiddenAt }).where(eq(messages.id, b.target.messageId));
           else await firestore().doc('messages', b.target.messageId).update({ hiddenAt });
         };
         await setParentVisibility(now);
-        expect(await actions.decide(followUp, followUpDone)).toBeNull();
+        if (store) expect(await actions.state(followUpCard)).toBeNull();
+        expect(await actions.decide(followUpCard, followUpDone)).toBeNull();
         await setParentVisibility(null);
 
+        const originalSchedule = b.after;
+        if (!originalSchedule) throw new Error('Missing original reminder schedule');
+        const setOriginalTemplate = async (taskTemplate: Records['schedules']['taskTemplate']) => {
+          if (db)
+            await db.update(schedules).set({ taskTemplate }).where(eq(schedules.id, b.schedule.id));
+          else
+            await firestore()
+              .doc('schedules', b.schedule.id)
+              .update(encodeRecord({ taskTemplate }));
+        };
+        await setOriginalTemplate({
+          ...reminderScheduleTemplate(originalSchedule.taskTemplate),
+          reminderCancelledAt: now.toISOString(),
+        });
+        if (store) expect(await actions.state(followUpCard)).toBeNull();
+        expect(await actions.decide(followUpCard, followUpDone)).toBeNull();
+        await setOriginalTemplate(originalSchedule.taskTemplate);
+
         const [childDone, replayed] = await Promise.all([
-          actions.decide(followUp, followUpDone),
+          actions.decide(followUpCard, followUpDone),
           actions.decide(followUp, followUpDone),
         ]);
         expect(childDone).toMatchObject({
@@ -361,12 +388,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(await actions.read(followUp, followUpDone.operationId)).toEqual(childDone);
         expect(await actions.read(b.target, followUpDone.operationId)).toBeNull();
         expect(await readMessage(b.target.messageId)).toEqual(parentBeforeDone);
+        expect(await readMessage(a.target.messageId)).toEqual(neighborBeforeDone);
         expect(await readSchedule(b.schedule.id)).toEqual(b.after);
         expect(await readSchedule(reminderFollowUpScheduleId(b.target))).toEqual(deliveredFollowUp);
         expect(await readSchedule(reminderFollowUpScheduleId(followUp))).toBeUndefined();
         if (store) {
           expect(await actions.state(b.target)).toEqual({ status: 'follow-up-sent' });
-          expect(await actions.state(followUp)).toEqual({ status: 'done' });
+          expect(await actions.state(followUpCard)).toEqual({ status: 'done' });
         }
         if (sql && process.env.FIRESTORE_EMULATOR_HOST) {
           const imported = emulatorStore(() => now);
