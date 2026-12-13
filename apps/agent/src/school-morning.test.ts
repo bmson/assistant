@@ -26,6 +26,7 @@ import {
   createFirestoreWeeklyCarePlanRepository,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
+  firestoreSavedPulseDeliveryClaims,
   readFirestoreSavedBriefing,
 } from '@assistant/firestore';
 import {
@@ -33,6 +34,7 @@ import {
   commitmentDueMomentKey,
   DAILY_BRIEFING,
   isContactIdentityRevision,
+  momentReceiptId,
   type SchoolRhythmRecord,
 } from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
@@ -467,7 +469,7 @@ for (const driver of ['postgres', 'firestore', 'firestore-ranked'] as const) {
               )?.messages.find(({ id }) => id === saved.messageId)
             : undefined;
         const reopened = ranked ? await readOwnerMessage(published) : undefined;
-        if (ranked) {
+        if (ranked && store) {
           expect(published.morningStackCount).toBe(7);
           expect(reopened).toBeDefined();
           const cards = rankedParts(reopened?.parts);
@@ -489,6 +491,26 @@ for (const driver of ['postgres', 'firestore', 'firestore-ranked'] as const) {
               endsAt: `${schoolDate}T21:00:00Z`,
             },
           });
+          const pickup = cards[0]?.id;
+          const care = cards[1]?.id;
+          if (!pickup || !care) throw new Error('Missing ranked school logistics identities');
+          expect(
+            await firestoreSavedPulseDeliveryClaims(store)(ownerId, new Date(+now + 1)),
+          ).toEqual(
+            expect.arrayContaining([
+              { kind: 'morning-school-pickup', momentKey: pickup, hasSavedNotice: true },
+              { kind: 'morning-school-care', momentKey: care, hasSavedNotice: true },
+            ]),
+          );
+          for (const key of [pickup, care]) {
+            const receipt = await store
+              .doc('commitmentDigestMentions', momentReceiptId(ownerId, key))
+              .get();
+            expect(receipt.data()).toMatchObject({
+              momentKey: key,
+              messageId: published.messageId,
+            });
+          }
           const cardJson = JSON.stringify(reopened?.parts);
           expect(cardJson).not.toMatch(
             /"title":"(?:School (?:pickup|care)|Commitments to follow through)"/,
@@ -583,13 +605,20 @@ for (const driver of ['postgres', 'firestore', 'firestore-ranked'] as const) {
         expect(withdrawal.outcome).toEqual({ kind: 'delivered', messageId: remaining.messageId });
         expect(remaining.message?.text).toContain('Unrelated news');
         expect(remaining.message?.text).not.toContain('pickup');
-        if (ranked) {
+        if (ranked && store) {
           const current = await readOwnerMessage(remaining);
           expect(remaining.morningStackCount).toBe(7);
           expect(rankedParts(current?.parts).map(({ title }) => title)).toEqual(
             Array.from({ length: 7 }, (_, index) => `Independent appointment ${index + 1}`),
           );
           expect(JSON.stringify(current)).not.toMatch(/Fixture child|Care coverage needed/);
+          const receipts = await store
+            .collection('commitmentDigestMentions')
+            .where('messageId', '==', remaining.messageId)
+            .get();
+          expect(receipts.docs.map((receipt) => receipt.get('momentKey'))).not.toEqual(
+            expect.arrayContaining([expect.stringMatching(/^morning-school-(pickup|care):/)]),
+          );
           expect(JSON.stringify(current?.parts)).toContain('"lead":"Independent appointment 1"');
           expect(
             await runBriefing(deps, { agentId: ownerId, taskId: next.id, trigger: next.trigger }),

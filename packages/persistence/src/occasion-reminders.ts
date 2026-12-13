@@ -138,6 +138,15 @@ export function birthdayStackLeadMomentKey(
   return null;
 }
 
+export function morningBirthdayKey(
+  source: Pick<BirthdayReminder, 'stage' | 'occasionId' | 'occurrence'>,
+): string {
+  return (
+    birthdayStackLeadMomentKey(source) ??
+    `morning-birthday:${source.occasionId}:${source.occurrence}:${source.stage}`
+  );
+}
+
 export function birthdayReminderReceiptField(
   stage: Exclude<BirthdayReminder['stage'], 'ship-ahead' | 'order'>,
 ) {

@@ -676,6 +676,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           data?: {
             kind?: string;
             category?: string;
+            id?: string;
             title?: string;
             morningStackCount?: number;
             lead?: string;
@@ -715,6 +716,35 @@ for (const driver of ['postgres', 'firestore'] as const) {
           });
         }
         expect((await readOccasion(withdrawnMixed.id))?.shipReminderOccurrence ?? null).toBeNull();
+        if (store) {
+          const ids = ranked.flatMap(({ data }) =>
+            data?.category === 'occasion' && data.id ? [data.id] : [],
+          );
+          expect(ids).toHaveLength(3);
+          const claims = await firestoreSavedPulseDeliveryClaims(store)(
+            agentId,
+            new Date(+now + 1),
+          );
+          for (const id of ids) {
+            expect(claims).toContainEqual({
+              kind: 'gift-ship-by',
+              momentKey: id,
+              hasSavedNotice: true,
+            });
+            const receipt = await store
+              .doc('commitmentDigestMentions', momentReceiptId(agentId, id))
+              .get();
+            expect(receipt.data()).toMatchObject({
+              momentKey: id,
+              messageId: mixed.outcome.messageId,
+            });
+          }
+          expect(claims).not.toContainEqual(
+            expect.objectContaining({
+              momentKey: `morning-birthday:${overflowBirthday.id}:2031-01-15:prepare`,
+            }),
+          );
+        }
         expect(await taskMessages(mixedTask.id)).toEqual([mixed.outcome.messageId]);
         const pushesAfterMixed = notifyOwner.mock.calls.length;
         expect(await brief(mixedTask)).toMatchObject({
