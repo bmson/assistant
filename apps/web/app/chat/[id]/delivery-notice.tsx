@@ -12,12 +12,14 @@ export function DeliveryNotice({
   messageId,
   cardId,
   title,
+  feedback,
   children,
 }: {
   conversationId: string;
   messageId: string;
   cardId: string;
   title: string;
+  feedback?: ReactNode;
   children: ReactNode;
 }) {
   const query = new URLSearchParams({ conversationId, messageId, cardId });
@@ -153,6 +155,7 @@ export function DeliveryNotice({
           Couldn’t confirm the notice. Return to this chat to refresh.
         </p>
       ) : null}
+      {feedback}
     </div>
   );
 }

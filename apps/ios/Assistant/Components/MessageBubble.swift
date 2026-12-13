@@ -4446,7 +4446,7 @@ struct RichResponseCards: View {
         let ownerZone = (model?.bootstrap?.conversation.agentTimezone).flatMap(TimeZone.init(identifier:))
         let alert = ProactiveAlertContent(category: category, urgency: urgency, title: title, summary: summary,
             startsAt: startsAt, dueAt: dueAt, timeZone: timeZone ?? ownerZone, details: details)
-        return Group {
+        return VStack(alignment: .leading, spacing: 10) {
             if let deliveryNotice, id.hasPrefix("delivery-today:gmail:") {
                 DeliveryNoticeCard(title: title, load: { try await deliveryNotice.load(id, $0) }) {
                     alert
@@ -4463,46 +4463,46 @@ struct RichResponseCards: View {
                 }
                 .id("\(deliveryNotice.messageId)/\(id)")
             } else {
-        VStack(alignment: .leading, spacing: 10) {
-            alert
-            if let source = proactiveMailSources[id] {
-                proactiveSourceLink(source.url, label: source.label)
-            }
-            billPaymentLink(id)
-            if let messageId = savedMessageId, let signalId = proactiveMailSources[id]?.invitationRsvpSignalId {
-                InvitationRsvpRow(messageId: messageId, signalId: signalId, openApprovals: invitationRsvpOpenApprovals)
-                    .id("\(messageId)/\(signalId)")
-            }
-            if let messageId = savedMessageId, let model,
-               category == "commitment", id.hasPrefix("reminder-fired:") {
-                SavedReminderOccurrenceAction(ownerTimeZone: ownerZone) { decision in
-                    try await model.savedReminderOccurrence(messageId: messageId, cardId: id, decision: decision)
+                VStack(alignment: .leading, spacing: 10) {
+                    alert
+                    if let source = proactiveMailSources[id] {
+                        proactiveSourceLink(source.url, label: source.label)
+                    }
+                    billPaymentLink(id)
+                    if let messageId = savedMessageId, let signalId = proactiveMailSources[id]?.invitationRsvpSignalId {
+                        InvitationRsvpRow(messageId: messageId, signalId: signalId, openApprovals: invitationRsvpOpenApprovals)
+                            .id("\(messageId)/\(signalId)")
+                    }
+                    if let messageId = savedMessageId, let model,
+                       category == "commitment", id.hasPrefix("reminder-fired:") {
+                        SavedReminderOccurrenceAction(ownerTimeZone: ownerZone) { decision in
+                            try await model.savedReminderOccurrence(messageId: messageId, cardId: id, decision: decision)
+                        }
+                        .id("\(messageId)/\(id)")
+                    }
+                    if let messageId = savedMessageId, let model, savedCommitmentActionCardIDs.contains(id) {
+                        SavedCommitmentCardAction(ownerTimeZone: ownerZone) { action in
+                            try await model.savedCommitmentCard(messageId: messageId, cardId: id, action: action)
+                        }
+                        .id("\(messageId)/\(id)")
+                    }
+                    if securityReviewCardIds.contains(id), let messageId = savedMessageId, let model {
+                        SavedSecurityCardAction { apply in
+                            try await model.savedSecurityCard(messageId: messageId, cardId: id, apply: apply)
+                        }
+                        .id("\(messageId)/\(id)")
+                    }
+                    if let context = pulseMailContext, context.cardId == id {
+                        PulseMailCardActions(context: context, ownerTimeZone: ownerZone)
+                            .id(context.messageId)
+                    }
                 }
-                .id("\(messageId)/\(id)")
-            }
-            if let messageId = savedMessageId, let model, savedCommitmentActionCardIDs.contains(id) {
-                SavedCommitmentCardAction(ownerTimeZone: ownerZone) { action in
-                    try await model.savedCommitmentCard(messageId: messageId, cardId: id, action: action)
-                }
-                .id("\(messageId)/\(id)")
-            }
-            if securityReviewCardIds.contains(id), let messageId = savedMessageId, let model {
-                SavedSecurityCardAction { apply in
-                    try await model.savedSecurityCard(messageId: messageId, cardId: id, apply: apply)
-                }
-                .id("\(messageId)/\(id)")
-            }
-            if let context = pulseMailContext, context.cardId == id {
-                PulseMailCardActions(context: context, ownerTimeZone: ownerZone)
-                    .id(context.messageId)
             }
             if pulseRatingCardIDs.contains(id), let messageId = savedMessageId, let model {
                 SavedPulseRatingAction { choice in
                     try await model.pulseCardRating(messageId: messageId, cardId: id, choice: choice)
                 }
-                .id("\(messageId)/\(id)")
-            }
-        }
+                .id(["rating", messageId, id])
             }
         }
         .responseCardSurface(colorScheme: colorScheme, colorSchemeContrast: colorSchemeContrast, inset: 20)
