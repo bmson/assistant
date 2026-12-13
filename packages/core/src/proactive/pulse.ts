@@ -12,6 +12,7 @@ import {
   emailIngest,
   emailIngestReadableSql,
   notificationPrefs,
+  postgresPulseCardRatings,
   proactiveMoments,
   readPostgresEmailBillStatus,
   recordPostgresCalendarRecovery,
@@ -341,7 +342,7 @@ function timeUrgency(iso: string, now: Date, horizonMinutes: number): number {
  */
 export async function persistNextPulseMoment(
   store: Pick<PulseRepository, 'admitNotice'> &
-    Partial<Pick<PulseRepository, 'momentKeys' | 'rankingState'>>,
+    Partial<Pick<PulseRepository, 'momentKeys' | 'rankingState' | 'readCardRatings'>>,
   input: {
     agentId: string;
     timeZone: string;
@@ -386,6 +387,37 @@ export async function persistNextPulseMoment(
         ? await store.momentKeys(input.agentId, 'event-lead')
         : []),
   );
+  const feedbackKinds = new Set(
+    input.candidates.flatMap((moment) =>
+      ranking &&
+      !moment.securityIncident &&
+      !saidLeadKeys.has(moment.key) &&
+      !moment.legacyMomentKeys?.some((key) => saidLeadKeys.has(key)) &&
+      !isPulseKindDisabled(moment.kind, false, ranking.disabledKinds)
+        ? [moment.kind]
+        : [],
+    ),
+  );
+  const votes =
+    feedbackKinds.size > 1 && [...feedbackKinds].some(isPulseRatingKind)
+      ? ((await store
+          .readCardRatings?.({
+            agentId: input.agentId,
+            since: new Date(+input.now - 7 * 24 * 60 * 60_000),
+            until: input.now,
+            limit: 51,
+            source: 'pulse',
+          })
+          .catch(() => [])) ?? [])
+      : [];
+  const preferences = new Map<string, { useful: number; notUseful: number }>();
+  for (const { kind, verdict } of votes) {
+    if (!isPulseRatingKind(kind) || (verdict !== 'useful' && verdict !== 'not_useful')) continue;
+    const tally = preferences.get(kind) ?? { useful: 0, notUseful: 0 };
+    if (verdict === 'useful') tally.useful++;
+    else tally.notUseful++;
+    preferences.set(kind, tally);
+  }
   const alreadySaidKeys: string[] = [];
   const disabledKeys: string[] = [];
   const ranked = [...input.candidates]
@@ -402,7 +434,17 @@ export async function persistNextPulseMoment(
           !!moment.securityIncident,
           ranking.disabledKinds,
         );
-        const frameworkScore = pulseFrameworkScore(moment, said ? 0 : 1, disabled ? 0 : 1);
+        const tally = moment.securityIncident ? undefined : preferences.get(moment.kind);
+        // Keep a kind eligible. Two neutral votes soften one new rating, and
+        // Useful votes recover a weight lowered by past Not useful votes.
+        const feedbackWeight = tally
+          ? 1 - (0.5 * tally.notUseful) / (2 + tally.useful + tally.notUseful)
+          : 1;
+        const frameworkScore = pulseFrameworkScore(
+          moment,
+          said ? 0 : 1,
+          disabled ? 0 : feedbackWeight,
+        );
         if (said) alreadySaidKeys.push(moment.key);
         if (disabled) disabledKeys.push(moment.key);
         if (said) input.onDecision?.(moment, 'already-said');
@@ -1198,6 +1240,7 @@ export function postgresPulseRepository(db: Db): PulseRepository {
   const isThreadHead = sql`NOT EXISTS (SELECT 1 FROM ${emailIngest} newer WHERE newer.agent_id = ${emailIngest.agentId} AND newer.provider_thread_id = ${emailIngest.providerThreadId} AND (COALESCE(newer.provider_received_at, newer.created_at), COALESCE(newer.provider_message_id, newer.channel_message_id)) > (COALESCE(${emailIngest.providerReceivedAt}, ${emailIngest.createdAt}), COALESCE(${emailIngest.providerMessageId}, ${emailIngest.channelMessageId})))`;
   return {
     kind: 'pulse-repository',
+    readCardRatings: postgresPulseCardRatings(db),
     async deliveredSince(agentId, since) {
       const [row] = await db
         .select({ value: count() })

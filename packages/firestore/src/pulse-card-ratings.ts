@@ -124,7 +124,7 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
 }
 
 export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCardRatings {
-  return ({ agentId, since, until, limit }) =>
+  return ({ agentId, since, until, limit, source }) =>
     store.db.runTransaction(
       async (tx) => {
         const snapshot = await tx.get(
@@ -137,7 +137,7 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
         );
         if (snapshot.size >= limit) throw new Error('Pulse rating read exceeded its bound');
         const scheduled = snapshot.docs.flatMap((doc) => {
-          if (!isScheduledCardRatingSource(doc.get('source'))) return [];
+          if (source === 'pulse' || !isScheduledCardRatingSource(doc.get('source'))) return [];
           const binding = decodeRecord<ScheduledCardRatings>(doc.data());
           return typeof binding.messageId === 'string' && doc.id === documentKey(binding.messageId)
             ? [binding]
@@ -146,6 +146,11 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
         const ratings = snapshot.docs.flatMap((doc) => {
           if (isScheduledCardRatingSource(doc.get('source'))) return [];
           const rating = decodeRecord<PulseCardRating>(doc.data());
+          if (
+            source === 'pulse' &&
+            (!(rating.ratedAt instanceof Date) || +rating.ratedAt >= +until)
+          )
+            return [];
           return rating.agentId === agentId &&
             typeof rating.messageId === 'string' &&
             doc.id === documentKey(rating.messageId) &&

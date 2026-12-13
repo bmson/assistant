@@ -80,7 +80,7 @@ export function createPostgresPulseCardRatingRepository(db: Db): PulseCardRating
 }
 
 export function postgresPulseCardRatings(db: Db): ReadPulseCardRatings {
-  return async ({ agentId, since, until, limit }) => {
+  return async ({ agentId, since, until, limit, source }) => {
     const deliveries = await db
       .select({ rating: pulseCardRatings, moment: proactiveMoments, message: messages })
       .from(pulseCardRatings)
@@ -94,6 +94,7 @@ export function postgresPulseCardRatings(db: Db): ReadPulseCardRatings {
           eq(conversations.channel, 'chat'),
           gte(pulseCardRatings.deliveredAt, since),
           lt(pulseCardRatings.deliveredAt, until),
+          source === 'pulse' ? lt(pulseCardRatings.ratedAt, until) : undefined,
         ),
       )
       .limit(limit);

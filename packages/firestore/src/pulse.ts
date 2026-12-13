@@ -62,6 +62,7 @@ import { readFirestoreDeliveryText } from './briefing.js';
 import { firestoreLeaveTripAuthority, readFirestoreLeaveTrip } from './leave-trips.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
+import { firestorePulseCardRatings } from './pulse-card-ratings.js';
 import { FirestoreSettingsRepository } from './settings.js';
 import { FirestoreSituationPackReadRepository } from './situation-packs.js';
 import {
@@ -125,6 +126,7 @@ function assertOwnedIdentity(snapshot: DocumentSnapshot, agentId: string): void 
  */
 export class FirestorePulseRepository implements PulseRepository {
   readonly kind = 'pulse-repository' as const;
+  readonly readCardRatings: ReturnType<typeof firestorePulseCardRatings>;
   private readonly packs: FirestoreSituationPackReadRepository;
 
   constructor(
@@ -137,6 +139,7 @@ export class FirestorePulseRepository implements PulseRepository {
     },
   ) {
     this.packs = new FirestoreSituationPackReadRepository(store);
+    this.readCardRatings = firestorePulseCardRatings(store);
   }
 
   async tripBookings(agentId: string) {
