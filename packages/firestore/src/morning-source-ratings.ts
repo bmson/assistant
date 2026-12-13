@@ -236,7 +236,7 @@ export async function liveMorningSourceRatingKeys(
           typeof expected.ingestId !== 'string' ||
           !expected.ingestId ||
           expected.ingestId.length > 512 ||
-          ownerLocalDay(receipt.deliveredAt, owner.timezone) !== expected.deliveryDate ||
+          ownerLocalDay(owner.timezone, receipt.deliveredAt) !== expected.deliveryDate ||
           row.row.title !== `Delivery ${expected.shipmentReference} expected today` ||
           (row.standalone
             ? row.standalone.date !== expected.deliveryDate

@@ -55,7 +55,7 @@ it('mounts reason ratings for only the exact saved source-backed Morning rows', 
                 type,
                 title,
                 items: (id === shipping ? [shipping, order] : [id]).map((publishedMomentKey) => ({
-                  title,
+                  title: publishedMomentKey === order ? 'Order a gift' : title,
                   publishedMomentKey,
                 })),
               })),
