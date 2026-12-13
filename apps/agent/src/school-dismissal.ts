@@ -5,7 +5,7 @@ import {
   type SchoolRhythmRecord,
   schoolCalendarDate,
 } from '@assistant/persistence';
-import type { GoogleClient } from '@assistant/tools/modules/google';
+import { GoogleApiError, type GoogleClient } from '@assistant/tools/modules/google';
 import { z } from 'zod';
 
 const eventPage = z.object({
@@ -47,6 +47,10 @@ export type WeeklySchoolReader = (
   request: CareWeekRequest,
 ) => Promise<Array<SchoolDismissalEvidence & { childRevision: string }>>;
 
+type SchoolDismissalObservation =
+  | { state: 'verified'; evidence: SchoolDismissalEvidence }
+  | { state: 'absent' | 'unavailable' | 'blocked' };
+
 const explicitPickup =
   /^school-wide early dismissal\s*[-–—:]\s*pickup(?: at)?\s+(1[0-2]|[1-9]):([0-5]\d)\s+(am|pm)$/i;
 
@@ -70,7 +74,15 @@ export async function readSchoolDismissalWeek(
   request: CareWeekRequest,
   assertCurrent: () => Promise<void>,
 ): Promise<SchoolDismissalEvidence | null> {
-  return readSchoolDismissalWindow(client, record, childLabel, request, assertCurrent, false);
+  const result = await readSchoolDismissalWindow(
+    client,
+    record,
+    childLabel,
+    request,
+    assertCurrent,
+    false,
+  );
+  return result.state === 'verified' ? result.evidence : null;
 }
 
 export function briefingSchoolDate(timeZone: string, scheduledAt: Date, now: Date) {
@@ -78,7 +90,14 @@ export function briefingSchoolDate(timeZone: string, scheduledAt: Date, now: Dat
   return date === ownerLocalDay(timeZone, now) ? date : null;
 }
 
-export function readSchoolDismissalDay(
+export async function readSchoolDismissalDay(
+  ...input: Parameters<typeof observeSchoolDismissalDay>
+): Promise<SchoolDismissalEvidence | null> {
+  const result = await observeSchoolDismissalDay(...input);
+  return result.state === 'verified' ? result.evidence : null;
+}
+
+export async function observeSchoolDismissalDay(
   client: Pick<GoogleClient, 'api'>,
   record: SchoolRhythmRecord,
   childLabel: string,
@@ -86,10 +105,10 @@ export function readSchoolDismissalDay(
   date: string,
   now: Date,
   assertCurrent: () => Promise<void>,
-) {
+): Promise<SchoolDismissalObservation> {
   const weekday = new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
   if (!schoolCalendarDate.safeParse(date).success || !record.settings?.weekdays.includes(weekday))
-    return Promise.resolve(null);
+    return { state: 'blocked' };
   return readSchoolDismissalWindow(
     client,
     record,
@@ -107,14 +126,15 @@ async function readSchoolDismissalWindow(
   request: Pick<CareWeekRequest, 'ownerId' | 'weekStart' | 'now'>,
   assertCurrent: () => Promise<void>,
   singleDay: boolean,
-): Promise<SchoolDismissalEvidence | null> {
+): Promise<SchoolDismissalObservation> {
   const { settings, schoolId, permission } = record;
-  if (!settings || !schoolId || !permission || record.ownerId !== request.ownerId) return null;
+  if (!settings || !schoolId || !permission || record.ownerId !== request.ownerId)
+    return { state: 'blocked' };
   const { weekStart, now } = request;
   const { timeZone } = settings;
   const timeMin = careLocalInstant(weekStart, '00:00', timeZone);
   const timeMax = careLocalInstant(dateAfter(weekStart, singleDay ? 1 : 7), '00:00', timeZone);
-  if (!timeMin || !timeMax) return null;
+  if (!timeMin || !timeMax) return { state: 'blocked' };
   const params = new URLSearchParams({
     timeMin,
     timeMax,
@@ -126,35 +146,57 @@ async function readSchoolDismissalWindow(
   });
   const read = async () => {
     await assertCurrent();
-    const raw = await client.api(
-      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(permission.calendarId)}/events?${params}`,
-    );
+    let raw: unknown;
+    try {
+      raw = await client.api(
+        `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(permission.calendarId)}/events?${params}`,
+      );
+    } catch (error) {
+      if (!singleDay) throw error;
+      await assertCurrent();
+      // A provider outage is distinct from an access denial or a partial response.
+      return error instanceof GoogleApiError && error.status >= 500
+        ? ('unavailable' as const)
+        : null;
+    }
     await assertCurrent();
     const parsed = eventPage.safeParse(raw);
     return parsed.success && !parsed.data.nextPageToken ? parsed.data.items : null;
   };
   // The second complete response is authoritative. It replaces, rather than merges
   // with, the first, so removed events and explicit cancellations cannot survive.
-  if (!singleDay && !(await read())) return null;
+  if (!singleDay && !(await read())) return { state: 'blocked' };
   const events = await read();
-  if (!events) return null;
+  if (events === 'unavailable') return { state: 'unavailable' };
+  if (!events) return { state: 'blocked' };
   const cancelled = new Set(
     events.filter(({ status }) => status === 'cancelled').map(({ id }) => id),
   );
-  const notices = events.filter(
-    ({ id, status, summary, visibility }) =>
+  const dismissalNotices = events.filter(({ summary }) =>
+    /\bearly dismissal\b/i.test(summary ?? ''),
+  );
+  const notices = dismissalNotices.filter(
+    ({ id, status, visibility }) =>
       status !== 'cancelled' &&
       !cancelled.has(id) &&
       visibility !== 'private' &&
-      visibility !== 'confidential' &&
-      /\bearly dismissal\b/i.test(summary ?? ''),
+      visibility !== 'confidential',
   );
   const occurrences: SchoolDismissalEvidence['occurrences'][number][] = [];
   let pickup: string | undefined;
   for (const date of singleDay ? [weekStart] : schoolWeekDates(weekStart, settings)) {
-    const matches = notices.filter(
-      ({ start, end }) => !start?.date || !end?.date || (start.date <= date && date < end.date),
-    );
+    const appliesToDay = ({ start, end }: (typeof events)[number]) =>
+      !start?.date || !end?.date || (start.date <= date && date < end.date);
+    const matches = notices.filter(appliesToDay);
+    if (singleDay && !matches.length) {
+      const unclassifiedCancellation = events.some(
+        (event) => event.status === 'cancelled' && !event.summary && appliesToDay(event),
+      );
+      return {
+        state:
+          unclassifiedCancellation || dismissalNotices.some(appliesToDay) ? 'blocked' : 'absent',
+      };
+    }
     const [event] = matches;
     if (
       matches.length !== 1 ||
@@ -164,9 +206,9 @@ async function readSchoolDismissalWindow(
       event.start.dateTime ||
       event.end.dateTime
     )
-      return null;
+      return { state: 'blocked' };
     const match = explicitPickup.exec(event.summary?.trim() ?? '');
-    if (!match) return null;
+    if (!match) return { state: 'blocked' };
     const [, hour, minute, meridiem] = match;
     const localHour = (Number(hour) % 12) + (meridiem?.toLowerCase() === 'pm' ? 12 : 0);
     const localPickup = `${String(localHour).padStart(2, '0')}:${minute}`;
@@ -176,26 +218,29 @@ async function readSchoolDismissalWindow(
       (pickup && localPickup !== pickup) ||
       (adjustment && (adjustment.kind === 'closed' || adjustment.dismissal !== localPickup))
     )
-      return null;
+      return { state: 'blocked' };
     const pickupAt = careLocalInstant(date, localPickup, timeZone);
     const revision =
       event.etag ?? (event.updated && JSON.stringify([event.updated, event.sequence ?? null]));
-    if (!pickupAt || Date.parse(pickupAt) <= +now || !revision) return null;
+    if (!pickupAt || Date.parse(pickupAt) <= +now || !revision) return { state: 'blocked' };
     pickup = localPickup;
     occurrences.push({ date, pickupAt, eventId: event.id, revision });
   }
-  if (!pickup) return null;
+  if (!pickup) return { state: 'blocked' };
   return {
-    ownerId: record.ownerId,
-    childId: record.childId,
-    childLabel,
-    schoolId,
-    schoolRevision: record.revision,
-    calendarId: permission.calendarId,
-    weekStart,
-    timeZone,
-    pickup,
-    occurrences,
-    expiresAt: new Date(+now + 60_000),
+    state: 'verified',
+    evidence: {
+      ownerId: record.ownerId,
+      childId: record.childId,
+      childLabel,
+      schoolId,
+      schoolRevision: record.revision,
+      calendarId: permission.calendarId,
+      weekStart,
+      timeZone,
+      pickup,
+      occurrences,
+      expiresAt: new Date(+now + 60_000),
+    },
   };
 }

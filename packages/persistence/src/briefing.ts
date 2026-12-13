@@ -92,6 +92,13 @@ export interface BriefingRepository {
   ): Promise<BriefingInputs>;
 }
 
+export type OwnerSchoolPickupAdjustment = {
+  kind: 'owner-adjustment';
+  calendarId: string;
+  revision: string;
+  dismissal: string;
+};
+
 /** The selected-school read and the authority needed to publish one day's pickup. */
 export interface BriefingSchoolPickup {
   ownerId: string;
@@ -104,7 +111,9 @@ export interface BriefingSchoolPickup {
   date: string;
   pickupAt: string;
   expiresAt: Date;
-  source: { calendarId: string; eventId: string; revision: string };
+  source:
+    | { kind?: never; calendarId: string; eventId: string; revision: string }
+    | OwnerSchoolPickupAdjustment;
 }
 
 export type SchoolPickupAuthority = Pick<
@@ -116,7 +125,11 @@ export type SchoolPickupAuthority = Pick<
   | 'schoolId'
   | 'schoolRevision'
   | 'timeZone'
-> & { source: Pick<BriefingSchoolPickup['source'], 'calendarId'> };
+> & {
+  source: { kind?: never; calendarId: string } | OwnerSchoolPickupAdjustment;
+  date?: string;
+  pickupAt?: string;
+};
 
 export type BriefingSchoolPickupReader = (input: {
   ownerId: string;

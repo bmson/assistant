@@ -1,7 +1,14 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import type { OwnerSchoolPickupAdjustment } from './briefing.js';
 import { householdCalendarConsent } from './household-calendar-consent.js';
-import { schoolCalendarDate, schoolChildId, schoolRhythmRecord } from './school-rhythm.js';
+import { ownerLocalDay } from './nudge-policy.js';
+import {
+  type SchoolRhythmRecord,
+  schoolCalendarDate,
+  schoolChildId,
+  schoolRhythmRecord,
+} from './school-rhythm.js';
 
 const uuid = z.string().uuid();
 const clock = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
@@ -112,10 +119,42 @@ export const weeklyCarePlanKey = (ownerId: string, childId: string, weekStart: s
     .digest('hex');
 
 export type SchoolRhythmFence = SchoolCareAuthority & {
-  source?: { calendarId: string };
+  source?: { kind?: never; calendarId: string } | OwnerSchoolPickupAdjustment;
   schoolId?: string;
   timeZone?: string;
+  date?: string;
+  pickupAt?: string;
 };
+
+/** The same owner-confirmed civil date and time must survive until append. */
+function ownerSchoolPickupAdjustmentCurrent(
+  source: OwnerSchoolPickupAdjustment,
+  date: string | undefined,
+  pickupAt: string | undefined,
+  record: SchoolRhythmRecord,
+) {
+  if (!date || !pickupAt || !schoolCalendarDate.safeParse(date).success) return false;
+  const { settings, revision } = record;
+  const adjustment = settings?.adjustments.find((entry) => entry.date === date);
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay() || 7;
+  if (
+    !settings?.weekdays.includes(weekday) ||
+    revision !== source.revision ||
+    adjustment?.kind !== 'early-dismissal' ||
+    adjustment.dismissal !== source.dismissal
+  )
+    return false;
+  const instant = new Date(pickupAt);
+  if (!Number.isFinite(+instant) || instant.toISOString() !== pickupAt || +instant % 60_000 !== 0)
+    return false;
+  const localClock = new Intl.DateTimeFormat('en-GB', {
+    timeZone: settings.timeZone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(instant);
+  return ownerLocalDay(settings.timeZone, instant) === date && localClock === adjustment.dismissal;
+}
 
 /** The selected school and confirmed role must still authorize the saved C6 record. */
 export function weeklyCareSchoolPermissionCurrent(
@@ -135,6 +174,13 @@ export function weeklyCareSchoolPermissionCurrent(
       (input.schoolId === undefined || input.schoolId === school.data.schoolId) &&
       (!input.source || input.source.calendarId === permission.calendarId) &&
       (input.timeZone === undefined || input.timeZone === school.data.settings?.timeZone) &&
+      (input.source?.kind !== 'owner-adjustment' ||
+        ownerSchoolPickupAdjustmentCurrent(
+          input.source,
+          input.date,
+          input.pickupAt,
+          school.data,
+        )) &&
       base?.ownerId === ownerId &&
       base.connection?.status === 'connected' &&
       base.connection.id === permission.connectionId &&

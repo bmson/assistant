@@ -63,7 +63,7 @@ import {
   WEEKLY_REVIEW_SCHEDULE,
   type WeeklyCarePlanInput,
 } from '@assistant/persistence';
-import { GoogleClient } from '@assistant/tools/modules/google';
+import { GoogleApiError, GoogleClient } from '@assistant/tools/modules/google';
 import { eq, inArray, sql as statement } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
@@ -643,7 +643,9 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 expect(request.searchParams.get('timeMax')).toBe(`${expectedEnd}T05:00:00.000Z`);
                 expect(request.searchParams.get('showDeleted')).toBe('true');
               }
-              return pages.shift() ?? { items: eveningEvents };
+              const page = pages.shift();
+              if (page instanceof Error) throw page;
+              return page ?? { items: eveningEvents };
             }
             if (!path.startsWith('https://www.googleapis.com/calendar/v3/users/me/calendarList?'))
               throw new Error('Only the current Calendar roster is read for saved school settings');
@@ -1468,6 +1470,150 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             });
             expect(pages).toHaveLength(0);
             expect(await readMorning(cancelledTaskId)).toBeNull();
+
+            const ownerAdjustedDate = '2026-12-01';
+            const ownerAdjustedTask = await fireMorning(ownerAdjustedDate);
+            pages.push({ items: [] });
+            expect(
+              await school.readMorningDismissals({
+                ownerId,
+                now: fixtureTime,
+                scheduledAt: fixtureTime,
+              }),
+            ).toEqual([]);
+            const current = await schoolSettings.setup(ownerId, childId);
+            if (!current.settings) throw new Error('Missing current school settings');
+            const adjusted = await schoolSettings.save(
+              ownerId,
+              childId,
+              current.revision,
+              current.authorityRevision,
+              {
+                ...current.settings,
+                adjustments: ['01', '02', '03', '04'].map((day) => ({
+                  date: `2026-12-${day}`,
+                  kind: 'early-dismissal' as const,
+                  dismissal: '13:10',
+                })),
+              },
+            );
+            if (!adjusted.settings) throw new Error('Missing owner adjustment');
+            pages.push(
+              new GoogleApiError(
+                503,
+                'Synthetic school events unavailable',
+                'https://www.googleapis.com',
+              ),
+              { items: [] },
+            );
+            expect(await executeTask(morningExecutor, ownerAdjustedTask)).toMatchObject({
+              outcome: 'done',
+            });
+            const ownerPickup = await readMorning(ownerAdjustedTask);
+            if (!ownerPickup) throw new Error('Missing saved owner-adjusted pickup');
+            const [reopenedPickup] =
+              (await chat.listMessagesByIds(ownerId, ownerPickup.conversationId, [
+                ownerPickup.messageId,
+              ])) ?? [];
+            expect(reopenedPickup).toMatchObject({
+              id: ownerPickup.messageId,
+              taskId: ownerAdjustedTask,
+              parts: expect.arrayContaining([
+                expect.objectContaining({
+                  type: 'data-card',
+                  data: expect.objectContaining({
+                    sections: expect.arrayContaining([
+                      {
+                        type: 'attention',
+                        title: 'School pickup',
+                        items: [
+                          {
+                            title: 'Early dismissal · pickup at 1:10 PM EST',
+                            detail: 'Owner-confirmed school schedule',
+                            date: ownerAdjustedDate,
+                            pickupAt: `${ownerAdjustedDate}T18:10:00.000Z`,
+                            schoolOccurrence: { kind: 'owner-adjustment' },
+                          },
+                        ],
+                      },
+                    ]),
+                  }),
+                }),
+              ]),
+            });
+            expect(JSON.stringify(reopenedPickup?.parts)).not.toContain(selected);
+            expect(JSON.stringify(reopenedPickup?.parts)).not.toContain('Fixture Child');
+            expect(JSON.stringify(reopenedPickup?.parts)).not.toContain(adjusted.revision);
+            const readsAtPublication = exactCalendarReads;
+            expect(await executeTask(morningExecutor, ownerAdjustedTask)).toMatchObject({
+              outcome: 'not_claimable',
+            });
+            expect(await readMorning(ownerAdjustedTask)).toEqual(ownerPickup);
+            expect(exactCalendarReads).toBe(readsAtPublication);
+
+            const contradictingTask = await fireMorning('2026-12-02');
+            const laterNotice = notice({
+              start: { date: '2026-12-02' },
+              end: { date: '2026-12-05' },
+            });
+            pages.push({ items: [laterNotice] });
+            expect(await executeTask(morningExecutor, contradictingTask)).toMatchObject({
+              outcome: 'done',
+            });
+            expect(await readMorning(contradictingTask)).toBeNull();
+
+            const corroboratedTask = await fireMorning('2026-12-03');
+            const agreed = {
+              ...laterNotice,
+              summary: 'School-wide early dismissal — pickup 1:10 PM',
+            };
+            pages.push({ items: [agreed] }, { items: [agreed] });
+            expect(await executeTask(morningExecutor, corroboratedTask)).toMatchObject({
+              outcome: 'done',
+            });
+            const corroborated = await readMorning(corroboratedTask);
+            if (!corroborated) throw new Error('Missing corroborated provider pickup');
+            const corroboratedParts = JSON.stringify(
+              await chat.listMessagesByIds(ownerId, corroborated.conversationId, [
+                corroborated.messageId,
+              ]),
+            );
+            expect(corroboratedParts).toContain(agreed.id);
+            expect(corroboratedParts).not.toContain('Owner-confirmed school schedule');
+
+            const withdrawnTask = await fireMorning('2026-12-04');
+            const readPickup = morningExecutor.schoolPickupReader;
+            if (!readPickup) throw new Error('Missing ordinary Morning pickup reader');
+            let pickupReads = 0;
+            pages.push({ items: [] }, { items: [] });
+            expect(
+              await executeTask(
+                {
+                  ...morningExecutor,
+                  async schoolPickupReader(input) {
+                    const observed = await readPickup(input);
+                    if (++pickupReads === 2) {
+                      expect(observed[0]?.source.kind).toBe('owner-adjustment');
+                      await schoolSettings.save(
+                        ownerId,
+                        childId,
+                        adjusted.revision,
+                        adjusted.authorityRevision,
+                        {
+                          ...adjusted.settings,
+                          adjustments: [],
+                        },
+                      );
+                    }
+                    return observed;
+                  },
+                },
+                withdrawnTask,
+              ),
+            ).toMatchObject({ outcome: 'done' });
+            expect(pickupReads).toBe(2);
+            expect(await readMorning(withdrawnTask)).toBeNull();
+            expect(pages).toHaveLength(0);
             expect(push).not.toHaveBeenCalled();
 
             const proof = process.env.ASSISTANT_D8_DISMISSAL_PROOF_DIR;

@@ -16,6 +16,7 @@ import {
   createFirestoreWeeklyCarePlanRepository,
 } from '@assistant/firestore';
 import {
+  type BriefingSchoolPickup,
   type BriefingSchoolPickupReader,
   canConfirmHouseholdRole,
   canShowHouseholdCalendarDetails,
@@ -30,8 +31,9 @@ import type { OwnerCareSources } from './care-coverage.js';
 import type { AgentDeps } from './deps.js';
 import {
   briefingSchoolDate,
-  readSchoolDismissalDay,
+  observeSchoolDismissalDay,
   readSchoolDismissalWeek,
+  type SchoolDismissalEvidence,
   schoolWeekDates,
   type WeeklySchoolReader,
 } from './school-dismissal.js';
@@ -39,6 +41,10 @@ import {
 const revision = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const calendarId = (id: string) => `google:${id}`;
+
+type DismissalEvidence =
+  | { kind: 'provider'; evidence: SchoolDismissalEvidence & { childRevision: string } }
+  | { kind: 'owner-adjustment'; pickup: BriefingSchoolPickup };
 
 export function savedSchoolCareSources(
   deps: AgentDeps,
@@ -113,7 +119,7 @@ export function savedSchoolCareSources(
     if (!context) return [];
     const { childRoles, ownerContacts, service, source } = context;
     const findings = await Promise.all(
-      childRoles.map(async ({ contactId }) => {
+      childRoles.map(async ({ contactId }): Promise<DismissalEvidence | null> => {
         const person = ownerContacts.get(contactId);
         const record = person && (await repository.read(request.ownerId, contactId));
         if (!person || !record?.settings) return null;
@@ -122,7 +128,7 @@ export function savedSchoolCareSources(
             ? briefingSchoolDate(record.settings.timeZone, request.scheduledAt, request.now)
             : schoolWeekDates(request.weekStart, record.settings)[0];
         if (!first) return null;
-        const { care, source: evidence } = await service.readDay(
+        const { care, source: observation } = await service.readDay(
           request.ownerId,
           contactId,
           first,
@@ -134,28 +140,61 @@ export function savedSchoolCareSources(
               await assertCurrent();
               await current.account.assertCalendarSettingsCurrent?.();
             };
-            return 'scheduledAt' in request
-              ? readSchoolDismissalDay(
-                  current.account.client,
-                  record,
-                  person.name,
-                  request.ownerId,
-                  first,
-                  request.now,
-                  assertSource,
-                )
-              : readSchoolDismissalWeek(
-                  current.account.client,
-                  record,
-                  person.name,
-                  request,
-                  assertSource,
-                );
+            if ('scheduledAt' in request)
+              return observeSchoolDismissalDay(
+                current.account.client,
+                record,
+                person.name,
+                request.ownerId,
+                first,
+                request.now,
+                assertSource,
+              );
+            const evidence = await readSchoolDismissalWeek(
+              current.account.client,
+              record,
+              person.name,
+              request,
+              assertSource,
+            );
+            return evidence ? { state: 'verified' as const, evidence } : null;
           },
         );
-        if (!evidence || care.revision !== record.revision) return null;
+        if (!observation || care.state !== 'configured' || care.revision !== record.revision)
+          return null;
         const childRevision = 'identityRevision' in person && person.identityRevision;
-        return isContactIdentityRevision(childRevision) ? { ...evidence, childRevision } : null;
+        if (!isContactIdentityRevision(childRevision)) return null;
+        if (observation.state === 'verified')
+          return { kind: 'provider', evidence: { ...observation.evidence, childRevision } };
+        if (
+          observation.state === 'blocked' ||
+          care.day.kind !== 'early-dismissal' ||
+          !care.day.dismissal
+        )
+          return null;
+        const pickupAt = careLocalInstant(care.date, care.day.dismissal, care.timeZone);
+        if (!pickupAt || Date.parse(pickupAt) <= +request.now) return null;
+        return {
+          kind: 'owner-adjustment',
+          pickup: {
+            ownerId: request.ownerId,
+            childId: contactId,
+            childLabel: person.name,
+            childRevision,
+            schoolId: care.schoolId,
+            schoolRevision: care.revision,
+            date: care.date,
+            timeZone: care.timeZone,
+            pickupAt,
+            expiresAt: new Date(+request.now + 60_000),
+            source: {
+              kind: 'owner-adjustment',
+              calendarId: care.permission.calendarId,
+              revision: care.revision,
+              dismissal: care.day.dismissal,
+            },
+          },
+        };
       }),
     );
     return findings.filter((finding) => finding !== null);
@@ -182,25 +221,29 @@ export function savedSchoolCareSources(
         }),
       };
     },
-    readDismissals: dismissalEvidence,
+    async readDismissals(request) {
+      const findings = await dismissalEvidence(request);
+      return findings.flatMap((finding) => (finding.kind === 'provider' ? [finding.evidence] : []));
+    },
     async readMorningDismissals({ ownerId, scheduledAt, now }) {
-      const evidence = await dismissalEvidence({ ownerId, now, scheduledAt });
-      return evidence.flatMap(
-        ({
+      const findings = await dismissalEvidence({ ownerId, now, scheduledAt });
+      return findings.flatMap((finding) => {
+        if (finding.kind === 'owner-adjustment') return [finding.pickup];
+        const {
           occurrences,
           calendarId,
           weekStart: _date,
           pickup: _pickup,
           childRevision,
           ...binding
-        }) =>
-          occurrences.map(({ eventId, revision, ...day }) => ({
-            ...binding,
-            childRevision,
-            ...day,
-            source: { calendarId, eventId, revision },
-          })),
-      );
+        } = finding.evidence;
+        return occurrences.map(({ eventId, revision, ...day }) => ({
+          ...binding,
+          childRevision,
+          ...day,
+          source: { calendarId, eventId, revision },
+        }));
+      });
     },
     async readPlan({ ownerId, weekStart, timeZone, now, schoolDayAt }) {
       const context = await schoolContext(ownerId);
