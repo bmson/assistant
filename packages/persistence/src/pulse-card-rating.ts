@@ -1,3 +1,4 @@
+import { billNoticeCardId, billNoticeSnoozeMs, billNoticeSnoozeReceipt } from './bill-notice.js';
 import { morningGiftIdeaKey, storedBirthdayGiftReference } from './birthday-gift-idea.js';
 import { isMorningCalendarChangeKey } from './calendar-change-digest.js';
 import { type CommitmentReminderDecision, commitmentCardBinding } from './commitment-resolution.js';
@@ -99,14 +100,21 @@ export async function readPulseRankingFeedback(
       const at = savedPulseMailSnoozedAt(message, rating.agentId);
       if (at !== undefined && inWindow(at, rating.deliveredAt))
         feedback.push({ kind, verdict: null, snoozed: true });
-    } else if (kind === 'commitment-due' && Array.isArray(message.parts)) {
-      const card = message.parts.find(
-        (part) => part?.type === 'data-card' && part.data?.id === rating.cardId,
-      )?.data;
+    } else if (kind === 'bill-due' && billNoticeCardId.safeParse(rating.cardId).success) {
+      const bill = billNoticeSnoozeReceipt.safeParse(
+        pulseRatingCardData(message.parts, rating.cardId)?.billNoticeSnooze,
+      );
+      if (
+        bill.success &&
+        inWindow(Date.parse(bill.data.snoozedUntil) - billNoticeSnoozeMs, rating.deliveredAt)
+      )
+        feedback.push({ kind, verdict: null, snoozed: true });
+    } else if (kind === 'commitment-due') {
+      const card = pulseRatingCardData(message.parts, rating.cardId);
       const binding = commitmentCardBinding.safeParse(card?.commitmentAction);
       if (
         !binding.success ||
-        card.dueAt !== binding.data.dueAt ||
+        card?.dueAt !== binding.data.dueAt ||
         rating.cardId !== commitmentDueMomentKey(binding.data.id, new Date(binding.data.dueAt))
       )
         continue;
@@ -132,6 +140,12 @@ export async function readPulseRankingFeedback(
       feedback.push({ kind: 'commitment-due', verdict: null, snoozed: true });
   }
   return feedback;
+}
+
+function pulseRatingCardData(parts: unknown, cardId: string) {
+  return Array.isArray(parts)
+    ? parts.find((part) => part?.type === 'data-card' && part.data?.id === cardId)?.data
+    : undefined;
 }
 
 const rankedCards = {

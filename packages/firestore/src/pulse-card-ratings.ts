@@ -1,5 +1,6 @@
 import {
   commitmentSnoozeReceiptId,
+  isPulseCardVerdict,
   isPulseMailFeedbackReason,
   isScheduledCardRatingSource,
   matchesPulseRatingDelivery,
@@ -204,13 +205,19 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             );
             if (!message?.conversationId) return [];
             const cards = await readScheduledCardRatings(tx, store, agentId, binding, message);
-            return cards.flatMap(({ card, kind }) => {
+            return cards.flatMap(({ card, kind, snoozedAt }) => {
+              const chatId = message.conversationId;
               if (
-                source === 'morning-stack' &&
-                (!(card.ratedAt instanceof Date) || !(+card.ratedAt < +until))
+                source !== 'morning-stack' ||
+                (card.ratedAt instanceof Date &&
+                  +card.ratedAt >= +message.createdAt &&
+                  +card.ratedAt < +until &&
+                  isPulseCardVerdict(card.verdict))
               )
-                return [];
-              return [{ kind, verdict: card.verdict, chatId: message.conversationId }];
+                return [{ chatId, feedback: { kind, verdict: card.verdict } }];
+              if (snoozedAt !== undefined && snoozedAt >= +message.createdAt && snoozedAt < +until)
+                return [{ chatId, feedback: { kind, verdict: null, snoozed: true as const } }];
+              return [];
             });
           }),
         );
@@ -237,8 +244,8 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
         if (source !== 'pulse')
           return [
             ...visible.map(({ rating, kind }) => ({ kind, verdict: rating.verdict })),
-            ...scheduledFeedback.flatMap(({ chatId, kind, verdict }) =>
-              owned.has(chatId) ? [{ kind, verdict }] : [],
+            ...scheduledFeedback.flatMap(({ chatId, feedback }) =>
+              owned.has(chatId) ? [feedback] : [],
             ),
           ];
         return readPulseRankingFeedback(visible, until, async (targets) => {
