@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { watchSuggestionActivityView } from '@assistant/application/tasks';
 import { loadConfig } from '@assistant/config';
 import { type ExecutorDeps, executeTask, type ModelRouter } from '@assistant/core';
@@ -11,6 +11,7 @@ import {
   readFirestoreWatchSuggestionActivity,
 } from '@assistant/firestore';
 import { watchesModule } from '@assistant/modules';
+import { emailObserverSourceId } from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { firestoreEmailIngestId } from '../../../packages/firestore/src/email-ingest-id.js';
@@ -241,20 +242,34 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
             ),
           );
         const decisions = new FirestoreSuggestionDecisionRepository(store, agentId);
-        async function publish() {
+        async function publish(automated = false) {
           const channelMessageId = `gmail:${randomUUID()}`;
           const body = 'The synthetic course moved to Thursday.';
-          await persistence.messages.append({
-            conversationId,
-            channelMessageId,
-            role: 'user',
-            origin: 'known_contact',
-            text: body,
-            parts: [{ type: 'text', text: body }],
-          });
-          const sourceId = (await store.doc('messageChannelIds', channelMessageId).get()).get(
-            'messageId',
-          );
+          let sourceId: unknown;
+          if (automated) {
+            const automatedId = emailObserverSourceId(agentId, channelMessageId);
+            sourceId = automatedId;
+            await store.doc('emailObserverSources', automatedId).set({
+              id: automatedId,
+              agentId,
+              channelMessageId,
+              sourceKey: channelMessageId,
+              privacyGeneration: null,
+              body,
+            });
+          } else {
+            await persistence.messages.append({
+              conversationId,
+              channelMessageId,
+              role: 'user',
+              origin: 'known_contact',
+              text: body,
+              parts: [{ type: 'text', text: body }],
+            });
+            sourceId = (await store.doc('messageChannelIds', channelMessageId).get()).get(
+              'messageId',
+            );
+          }
           if (typeof sourceId !== 'string')
             throw new Error('Missing exact admitted source message');
           const ingestId = firestoreEmailIngestId(channelMessageId);
@@ -264,7 +279,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
             channelMessageId,
             ingestMode: 'direct',
             authenticated: true,
-            admittedSourceKind: 'message',
+            admittedSourceKind: automated ? 'automated_source' : 'message',
             admittedSourceId: sourceId,
           });
           const observe = () =>
@@ -286,11 +301,12 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
             );
           expect((await observe()).fired).toEqual([watch.id]);
           expect((await observe()).fired).toEqual([]);
-          const task = await persistence.tasks.findOwnerTaskByExternalEvent?.(
-            agentId,
-            `watch-suggest:${watch.id}:${sourceId}`,
-          );
+          const event = `watch-suggest:${watch.id}:${sourceId}`;
+          const taskKey = createHash('sha256').update(event).digest('hex');
+          const taskId = (await store.doc('taskEventKeys', taskKey).get()).get('taskId');
+          const task = typeof taskId === 'string' ? await persistence.tasks.getTask(taskId) : null;
           if (!task) throw new Error('Missing ordinary enqueued watch task');
+          expect(task).toMatchObject({ agentId, trust: 'assistant', externalEventId: event });
           expect(await executeTask(deps, task.id)).toMatchObject({ outcome: 'done' });
           const suggestion = (
             await store
@@ -304,7 +320,12 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
             await store.collection('messages').where('taskId', '==', task.id).get()
           ).docs[0];
           if (!published) throw new Error('Missing exact saved proposal message');
-          return { task, suggestion, published, source: store.doc('messages', sourceId) };
+          return {
+            task,
+            suggestion,
+            published,
+            source: store.doc(automated ? 'emailObserverSources' : 'messages', sourceId),
+          };
         }
 
         const first = await publish();
@@ -350,7 +371,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         await first.published.ref.update({ hiddenAt: null });
         await copy.delete();
 
-        const second = await publish();
+        const second = await publish(true);
         const accepted = await decisions.decide(second.suggestion.id, 'accepted');
         expect(accepted).toMatchObject({ ok: true });
         expect(await read()).toMatchObject({
@@ -360,6 +381,16 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           knownCost: 2,
           reportedMicros: 34_000,
         });
+        if (!accepted.ok || !accepted.taskId)
+          throw new Error('Missing the separate accepted action task');
+        await first.published.ref.update({ taskId: accepted.taskId });
+        expect(await read()).toMatchObject({
+          delivered: 2,
+          dismissed: 1,
+          knownCost: 1,
+          unknownCost: 1,
+        });
+        await first.published.ref.update({ taskId: first.task.id });
         await first.source.update({ hiddenAt: new Date() });
         expect(await read()).toMatchObject({
           produced: 1,
@@ -368,6 +399,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           knownCost: 1,
           reportedMicros: 17_000,
         });
+        await second.source.delete();
+        expect(await read()).toMatchObject({ produced: 0, delivered: 0, dismissed: 0 });
       } finally {
         await disposeStore(store);
       }
