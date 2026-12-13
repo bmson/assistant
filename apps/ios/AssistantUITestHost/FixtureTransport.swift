@@ -14,6 +14,7 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
         private let lock = NSLock()
         private var data: Data?
         private var email: EmailIntakeFixture?
+        private var invoice: InvoiceSnoozeFixture?
         private var noticing: Data?
         private var derivedHealth = false
         private var healthEnabled = false
@@ -105,9 +106,21 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             lock.lock(); defer { lock.unlock() }
             email = .init(spoken: spoken, ambiguousRecipient: ambiguousRecipient, rewrite: rewrite)
         }
+        func installInvoice() { lock.withLock { invoice = InvoiceSnoozeFixture() } }
+        func expireInvoice() { lock.withLock { invoice?.expired = true } }
+        var invoiceReceipt: String { lock.withLock { invoice?.receiptLabel ?? "" } }
+
         func response(for request: URLRequest) -> Reply? {
             lock.withLock {
                 if let url = request.url, url.scheme == "https", url.host == "fixture.invalid" {
+                    if let invoice {
+                        let body = request.httpBody ?? request.httpBodyStream.map(readBody)
+                        if let reply = invoice.response(for: request, url: url, body: body, overview: data) {
+                            return reply
+                        }
+                        count = min(count + 1, 999)
+                        return nil
+                    }
                     if let email, let reply = email.response(for: request, path: url.path) { return reply }
                     if request.httpMethod == "GET", url.path == "/api/mobile/v1/overview", url.query == nil {
                         return data.map { Reply(body: $0) }
@@ -436,6 +449,81 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
+}
+
+private final class InvoiceSnoozeFixture {
+    private let conversationID = "42420000-0000-4000-8000-000000000041"
+    private let messageID = "42420000-0000-4000-8000-000000000042"
+    private let cardID = "bill-due:" + String(repeating: "a", count: 64)
+    private let deadline = "2026-11-01T09:30:00.000Z"
+    private var operation: UUID?
+    private var writes = 0
+    private var status = "active"
+    var expired = false
+
+    var receiptLabel: String {
+        "\(operation?.uuidString ?? "none")|\(writes)|\(status)"
+    }
+
+    func response(for request: URLRequest, url: URL, body: Data?, overview: Data?) -> FixtureTransport.Reply? {
+        guard request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-only" else { return nil }
+        switch (request.httpMethod, url.path) {
+        case ("GET", "/api/mobile/v1/bootstrap") where url.query == nil:
+            return encode(BootstrapResponse(generatedAt: "2026-10-31T09:30:00Z",
+                identity: .init(id: "synthetic-invoice-owner", name: "Assistant", avatarUrl: nil),
+                shell: .init(dashboard: .init(pendingApprovals: 0, needsAttention: 0, presence: .idle),
+                    memoryHealth: .init(totalUsable: 0, notYetOrganized: 0, awaitingReview: 0, ownerConfirmed: 0, lastOrganizedAt: nil)),
+                conversation: conversation))
+        case ("GET", "/api/mobile/v1/chats/" + conversationID) where url.query == nil:
+            return encode(conversation)
+        case ("GET", "/api/mobile/v1/overview") where url.query == nil:
+            return overview.map { .init(body: $0) }
+        case ("GET", "/api/mobile/v1/chat/delivery-notice"), ("POST", "/api/mobile/v1/chat/delivery-notice"):
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            guard query.count == 3,
+                  query.contains(.init(name: "conversationId", value: conversationID)),
+                  query.contains(.init(name: "messageId", value: messageID)),
+                  query.contains(.init(name: "cardId", value: cardID)) else { return nil }
+            if request.httpMethod == "POST" {
+                guard let body,
+                      let choice = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                      choice.count == 3, choice["decision"] as? String == "snooze",
+                      choice["expectedVersion"] as? Int == 0,
+                      let raw = choice["operationId"] as? String, let id = UUID(uuidString: raw),
+                      operation == nil || operation == id else { return nil }
+                if operation == nil { writes += 1; operation = id }
+            }
+            let snoozed = operation != nil && !expired
+            status = snoozed ? "snoozed" : "active"
+            let body: [String: Any] = [
+                "status": status, "version": operation == nil ? 0 : 1,
+                "operationId": operation.map { $0.uuidString } as Any? ?? NSNull(),
+                "snoozedUntil": operation.map { _ in deadline } as Any? ?? NSNull(),
+                "canSnooze": !snoozed, "remainingMs": snoozed ? 750 : 0
+            ]
+            return (try? JSONSerialization.data(withJSONObject: body)).map { .init(body: $0) }
+        default:
+            return nil
+        }
+    }
+
+    private var conversation: ConversationView {
+        .init(conversation: .init(id: conversationID, title: "Synthetic invoices",
+            modelOverride: nil, archivedAt: nil, isPrimary: true),
+            agentName: "Assistant", agentTimezone: "America/Los_Angeles",
+            messages: [ChatMessage(id: messageID, role: .assistant, parts: [
+                .init(type: "data-card", data: .object([
+                    "kind": .string("proactive-alert"), "id": .string(cardID), "category": .string("email"),
+                    "title": .string("Synthetic invoice 042"), "summary": .string("Fictional amount due."),
+                    "urgencyLabel": .string("Bill due"), "timeZone": .string("UTC"),
+                    "billSourceURL": .string("https://mail.google.com/mail/u/0/#all/synthetic-invoice")
+                ]))
+            ])], models: [], goalTitle: nil, canArchive: false, cursor: nil, asyncTurn: nil)
+    }
+
+    private func encode<T: Encodable>(_ value: T) -> FixtureTransport.Reply? {
+        (try? JSONEncoder().encode(value)).map { .init(body: $0) }
+    }
 }
 
 private final class EmailIntakeFixture {

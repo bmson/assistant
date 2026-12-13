@@ -1,19 +1,22 @@
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { updateSavedPlace } from '@assistant/application/saved-places';
-import { resetConfigForTest } from '@assistant/config';
+import { loadConfig, resetConfigForTest } from '@assistant/config';
 import type { BriefingCalendarEvent, BriefingCalendarReader, ExecutorDeps } from '@assistant/core';
 import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
 import * as scheduleJobs from '@assistant/core/workflow/schedules';
 import {
   createPostgresHomeWeatherRepository,
   createPostgresSavedPlacesRepository,
+  createPostgresSettingsRepository,
   postgresDerivedHealth,
 } from '@assistant/db';
 import {
   createFirestoreSavedPlacesRepository,
   FirestoreOwnerContextRepository,
+  FirestoreSettingsRepository,
   firestoreDerivedHealth,
 } from '@assistant/firestore';
 import {
@@ -30,6 +33,7 @@ import {
 import { expect, it, vi } from 'vitest';
 import { clearMapsTokenCache } from '../../../packages/core/src/maps/apple.js';
 import { codeJobName } from '../../../packages/core/src/memory/jobs.js';
+import type { AgentDeps } from './deps.js';
 import {
   holidayLead,
   holidayShippingReplay,
@@ -52,6 +56,7 @@ import {
   quiet,
   zone,
 } from './h1-ambient-replay-fixture.js';
+import { outdoorCalendarReader } from './outdoor-calendar-reader.js';
 import { type ReplayDriver, scoreReplayCase } from './proactive-replay-score.js';
 
 const DAY = 24 * 60 * minute;
@@ -195,9 +200,40 @@ async function runRain(f: AmbientFixture) {
       [0, n < rainyMembers ? 0.25 : 0],
     ]),
   );
-  vi.stubGlobal('fetch', async (input: string | URL) => {
+  vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
     const url = new URL(input);
     provider.push(url.hostname + url.pathname);
+    if (url.hostname === 'www.googleapis.com') {
+      const selectedId = encodeURIComponent(marketCalendar);
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer synthetic-access');
+      if (url.pathname === `/calendar/v3/users/me/calendarList/${selectedId}`) {
+        return Response.json({
+          id: marketCalendar,
+          summary: event.calendar,
+          accessRole: 'owner',
+          dataOwner: f.email,
+          timeZone: zone,
+        });
+      }
+      expect(url.pathname).toBe(`/calendar/v3/calendars/${selectedId}/events`);
+      const timeMin = Date.parse(url.searchParams.get('timeMin') ?? '');
+      const timeMax = Date.parse(url.searchParams.get('timeMax') ?? '');
+      const inWindow = Date.parse(event.start) >= timeMin && Date.parse(event.start) < timeMax;
+      return Response.json({
+        items: inWindow
+          ? [
+              {
+                id: event.eventId,
+                summary: event.summary,
+                start: { dateTime: event.start },
+                end: { dateTime: event.end },
+                status: event.status,
+                location: event.location,
+              },
+            ]
+          : [],
+      });
+    }
     if (url.hostname === 'maps-api.apple.com' && url.pathname === '/v1/token')
       return Response.json({ accessToken: 'synthetic-map-token' });
     if (url.hostname === 'maps-api.apple.com' && url.pathname === '/v1/geocode') {
@@ -245,16 +281,24 @@ async function runRain(f: AmbientFixture) {
     throw new Error('Unexpected synthetic provider: ' + url.hostname);
   });
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const calendar = vi.fn<NonNullable<ExecutorDeps['outdoorCalendarReader']>>(async (input) => ({
-    complete: true,
-    events:
-      input.agentId === f.ownerId &&
-      (await cals.authorize(marketCalendar)) &&
-      Date.parse(event.start) >= +input.timeMin &&
-      Date.parse(event.start) < +input.timeMax
-        ? [{ ...event, isAuthorized: () => cals.authorize(marketCalendar) }]
-        : [],
-  }));
+  const readOutdoorCalendar = outdoorCalendarReader({
+    db: f.db,
+    persistence: f.persistence,
+    firestoreStore: f.store ?? undefined,
+    config: {
+      ...loadConfig(),
+      PERSISTENCE_DRIVER: f.store ? 'firestore' : 'postgres',
+      FIRESTORE_AGENT_ID: f.ownerId,
+      OWNER_EMAIL: f.email,
+      ASSISTANT_MODULES: ['calendar'],
+      GOOGLE_OAUTH_CLIENT_ID: 'synthetic-calendar',
+      GOOGLE_OAUTH_CLIENT_SECRET: 'synthetic-calendar-secret',
+      GOOGLE_CALENDAR_OAUTH_CALLBACK_URL:
+        'https://assistant.example.test/api/oauth/google-calendar/callback',
+    },
+  } as AgentDeps);
+  if (!readOutdoorCalendar) throw new Error('Synthetic outdoor Calendar reader missing');
+  const calendar = vi.fn(readOutdoorCalendar);
   const extra: Partial<ExecutorDeps> = {
     outdoorCalendarReader: calendar,
     outdoorVenue: {
@@ -451,6 +495,13 @@ async function runWake(f: AmbientFixture) {
   const ordinary = at(12, 7, 45);
   const asleepAt = at(11, 23, 10);
   const schedule = await f.enroll(daily, ordinary, 105);
+  const settings = f.store
+    ? new FirestoreSettingsRepository(f.store, f.ownerId)
+    : createPostgresSettingsRepository(f.db);
+  const sleepWindow = { sleepStartMin: 22 * 60, sleepEndMin: 7 * 60 };
+  expect(await settings.updateSleepWindow(f.ownerId, sleepWindow)).toBe(true);
+  const savedSleepWindow = await settings.getNotificationPrefs(f.ownerId);
+  expect(savedSleepWindow).toMatchObject(sleepWindow);
   const repository = f.store ? firestoreDerivedHealth(f.store) : postgresDerivedHealth(f.db);
   const scope = 'e'.repeat(64);
   const context = {
@@ -523,6 +574,9 @@ async function runWake(f: AmbientFixture) {
     start: at(12, 10).toISOString(),
     end: at(12, 10, 45).toISOString(),
     allDay: false,
+    // An accepted daytime appointment needs corroborating facts to rank.
+    location: 'Example library',
+    organizer: 'registrar@external.test',
     calendar: 'Household',
     calendarId: 'wake-approved-household@example.test',
     eventId: 'wake-grounding',
@@ -531,17 +585,23 @@ async function runWake(f: AmbientFixture) {
     ownerParticipation: { status: 'accepted', identityVerified: true, basis: 'attendee-email' },
   } satisfies BriefingCalendarEvent;
   const cals = await selectedCalendars(f);
-  await cals.select([{ id: stackEvent.calendarId, purpose: 'household' }]);
-  const calendarReader: BriefingCalendarReader = async ({ timeMin, timeMax }) => ({
+  const selection = await cals.select([{ id: stackEvent.calendarId, purpose: 'household' }]);
+  const eventKey = createHash('sha256')
+    .update(JSON.stringify([stackEvent.calendarId, stackEvent.eventId, stackEvent.start]))
+    .digest('hex');
+  const cardId = `morning-calendar:${eventKey}`;
+  const calendarReader: BriefingCalendarReader = async ({ agentId, timeMin, timeMax }) => ({
     complete: true,
     events:
+      agentId === f.ownerId &&
       (await cals.authorize(stackEvent.calendarId)) &&
       Date.parse(stackEvent.start) >= +timeMin &&
       Date.parse(stackEvent.start) < +timeMax
         ? [stackEvent]
         : [],
   });
-  const extra = { calendarReader, isWakeBriefAuthorized: authorize };
+  const notifyOwner = vi.fn(f.phoneWithPolicy);
+  const extra = { calendarReader, isWakeBriefAuthorized: authorize, notifyOwner };
   f.setTime(estimatedWakeAt);
   const accepted = wakeFromDevice
     ? await wakeFromDevice(f.scheduler, f.owner, observation, estimatedWakeAt)
@@ -577,6 +637,21 @@ async function runWake(f: AmbientFixture) {
           !content.includes('"kind":"briefing"')
         )
           return null;
+        const calendarCard = parts(message).find(
+          ({ type, data }) =>
+            type === 'data-card' &&
+            data &&
+            typeof data === 'object' &&
+            'kind' in data &&
+            data.kind === 'proactive-alert' &&
+            'id' in data &&
+            data.id === cardId &&
+            'title' in data &&
+            data.title === stackEvent.summary &&
+            'summary' in data &&
+            typeof data.summary === 'string' &&
+            data.summary.includes(stackEvent.location),
+        );
         return {
           kind: 'wake-briefing',
           exactSource:
@@ -586,13 +661,24 @@ async function runWake(f: AmbientFixture) {
           groundedCard:
             row.checkpoint?.outcome.kind === 'delivered' &&
             row.checkpoint.outcome.messageId === message.id &&
-            content.includes(stackEvent.summary),
+            row.publication?.messageId === message.id &&
+            !!calendarCard &&
+            row.view?.some(
+              (saved) =>
+                saved.id === message.id &&
+                parts(saved).some((part) => isDeepStrictEqual(part, calendarCard)),
+            ) === true,
         };
       }),
       quiet(sameOccurrence, 'same occurrence', repeat),
     ],
     {
       source: JSON.stringify({ night: 'D−1', asleepAt, ...observation }),
+      calendarSource: JSON.stringify({ selection, event: stackEvent, cardId }),
+      sleepWindow: JSON.stringify(sleepWindow),
+      notificationResults: JSON.stringify(
+        await Promise.all(notifyOwner.mock.results.map(({ value }) => value)),
+      ),
       deviceIntakeAvailable: !!wakeFromDevice,
       beforeWakeAccepted: before,
       wakeAccepted: accepted,

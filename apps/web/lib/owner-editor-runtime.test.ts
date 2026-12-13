@@ -10,8 +10,6 @@ const mocks = vi.hoisted(() => ({
   config: {} as Record<string, unknown>,
   authed: vi.fn(),
   getDb: vi.fn(),
-  assertOwner: vi.fn(),
-  pgRepository: vi.fn(),
   getStore: vi.fn(),
   getRouter: vi.fn(),
   getFirestoreOwnerEditorEmbedding: vi.fn(),
@@ -19,7 +17,6 @@ const mocks = vi.hoisted(() => ({
   parseEmbeddingSpace: vi.fn(),
   createFirestoreStorage: vi.fn(),
   createFirestoreRepository: vi.fn(),
-  createPostgresDomain: vi.fn(),
   createFirestoreDomain: vi.fn(),
   reserve: vi.fn(),
   lookup: vi.fn(),
@@ -37,8 +34,6 @@ vi.mock('@assistant/config', () => ({
 }));
 vi.mock('@/auth', () => ({ isAuthed: mocks.authed }));
 vi.mock('@/lib/server', () => ({
-  assertPostgresInstallationOwner: mocks.assertOwner,
-  createPostgresOwnerEditorOperationRepository: mocks.pgRepository,
   getDb: mocks.getDb,
   getFirestoreInstallationStore: mocks.getStore,
   getRouter: mocks.getRouter,
@@ -50,7 +45,6 @@ vi.mock('@assistant/firestore', () => ({
 }));
 vi.mock('@assistant/application/owner-editor-domain', () => ({
   createOwnerEditorDomain: mocks.createFirestoreDomain,
-  createPostgresOwnerEditorDomain: mocks.createPostgresDomain,
 }));
 
 import { ownerEditorUnknown } from '@assistant/persistence';
@@ -66,14 +60,14 @@ const session = { ownerId, formSessionScope: 'offline_runtime_form_session' };
 const now = Date.now();
 const route = '/api/people/editor' as const;
 
-function postgresConfig(overrides: Record<string, unknown> = {}) {
+function firestoreConfig(overrides: Record<string, unknown> = {}) {
   return {
     ASSISTANT_RELEASE_WRITES_PAUSED: false,
     RESTORE_REHEARSAL: false,
     AUTH_URL: origin,
     AUTH_SECRET: secret,
-    PERSISTENCE_DRIVER: 'postgres',
-    FIRESTORE_AGENT_ID: 'fixture-agent',
+    PERSISTENCE_DRIVER: 'firestore',
+    FIRESTORE_AGENT_ID: ownerId,
     FIRESTORE_EMBEDDING_SPACE: 'default',
     ...overrides,
   };
@@ -142,23 +136,11 @@ function operationRepository() {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.events.length = 0;
-  mocks.config = postgresConfig();
+  mocks.config = firestoreConfig();
   mocks.authed.mockResolvedValue({ formSessionScope: session.formSessionScope });
   mocks.getDb.mockImplementation(() => {
     mocks.events.push('getDb');
     return { kind: 'offline-db-fixture' };
-  });
-  mocks.assertOwner.mockImplementation(() => {
-    mocks.events.push('assertOwner');
-    return ownerId;
-  });
-  mocks.getRouter.mockImplementation(() => {
-    mocks.events.push('getRouter');
-    return { route: 'offline-router-fixture' };
-  });
-  mocks.pgRepository.mockImplementation(() => {
-    mocks.events.push('createRepository');
-    return operationRepository();
   });
   mocks.reserve.mockImplementation(async (scope: OwnerEditorScope) => {
     mocks.events.push('reserve');
@@ -191,28 +173,33 @@ beforeEach(() => {
       revision: 'b'.repeat(64),
     } satisfies OwnerEditorReply;
   });
-  mocks.createPostgresDomain.mockImplementation(() => ({
-    prepare: mocks.prepare,
-    commit: mocks.commit,
-  }));
   mocks.validateFirestore.mockReturnValue([]);
-  mocks.getStore.mockReturnValue({ kind: 'offline-firestore-fixture' });
-  mocks.createFirestoreRepository.mockImplementation(() => operationRepository());
+  mocks.getStore.mockImplementation(() => {
+    mocks.events.push('getStore');
+    return { kind: 'offline-firestore-fixture' };
+  });
+  mocks.createFirestoreRepository.mockImplementation(() => {
+    mocks.events.push('createRepository');
+    return operationRepository();
+  });
   mocks.parseEmbeddingSpace.mockReturnValue({ kind: 'offline-embedding-space' });
-  mocks.createFirestoreStorage.mockReturnValue({});
-  mocks.createFirestoreDomain.mockImplementation(() => ({
-    prepare: mocks.prepare,
-    commit: mocks.commit,
-  }));
+  mocks.createFirestoreStorage.mockImplementation(() => {
+    mocks.events.push('createStorage');
+    return {};
+  });
+  mocks.createFirestoreDomain.mockImplementation(() => {
+    mocks.events.push('createDomain');
+    return { prepare: mocks.prepare, commit: mocks.commit };
+  });
 });
 
 describe('owner editor runtime composition boundary', () => {
   it.each([
     ['release writes paused', { ASSISTANT_RELEASE_WRITES_PAUSED: true }],
     ['restore rehearsal active', { RESTORE_REHEARSAL: true }],
-    ['PostgreSQL source writes fenced', { POSTGRES_SOURCE_WRITES_FENCED: true }],
+    ['legacy persistence configured', { PERSISTENCE_DRIVER: 'postgres' }],
   ])('%s returns 503 before authentication or backend access', async (_label, config) => {
-    mocks.config = postgresConfig(config);
+    mocks.config = firestoreConfig(config);
     const issued = grant();
 
     const response = await handleOwnerEditorRequest(
@@ -222,9 +209,9 @@ describe('owner editor runtime composition boundary', () => {
 
     expect(response.status).toBe(503);
     expect(mocks.authed).not.toHaveBeenCalled();
-    expect(mocks.assertOwner).not.toHaveBeenCalled();
+    expect(mocks.getStore).not.toHaveBeenCalled();
     expect(mocks.getDb).not.toHaveBeenCalled();
-    expect(mocks.pgRepository).not.toHaveBeenCalled();
+    expect(mocks.createFirestoreRepository).not.toHaveBeenCalled();
     expect(mocks.getRouter).not.toHaveBeenCalled();
   });
 
@@ -243,16 +230,12 @@ describe('owner editor runtime composition boundary', () => {
 
     expect(response.status).toBeGreaterThanOrEqual(400);
     expect(mocks.getDb).not.toHaveBeenCalled();
-    expect(mocks.assertOwner).not.toHaveBeenCalled();
-    expect(mocks.pgRepository).not.toHaveBeenCalled();
+    expect(mocks.getStore).not.toHaveBeenCalled();
+    expect(mocks.createFirestoreRepository).not.toHaveBeenCalled();
     expect(mocks.getRouter).not.toHaveBeenCalled();
   });
 
   it('does not construct router, domain or embedding dependencies during GET receipt lookup', async () => {
-    mocks.config = postgresConfig({
-      PERSISTENCE_DRIVER: 'firestore',
-      FIRESTORE_AGENT_ID: ownerId,
-    });
     const issued = grant();
     mocks.lookup.mockImplementationOnce(async (scope: OwnerEditorScope) => ({
       reply: ownerEditorUnknown(scope, 'receipt_missing'),
@@ -269,7 +252,6 @@ describe('owner editor runtime composition boundary', () => {
     expect(mocks.createFirestoreRepository).toHaveBeenCalledTimes(1);
     expect(mocks.getRouter).not.toHaveBeenCalled();
     expect(mocks.createFirestoreDomain).not.toHaveBeenCalled();
-    expect(mocks.createPostgresDomain).not.toHaveBeenCalled();
     expect(mocks.createFirestoreStorage).not.toHaveBeenCalled();
     expect(mocks.parseEmbeddingSpace).not.toHaveBeenCalled();
   });
@@ -284,15 +266,14 @@ describe('owner editor runtime composition boundary', () => {
     const reply = (await response.json()) as OwnerEditorReply;
 
     expect(reply.authority, JSON.stringify(reply)).toBe('unresolved');
-    expect(mocks.events).toEqual(['getDb', 'assertOwner', 'getDb', 'createRepository', 'reserve']);
+    expect(mocks.events).toEqual(['getStore', 'createRepository', 'reserve']);
+    expect(mocks.createFirestoreDomain).not.toHaveBeenCalled();
     expect(mocks.getRouter).not.toHaveBeenCalled();
-    expect(mocks.createPostgresDomain).not.toHaveBeenCalled();
     expect(mocks.prepare).not.toHaveBeenCalled();
     expect(mocks.commit).not.toHaveBeenCalled();
   });
 
   it('applies a Firestore note removal without opening a model service or PostgreSQL', async () => {
-    mocks.config = postgresConfig({ PERSISTENCE_DRIVER: 'firestore', FIRESTORE_AGENT_ID: ownerId });
     const command = 'remove_owner_memory';
     const issued = issueOwnerEditorFormGrant({
       context: { ownerId, epoch, privacyGeneration: 'runtime-fixture-generation' },
@@ -382,15 +363,15 @@ describe('owner editor runtime composition boundary', () => {
     expect(response.status, JSON.stringify(reply)).toBe(200);
     expect(reply.authority).toBe('operation_receipt');
     expect(mocks.events).toEqual([
-      'getDb',
-      'assertOwner',
-      'getDb',
+      'getStore',
       'createRepository',
       'reserve',
-      'getRouter',
+      'createStorage',
+      'createDomain',
       'prepare',
       'commit',
     ]);
-    expect(mocks.createPostgresDomain).toHaveBeenCalledTimes(1);
+    expect(mocks.createFirestoreDomain).toHaveBeenCalledTimes(1);
+    expect(mocks.getFirestoreOwnerEditorEmbedding).not.toHaveBeenCalled();
   });
 });

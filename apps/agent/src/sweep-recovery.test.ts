@@ -470,6 +470,7 @@ for (const [driver, fixture] of [
             data: expect.objectContaining({
               id: `sweep-recovery:${elapsed.fromMs}`,
               urgencyLabel: 'Catch-up',
+              accompaniesProse: true,
             }),
           });
           const digest = saved.messages.find((text) => text?.startsWith('While I was away'));

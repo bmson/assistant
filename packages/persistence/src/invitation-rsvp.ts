@@ -74,31 +74,36 @@ export function invitationRsvpEventId(agentId: string, scope: InvitationRsvpScop
 /** A rendered row is a hint. The caller separately verifies its saved delivery receipt. */
 export function savedInvitationRsvpAnchor(parts: unknown, signalId: string) {
   if (!Array.isArray(parts)) return null;
+  const matchingActions = (
+    item: { invitationEmailReply?: unknown; invitationProviderRsvp?: unknown } | null,
+    cardId?: unknown,
+  ) =>
+    (['email', 'provider'] as const).flatMap((channel) => {
+      const raw = channel === 'email' ? item?.invitationEmailReply : item?.invitationProviderRsvp;
+      const parsed = (channel === 'email' ? invitationRsvpAnchor : providerAnchor).safeParse(raw);
+      return parsed.success &&
+        parsed.data.signalId === signalId &&
+        (cardId === undefined || cardId === parsed.data.momentKey)
+        ? [{ ...parsed.data, channel }]
+        : [];
+    });
   const matches = parts.flatMap((part) => {
+    if (part?.type !== 'data-card') return [];
+    const data = part.data;
     if (
-      part?.type !== 'data-card' ||
-      part.data?.kind !== 'briefing' ||
-      !Array.isArray(part.data.sections)
+      data?.kind === 'proactive-alert' &&
+      data.category === 'invitation' &&
+      typeof data.id === 'string'
     )
-      return [];
-    return part.data.sections.flatMap((section: unknown) => {
+      return matchingActions(data, data.id);
+    if (data?.kind !== 'briefing' || !Array.isArray(data.sections)) return [];
+    return data.sections.flatMap((section: unknown) => {
       const row = section as {
         type?: unknown;
         items?: Array<{ invitationEmailReply?: unknown; invitationProviderRsvp?: unknown }>;
       } | null;
       if (row?.type !== 'attention' || !Array.isArray(row.items)) return [];
-      return row.items.flatMap((item) => {
-        return (['email', 'provider'] as const).flatMap((channel) => {
-          const raw =
-            channel === 'email' ? item?.invitationEmailReply : item?.invitationProviderRsvp;
-          const parsed = (channel === 'email' ? invitationRsvpAnchor : providerAnchor).safeParse(
-            raw,
-          );
-          return parsed.success && parsed.data.signalId === signalId
-            ? [{ ...parsed.data, channel }]
-            : [];
-        });
-      });
+      return row.items.flatMap((item) => matchingActions(item));
     });
   });
   return matches.length === 1 ? (matches[0] ?? null) : null;

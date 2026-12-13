@@ -296,6 +296,49 @@ describe.skipIf(!localEmulator)('Firestore mobile workspace with PostgreSQL offl
     expect(() => getDb()).toThrow('PostgreSQL-backed web surface is unavailable');
   });
 
+  it('pages only the configured owner’s skills with an exact continuation', async () => {
+    const { GET: sectionPage } = await import(
+      '../app/api/mobile/v1/workspace/sections/[section]/route.js'
+    );
+    const ids = Array.from({ length: 5 }, () => randomUUID()).sort();
+    const foreignId = randomUUID();
+    const skill = (id: string, ownerId: string) => ({
+      id,
+      agentId: ownerId,
+      name: `Skill ${id}`,
+      preconditions: 'on request',
+      steps: 'check the result',
+      gotchas: '',
+      ownerAuthored: true,
+      deprecated: false,
+      useCount: 0,
+      successCount: 0,
+      failureCount: 0,
+      updatedAt: now,
+    });
+    const batch = store.db.batch();
+    for (const id of ids) batch.set(store.doc('skills', id), skill(id, agentId));
+    batch.set(store.doc('skills', foreignId), skill(foreignId, foreignAgentId));
+    await batch.commit();
+
+    const collected: string[] = [];
+    let cursor: string | null = null;
+    for (const index of [0, 1, 2]) {
+      const url = new URL('http://localhost/api/mobile/v1/workspace/sections/skills?limit=2');
+      if (cursor) url.searchParams.set('cursor', cursor);
+      const response = await sectionPage(new Request(url), {
+        params: Promise.resolve({ section: 'skills' }),
+      });
+      expect(response.status).toBe(200);
+      const { items, pagination } = await response.json();
+      cursor = pagination.nextCursor;
+      expect(pagination.hasMore).toBe(index < 2);
+      expect(Boolean(cursor)).toBe(pagination.hasMore);
+      collected.push(...items.map(({ id }: { id: string }) => id));
+    }
+    expect(collected).toEqual(ids);
+  });
+
   it('continues both import streams using the cursors from the workspace overview', async () => {
     const { LocalWorkspaceStore } = await import('@assistant/tools');
     const { GET: overview } = await import('../app/api/mobile/v1/workspace/route.js');

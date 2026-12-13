@@ -8,7 +8,6 @@ import {
 } from '@assistant/firestore';
 import { type VoiceImportView, VoiceSamplesPanel } from '@/app/profile/voice-samples';
 import { requireOwner } from '@/auth';
-import { getDb } from '@/lib/server';
 import { PageHeader, PageShell } from '@/lib/ui';
 
 export const metadata = { title: 'Writing voice' };
@@ -16,6 +15,8 @@ export const dynamic = 'force-dynamic';
 
 async function getFirestoreVoiceOverview() {
   const config = loadConfig();
+  if (config.PERSISTENCE_DRIVER !== 'firestore')
+    throw new Error('Writing voice requires Firestore persistence');
   const store = createInstallationStore({
     projectId: config.GCP_PROJECT,
     installationId: config.ASSISTANT_WORKSPACE_ID,
@@ -42,10 +43,7 @@ async function getFirestoreVoiceOverview() {
 
 export default async function VoicePage() {
   await requireOwner();
-  const firestore = loadConfig().PERSISTENCE_DRIVER === 'firestore';
-  const { voiceStats, voiceImports, voiceProfile } = firestore
-    ? await getFirestoreVoiceOverview()
-    : await getVoiceOverview(getDb());
+  const { voiceStats, voiceImports, voiceProfile } = await getFirestoreVoiceOverview();
   const importViews: VoiceImportView[] = voiceImports.map((row) => ({
     source: row.source,
     status: row.status,

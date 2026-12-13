@@ -24,7 +24,6 @@ import { persistSecretEnvValue } from '@/lib/persist-secret-env';
 import {
   discoverFirestoreMcpConnection,
   encryptMcpConnectionBearerToken,
-  getApplication,
   getFirestoreInstallationStore,
   saveOwnerSleepWindow,
   schoolDeadlineSettingsPorts,
@@ -41,11 +40,9 @@ export async function updateAgentSettings(input: {
   signature: string;
 }): Promise<{ error?: string }> {
   await requireOwner();
-  const config = loadConfig();
-  const result =
-    config.PERSISTENCE_DRIVER === 'firestore'
-      ? await runFirestoreSettingsMutation((settings) => settings.updateAssistantSettings(input))
-      : await getApplication().updateSettings(input);
+  const result = await runFirestoreSettingsMutation((settings) =>
+    settings.updateAssistantSettings(input),
+  );
   if (result.error) return result;
   revalidateSettings();
   return {};
@@ -54,13 +51,9 @@ export async function updateAgentSettings(input: {
 /** Pause/resume a proactive schedule. Re-enabling recomputes next_run_at on the next sweep. */
 export async function setScheduleEnabled(scheduleId: string, enabled: boolean): Promise<void> {
   await requireOwner();
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    await runFirestoreSettingsMutation((settings) =>
-      settings.setRecurringJobEnabled(scheduleId, enabled),
-    );
-  } else {
-    await getApplication().setScheduleEnabled(scheduleId, enabled);
-  }
+  await runFirestoreSettingsMutation((settings) =>
+    settings.setRecurringJobEnabled(scheduleId, enabled),
+  );
   revalidateSettings();
 }
 
@@ -71,11 +64,9 @@ export async function updateNotificationSettings(input: {
   ambientDailyCap: string;
 }): Promise<{ error?: string }> {
   await requireOwner();
-  const config = loadConfig();
-  const result =
-    config.PERSISTENCE_DRIVER === 'firestore'
-      ? await runFirestoreSettingsMutation((settings) => settings.updateNotificationPrefs(input))
-      : await getApplication().updateNotificationPrefs(input);
+  const result = await runFirestoreSettingsMutation((settings) =>
+    settings.updateNotificationPrefs(input),
+  );
   if (result.error) return result;
   revalidateSettings();
   return {};
@@ -91,24 +82,16 @@ export async function updateSleepWindow(input: SleepWindowInput): Promise<{ erro
 /** Enable/disable a standing approval rule. */
 export async function setPolicyEnabled(policyId: string, enabled: boolean): Promise<void> {
   await requireOwner();
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    await runFirestoreSettingsMutation((settings) =>
-      settings.setApprovalPolicyEnabled(policyId, enabled),
-    );
-  } else {
-    await getApplication().setPolicyEnabled(policyId, enabled);
-  }
+  await runFirestoreSettingsMutation((settings) =>
+    settings.setApprovalPolicyEnabled(policyId, enabled),
+  );
   revalidateSettings();
 }
 
 /** Remove a standing approval rule entirely — the tool goes back to asking. */
 export async function deletePolicy(policyId: string): Promise<void> {
   await requireOwner();
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    await runFirestoreSettingsMutation((settings) => settings.deleteApprovalPolicy(policyId));
-  } else {
-    await getApplication().deletePolicy(policyId);
-  }
+  await runFirestoreSettingsMutation((settings) => settings.deleteApprovalPolicy(policyId));
   revalidateSettings();
 }
 
@@ -120,35 +103,29 @@ export async function createMcpConnectionAction(input: {
 }): Promise<{ error?: string }> {
   await requireOwner();
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) return { error: problems.join('; ') };
-    const bearerToken = input.bearerToken?.trim() ?? '';
-    if (bearerToken.length > 8_192) return { error: 'Bearer token is too long.' };
-    if (
-      [...bearerToken].some((character) => {
-        const codePoint = character.codePointAt(0) ?? 0;
-        return codePoint <= 0x1f || codePoint === 0x7f || /\s/u.test(character);
-      })
-    )
-      return { error: 'Bearer token cannot contain whitespace or control characters.' };
-    let bearerTokenEncrypted: string | null = null;
-    try {
-      bearerTokenEncrypted = bearerToken ? encryptMcpConnectionBearerToken(bearerToken) : null;
-    } catch (error) {
-      return { error: error instanceof Error ? error.message : 'Unable to protect bearer token.' };
-    }
-    const result = await new FirestoreMcpConnectionMutationRepository(
-      getFirestoreInstallationStore(),
-      config.FIRESTORE_AGENT_ID,
-    ).create({ name: input.name, endpoint: input.endpoint, bearerTokenEncrypted });
-    if (!('connectionId' in result)) return { error: result.error };
-    await discoverFirestoreMcpConnection(result.connectionId);
-    revalidateSettings();
-    return {};
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) return { error: problems.join('; ') };
+  const bearerToken = input.bearerToken?.trim() ?? '';
+  if (bearerToken.length > 8_192) return { error: 'Bearer token is too long.' };
+  if (
+    [...bearerToken].some((character) => {
+      const codePoint = character.codePointAt(0) ?? 0;
+      return codePoint <= 0x1f || codePoint === 0x7f || /\s/u.test(character);
+    })
+  )
+    return { error: 'Bearer token cannot contain whitespace or control characters.' };
+  let bearerTokenEncrypted: string | null = null;
+  try {
+    bearerTokenEncrypted = bearerToken ? encryptMcpConnectionBearerToken(bearerToken) : null;
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : 'Unable to protect bearer token.' };
   }
-  const result = await getApplication().addMcpConnection(input);
-  if ('error' in result) return { error: result.error };
+  const result = await new FirestoreMcpConnectionMutationRepository(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+  ).create({ name: input.name, endpoint: input.endpoint, bearerTokenEncrypted });
+  if (!('connectionId' in result)) return { error: result.error };
+  await discoverFirestoreMcpConnection(result.connectionId);
   revalidateSettings();
   return {};
 }
@@ -168,15 +145,9 @@ export async function refreshMcpConnectionAction(
 ): Promise<{ error?: string; notice?: string }> {
   await requireOwner();
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) return { error: problems.join('; ') };
-    const result = await discoverFirestoreMcpConnection(id);
-    if (!('status' in result)) return { error: result.error };
-    revalidateSettings();
-    return mcpOAuthRefreshNotice(result.status);
-  }
-  const result = await getApplication().refreshMcpConnection(id);
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) return { error: problems.join('; ') };
+  const result = await discoverFirestoreMcpConnection(id);
   if (!('status' in result)) return { error: result.error };
   revalidateSettings();
   return mcpOAuthRefreshNotice(result.status);
@@ -189,45 +160,33 @@ export async function setMcpConnectionEnabledAction(
 ): Promise<{ error?: string; notice?: string }> {
   await requireOwner();
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) return { error: problems.join('; ') };
-    const result = await new FirestoreMcpConnectionMutationRepository(
-      getFirestoreInstallationStore(),
-      config.FIRESTORE_AGENT_ID,
-    ).setEnabled(id, enabled);
-    if (!result) return { error: 'MCP connection not found.' };
-    if (enabled) {
-      const discovery = await discoverFirestoreMcpConnection(id);
-      if (!('status' in discovery)) return { error: discovery.error };
-      revalidateSettings();
-      return mcpOAuthRefreshNotice(discovery.status);
-    }
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) return { error: problems.join('; ') };
+  const result = await new FirestoreMcpConnectionMutationRepository(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+  ).setEnabled(id, enabled);
+  if (!result) return { error: 'MCP connection not found.' };
+  if (enabled) {
+    const discovery = await discoverFirestoreMcpConnection(id);
+    if (!('status' in discovery)) return { error: discovery.error };
     revalidateSettings();
-    return {};
+    return mcpOAuthRefreshNotice(discovery.status);
   }
-  const result = await getApplication().setMcpConnectionEnabled(id, enabled);
-  if ('error' in result) return { error: result.error };
   revalidateSettings();
-  return mcpOAuthRefreshNotice(result.status);
+  return {};
 }
 
 /** Forget a saved MCP endpoint and its discovered tool metadata. */
 export async function deleteMcpConnectionAction(id: string): Promise<{ error?: string }> {
   await requireOwner();
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) return { error: problems.join('; ') };
-    const deleted = await new FirestoreMcpConnectionMutationRepository(
-      getFirestoreInstallationStore(),
-      config.FIRESTORE_AGENT_ID,
-    ).delete(id);
-    if (!deleted) return { error: 'MCP connection not found.' };
-    revalidateSettings();
-    return {};
-  }
-  const deleted = await getApplication().deleteMcpConnection(id);
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) return { error: problems.join('; ') };
+  const deleted = await new FirestoreMcpConnectionMutationRepository(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+  ).delete(id);
   if (!deleted) return { error: 'MCP connection not found.' };
   revalidateSettings();
   return {};

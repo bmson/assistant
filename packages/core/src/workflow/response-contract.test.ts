@@ -451,6 +451,52 @@ describe('response execution contract', () => {
     expect(response).not.toContain('continues into the requested period');
   });
 
+  it.each([
+    [false, '01:30 GMT-7–01:30 GMT-8'],
+    [true, '1:30 AM GMT-7–1:30 AM GMT-8'],
+  ])(
+    'labels both occurrences of a repeated hour in Calendar prose (compact %s)',
+    (compact, range) => {
+      const timeWindow = {
+        label: 'November',
+        timeMin: '2026-11-01T07:00:00Z',
+        timeMax: '2026-12-01T08:00:00Z',
+      };
+      const prose = verifiedReadResponse(
+        {
+          kind: 'calendar',
+          firstToolName: 'calendar.list_events',
+          queryTerms: [],
+          requiresThreadRead: false,
+          compactCalendarBriefing: compact,
+          timeZone: 'America/Los_Angeles',
+          timeWindow,
+        },
+        [
+          {
+            toolName: 'calendar.list_events',
+            status: 'succeeded',
+            args: timeWindow,
+            result: {
+              complete: true,
+              calendarsSearched: ['Fictional calendar'],
+              events: [
+                {
+                  eventId: 'fictional-fold',
+                  summary: 'Fictional repeated-hour meeting',
+                  start: '2026-11-01T08:30:00Z',
+                  end: '2026-11-01T01:30:00-08:00',
+                },
+              ],
+            },
+          },
+        ],
+      );
+      expect(prose).toContain(range);
+      expect(prose).toContain('Fictional repeated');
+    },
+  );
+
   it('reports overlapping local intervals with attendance and incomplete coverage kept distinct', () => {
     const request = {
       kind: 'calendar' as const,

@@ -115,7 +115,7 @@ export async function readFirestorePublicationCosts<
         .where('taskId', '==', publication.taskId)
         .limit(briefingCostReadLimit + 1),
     ),
-    publication.kind === 'evening-look-ahead' && publication.noModelDispatch
+    publication.noModelDispatch
       ? tx.get(
           store
             .collection('modelCalls')

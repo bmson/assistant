@@ -11,7 +11,7 @@ import { FactRow, type FactView } from '@/app/profile/fact-row';
 import { requireOwner } from '@/auth';
 import { relativeTime } from '@/lib/format';
 import { savedNoteCreatedLabel, savedNoteValidityLabel } from '@/lib/saved-note-date-display';
-import { getDb, getFirestoreInstallationStore } from '@/lib/server';
+import { getFirestoreInstallationStore } from '@/lib/server';
 import {
   Badge,
   cardShellClass,
@@ -89,12 +89,8 @@ async function readFirestoreOwnerFacts() {
 
 export default async function AboutYouPage() {
   await requireOwner();
-  const config = loadConfig();
-  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
   const now = new Date();
-  const { owner, ownerFacts, card, cardFactIds } = firestore
-    ? await readFirestoreOwnerFacts()
-    : await getOwnerFactsView(getDb());
+  const { owner, ownerFacts, card, cardFactIds } = await readFirestoreOwnerFacts();
   const inCard = new Set(cardFactIds);
   const byDomain = DOMAIN_ORDER.map((domain) => ({
     domain,
@@ -105,8 +101,7 @@ export default async function AboutYouPage() {
   return (
     <PageShell size="reading">
       <PageHeader
-        // /profile is PostgreSQL-only; Firestore's portable hub is /profile/memories.
-        back={{ href: firestore ? '/profile/memories' : '/profile', label: 'Memory' }}
+        back={{ href: '/profile/memories', label: 'Memory' }}
         title={`About ${owner?.name ?? 'you'}`}
         intro="Everything the assistant has learned about you, and the compact summary it carries into every conversation."
       />

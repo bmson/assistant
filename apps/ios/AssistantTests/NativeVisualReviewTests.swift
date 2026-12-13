@@ -2116,17 +2116,21 @@ final class NativeVisualReviewTests: XCTestCase {
         let model = AppModel(apiClient: client, defaults: defaults)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let start = Date.now.addingTimeInterval(5 * 60)
-        var richCards: [MessageResponseCard] = (0..<6).map { index in
-            .event(id: "rhythm-rich-\(index)", start: start.addingTimeInterval(Double(index) * 86400).ISO8601Format(),
-                   time: index == 5 ? "09:00" : "11:45 AM – 12:55 PM Pacific Time", title: "A deliberately long planning meeting title for the full family travel itinerary \(index)",
-                   location: "North waterfront conference room, beyond the old station and the harbor entrance",
-                   attendees: ["Robin — accepted"], calendars: ["Family planning calendar"],
-                   calendarLinkURL: "https://calendar.google.com/event/rhythm-\(index)",
-                   meetingLinkURL: "https://meet.google.com/rhythm-\(index)")
+        let fixtureZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = fixtureZone
+        var richCards: [MessageResponseCard] = try (0..<6).map { index in
+            let day = try XCTUnwrap(calendar.date(byAdding: .day, value: index, to: start))
+            return .event(id: "rhythm-rich-\(index)", start: day.ISO8601Format(),
+                          time: index == 5 ? "09:00" : "11:45 AM – 12:55 PM Pacific Time", title: "A deliberately long planning meeting title for the full family travel itinerary \(index)",
+                          location: "North waterfront conference room, beyond the old station and the harbor entrance",
+                          attendees: ["Robin — accepted"], calendars: ["Family planning calendar"],
+                          calendarLinkURL: "https://calendar.google.com/event/rhythm-\(index)",
+                          meetingLinkURL: "https://meet.google.com/rhythm-\(index)", timeZone: fixtureZone)
         }
         richCards.insert(.event(id: "rhythm-rich-same-day", start: start.ISO8601Format(), time: "All afternoon",
                                 title: "Second event on the first day", location: "", attendees: [], calendars: ["Work"],
-                                calendarLinkURL: nil, meetingLinkURL: nil), at: 1)
+                                calendarLinkURL: nil, meetingLinkURL: nil, timeZone: fixtureZone), at: 1)
         // Production composes all day groups before non-event cards. An input
         // interleaving does not create a rendered day/non-day/day sequence.
         richCards.insert(try XCTUnwrap(MessageResponseCard(part: .init(type: "data-card", data: RichMessageFixture.alert))), at: 2)
@@ -2836,10 +2840,11 @@ final class NativeVisualReviewTests: XCTestCase {
 
     @MainActor private final class ConnectedToolCaptureLedger {
         struct Stop: Error { let reason: String }
-        let started = ContinuousClock.now
+        private let now: () -> ContinuousClock.Instant
+        private let started: ContinuousClock.Instant
         let test: NativeVisualReviewTests
         let initialFailures: Int
-        var caseStart = ContinuousClock.now
+        private var activeCase: (key: String, started: ContinuousClock.Instant)?
         var seen: Set<String> = []
         var completed: Set<String> = []
         var photographed: Set<String> = []
@@ -2883,14 +2888,19 @@ final class NativeVisualReviewTests: XCTestCase {
             "connected-tools-accessible-320|light|accessibility3|320",
             "skills-compact-accessibility|light|accessibility3|320"
         ]
-        init(test: NativeVisualReviewTests) {
+        init(test: NativeVisualReviewTests, now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now }) {
             self.test = test
+            self.now = now
+            started = now()
             initialFailures = test.testRun?.failureCount ?? 0
         }
         func check(_ operation: String) throws {
-            guard started.duration(to: ContinuousClock.now) < .seconds(360),
-                  (seen.isEmpty || caseStart.duration(to: ContinuousClock.now) < .seconds(8)) else {
-                throw Stop(reason: "wall-cap: " + operation)
+            let instant = now()
+            guard started.duration(to: instant) < .seconds(360) else {
+                throw Stop(reason: "method wall-cap: " + operation)
+            }
+            if let activeCase, activeCase.started.duration(to: instant) >= .seconds(8) {
+                throw Stop(reason: "case wall-cap: \(activeCase.key) (\(operation))")
             }
             guard (test.testRun?.failureCount ?? 0) == initialFailures else {
                 throw Stop(reason: "preceding-geometry-assertion-failed")
@@ -2898,10 +2908,11 @@ final class NativeVisualReviewTests: XCTestCase {
         }
         func begin(_ key: String) throws {
             try check("before case")
+            guard activeCase == nil else { throw Stop(reason: "overlapping-case: " + key) }
             guard Self.expected.contains(key), seen.insert(key).inserted else {
                 throw Stop(reason: "unknown-or-duplicate-tuple: " + key)
             }
-            caseStart = ContinuousClock.now
+            activeCase = (key, now())
         }
         func attachJSON(_ object: [String: Any], name: String, test: NativeVisualReviewTests) throws {
             let data = try JSONSerialization.data(withJSONObject: EventCaptureLedger.safe(object), options: [.sortedKeys])
@@ -2935,41 +2946,81 @@ final class NativeVisualReviewTests: XCTestCase {
         }
         func complete(_ key: String, steps: Int, test: NativeVisualReviewTests) throws {
             try check("case completed")
-            guard completed.insert(key).inserted else { throw Stop(reason: "duplicate-completion") }
+            guard activeCase?.key == key else { throw Stop(reason: "unexpected-completion: " + key) }
             try attachJSON(["case": key, "status": "geometry-mounted", "scrollSteps": steps,
                             "screenshotSelected": Self.selected.contains(key), "retainedPNGCount": perCasePNG[key, default: 0]],
-                           name: "connected-tools-case-\(completed.count)", test: test)
+                           name: "connected-tools-case-\(completed.count + 1)", test: test)
+            completed.insert(key)
+            activeCase = nil
         }
-        func finish(_ test: NativeVisualReviewTests) {
-            do {
-                try check("method finished")
-                guard Self.expected.count == 36, completed == Self.expected, seen == Self.expected,
-                      photographed == Self.selected, Self.selected.count == 4 else { throw Stop(reason: "missing-or-extra-tuple") }
-                try attachJSON(["status": "all-35-tools-plus-1-skills-cases-returned", "caseCount": completed.count,
-                                "selectedTuples": Self.selected.sorted(), "PNGCount": pngCount,
-                                "skillsRetiredExpansion": "Not activated: actual default Skills page only; no supported public fixture action to expand retired disclosure was exercised",
-                                "retainedEncodedBytesBeforeReceipt": retainedBytes,
-                                "limit": "Encoded PNG+JSON attachments only; xcresult container overhead is not measured here"],
-                               name: "connected-tools-method-ledger", test: test)
-            } catch {
-                let object: [String: Any] = ["status": "STOP", "reason": String(describing: error).prefix(512).description,
-                    "seenCount": seen.count, "completedCount": completed.count,
-                    "missingTuples": Self.expected.subtracting(completed).sorted(),
-                    "PNGCount": pngCount, "retainedBytes": retainedBytes, "attemptedPNGBytes": attemptedPNGBytes]
-                let full = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
-                let fallback = Data("{\"status\":\"STOP\",\"reason\":\"minimal-receipt-fallback\",\"fullRawTraceRetained\":false}".utf8)
-                let data = full.flatMap { $0.count <= Self.reserve ? $0 : nil } ?? fallback
-                let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
-                attachment.name = "connected-tools-STOP"; attachment.lifetime = .keepAlways; test.add(attachment)
-                XCTFail("Connected-tools bounded fixture STOP: \(error)")
+        func finish(_ test: NativeVisualReviewTests) throws {
+            try check("method finished")
+            guard Self.expected.count == 36, completed == Self.expected, seen == Self.expected,
+                  photographed == Self.selected, Self.selected.count == 4 else { throw Stop(reason: "missing-or-extra-tuple") }
+            try attachJSON(["status": "all-35-tools-plus-1-skills-cases-returned", "caseCount": completed.count,
+                            "selectedTuples": Self.selected.sorted(), "PNGCount": pngCount,
+                            "skillsRetiredExpansion": "Not activated: actual default Skills page only; no supported public fixture action to expand retired disclosure was exercised",
+                            "retainedEncodedBytesBeforeReceipt": retainedBytes,
+                            "limit": "Encoded PNG+JSON attachments only; xcresult container overhead is not measured here"],
+                           name: "connected-tools-method-ledger", test: test)
+        }
+
+        func recordStop(_ error: Error, test: NativeVisualReviewTests) {
+            var object: [String: Any] = ["status": "STOP", "reason": String(describing: error).prefix(512).description,
+                "seenCount": seen.count, "completedCount": completed.count,
+                "missingTuples": Self.expected.subtracting(completed).sorted(),
+                "PNGCount": pngCount, "retainedBytes": retainedBytes, "attemptedPNGBytes": attemptedPNGBytes]
+            if let activeCase {
+                object["activeTuple"] = activeCase.key
+                object["activeCaseElapsed"] = String(describing: activeCase.started.duration(to: now()))
             }
+            let full = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+            let fallback = Data("{\"status\":\"STOP\",\"reason\":\"minimal-receipt-fallback\",\"fullRawTraceRetained\":false}".utf8)
+            let data = full.flatMap { $0.count <= Self.reserve ? $0 : nil } ?? fallback
+            let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
+            attachment.name = "connected-tools-STOP"; attachment.lifetime = .keepAlways; test.add(attachment)
+        }
+    }
+
+    @MainActor
+    func testConnectedToolCaptureDeadlinesApplyOnlyToActiveCases() throws {
+        let started = ContinuousClock.now
+        var instant = started
+        let ledger = ConnectedToolCaptureLedger(test: self, now: { instant })
+        let first = "connected-tools-pause-320|light|large|320"
+        let second = "connected-tools-enable-320|light|large|320"
+
+        try ledger.begin(first)
+        instant = started.advanced(by: .seconds(7))
+        try ledger.complete(first, steps: 0, test: self)
+        instant = started.advanced(by: .seconds(9))
+        try ledger.check("after completed case")
+        try ledger.begin(second)
+        instant = started.advanced(by: .seconds(17))
+        XCTAssertThrowsError(try ledger.check("bounded settle")) { error in
+            XCTAssertEqual((error as? ConnectedToolCaptureLedger.Stop)?.reason,
+                           "case wall-cap: \(second) (bounded settle)")
+        }
+        instant = started.advanced(by: .seconds(360))
+        XCTAssertThrowsError(try ledger.check("method finished")) { error in
+            XCTAssertEqual((error as? ConnectedToolCaptureLedger.Stop)?.reason, "method wall-cap: method finished")
         }
     }
 
     @MainActor
     func testConnectedToolActionRowPaintedTargetsAcrossResponsiveStates() async throws {
         let ledger = ConnectedToolCaptureLedger(test: self)
-        defer { ledger.finish(self) }
+        do {
+            try await captureConnectedToolActionRows(ledger)
+            try ledger.finish(self)
+        } catch {
+            ledger.recordStop(error, test: self)
+            throw error
+        }
+    }
+
+    @MainActor
+    private func captureConnectedToolActionRows(_ ledger: ConnectedToolCaptureLedger) async throws {
         func captureBounded(_ page: Page, scheme: ColorScheme, size: DynamicTypeSize,
                             scene: UIWindowScene, model: AppModel, viewportWidth: CGFloat,
                             layoutReporter: (@MainActor ([String: CGRect]) -> Void)? = nil) async throws {
@@ -3091,6 +3142,13 @@ final class NativeVisualReviewTests: XCTestCase {
         XCTAssertEqual(model.mcpConnections.map(\.id), [connection.id])
 
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        // Capture the full compact Skills page before mounting all the row-only cases.
+        // Keep the shared capture budget and Retired's normal collapsed state.
+        try await captureBounded(
+            Page("skills-compact-accessibility", WorkspaceView(area: .skills)),
+            scheme: .light, size: .accessibility3, scene: scene, model: model, viewportWidth: 320
+        )
+
         let productionScreen = try XCTUnwrap(MoreView.visualReviewScreen("connected-tools", workspace: workspace))
         try await captureBounded(
             Page("connected-tools-production-get-fixture", productionScreen),
@@ -3338,13 +3396,6 @@ final class NativeVisualReviewTests: XCTestCase {
             XCTAssertEqual(armedSurface.height, resting393[id]!.height, accuracy: 1,
                            "Arming Remove must not grow the \(id) surface height.")
         }
-
-        // Actual Skills composition shares the same four-case screenshot budget.
-        // Retired remains in its real default state: no private expansion injection.
-        try await captureBounded(
-            Page("skills-compact-accessibility", WorkspaceView(area: .skills)),
-            scheme: .light, size: .accessibility3, scene: scene, model: model, viewportWidth: 320
-        )
         XCTAssertTrue(NativeReviewProtocol.externalRequests.isEmpty)
         XCTAssertTrue(NativeReviewProtocol.mutations.isEmpty, "No write request may be sent by a visual review fixture.")
     }

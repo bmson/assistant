@@ -2906,6 +2906,28 @@ final class APIModelsTests: XCTestCase {
         }
     }
 
+    func testSavedCalendarConflictTimesResolveTheCardOrOwnerZone() throws {
+        let first = "2026-11-01T08:30:00Z"
+        let second = "2026-11-01T09:30:00Z"
+        let zone = "America/Los_Angeles"
+        let locale = Locale(identifier: "en_US")
+        let firstLabel = try XCTUnwrap(CardText.calendarConflictTimeLabel(first, cardTimeZoneID: nil, ownerTimeZoneID: zone, locale: locale))
+        let secondLabel = try XCTUnwrap(CardText.calendarConflictTimeLabel(second, cardTimeZoneID: "Invalid/Zone", ownerTimeZoneID: zone, locale: locale))
+        XCTAssertTrue(firstLabel.contains("1:30"))
+        XCTAssertTrue(firstLabel.hasSuffix("GMT-7"))
+        XCTAssertTrue(secondLabel.contains("1:30"))
+        XCTAssertTrue(secondLabel.hasSuffix("GMT-8"))
+        let explicit = CardText.calendarConflictTimeLabel(first, cardTimeZoneID: zone, ownerTimeZoneID: "Asia/Tokyo", locale: locale)
+        XCTAssertEqual(explicit, Optional(firstLabel))
+        XCTAssertNil(CardText.calendarConflictTimeLabel(first, cardTimeZoneID: nil, ownerTimeZoneID: nil))
+        XCTAssertNil(CardText.calendarConflictTimeLabel("2026-11-01T01:30:00", cardTimeZoneID: nil, ownerTimeZoneID: zone))
+        let allDay = try XCTUnwrap(CardText.calendarConflictTimeLabel("2026-11-01", cardTimeZoneID: nil, ownerTimeZoneID: zone, locale: locale))
+        XCTAssertTrue(allDay.contains("Nov 1"))
+        XCTAssertFalse(allDay.contains("GMT"))
+        let previousDay = try XCTUnwrap(CardText.calendarConflictTimeLabel("2026-11-26T07:45:00Z", cardTimeZoneID: nil, ownerTimeZoneID: zone, locale: locale))
+        XCTAssertTrue(previousDay.contains("Nov 25"))
+    }
+
     func testGeneratedCardValuesReadOnlyWhatTheServerAdmits() {
         XCTAssertEqual(GeneratedCardValue.number("1,190 USD"), 1190)
         XCTAssertEqual(GeneratedCardValue.number("$38.50"), 38.5)
@@ -3052,11 +3074,45 @@ final class APIModelsTests: XCTestCase {
         ]))
         guard case let .event(_, start, time, _, _, _, _, _, _, timeZone)? = MessageResponseCard(part: card),
               let timeZone else { return XCTFail("Expected a zoned calendar event") }
-        XCTAssertEqual(time, "5:00 PM–6:00 PM")
+        XCTAssertEqual(time, CalendarEventPresentation.timeLabel(
+            start: start, end: "2026-11-19T02:00:00Z", fallback: "", timeZone: timeZone
+        ))
         XCTAssertEqual(
             CalendarEventPresentation.dateCaption(start, timeZone: timeZone, locale: Locale(identifier: "en_US_POSIX")),
             "Wed, Nov 18, 2026"
         )
+    }
+
+    func testSavedCalendarEventsWithoutZoneKeepSeparateUndatedCards() throws {
+        let message = try JSONDecoder().decode(ChatMessage.self, from: Data("""
+            {"id":"synthetic-calendar-history","role":"assistant","parts":[
+              {"type":"data-card","data":{"kind":"calendar-event","id":"before-midnight","title":"First event",
+                "start":"2026-11-26T07:45:00Z","time":"7:45 AM"}},
+              {"type":"data-card","data":{"kind":"calendar-event","id":"after-midnight","title":"Second event",
+                "start":"2026-11-26T08:15:00Z","time":"8:15 AM","timeZone":"Invalid/Zone"}},
+              {"type":"data-card","data":{"kind":"calendar-event","id":"literal","title":"All-day event",
+                "start":"2026-11-26","allDay":true}}
+            ]}
+            """.utf8))
+        let cards = message.bubbleResponseCardResolution(formRendererAvailable: false).cards
+        let locale = Locale(identifier: "en_US_POSIX")
+        let expected = [("First event", "Time unavailable"), ("Second event", "Time unavailable"),
+                        ("All-day event", "All day")]
+        XCTAssertEqual(cards.count, expected.count)
+        var headings: [CalendarEventPresentation.DayHeading] = []
+        for (card, (expectedTitle, expectedTime)) in zip(cards, expected) {
+            guard case let .event(id, start, time, title, _, _, _, _, _, timeZone) = card else {
+                return XCTFail("Expected a saved calendar event")
+            }
+            XCTAssertNil(timeZone)
+            XCTAssertEqual(title, expectedTitle)
+            XCTAssertEqual(time, expectedTime)
+            headings.append(CalendarEventPresentation.dayHeading(
+                eventID: id, start: start, timeZone: timeZone, locale: locale
+            ))
+        }
+        XCTAssertEqual(headings.map(\.title), ["Date unavailable", "Date unavailable", "Thu, Nov 26, 2026"])
+        XCTAssertEqual(Set(headings).count, 3)
     }
 
     func testCalendarEventCardCarriesOnlyStructuredDetails() {
@@ -3077,8 +3133,7 @@ final class APIModelsTests: XCTestCase {
         }
         XCTAssertEqual(id, "event-1")
         XCTAssertEqual(start, "2026-08-24T14:00:00-07:00")
-        XCTAssertEqual(time, CalendarEventPresentation.timeLabel(
-            start: "2026-08-24T14:00:00-07:00", end: nil, fallback: ""))
+        XCTAssertEqual(time, "Time unavailable")
         XCTAssertEqual(title, "Design review")
         XCTAssertEqual(location, "Studio")
         XCTAssertEqual(attendees, ["Ana"])
@@ -3130,6 +3185,61 @@ final class APIModelsTests: XCTestCase {
         XCTAssertTrue(normalizedRange.contains("Oct 17, 2026"), range)
         XCTAssertTrue(normalizedRange.contains("2:00 AM"), range)
         XCTAssertFalse(normalizedRange.contains("6:00 AM–2:00 AM"), range)
+    }
+
+    func testSavedSnoozeReceiptUsesOwnerDateAndNumericOffset() {
+        let locale = Locale(identifier: "en_US")
+        func label(_ value: String?, zone: String? = "America/Los_Angeles") -> String {
+            SavedSnoozeReceiptPresentation.label("Snoozed", until: value, ownerTimeZoneID: zone, locale: locale)
+        }
+        let midnight = label("2026-11-26T07:45:00Z")
+        XCTAssertTrue(midnight.contains("Nov 25"), midnight)
+        XCTAssertTrue(midnight.contains("11:45"), midnight)
+        XCTAssertTrue(midnight.contains("GMT-8"), midnight)
+        let first = label("2026-11-01T08:30:00Z")
+        let second = label("2026-11-01T01:30:00-08:00")
+        XCTAssertTrue(first.contains("GMT-7"), first)
+        XCTAssertTrue(second.contains("GMT-8"), second)
+        XCTAssertTrue(first.contains("1:30"), first)
+        XCTAssertTrue(second.contains("1:30"), second)
+        XCTAssertEqual(label("2026-11-01T08:30:00"), "Snoozed")
+        XCTAssertEqual(label("2026-11-01T08:30:00Z", zone: nil), "Snoozed")
+        XCTAssertEqual(label("2026-11-01T08:30:00Z", zone: "Invalid/Zone"), "Snoozed")
+    }
+
+    func testSavedCalendarAlertAndSnoozeKeepTheOwnerBoundaryAndOffsets() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let locale = Locale(identifier: "en_US")
+        let first = "2026-11-01T08:30:00Z"
+        let second = "2026-11-01T01:30:00-08:00"
+        let card = MessagePart(type: "data-card", data: .object([
+            "kind": .string("calendar-event"), "title": .string("Fictional repeat"),
+            "start": .string(first), "end": .string(second), "timeZone": .string("invalid"),
+        ]))
+        guard case let .event(_, _, label, _, _, _, _, _, _, timeZone)? =
+            MessageResponseCard(part: card, formRendererAvailable: false, ownerTimeZone: zone) else {
+            return XCTFail("Expected a saved calendar event")
+        }
+        XCTAssertEqual(timeZone, zone)
+        XCTAssertTrue(label.contains("GMT-7"), label)
+        XCTAssertTrue(label.contains("GMT-8"), label)
+        let midnight = try XCTUnwrap(ProactiveAlertContent.temporalLabel(
+            "2026-11-26T07:45:00Z", timeZone: zone, locale: locale
+        ))
+        XCTAssertTrue(midnight.contains("Nov 25"), midnight)
+        XCTAssertTrue(try XCTUnwrap(ProactiveAlertContent.temporalLabel(
+            "2026-11-26", timeZone: nil, locale: locale
+        )).contains("Nov 26"))
+        XCTAssertEqual(ProactiveAlertContent.temporalLabel("2026-02-30", timeZone: zone), "Time unavailable")
+        XCTAssertEqual(ProactiveAlertContent.temporalLabel("2026-11-26T07:45:00", timeZone: zone), "Time unavailable")
+        XCTAssertEqual(ProactiveAlertContent.temporalLabel(first, timeZone: nil), "Time unavailable")
+
+        let receipt = try JSONDecoder().decode(MessagePart.self, from: Data("""
+          {"type":"suggestion","status":"snoozed","snoozedUntil":"\(second)"}
+          """.utf8))
+        let presentation = SuggestionReceiptPresentation(part: receipt)
+        XCTAssertTrue(try XCTUnwrap(presentation.returnLabel(locale: locale, timeZone: zone)).contains("GMT-8"))
+        XCTAssertEqual(presentation.returnLabel(locale: locale), "Return time unavailable")
     }
 
     func testProactiveAlertCardDecodesGroundedDetails() throws {
@@ -3541,6 +3651,26 @@ final class APIModelsTests: XCTestCase {
         }
         XCTAssertEqual(linkLabel, "Open spreadsheet")
         XCTAssertEqual(linkURL, "https://sheets.example.com/budget")
+    }
+
+    func testSavedCatchUpActivityCardKeepsDigestProse() throws {
+        func decodeActivityCard(id: String) throws -> MessageResponseCard {
+            try XCTUnwrap(MessageResponseCard(part: .init(
+                type: "data-card",
+                data: .object([
+                    "kind": .string("proactive-alert"),
+                    "category": .string("activity"),
+                    "id": .string(id),
+                    "title": .string("Scheduled checks resumed"),
+                ])
+            )))
+        }
+
+        let catchUp = try decodeActivityCard(id: "sweep-recovery:1727000000000")
+        let otherActivity = try decodeActivityCard(id: "other-activity")
+        XCTAssertFalse(MessageResponseCard.replacesProse([catchUp]))
+        XCTAssertFalse(MessageResponseCard.replacesProse([catchUp, otherActivity]))
+        XCTAssertTrue(MessageResponseCard.replacesProse([otherActivity]))
     }
 
     func testGeneratedCardGroundedOnTheAnswerHeadsTheReplyInsteadOfReplacingIt() {
@@ -5623,5 +5753,28 @@ extension APIModelsTests {
         XCTAssertNil(try JSONDecoder().decode(WorkspaceRepairIssue.self, from: old).manualRunRequested)
         let requested = Data(#"{"id":"issue","title":"Synthetic failure","summary":"Reproduce","status":"reported","diagnosis":"","lastError":"","manualRunRequested":true,"updatedAt":"2026-10-01T00:00:00Z"}"#.utf8)
         XCTAssertEqual(try JSONDecoder().decode(WorkspaceRepairIssue.self, from: requested).manualRunRequested, true)
+    }
+}
+
+// Exact saved invoice receipt projection.
+extension APIModelsTests {
+    func testInvoiceSnoozeModeIsIndependentOfReceiptClockAvailability() throws {
+        let payload = Data("""
+            {"status":"snoozed","version":1,"canSnooze":false,
+             "snoozedUntil":"2026-11-01T09:30:00Z","timeZone":"Asia/Tokyo","remainingMs":250}
+            """.utf8)
+        let state = try JSONDecoder().decode(DeliveryNoticeState.self, from: payload)
+        let locale = Locale(identifier: "en_US")
+        let invoice = DeliveryNoticeCardKind.invoice(ownerTimeZoneID: "America/Los_Angeles")
+        let unknownOwnerZone = DeliveryNoticeCardKind.invoice(ownerTimeZoneID: nil)
+        let shipment = DeliveryNoticeCardKind.shipment
+
+        XCTAssertTrue(unknownOwnerZone.isInvoice)
+        XCTAssertEqual(unknownOwnerZone.snoozeTitle, "Snooze for 1 day")
+        XCTAssertEqual(unknownOwnerZone.receiptLabel(state, locale: locale), "Snoozed")
+        XCTAssertTrue(invoice.receiptLabel(state, locale: locale).hasSuffix("GMT-8"))
+        XCTAssertFalse(shipment.isInvoice)
+        XCTAssertEqual(shipment.snoozeTitle, "Snooze 30 min")
+        XCTAssertTrue(shipment.receiptLabel(state, locale: locale).hasSuffix("GMT+9"))
     }
 }

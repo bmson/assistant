@@ -1,13 +1,27 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { z } from 'zod';
 import { btn } from '@/lib/ui';
 
-type View =
-  | { state: 'idle' | 'loading' | 'off' | 'unavailable' }
-  | { state: 'active'; unread: number; reference: string };
+const schoolForms = z
+  .array(
+    z.object({
+      formName: z.string().min(1).max(90),
+      cutoffDate: z.iso.date(),
+      source: z.literal('participant-shared'),
+    }),
+  )
+  .max(50);
 
-async function request(action: 'count' | 'permission', signal: AbortSignal, ref = '') {
+type ActiveView = { state: 'active'; reference: string } & (
+  | { kind: 'count'; unread: number }
+  | { kind: 'school'; forms: z.infer<typeof schoolForms> }
+);
+type View = { state: 'idle' | 'loading' | 'off' | 'unavailable' } | ActiveView;
+type Action = 'count' | 'permission' | 'school-forms' | 'school-permission';
+
+async function request(action: Action, signal: AbortSignal, ref = '') {
   const response = await fetch('/api/household-mail-sharing', {
     method: 'POST',
     body: new URLSearchParams({ action, ref }),
@@ -15,13 +29,19 @@ async function request(action: 'count' | 'permission', signal: AbortSignal, ref 
     signal,
   });
   if (!response.ok) throw new Error('Mail sharing is unavailable.');
-  return (await response.json()) as { state?: unknown; unread?: unknown; reference?: unknown };
+  return (await response.json()) as {
+    state?: unknown;
+    unread?: unknown;
+    reference?: unknown;
+    forms?: unknown;
+  };
 }
 
-export function HouseholdMailCount() {
+export function HouseholdMailCount({ kind = 'count' }: { kind?: 'count' | 'school' }) {
+  const school = kind === 'school';
   const [view, setView] = useState<View>({ state: 'idle' });
   const current = useRef<AbortController | null>(null);
-  const ref = view.state === 'active' ? view.reference : null;
+  const ref = view.state === 'active' && view.kind === kind ? view.reference : null;
   useEffect(() => {
     const hide = () => {
       current.current?.abort();
@@ -56,7 +76,11 @@ export function HouseholdMailCount() {
     const check = async () => {
       deadline = setTimeout(() => clear('unavailable'), 5_000);
       try {
-        const status = await request('permission', checks.signal, ref);
+        const status = await request(
+          school ? 'school-permission' : 'permission',
+          checks.signal,
+          ref,
+        );
         if (checks.signal.aborted) return;
         if (status.state === 'active') next = setTimeout(() => void check(), 10_000);
         else clear(status.state === 'off' ? 'off' : 'unavailable');
@@ -72,9 +96,9 @@ export function HouseholdMailCount() {
       clearTimeout(next);
       clearTimeout(deadline);
     };
-  }, [ref]);
+  }, [ref, school]);
 
-  async function showCount() {
+  async function toggle() {
     current.current?.abort();
     if (view.state === 'active' || view.state === 'loading') {
       setView({ state: 'idle' });
@@ -85,43 +109,72 @@ export function HouseholdMailCount() {
     setView({ state: 'loading' });
     try {
       const result = await request(
-        'count',
+        school ? 'school-forms' : 'count',
         AbortSignal.any([operation.signal, AbortSignal.timeout(30_000)]),
       );
       if (operation.signal.aborted) return;
-      if (
-        result.state === 'active' &&
-        typeof result.reference === 'string' &&
-        typeof result.unread === 'number' &&
-        Number.isSafeInteger(result.unread) &&
-        result.unread >= 0
-      )
-        setView({ state: 'active', unread: result.unread, reference: result.reference });
-      else setView({ state: result.state === 'off' ? 'off' : 'unavailable' });
+      if (result.state === 'active' && typeof result.reference === 'string') {
+        if (school) {
+          const forms = schoolForms.safeParse(result.forms);
+          if (forms.success) {
+            setView({ state: 'active', kind, forms: forms.data, reference: result.reference });
+            return;
+          }
+        } else if (
+          typeof result.unread === 'number' &&
+          Number.isSafeInteger(result.unread) &&
+          result.unread >= 0
+        ) {
+          setView({ state: 'active', kind, unread: result.unread, reference: result.reference });
+          return;
+        }
+      }
+      setView({ state: result.state === 'off' ? 'off' : 'unavailable' });
     } catch {
       if (!operation.signal.aborted) setView({ state: 'unavailable' });
     }
   }
 
+  const active = view.state === 'active' && view.kind === kind ? view : null;
+  const label = school ? 'shared school deadlines' : 'shared count';
+  const forms =
+    active?.kind === 'school'
+      ? new Map(
+          active.forms.map((form) => [JSON.stringify([form.formName, form.cutoffDate]), form]),
+        )
+      : null;
   return (
     <div className="grid gap-2">
       <div>
         <button
           className={btn.outline}
           type="button"
-          aria-expanded={view.state === 'active'}
-          onClick={() => void showCount()}
+          aria-expanded={!!active}
+          onClick={() => void toggle()}
         >
-          {view.state === 'active' || view.state === 'loading'
-            ? 'Hide shared count'
-            : 'View shared count'}
+          {active || view.state === 'loading' ? `Hide ${label}` : `View ${label}`}
         </button>
       </div>
       <div role="status">
-        {view.state === 'active' && `${view.unread} unread`}
+        {active?.kind === 'count' && `${active.unread} unread`}
+        {forms &&
+          (forms.size ? (
+            <ul>
+              {Array.from(forms, ([key, { formName, cutoffDate }]) => (
+                <li key={key}>
+                  {formName} · Due <time dateTime={cutoffDate}>{cutoffDate}</time> ·
+                  Participant-shared
+                </li>
+              ))}
+            </ul>
+          ) : (
+            'No school deadlines shared.'
+          ))}
         {view.state === 'loading' && 'Checking sharing…'}
-        {view.state === 'off' && 'Household mail sharing is off.'}
-        {view.state === 'unavailable' && 'Couldn’t verify sharing.'}
+        {view.state === 'off' &&
+          (school ? 'School deadline sharing is off.' : 'Household mail sharing is off.')}
+        {view.state === 'unavailable' &&
+          (school ? 'Couldn’t verify school deadline sharing.' : 'Couldn’t verify sharing.')}
       </div>
     </div>
   );

@@ -786,7 +786,7 @@ private extension View {
     }
 }
 
-private struct InvitationRsvpRow: View {
+struct InvitationRsvpRow: View {
     @Environment(AppModel.self) private var model: AppModel?
     let messageId: String
     let signalId: String
