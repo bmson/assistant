@@ -81,6 +81,7 @@ export function ReminderOccurrenceCard({
   const state = result?.state;
   const open = state?.status === 'open';
   const snoozed = state?.status === 'snoozed';
+  const canDone = open || snoozed || state?.status === 'done-only';
   const wake = snoozed ? savedSnoozeTimeLabel(state.wakeAt, timeZone) : undefined;
   const savedStatus = snoozed
     ? wake
@@ -100,12 +101,12 @@ export function ReminderOccurrenceCard({
         {[
           savedStatus,
           status,
-          (open || snoozed) && result?.writesPaused ? 'Reminder actions are paused.' : '',
+          canDone && result?.writesPaused ? 'Reminder actions are paused.' : '',
         ]
           .filter(Boolean)
           .join(' ')}
       </p>
-      {open || snoozed ? (
+      {canDone ? (
         <div className="flex flex-wrap gap-2">
           {open ? (
             <button

@@ -521,6 +521,8 @@ struct SavedReminderOccurrenceAction: View {
                 switch result.state.status {
                 case .open:
                     actions(canSnooze: true)
+                case .doneOnly:
+                    actions(canSnooze: false)
                 case .snoozed:
                     Label(SavedSnoozeReceiptPresentation.label(
                         "Snoozed", until: result.state.wakeAt, ownerTimeZoneID: ownerTimeZone?.identifier
