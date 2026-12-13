@@ -619,7 +619,7 @@ vi.mock('@/lib/task-activity', () => ({
     state.empty
       ? []
       : [{ label: 'Commitments due', produced: 2, held: [{ label: 'Kind turned off', count: 1 }] }],
-  getActivityWatchTelemetry: async () => [],
+  getActivityWatchTelemetry: async () => ({ matches: [], suggestions: null }),
   getActivityPulsePhoneHolds: async () => ({ total: 0, byKind: [] }),
   getActivityPulseCardRatings: async () => [],
   getActivityPlanReviewDismissals: async () =>

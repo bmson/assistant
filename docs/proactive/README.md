@@ -196,6 +196,8 @@ Activity shows candidate counts for scheduled Morning Stack briefings separately
 
 For combined Evening Look-ahead on Firestore, Activity counts verified candidates by kind and explains section limits and sources that changed before saving. It shows one verified evaluation per evening, including a hold that left no briefing to save.
 
+In Firestore Activity, email watch suggestions have their own counts for saved proposals, verified Chat deliveries, and explicit dismissals. Model costs use the original composing task when its ledger supports the amount.
+
 H3 Activity verifies ranked Morning Briefing weather, commitment and invoice deliveries from the saved card and its occurrence evidence. On Firestore, ranked birthday reminders, school pickup changes and care plans count as delivered when their receipts name the exact saved briefing. RSVP reminders and new school-form notices use the exact saved occurrence, including RSVP and school forms in briefing sections and next-day school forms in Evening Look-ahead. Activity counts a weather occurrence when its receipt matches the exact saved Evening Look-ahead section. Those weather occurrences share the whole briefing’s model cost. A card without the required receipt remains record-only. The briefing retains its publication cost. Costs also verifies saved curiosity questions against their scheduled task and records a no-model run only when the saved witness and usage ledger agree.
 
 Activity counts school-break care gap cards when their owner-scoped receipts match the saved briefing and delivery time.

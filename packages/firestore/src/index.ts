@@ -245,6 +245,7 @@ export { FirestoreToolExecutionRepository } from './tool-execution.js';
 export { FirestoreVoiceContextRepository } from './voice-context.js';
 export { FirestoreVoiceProfileRepository } from './voice-profile.js';
 export { FirestoreVoiceSamplePurgeRepository } from './voice-purge.js';
+export * from './watch-suggestion-activity.js';
 export { FirestoreWatchRepository } from './watches.js';
 export * from './weekly-care-plans.js';
 export { firestoreWeeklyRenewalSettings } from './weekly-renewal-settings.js';

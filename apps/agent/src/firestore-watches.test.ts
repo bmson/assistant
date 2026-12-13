@@ -1,11 +1,21 @@
+import { randomUUID } from 'node:crypto';
+import { watchSuggestionActivityView } from '@assistant/application/tasks';
 import { loadConfig } from '@assistant/config';
-import type { ModelRouter } from '@assistant/core';
+import { type ExecutorDeps, executeTask, type ModelRouter } from '@assistant/core';
 import { runWatchSuggest } from '@assistant/core/workflow/watch-suggest';
 import type { Db } from '@assistant/db';
-import { createFirestoreExecutionPersistence, createInstallationStore } from '@assistant/firestore';
+import {
+  createFirestoreExecutionPersistence,
+  createInstallationStore,
+  FirestoreSuggestionDecisionRepository,
+  readFirestoreWatchSuggestionActivity,
+} from '@assistant/firestore';
 import { watchesModule } from '@assistant/modules';
 import { ToolRegistry } from '@assistant/tools/registry';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { firestoreEmailIngestId } from '../../../packages/firestore/src/email-ingest-id.js';
+import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import { matchEmailWatches } from '../../../packages/modules/src/watches/email-watches.js';
 
 describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
   'Firestore watches module composition',
@@ -149,6 +159,218 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
             .get()
         ).size,
       ).toBe(1);
+    });
+
+    it('reopens the exact queued email watch proposal, separate decisions, and recorded compose cost', async () => {
+      const store = emulatorStore();
+      try {
+        const agentId = randomUUID();
+        const now = new Date();
+        await store.doc('agents', agentId).set({
+          id: agentId,
+          name: 'Synthetic owner',
+          timezone: 'UTC',
+          createdAt: now,
+          updatedAt: now,
+        });
+        const persistence = createFirestoreExecutionPersistence(store, agentId, {
+          provider: 'test',
+          model: 'embedding',
+          dimensions: 1536,
+          revision: '1',
+        });
+        const conversationId = await persistence.notifications.getOrCreate(agentId);
+        const from = 'watch-fixture@example.test';
+        const watch = await persistence.watches.create({
+          agentId,
+          conversationId,
+          kind: 'email',
+          tier: 'suggest',
+          name: 'Synthetic course updates',
+          match: { expectedSenderEmails: [from] },
+          maxFires: null,
+          expiresAt: new Date(+now + 60 * 60_000),
+        });
+        const notifier = vi.fn(async () => undefined);
+        const router = {
+          object: vi.fn(async (_role: string, { taskId }: { taskId?: string }) => {
+            if (!taskId) throw new Error('Missing ordinary compose task');
+            await persistence.costs.record({
+              taskId,
+              source: 'model',
+              usd: 0.017,
+              evidence: { basis: 'provider_reported', provider: 'synthetic' },
+            });
+            return {
+              ok: true,
+              modelId: 'test',
+              degraded: false,
+              object: {
+                worthSuggesting: true,
+                summary: 'The course moved — check the new time?',
+                proposedAction: 'Read the approved course time.',
+              },
+            };
+          }),
+        } as unknown as ModelRouter;
+        const db = new Proxy(
+          {},
+          {
+            get() {
+              throw new Error('SQL is unreachable');
+            },
+          },
+        ) as Db;
+        const deps = {
+          db,
+          router,
+          persistence,
+          dispatcher: {
+            toolDefs: () => [],
+            dispatch: () => {
+              throw new Error('No provider tools expected');
+            },
+          } as unknown as ExecutorDeps['dispatcher'],
+        };
+        const read = async () =>
+          watchSuggestionActivityView(
+            await readFirestoreWatchSuggestionActivity(
+              store,
+              agentId,
+              new Date(Date.now() + 1_000),
+            ),
+          );
+        const decisions = new FirestoreSuggestionDecisionRepository(store, agentId);
+        async function publish() {
+          const channelMessageId = `gmail:${randomUUID()}`;
+          const body = 'The synthetic course moved to Thursday.';
+          await persistence.messages.append({
+            conversationId,
+            channelMessageId,
+            role: 'user',
+            origin: 'known_contact',
+            text: body,
+            parts: [{ type: 'text', text: body }],
+          });
+          const sourceId = (await store.doc('messageChannelIds', channelMessageId).get()).get(
+            'messageId',
+          );
+          if (typeof sourceId !== 'string')
+            throw new Error('Missing exact admitted source message');
+          const ingestId = firestoreEmailIngestId(channelMessageId);
+          await store.doc('emailIngest', ingestId).set({
+            id: ingestId,
+            agentId,
+            channelMessageId,
+            ingestMode: 'direct',
+            authenticated: true,
+            admittedSourceKind: 'message',
+            admittedSourceId: sourceId,
+          });
+          const observe = () =>
+            matchEmailWatches(
+              {
+                watches: persistence.watches,
+                messages: persistence.messages,
+                tasks: persistence.tasks,
+                notifyOwner: notifier,
+              },
+              {
+                agentId,
+                messageId: sourceId,
+                from,
+                subject: 'Synthetic course change',
+                body,
+                authenticated: true,
+              },
+            );
+          expect((await observe()).fired).toEqual([watch.id]);
+          expect((await observe()).fired).toEqual([]);
+          const task = await persistence.tasks.findOwnerTaskByExternalEvent?.(
+            agentId,
+            `watch-suggest:${watch.id}:${sourceId}`,
+          );
+          if (!task) throw new Error('Missing ordinary enqueued watch task');
+          expect(await executeTask(deps, task.id)).toMatchObject({ outcome: 'done' });
+          const suggestion = (
+            await store
+              .collection('suggestions')
+              .where('agentId', '==', agentId)
+              .where('sourceRef', '==', `watch:${watch.id}:gmail:${sourceId}`)
+              .get()
+          ).docs[0];
+          if (!suggestion) throw new Error('Missing exact saved suggestion');
+          const published = (
+            await store.collection('messages').where('taskId', '==', task.id).get()
+          ).docs[0];
+          if (!published) throw new Error('Missing exact saved proposal message');
+          return { task, suggestion, published, source: store.doc('messages', sourceId) };
+        }
+
+        const first = await publish();
+        expect(await read()).toMatchObject({
+          produced: 1,
+          delivered: 1,
+          dismissed: 0,
+          knownCost: 1,
+          reportedMicros: 17_000,
+          unknownCost: 0,
+        });
+        expect(await decisions.decide(first.suggestion.id, 'snoozed')).toMatchObject({ ok: true });
+        expect(await read()).toMatchObject({ dismissed: 0 });
+        expect(await decisions.decide(first.suggestion.id, 'dismissed')).toMatchObject({
+          ok: true,
+        });
+        const dismissedAt = (await first.suggestion.ref.get()).get('updatedAt');
+        expect(await decisions.decide(first.suggestion.id, 'dismissed')).toMatchObject({
+          ok: true,
+        });
+        expect((await first.suggestion.ref.get()).get('updatedAt')).toEqual(dismissedAt);
+        expect(await read()).toMatchObject({ delivered: 1, dismissed: 1 });
+
+        // Old sends recovered without an original task still have exact saved delivery.
+        await first.published.ref.update({ taskId: null });
+        expect(await read()).toMatchObject({
+          delivered: 1,
+          dismissed: 1,
+          knownCost: 0,
+          unknownCost: 1,
+        });
+        await first.published.ref.update({ taskId: first.task.id });
+        const copyId = randomUUID();
+        const copy = store.doc('messages', copyId);
+        await copy.set({ ...first.published.data(), id: copyId });
+        await first.published.ref.update({ hiddenAt: new Date() });
+        expect(await read()).toMatchObject({
+          produced: 1,
+          delivered: 0,
+          dismissed: 0,
+          knownCost: 0,
+        });
+        await first.published.ref.update({ hiddenAt: null });
+        await copy.delete();
+
+        const second = await publish();
+        const accepted = await decisions.decide(second.suggestion.id, 'accepted');
+        expect(accepted).toMatchObject({ ok: true });
+        expect(await read()).toMatchObject({
+          produced: 2,
+          delivered: 2,
+          dismissed: 1,
+          knownCost: 2,
+          reportedMicros: 34_000,
+        });
+        await first.source.update({ hiddenAt: new Date() });
+        expect(await read()).toMatchObject({
+          produced: 1,
+          delivered: 1,
+          dismissed: 0,
+          knownCost: 1,
+          reportedMicros: 17_000,
+        });
+      } finally {
+        await disposeStore(store);
+      }
     });
   },
 );

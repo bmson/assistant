@@ -23,6 +23,7 @@ import {
   type TaskDetail,
   taskActivityChecklistCancellationPolicy,
   taskActivityChecklistCorrectionPolicy,
+  watchSuggestionActivityView,
 } from '@assistant/application/tasks';
 import { loadConfig } from '@assistant/config';
 import {
@@ -37,6 +38,7 @@ import {
   readFirestoreEveningActivity,
   readFirestoreMorningStackActivity,
   readFirestorePulseActivity,
+  readFirestoreWatchSuggestionActivity,
 } from '@assistant/firestore';
 import { firestoreWatchActivity } from '@assistant/firestore/watch-activity';
 import type {
@@ -304,7 +306,17 @@ export async function getActivityPulseCardRatings(asOf: Date) {
 export async function getActivityWatchTelemetry(asOf: Date) {
   try {
     const { id } = await getAgentIdentity();
-    return id ? await firestoreWatchActivity(getFirestoreInstallationStore(), id, asOf) : null;
+    if (!id) return null;
+    const store = getFirestoreInstallationStore();
+    const [matches, suggestions] = await Promise.allSettled([
+      firestoreWatchActivity(store, id, asOf),
+      readFirestoreWatchSuggestionActivity(store, id, asOf),
+    ]);
+    return {
+      matches: matches.status === 'fulfilled' ? matches.value : null,
+      suggestions:
+        suggestions.status === 'fulfilled' ? watchSuggestionActivityView(suggestions.value) : null,
+    };
   } catch {
     return null;
   }
