@@ -164,7 +164,7 @@ export function createFirestoreExecutionPersistence(
     documentProcessor: new FirestoreDocumentProcessorRepository(store, agentId),
     emailExtraction: new FirestoreEmailExtractionRepository(store, agentId, capturedEmbeddingSpace),
     anomalyScan: new FirestoreAnomalyScanRepository(store, agentId),
-    ownerNotices: firestoreOwnerNotices(notifications),
+    ownerNotices: firestoreOwnerNotices(notifications, calendarDigestEnabled),
     suggestions: new FirestoreSuggestionRepository(store),
     briefing: new FirestoreBriefingRepository(store),
     pulse: new FirestorePulseRepository(store),

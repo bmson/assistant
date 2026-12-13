@@ -40,8 +40,10 @@ import {
   birthdayGiftPartType,
   birthdayGiftPlanOrigin,
   birthdayGiftReceipt,
+  type CalendarDigestOccurrence,
   commitmentDueMomentKey,
   DAILY_BRIEFING,
+  type GoogleCalendarConnectionState,
   type HouseholdHandoffRecord,
   momentReceiptId,
   notificationLeg,
@@ -1256,6 +1258,259 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               travelKey: key,
             }),
           );
+          if (store) {
+            vi.stubEnv('CALENDAR_CHANGE_DIGEST_PREVIEW_ENABLED', 'true');
+            resetConfigForTest();
+            setClock('2027-02-01T14:00:00Z');
+            const digestPersistence = createFirestoreExecutionPersistence(
+              store,
+              agentId,
+              SPACE,
+              true,
+            );
+            const digest = digestPersistence.googleCalendarConnection;
+            if (
+              !digest?.readCalendarDigest ||
+              !digest.commitCalendarDigest ||
+              !digestPersistence.ownerNotices?.postWithDecisionFence
+            )
+              throw new Error('Missing Firestore Calendar digest runtime');
+            const sourceId = randomUUID();
+            const calendarId = 'verified-selected-calendar';
+            const connection: GoogleCalendarConnectionState = {
+              version: 1,
+              adopted: true,
+              ownerId: agentId,
+              revision: 1,
+              flow: null,
+              connection: {
+                id: sourceId,
+                credentialVersion: 0,
+                status: 'connected',
+                account: { subject: 'synthetic-owner', email: owner.email },
+                scopes: ['https://www.googleapis.com/auth/calendar.readonly'],
+                connectedAt: clock.toISOString(),
+                refreshLease: null,
+                refreshTokenEncrypted: 'synthetic',
+                accessTokenEncrypted: null,
+                accessTokenExpiresAt: null,
+              },
+            };
+            await store
+              .doc('googleCalendarConnections', agentId)
+              .set(encodeRecord({ agentId, state: connection }));
+            await store.doc('googleHouseholdCalendarChoices', agentId).set(
+              encodeRecord({
+                agentId,
+                settings: {
+                  revision: randomUUID(),
+                  connectionId: sourceId,
+                  choices: [{ id: calendarId, purpose: 'school' }],
+                },
+              }),
+            );
+            const context = await digest.readCalendarDigest(agentId);
+            if (!context) throw new Error('Missing explicit Calendar selection');
+            const observation = (
+              id: string,
+              title: string,
+              when: string,
+            ): CalendarDigestOccurrence => ({
+              sourceId,
+              calendarId,
+              occurrenceId: id,
+              providerEventId: id,
+              updatedAt: +clock - 120_000,
+              revision: 'original',
+              event: {
+                title,
+                start: when,
+                end: new Date(Date.parse(when) + 3_600_000).toISOString(),
+                location: 'Old fixture hall',
+              },
+            });
+            const practice = observation(
+              'practice',
+              'Example practice',
+              '2027-02-05T19:00:00.000Z',
+            );
+            const canceled = observation(
+              'cancelled-class',
+              'Example class',
+              '2027-02-06T19:00:00.000Z',
+            );
+            const near = observation('near', 'Near appointment', '2027-02-01T21:00:00.000Z');
+            const already = observation(
+              'seen-by-pulse',
+              'Already shown change',
+              '2027-02-05T19:00:00.000Z',
+            );
+            const move = (
+              row: CalendarDigestOccurrence,
+              start: string,
+            ): CalendarDigestOccurrence => ({
+              ...row,
+              updatedAt: +clock - 60_000,
+              revision: 'revised',
+              event: row.event && {
+                ...row.event,
+                start,
+                end: new Date(Date.parse(start) + 3_600_000).toISOString(),
+                location: 'New fixture hall',
+              },
+            });
+            const movedPractice = move(practice, '2027-02-05T20:00:00.000Z');
+            const movedAlready = move(already, '2027-02-05T20:00:00.000Z');
+            expect(
+              await digest.commitCalendarDigest(agentId, {
+                ...context,
+                observedAt: +clock - 120_000,
+                revokedCalendarIds: [],
+                occurrences: [practice, canceled, near, already],
+              }),
+            ).toBe(true);
+            expect(
+              await digest.commitCalendarDigest(agentId, {
+                ...context,
+                observedAt: +clock,
+                revokedCalendarIds: [],
+                occurrences: [
+                  movedPractice,
+                  { ...canceled, event: null, revision: 'cancelled', updatedAt: +clock - 60_000 },
+                  move(near, '2027-02-02T23:00:00.000Z'),
+                  movedAlready,
+                ],
+              }),
+            ).toBe(true);
+            const pulseKey = [
+              'calendar-moved',
+              calendarId,
+              already.providerEventId,
+              movedAlready.event?.start,
+            ].join(':');
+            await store.doc('proactiveMoments', 'synthetic-prior-calendar-move').set(
+              encodeRecord({
+                id: 'synthetic-prior-calendar-move',
+                agentId,
+                momentKey: pulseKey,
+                kind: 'calendar-moved',
+                summary: 'Older fixture Pulse',
+                deliveredAt: clock,
+                pinged: false,
+              }),
+            );
+            const digestRuntime = {
+              ...executor,
+              persistence: digestPersistence,
+              notifyOwner: undefined,
+              router: { object: vi.fn(async () => ({ ok: false })) },
+            } as unknown as ExecutorDeps;
+            setClock('2027-02-01T15:45:00Z');
+            const ranked = await briefing(digestRuntime);
+            if (!ranked.receipt) throw new Error('Missing saved Calendar change digest briefing');
+            const raw = await partsFor(ranked.receipt.messageId);
+            const cards = savedMorningStackParts(raw, ranked.task.id)?.cards ?? [];
+            const changeKeys = cards
+              .filter(({ id }) => id.startsWith('change-digest:'))
+              .map(({ id }) => id);
+            expect(changeKeys).toHaveLength(2);
+            expect(JSON.stringify(raw)).not.toMatch(
+              /Example practice|Example class|New fixture hall|verified-selected-calendar/,
+            );
+            const viewSaved = async () => {
+              if (!ranked.receipt) throw new Error('Missing prior receipt');
+              const view = await getChatConversationView(chat, ranked.receipt.conversationId, {
+                now: clock,
+              });
+              return view?.messages.find(({ id }) => id === ranked.receipt?.messageId);
+            };
+            const visible = JSON.stringify(await viewSaved());
+            expect(visible).toContain('Calendar changed · Example practice');
+            expect(visible).toContain('Cancelled · Example class');
+            expect(visible).toContain('New fixture hall');
+            expect(visible).not.toMatch(/Near appointment|Already shown change/);
+            for (const key of changeKeys)
+              expect(
+                (
+                  await store.doc('commitmentDigestMentions', momentReceiptId(agentId, key)).get()
+                ).data(),
+              ).toMatchObject({ agentId, momentKey: key, messageId: ranked.receipt.messageId });
+            const claims = await firestoreSavedPulseDeliveryClaims(store)(
+              agentId,
+              new Date(+clock + 1),
+            );
+            for (const key of changeKeys)
+              expect(claims).toContainEqual({
+                kind: 'change-digest',
+                momentKey: key,
+                hasSavedNotice: true,
+              });
+            expect(
+              (
+                await runBriefing(digestRuntime, {
+                  agentId,
+                  now: clock,
+                  taskId: ranked.task.id,
+                  trigger: ranked.task.trigger,
+                })
+              ).outcome,
+            ).toEqual({ kind: 'delivered', messageId: ranked.receipt.messageId });
+
+            const after = {
+              ...move(practice, '2027-02-05T21:00:00.000Z'),
+              revision: 'revised-again',
+            };
+            expect(
+              await digest.commitCalendarDigest(agentId, {
+                ...context,
+                observedAt: +clock,
+                revokedCalendarIds: [],
+                occurrences: [after],
+              }),
+            ).toBe(true);
+            const post = digestPersistence.ownerNotices.postWithDecisionFence;
+            let selectionWithdrawn = false;
+            setClock('2027-02-02T15:45:00Z');
+            const withdrawn = await briefing({
+              ...digestRuntime,
+              persistence: {
+                ...digestPersistence,
+                ownerNotices: {
+                  ...digestPersistence.ownerNotices,
+                  postWithDecisionFence: async (input) => {
+                    if (!selectionWithdrawn && input.morningCalendarChangeKeys?.length) {
+                      expect(
+                        await digest.saveHousehold(
+                          agentId,
+                          sourceId,
+                          context.authority.selectionRevision,
+                          {
+                            revision: randomUUID(),
+                            choices: [{ id: calendarId, purpose: 'ignore' }],
+                          },
+                        ),
+                      ).toBe(true);
+                      selectionWithdrawn = true;
+                    }
+                    return post(input);
+                  },
+                },
+              },
+            });
+            expect(selectionWithdrawn).toBe(true);
+            expect(withdrawn.receipt).toBeNull();
+            expect(JSON.stringify(await viewSaved()) ?? '').not.toMatch(
+              /Example class|Example practice|New fixture hall/,
+            );
+            console.log(
+              'E1_CALENDAR_DIGEST_READBACK',
+              JSON.stringify({
+                publication: ranked.receipt,
+                changeKeys,
+                withdrawnTask: withdrawn.task.id,
+              }),
+            );
+          }
         } finally {
           vi.unstubAllEnvs();
           resetConfigForTest();

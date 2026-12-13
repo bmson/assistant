@@ -250,6 +250,14 @@ export interface ApplicationChatPersistence {
     reference: import('./gift-thank-you.js').GiftThankYouReference,
     now: Date,
   ): Promise<{ name: string } | null>;
+  resolveMorningCalendarChanges?(
+    agentId: string,
+    messageId: string,
+    keys: readonly string[],
+    now: Date,
+  ): Promise<
+    Array<{ key: string; change: import('./calendar-change-digest.js').CalendarDigestChange }>
+  >;
   resolveBirthdayGift?(
     agentId: string,
     messageId: string,

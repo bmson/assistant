@@ -13,6 +13,7 @@ const labels = {
   'evening-look-ahead': 'Evening look-ahead',
   'morning-calendar': 'Morning calendar cards',
   'conflict-proposal': 'Calendar conflicts to review',
+  'change-digest': 'Calendar changes in the Morning Briefing',
   'morning-calendar-birthday': 'Calendar birthdays',
   'morning-school-pickup': 'Morning school pickup changes',
   'morning-school-care': 'Morning school care plans',

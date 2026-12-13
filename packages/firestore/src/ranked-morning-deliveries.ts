@@ -5,6 +5,7 @@ import {
   commitmentDueMomentKey,
   giftThankYouPartType,
   INVITATION_REMINDER_LIMIT,
+  isMorningCalendarChangeKey,
   isMorningCalendarFindingKey,
   momentReceiptId,
   morningBirthdayKey,
@@ -230,6 +231,12 @@ export async function readRankedMorningDeliveryClaims(
           hasSavedNotice: await matchesSavedReceipt(key),
         };
 
+      if (card.category === 'event' && isMorningCalendarChangeKey(key))
+        return {
+          kind: 'change-digest',
+          momentKey: key,
+          hasSavedNotice: await matchesSavedReceipt(key),
+        };
       if (card.category === 'event' && isMorningCalendarFindingKey(key))
         return {
           kind: 'conflict-proposal',

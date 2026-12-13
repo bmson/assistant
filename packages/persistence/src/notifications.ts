@@ -32,6 +32,10 @@ export interface NotificationsConversationRepository {
  */
 export interface OwnerNoticeRepository {
   readonly kind: 'owner-notice-repository';
+  readMorningCalendarChanges?(
+    agentId: string,
+    at: Date,
+  ): Promise<import('./calendar-change-digest.js').MorningCalendarChange[]>;
   /** Capture the erasure generation before a producer reads private sources. */
   observationFence?(agentId: string): Promise<string | null>;
   readBriefingPublication?(
@@ -168,6 +172,7 @@ export interface OwnerNoticeDecisionFenceInput {
   morningCalendarLeadKeys?: readonly string[];
   /** Bounded window of each selected Calendar conflict card. */
   morningCalendarFindings?: readonly MorningCalendarFinding[];
+  morningCalendarChangeKeys?: readonly string[];
   /** Future stack cards use their own receipt and do not consume the interrupt. */
   commitmentDigestIds?: readonly string[];
   birthdayGift?: BirthdayGiftReference;
@@ -203,6 +208,7 @@ export type OwnerNoticeDecisionFenceResult =
       inactiveMorningCommitmentIds?: string[];
       inactiveMorningCalendarLeadKeys?: string[];
       inactiveMorningCalendarFindingKeys?: string[];
+      inactiveMorningCalendarChangeKeys?: string[];
       inactiveEveningCommitment?: true;
       inactiveEveningCalendar?: true;
       inactiveWeatherOccurrences?: string[];

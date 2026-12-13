@@ -1,8 +1,16 @@
+import { loadConfig } from '@assistant/config';
+import { calendarChangeDigestEnabled } from '@assistant/config/google-calendar';
 import { suggestionExpiresAt } from '@assistant/core';
 import { approvalRule } from '@assistant/core/approval-rule';
+import { hasPrivateCalendarTopic } from '@assistant/core/calendar-disclosure';
 import { decodeMessageCursor, encodeMessageCursor } from '@assistant/core/chat';
 import { compactChatMessageParts, stripBackgroundNoticeEcho } from '@assistant/core/chat-card';
-import { approvalHeadline, truncateAtBoundary } from '@assistant/core/owner-text';
+import {
+  approvalHeadline,
+  collapseWhitespace,
+  ownerDateTime,
+  truncateAtBoundary,
+} from '@assistant/core/owner-text';
 import {
   createPostgresApplicationChatPersistence,
   createPostgresGeneratedCardRepository,
@@ -13,6 +21,7 @@ import {
 import type {
   ApplicationChatMessage,
   ApplicationChatPersistence,
+  CalendarDigestChange,
   ChatTurnCancellationResult,
   EmailObligationDecision,
   EmailSyncRepository,
@@ -30,6 +39,7 @@ import {
   hasEmailBodyBinding,
   isCombinedEveningRatingMessageId,
   isEmailApprovalTool,
+  isMorningCalendarChangeKey,
   isPulseCardVerdict,
   isPulseMailFeedbackReason,
   isPulseReviewNotificationCard,
@@ -582,8 +592,43 @@ function toUiMessages(rows: PersistedMessage[]): UIMessage[] {
     });
 }
 
-/** Keep gift-related copy conditional on its current owner-controlled source. */
-async function projectPrivateGiftCards(
+function calendarChangeCopy(change: CalendarDigestChange, timeZone: string, now: Date) {
+  const { previous, current } = change;
+  const privateSource = [previous.title, previous.location, current?.title, current?.location].some(
+    (text) => text && hasPrivateCalendarTopic(text),
+  );
+  const name = privateSource
+    ? 'Busy'
+    : truncateAtBoundary(collapseWhitespace(current?.title ?? previous.title), 120);
+  const time = (iso: string) => ownerDateTime(iso, timeZone, now);
+  if (!current)
+    return {
+      title: `Cancelled · ${name}`,
+      summary: `Previously scheduled for ${time(previous.start)}.`,
+    };
+  const timeChanged =
+    Date.parse(previous.start) !== Date.parse(current.start) ||
+    Date.parse(previous.end) !== Date.parse(current.end);
+  const location = (value: string | null) =>
+    value ? truncateAtBoundary(collapseWhitespace(value), 120) : 'unspecified';
+  return {
+    title: `Calendar changed · ${name}`,
+    summary:
+      [
+        timeChanged
+          ? `Was ${time(previous.start)} to ${time(previous.end)}. Now ${time(current.start)} to ${time(current.end)}.`
+          : '',
+        !privateSource && previous.location !== current.location
+          ? `Location changed from ${location(previous.location)} to ${location(current.location)}.`
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' ') || 'Review the updated event in Calendar.',
+  };
+}
+
+/** Resolve private ranked cards only while their owner-controlled sources remain current. */
+async function projectPrivateBriefingCards(
   persistence: ApplicationChatPersistence,
   agentId: string,
   rows: PersistedMessage[],
@@ -609,19 +654,42 @@ async function projectPrivateGiftCards(
           ? id
           : null;
       };
-      if (!ideas.length && !arrivals.length && !existing.some(rankedGiftId)) return row;
+      const rankedChangeId = (part: (typeof existing)[number]) => {
+        const id = part?.data?.id;
+        return part?.type === 'data-card' &&
+          part.data?.kind === 'proactive-alert' &&
+          part.data.category === 'event' &&
+          isMorningCalendarChangeKey(id)
+          ? id
+          : null;
+      };
+      const changeKeys = existing.flatMap((part) => {
+        const key = rankedChangeId(part);
+        return key ? [key] : [];
+      });
+      if (!ideas.length && !arrivals.length && !existing.some(rankedGiftId) && !changeKeys.length)
+        return row;
       const trusted = row.role === 'assistant' && row.origin === 'assistant';
       const ideaRef = trusted && ideas.length === 1 && parseBirthdayGiftReference(ideas[0]?.data);
       const arrivalRef =
         trusted && arrivals.length === 1 && parseGiftThankYouReference(arrivals[0]?.data);
-      const [idea, arrival] = await Promise.all([
+      const [idea, arrival, changes] = await Promise.all([
         ideaRef
           ? persistence.resolveBirthdayGift?.(agentId, row.id, ideaRef, now).catch(() => null)
           : null,
         arrivalRef
           ? persistence.resolveGiftThankYou?.(agentId, row.id, arrivalRef, now).catch(() => null)
           : null,
+        trusted && changeKeys.length && calendarChangeDigestEnabled(loadConfig())
+          ? persistence
+              .resolveMorningCalendarChanges?.(agentId, row.id, changeKeys, now)
+              .catch(() => [])
+          : [],
       ]);
+      const calendarChanges = new Map((changes ?? []).map(({ key, change }) => [key, change]));
+      const zone = existing.find(
+        (part) => part?.type === 'data-card' && part.data?.kind === 'briefing',
+      )?.data?.timeZone;
       const personName = (name: string) => truncateAtBoundary(name.replace(/\s+/gu, ' '), 100);
       const ideaKey = ideaRef ? morningGiftIdeaKey(ideaRef) : null;
       const thanksKey = arrivalRef ? morningGiftThanksKey(arrivalRef) : null;
@@ -633,7 +701,7 @@ async function projectPrivateGiftCards(
         : null;
       const thanksItem = arrival
         ? {
-            title: `Thank ${personName(arrival.name)} for the gift`,
+            title: `Thank $personName(arrival.name)for the gift`,
             detail:
               arrivalRef && 'emailSignalId' in arrivalRef
                 ? 'Based on the arrival you confirmed by email.'
@@ -644,6 +712,13 @@ async function projectPrivateGiftCards(
       let parts = existing.flatMap((part) => {
         if (!part || part.type === birthdayGiftPartType || part.type === giftThankYouPartType)
           return [];
+        const calendarKey = rankedChangeId(part);
+        if (calendarKey) {
+          const change = calendarChanges.get(calendarKey);
+          if (!change || placed.has(calendarKey) || typeof zone !== 'string') return [];
+          placed.add(calendarKey);
+          return [{ ...part, data: { ...part.data, ...calendarChangeCopy(change, zone, now) } }];
+        }
         const key = rankedGiftId(part);
         if (!key) return [part];
         const copy = key === ideaKey ? ideaItem : key === thanksKey ? thanksItem : null;
@@ -1199,7 +1274,7 @@ async function readSavedNotificationMessage(
       : undefined;
   }
   if (target.kind === 'answer-ready') {
-    return row.taskId && row.channelMessageId === `task-final:${row.taskId}` && row.text.trim()
+    return row.taskId && row.channelMessageId === `task-final:$row.taskId` && row.text.trim()
       ? row
       : undefined;
   }
@@ -1208,9 +1283,9 @@ async function readSavedNotificationMessage(
     if (typeof key !== 'string' || !matchesSavedNoticeText(row.parts, row.text)) return;
     const matches =
       target.kind === 'mission-report'
-        ? Boolean(row.taskId && key.startsWith(`mission:${row.taskId}:`))
+        ? Boolean(row.taskId && key.startsWith(`mission:$row.taskId:`))
         : key.startsWith('application-watch-expired:') ||
-          Boolean(row.taskId && key.startsWith(`application-confirmation-notice:${row.taskId}:`));
+          Boolean(row.taskId && key.startsWith(`application-confirmation-notice:$row.taskId:`));
     return matches ? row : undefined;
   }
   return hasSavedNotificationCard(row, target.kind) ? row : undefined;
@@ -1338,7 +1413,7 @@ export async function getChatConversationView(
   } else if (input.commitmentKey || input.shipmentCardId) {
     return null;
   }
-  const projectedRows = await projectPrivateGiftCards(
+  const projectedRows = await projectPrivateBriefingCards(
     persistence,
     agent.id,
     notificationMessage ? [notificationMessage, ...visibleRows] : visibleRows,
@@ -1446,7 +1521,7 @@ export async function getChatUpdates(
   const messages = await hydrateChatApprovals(
     store,
     toUiMessages(
-      await projectPrivateGiftCards(persistence, agent.id, visible, input.now ?? new Date()),
+      await projectPrivateBriefingCards(persistence, agent.id, visible, input.now ?? new Date()),
     ),
   );
   const refreshIds = (input.refreshIds ?? [])
@@ -1456,7 +1531,7 @@ export async function getChatUpdates(
     ? await hydrateChatApprovals(
         store,
         toUiMessages(
-          await projectPrivateGiftCards(
+          await projectPrivateBriefingCards(
             persistence,
             agent.id,
             (await persistence.listMessagesByIds(agent.id, input.conversationId, refreshIds)) ?? [],

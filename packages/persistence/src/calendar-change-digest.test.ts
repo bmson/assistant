@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   CALENDAR_DIGEST_LOOKAHEAD_MS,
   type CalendarDigestOccurrence,
+  type CalendarDigestRead,
+  currentMorningCalendarChanges,
   reconcileCalendarDigest,
+  upcomingMorningCalendarChanges,
 } from './calendar-change-digest.js';
 
 const now = Date.parse('2026-11-19T18:00:00Z');
@@ -35,6 +38,45 @@ const moved = {
 };
 
 describe('two-week calendar digest reconciliation', () => {
+  it('keeps a change at the 24-hour boundary out of ranking and binds saved details to one revision', () => {
+    const clock = new Date(now);
+    const atBoundary = new Date(now + 24 * 3_600_000).toISOString();
+    const afterBoundary = new Date(now + 24 * 3_600_000 + 1).toISOString();
+    const observation = (previousStart: string, currentStart: string): CalendarDigestRead => {
+      const previous = { ...practice.event, start: previousStart };
+      const current = { ...moved.event, start: currentStart };
+      return {
+        authority: {
+          sourceId: practice.sourceId,
+          selectionRevision: 'one',
+          calendarIds: [practice.calendarId],
+        },
+        erasureFence: null,
+        state: {
+          baseline: [],
+          changes: [
+            { previous, current, detectedAt: now, occurrence: { ...moved, event: current } },
+          ],
+        },
+      };
+    };
+    expect(upcomingMorningCalendarChanges(observation(atBoundary, afterBoundary), clock)).toEqual(
+      [],
+    );
+    expect(upcomingMorningCalendarChanges(observation(afterBoundary, atBoundary), clock)).toEqual(
+      [],
+    );
+    const far = observation(afterBoundary, moved.event.start);
+    const [first] = upcomingMorningCalendarChanges(far, clock);
+    expect(first?.key).toMatch(/^change-digest:/);
+    expect(upcomingMorningCalendarChanges(far, new Date(now + 1))).toEqual([]);
+    expect(currentMorningCalendarChanges(far, new Date(now + 1))[0]?.key).toBe(first?.key);
+    expect(
+      currentMorningCalendarChanges(observation(afterBoundary, practice.event.start), clock)[0]
+        ?.key,
+    ).not.toBe(first?.key);
+  });
+
   it('seeds the inclusive endpoint silently and groups the time and place change', () => {
     const baseline = reconcileCalendarDigest(empty, [practice], now);
     expect(baseline).toEqual({ baseline: [practice], changes: [] });
