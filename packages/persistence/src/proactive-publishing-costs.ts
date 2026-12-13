@@ -16,7 +16,11 @@ import {
   pulseNoticeMessageId,
 } from './pulse-deliveries.js';
 import type { Records } from './records.js';
-import { isWeeklyRenewalMomentKey } from './weekly-review.js';
+import {
+  isWeeklyRenewalMomentKey,
+  isWeeklyVehicleServiceKey,
+  vehicleServiceKind,
+} from './weekly-review.js';
 
 export const briefingCostReadLimit = 100;
 export const briefingCostMessageReadLimit = 2_000;
@@ -304,6 +308,7 @@ const publicationOnlyCardKinds = {
     'evening-commitment',
     'evening-delivery',
     'evening-school-closure',
+    'conference-heads-up',
   ],
 } as const;
 
@@ -313,9 +318,13 @@ export function savedScheduledCardClaims(
   return publications.flatMap(({ kind, taskId, cardKeys, canonicalPublication }) => {
     if (!canonicalPublication) return [];
     if (kind === 'weekly-review' || kind === 'weekly-renewal-lead')
-      return cardKeys
-        .filter(isWeeklyRenewalMomentKey)
-        .map((momentKey) => ({ kind: 'weekly-renewal-reminder', momentKey, hasSavedNotice: true }));
+      return cardKeys.flatMap<PulseDeliveryClaim>((momentKey) =>
+        isWeeklyRenewalMomentKey(momentKey)
+          ? [{ kind: 'weekly-renewal-reminder', momentKey, hasSavedNotice: true }]
+          : kind === 'weekly-review' && isWeeklyVehicleServiceKey(momentKey)
+            ? [{ kind: vehicleServiceKind, momentKey, hasSavedNotice: true }]
+            : [],
+      );
     if (kind !== 'morning-briefing' && kind !== 'evening-look-ahead') return [];
     return cardKeys.flatMap((momentKey) => {
       const separator = momentKey.indexOf(':');

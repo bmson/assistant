@@ -1,0 +1,114 @@
+import {
+  briefingCostReadLimit,
+  isWeeklyVehicleServiceKey,
+  type Records,
+  scheduledRatingCards,
+  vehicleServiceKind,
+} from '@assistant/persistence';
+import type { Transaction } from '@google-cloud/firestore';
+import { decodeRecord, type InstallationStore, proactiveMomentDocumentId } from './store.js';
+
+function matchesWeeklyDecision(value: unknown, week: string, messageId: string): boolean {
+  if (typeof value !== 'string') return false;
+  try {
+    const decision = JSON.parse(value) as { week?: unknown; messageId?: unknown } | null;
+    return decision?.week === week && decision.messageId === messageId;
+  } catch {
+    return false;
+  }
+}
+
+/** Vehicle-only reviews still carry the ordinary Weekly Review publication witness. */
+export async function savedWeeklyVehicleServiceKeys(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: Records['messages'],
+  publicationKey: string,
+) {
+  if (!Array.isArray(message.parts) || !(message.createdAt instanceof Date)) return [];
+  const cards = message.parts.filter(
+    (part) => part?.type === 'data-card' && isWeeklyVehicleServiceKey(part.data?.id),
+  );
+  if (!cards.length || cards.length > briefingCostReadLimit) return [];
+  const keys = cards.flatMap(({ data }) =>
+    data.kind === 'status' &&
+    typeof data.title === 'string' &&
+    data.title.trim() &&
+    cards.filter((part) => part.data.id === data.id).length === 1
+      ? [data.id as string]
+      : [],
+  );
+  if (!keys.length) return [];
+  const ids = keys.map((key) => proactiveMomentDocumentId(agentId, key));
+  const snapshots = await tx.getAll(...ids.map((id) => store.doc('proactiveMoments', id)));
+  const receipts = snapshots.map((snapshot) =>
+    decodeRecord<Records['proactiveMoments'] | undefined>(snapshot.data()),
+  );
+  let legacyCursorMatches = false;
+  if (receipts.some((receipt) => receipt && receipt.messageId === undefined)) {
+    const name = `weekly-review-v1:${agentId}`;
+    const cursor = await tx.get(store.doc('maintenanceCursors', name));
+    const decision = decodeRecord<Records['maintenanceCursors'] | undefined>(cursor.data());
+    legacyCursorMatches =
+      decision?.name === name &&
+      decision.updatedAt instanceof Date &&
+      +decision.updatedAt === +message.createdAt &&
+      matchesWeeklyDecision(decision.cursor, publicationKey.slice(-10), message.id);
+  }
+  return keys.filter((key, index) => {
+    const receipt = receipts[index];
+    return (
+      !!receipt &&
+      receipt.id === ids[index] &&
+      receipt.agentId === agentId &&
+      receipt.kind === vehicleServiceKind &&
+      receipt.momentKey === key &&
+      receipt.deliveredAt instanceof Date &&
+      +receipt.deliveredAt === +message.createdAt &&
+      (receipt.messageId === message.id || (receipt.messageId === undefined && legacyCursorMatches))
+    );
+  });
+}
+
+/** Travel feedback is attached to one confirmed combined Evening publication. */
+export async function savedEveningConferenceKeys(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: Records['messages'],
+  task: Records['tasks'],
+  publicationKey: string,
+) {
+  if (message.id !== publicationKey || !(message.createdAt instanceof Date)) return [];
+  const selected = scheduledRatingCards('evening-look-ahead', message.parts, task.id).filter(
+    ({ kind }) => kind === 'conference-heads-up',
+  );
+  const card = selected[0];
+  if (!card?.available || selected.length !== 1) return [];
+  const snapshot = await tx.get(store.doc('pulseCardRatings', message.id));
+  const binding = decodeRecord<
+    | {
+        source?: string;
+        agentId?: string;
+        taskId?: string;
+        messageId?: string;
+        deliveredAt?: Date;
+        cards?: { cardId?: unknown; eveningTravelGrantId?: unknown }[];
+      }
+    | undefined
+  >(snapshot.data());
+  if (
+    binding?.source !== 'evening-look-ahead' ||
+    binding.agentId !== agentId ||
+    binding.taskId !== task.id ||
+    binding.messageId !== message.id ||
+    !(binding.deliveredAt instanceof Date) ||
+    +binding.deliveredAt !== +message.createdAt ||
+    !Array.isArray(binding.cards)
+  )
+    return [];
+  const rows = binding.cards.filter((row) => row?.cardId === card.cardId);
+  const grant = rows[0]?.eveningTravelGrantId;
+  return rows.length === 1 && typeof grant === 'string' && grant.trim() ? [card.cardId] : [];
+}

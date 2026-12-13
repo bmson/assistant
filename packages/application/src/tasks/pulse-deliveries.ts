@@ -58,6 +58,8 @@ const labels = {
   'weekly-review': 'Weekly reviews',
   'weekly-renewal-lead': 'Three-day renewal briefings',
   'weekly-renewal-reminder': 'Three-day renewal reminders',
+  'vehicle-service': 'Vehicle maintenance',
+  'conference-heads-up': 'Evening travel conflicts',
   other: 'Other proactive kinds',
 } as const;
 

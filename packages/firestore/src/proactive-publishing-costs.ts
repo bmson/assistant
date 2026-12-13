@@ -19,6 +19,10 @@ import {
 } from './morning-briefing-phone-outcomes.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import {
+  savedEveningConferenceKeys,
+  savedWeeklyVehicleServiceKeys,
+} from './saved-scheduled-card-receipts.js';
+import {
   decodeRecord,
   documentKey,
   type InstallationStore,
@@ -142,7 +146,7 @@ export function firestoreBriefingPublicationEvidence(
               const receipts = names.length
                 ? await tx.getAll(...names.map((name) => store.doc('maintenanceCursors', name)))
                 : [];
-              const cardKeys = weekly.renewalKeys.filter((_, index) => {
+              const renewalKeys = weekly.renewalKeys.filter((_, index) => {
                 const receipt = receipts[index];
                 const cursor = decodeRecord<Records['maintenanceCursors'] | undefined>(
                   receipt?.data(),
@@ -154,12 +158,22 @@ export function firestoreBriefingPublicationEvidence(
                   +cursor.updatedAt === +message.createdAt
                 );
               });
+              const vehicleKeys =
+                weekly.kind === 'weekly-review' && !task.parentTaskId && !task.conversationId
+                  ? await savedWeeklyVehicleServiceKeys(
+                      tx,
+                      store,
+                      agentId,
+                      message,
+                      weekly.publicationKey,
+                    )
+                  : [];
               return readFirestorePublicationCosts(tx, store, {
                 kind: weekly.kind,
                 publicationKey: weekly.publicationKey,
                 messageId: message.id,
                 taskId: task.id,
-                cardKeys,
+                cardKeys: [...renewalKeys, ...vehicleKeys],
                 canonicalPublication: true,
                 noModelDispatch: true,
                 taskDone: task.status === 'done',
@@ -188,13 +202,28 @@ export function firestoreBriefingPublicationEvidence(
                     publication.publicationKey,
                   )
                 : [];
+            const conferenceKeys =
+              publication.kind === 'evening-look-ahead'
+                ? await savedEveningConferenceKeys(
+                    tx,
+                    store,
+                    agentId,
+                    message,
+                    task,
+                    publication.publicationKey,
+                  )
+                : [];
             const eveningEvidence =
               publication.kind === 'evening-look-ahead'
                 ? eveningNoModelDispatchEvidence(message.parts, task.id, task.externalEventId)
                 : 'missing';
             const costPublication = {
               ...publication,
-              cardKeys: [...publication.cardKeys, ...eveningWeatherKeys],
+              cardKeys: [
+                ...publication.cardKeys.filter((key) => !key.startsWith('conference-heads-up:')),
+                ...eveningWeatherKeys,
+                ...conferenceKeys,
+              ],
               noModelDispatch: publication.noModelDispatch || eveningEvidence === 'verified',
             };
             return eveningEvidence === 'conflicting'
