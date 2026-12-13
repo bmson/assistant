@@ -160,7 +160,7 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
     const key = momentReceiptId(agentId, 'synthetic-bill');
     const write = async (
       recordedAt: string,
-      hold: 'daily-cap' | 'kind-disabled' | null,
+      hold: 'another-pulse-card' | 'daily-cap' | 'kind-disabled' | null,
       options: { owner?: string; name?: string; key?: string } = {},
     ) => {
       const id = randomUUID();
@@ -195,13 +195,21 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
       write('2026-09-20T00:00:00Z', 'daily-cap'),
       write('2026-09-20T13:00:00Z', 'kind-disabled'),
       write('2026-09-20T14:00:00Z', null),
+      write('2026-09-20T15:00:00Z', 'another-pulse-card', { key: 'd'.repeat(64) }),
       write('2026-09-21T00:00:00Z', 'daily-cap', { key: 'a'.repeat(64) }),
       write('2026-09-20T12:00:00Z', 'daily-cap', { name: 'unrelated', key: 'b'.repeat(64) }),
       write('2026-09-20T12:00:00Z', 'daily-cap', { owner: randomUUID(), key: 'c'.repeat(64) }),
     ]);
     try {
       expect(await activity.getActivityPulseCandidates(asOf)).toEqual([
-        { label: 'Bills due', produced: 1, held: [{ label: 'Kind turned off', count: 1 }] },
+        {
+          label: 'Bills due',
+          produced: 2,
+          held: [
+            { label: 'Kind turned off', count: 1 },
+            { label: 'Another Pulse card was saved', count: 1 },
+          ],
+        },
       ]);
     } finally {
       await Promise.all(ids.map((id) => store.doc('tasks', id).delete()));

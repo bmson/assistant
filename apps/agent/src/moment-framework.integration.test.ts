@@ -392,19 +392,25 @@ describe('D1 moment framework', () => {
             people: [{ id: 'fixture-person', label: 'Family member' }],
             basis: ['attendee'],
           };
-          for (const complete of [false, true]) {
+          for (const scenario of ['partial', 'moved', 'unavailable', 'confirmed'] as const) {
             setClock(+now + 24 * HOUR);
-            const reader: NonNullable<PulseDeps['calendarReader']> = async () => ({
-              complete,
-              events: [
-                lead('Fictional work review', 8),
-                { ...lead('Fictional library pickup', 12), subjectAttribution },
-                { ...lead('Fictional family appointment', 14), subjectAttribution },
-              ].map((event) => ({
-                ...event,
-                eventId: `${event.eventId}-${complete ? 'complete' : 'partial'}`,
-              })),
-            });
+            let calls = 0;
+            const reader: NonNullable<PulseDeps['calendarReader']> = async (window) => {
+              calls++;
+              expect(window).toEqual({ timeMin: now, timeMax: new Date(+now + 6 * HOUR), agentId });
+              if (calls === 2 && scenario === 'unavailable')
+                throw new Error('Synthetic Calendar confirmation unavailable');
+              const appointmentStart = calls === 2 && scenario === 'moved' ? 240 : 14;
+              return {
+                complete: scenario !== 'partial',
+                events: [
+                  lead('Fictional work review', 8),
+                  { ...lead('Fictional library pickup', 12), subjectAttribution },
+                  { ...lead('Fictional family appointment', appointmentStart), subjectAttribution },
+                ].map((event) => ({ ...event, eventId: `${event.eventId}-${scenario}` })),
+              };
+            };
+
             const calendarTask = await scheduledTask('pulse');
             const runCalendar = () =>
               runPulse(
@@ -414,9 +420,12 @@ describe('D1 moment framework', () => {
             expect((await runCalendar()).delivered).toBe('event-lead');
             const [savedLead] = await noticesFor(calendarTask.id);
             expect(savedLead?.text).toContain(
-              complete ? 'Fictional library pickup' : 'Fictional work review',
+              scenario === 'confirmed' ? 'Fictional library pickup' : 'Fictional work review',
             );
-            expect(savedLead?.text?.includes('same household member')).toBe(complete);
+            expect(savedLead?.text?.includes('same household member')).toBe(
+              scenario === 'confirmed',
+            );
+            expect(calls).toBe(scenario === 'partial' ? 1 : 2);
             expect((await runCalendar()).delivered).toBeNull();
             const actualLead = await noticesFor(calendarTask.id);
             expect(actualLead.map(({ id }) => id)).toEqual([savedLead?.id]);

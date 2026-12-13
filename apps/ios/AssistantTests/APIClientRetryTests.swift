@@ -9722,6 +9722,63 @@ extension APIClientRetryTests {
         }
     }
 
+    @MainActor
+    func testSavedShipmentAndInvoiceReasonsAddressSeparateExactCards() async throws {
+        let model = try await notificationModel()
+        let shipment = "delivery-today:gmail:synthetic"
+        let invoice = "bill-due:" + String(repeating: "a", count: 64)
+        let conversationId = notificationSideID
+        let messageId = notificationOtherID
+        let message = ChatMessage(id: messageId, role: .assistant, parts: [shipment, invoice].map { id in
+            .init(type: "data-card", data: .object([
+                "kind": .string("proactive-alert"),
+                "category": .string("email"),
+                "id": .string(id),
+                "title": .string("Fictional notice"),
+                "pulseRatingAvailable": .bool(true),
+            ]))
+        })
+        let conversation = notificationConversation(conversationId, messages: [message])
+        StubURLProtocol.prime([.success(status: 200, body: try JSONEncoder().encode(conversation))])
+        let opened = await model.openConversation(id: conversationId)
+        XCTAssertTrue(opened)
+
+        let receipts = [shipment, invoice].map { id in
+            (id, UUID().uuidString.lowercased())
+        }
+        for (id, operation) in receipts {
+            let state = Data("""
+                {"receipt":{"revision":1,"verdict":"not_useful"},"conflict":false,
+                "feedback":{"operationId":"\(operation)","reason":"wrong_or_outdated",
+                "savedAt":"2027-01-12T19:30:00.000Z"}}
+                """.utf8)
+            StubURLProtocol.prime([.success(status: 200, body: state), .success(status: 200, body: state)])
+            let choice = PulseCardRatingChoice(verdict: .notUseful, expectedRevision: 0,
+                                               operationId: operation, reason: .wrongOrOutdated)
+            let saved = try await model.pulseCardRating(messageId: messageId, cardId: id, choice: choice)
+            let reopened = try await model.pulseCardRating(messageId: messageId, cardId: id, choice: nil)
+            XCTAssertEqual(saved?.feedback?.operationId, operation)
+            XCTAssertEqual(reopened?.feedback?.operationId, operation)
+            XCTAssertEqual(reopened?.feedback?.reason, .wrongOrOutdated)
+            XCTAssertEqual(StubURLProtocol.attempts, ["POST", "GET"])
+            for (method, url, _, body) in StubURLProtocol.requests {
+                XCTAssertEqual(url.path, "/api/mobile/v1/chat/pulse-rating")
+                XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems, [
+                    URLQueryItem(name: "conversationId", value: conversationId),
+                    URLQueryItem(name: "messageId", value: messageId),
+                    URLQueryItem(name: "cardId", value: id),
+                ])
+                if method == "POST" {
+                    let sent = try JSONDecoder().decode([String: JSONValue].self, from: body)
+                    XCTAssertEqual(sent["verdict"], .string("not_useful"))
+                    XCTAssertEqual(sent["reason"], .string("wrong_or_outdated"))
+                    XCTAssertEqual(sent["expectedRevision"], .number(0))
+                    XCTAssertEqual(sent["operationId"], .string(operation))
+                }
+            }
+        }
+    }
+
     func testApprovalAndReminderNotificationShapesAreMutuallyExclusive() throws {
         let approvalCategory = NotificationManager.approvalReviewCategory
         let reminderCategory = NotificationManager.reminderOccurrenceCategory

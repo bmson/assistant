@@ -82,7 +82,7 @@ E7’s Open items view shows commitments explicitly linked by the owner from Ope
 
 E4 invoice Snooze is in review for Firestore web Chat. The [saved-card action](target-design.md) defers a current invoice notice without changing payment state. Saved invoice cards can also open an explicitly declared payment page on the authenticated issuer's own HTTPS host.
 
-New ranked Morning Briefing cards, fired reminders and individual Evening Look-ahead alert cards on Firestore can each be rated. Not useful saves a private reason on the selected card. Activity counts eligible and rated cards by kind, including multiple cards in one briefing. Ranked gift ideas and thank-you cards also support feedback while their saved sources remain available.
+New ranked Morning Briefing cards, fired reminders and individual Evening Look-ahead alert cards on Firestore can each be rated. Not useful saves a private reason on the selected card. Eligible shipment and invoice cards keep their feedback control when showing an action receipt. Activity counts eligible and rated cards by kind, including multiple cards in one briefing. Ranked gift ideas and thank-you cards also support feedback while their saved sources remain available.
 
 Fired reminders in web and iPhone Chat offer one-hour Snooze and Mark done. The card reopens the same saved decision as the lock-screen action, shows the wake time in the owner’s time zone, and leaves the recurring schedule intact.
 
@@ -189,6 +189,8 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | Weekly audit and ranked miss stages. Authorized operating week remains open  |
 | H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Pulse holds, news ratings and saved card dismissals.                   |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
+
+When ranked Pulse saves a card, Activity shows why the other ranked candidates waited.
 
 Activity shows candidate counts for scheduled Morning Stack briefings separately from Pulse. It records which kinds were considered, which hit the briefing limit and which fell below the ranking threshold. Saved briefings retain these counts for retries.
 
