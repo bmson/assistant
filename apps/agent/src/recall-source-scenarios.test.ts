@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { assembleDiscussionFrame } from '@assistant/core/memory/discussion-frame';
 import { recallRelevantContext } from '@assistant/core/memory/recall';
-import { agents, conversations, createDb, type Db, messages } from '@assistant/db';
 import {
   embeddingSpaceKey,
   FirestoreHistoryRecallRepository,
@@ -13,14 +12,11 @@ import {
   type RecallSurfacingRepository,
 } from '@assistant/persistence';
 import { FieldValue } from '@google-cloud/firestore';
-import { eq, inArray } from 'drizzle-orm';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fuseContextCandidates } from '../../../packages/core/src/memory/context-fusion.js';
 import type { InstallationStore } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 
-const DATABASE_URL =
-  process.env.DATABASE_URL ?? 'postgres://assistant:assistant@localhost:5432/assistant';
 const space: EmbeddingSpace = {
   provider: 'offline-test',
   model: 'hashed-token',
@@ -156,122 +152,31 @@ const scenarios: Scenario[] = [
   },
 ];
 
-describe('source-grounded offline recall scenarios (actual adapters)', () => {
-  let db: Db;
-  let pgReady = false;
-  let agentId = '';
-  let foreignAgentId = '';
-  const pgConversationIds: string[] = [];
-  const pgMessageIds: string[] = [];
-  let fsStore: InstallationStore | undefined;
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+  'source-grounded offline recall scenarios (actual Firestore adapters)',
+  () => {
+    let fsStore: InstallationStore;
 
-  beforeAll(async () => {
-    if (process.env.DATABASE_URL) {
-      db = createDb(DATABASE_URL);
-      try {
-        const [agent] = await db.select().from(agents).limit(1);
-        agentId = agent?.id ?? '';
-        const [foreign] = await db
-          .insert(agents)
-          .values({
-            name: `Recall fixture ${randomUUID()}`,
-            email: `recall-${randomUUID()}@example.test`,
-            workspacePrefix: `recall-fixtures/${randomUUID()}`,
-          })
-          .returning({ id: agents.id });
-        foreignAgentId = foreign?.id ?? '';
-        pgReady = Boolean(agentId);
-      } catch {
-        pgReady = false;
-      }
-    }
-  });
-  afterAll(async () => {
-    if (pgReady) {
-      if (pgMessageIds.length) await db.delete(messages).where(inArray(messages.id, pgMessageIds));
-      if (pgConversationIds.length)
-        await db.delete(conversations).where(inArray(conversations.id, pgConversationIds));
-      if (foreignAgentId) await db.delete(agents).where(eq(agents.id, foreignAgentId));
-      await (db as unknown as { $client: { end: () => Promise<void> } }).$client.end();
-    }
-  });
-  beforeEach(() => {
-    if (process.env.FIRESTORE_EMULATOR_HOST) fsStore = emulatorStore();
-  });
-  afterEach(async () => {
-    if (pgReady) {
-      if (pgMessageIds.length) await db.delete(messages).where(inArray(messages.id, pgMessageIds));
-      if (pgConversationIds.length)
-        await db.delete(conversations).where(inArray(conversations.id, pgConversationIds));
-      pgMessageIds.length = 0;
-      pgConversationIds.length = 0;
-    }
-    if (fsStore) await disposeStore(fsStore);
-    fsStore = undefined;
-  });
+    beforeEach(() => {
+      fsStore = emulatorStore();
+    });
+    afterEach(async () => {
+      await disposeStore(fsStore);
+    });
 
-  async function actualRecall(input: {
-    adapter: 'postgres' | 'firestore';
-    scenario: Scenario;
-    ctx: { skip: () => void };
-  }) {
-    const { adapter, scenario, ctx } = input;
-    if (adapter === 'postgres' && !pgReady) return ctx.skip();
-    if (adapter === 'firestore' && !fsStore) return ctx.skip();
-    const ownerId = adapter === 'postgres' ? agentId : 'owner';
-    const sourceAgentId =
-      scenario.sourceAgent === 'foreign'
-        ? adapter === 'postgres'
-          ? foreignAgentId
-          : 'foreign-owner'
-        : ownerId;
-    const sourceConversationId = randomUUID();
-    const liveConversationPlaceholder = randomUUID();
-    const messageId = randomUUID();
-    const sourceDate = scenario.live ? liveAt : oldAt;
-    let store: Parameters<typeof recallRelevantContext>[0];
-    let surfacing: RecallSurfacingRepository;
-    const sourceMessageId = messageId;
-    if (adapter === 'postgres') {
-      const [conversation] = await db
-        .insert(conversations)
-        .values({
-          id: sourceConversationId,
-          agentId: sourceAgentId,
-          channel: 'chat',
-          trust: scenario.trust ?? 'owner',
-          title: `recall-${scenario.name}`,
-        })
-        .returning();
-      if (!conversation) throw new Error('Could not create recall scenario conversation');
-      pgConversationIds.push(conversation.id);
-      const [message] = await db
-        .insert(messages)
-        .values({
-          id: messageId,
-          conversationId: sourceConversationId,
-          role: 'user',
-          origin: 'owner',
-          text: scenario.blank ? '' : scenario.source,
-          embedding: localEmbedding(scenario.source),
-          embeddingSpaceKey: embeddingSpaceIdentityKey(space),
-          createdAt: sourceDate,
-          parts: [],
-        })
-        .returning();
-      if (!message) throw new Error('Could not create recall scenario message');
-      pgMessageIds.push(message.id);
-      store = db;
-      const { createPostgresRecallSurfacingRepository } = await import('@assistant/db');
-      surfacing = createPostgresRecallSurfacingRepository(db);
-    } else {
-      const target = fsStore;
-      if (!target) return ctx.skip();
-      const fsAgentId = sourceAgentId || 'owner';
-      await target
-        .doc('conversations', sourceConversationId)
-        .set({ id: sourceConversationId, agentId: fsAgentId, trust: scenario.trust ?? 'owner' });
-      await target.doc('messages', messageId).set({
+    async function actualRecall(scenario: Scenario) {
+      const ownerId = 'owner';
+      const sourceAgentId = scenario.sourceAgent === 'foreign' ? 'foreign-owner' : ownerId;
+      const sourceConversationId = randomUUID();
+      const liveConversationPlaceholder = randomUUID();
+      const messageId = randomUUID();
+      const sourceDate = scenario.live ? liveAt : oldAt;
+      await fsStore.doc('conversations', sourceConversationId).set({
+        id: sourceConversationId,
+        agentId: sourceAgentId,
+        trust: scenario.trust ?? 'owner',
+      });
+      await fsStore.doc('messages', messageId).set({
         id: messageId,
         conversationId: sourceConversationId,
         role: 'user',
@@ -280,138 +185,87 @@ describe('source-grounded offline recall scenarios (actual adapters)', () => {
         embedding: FieldValue.vector(localEmbedding(scenario.source)),
         embeddingSpace: embeddingSpaceKey(space),
       });
-      store = new FirestoreHistoryRecallRepository(target, space);
-      surfacing = new FirestoreRecallSurfacingRepository(target);
-    }
+      const store = new FirestoreHistoryRecallRepository(fsStore, space);
+      const surfacing: RecallSurfacingRepository = new FirestoreRecallSurfacingRepository(fsStore);
 
-    let queryText = scenario.query;
-    if (scenario.antecedent) {
-      queryText = assembleDiscussionFrame({
-        currentText: scenario.query,
-        turns: [{ role: 'user', text: scenario.antecedent }],
-      }).queryText;
-    }
-    const result = await recallRelevantContext(
-      store,
-      {
-        agentId: ownerId,
-        queryText,
-        embed: async ([text]) => [localEmbedding(text ?? '')],
-        exclude: {
-          conversationId: scenario.live ? sourceConversationId : liveConversationPlaceholder,
-          sinceCreatedAt: liveAt,
-        },
-      },
-      {
-        limit: 4,
-        minSimilarity: 0.35,
-        embeddingSpaceKey: embeddingSpaceIdentityKey(space),
-        isSuppressed: async (sourceKey, sourceRevision) =>
-          (await surfacing.suppressed(ownerId, [sourceKey], { [sourceKey]: sourceRevision })).has(
-            sourceKey,
-          ),
-      },
-    );
-    const fused = fuseContextCandidates(result.rankedContext ?? [], { limit: 4, maxBytes: 1000 });
-    return {
-      result,
-      fused,
-      surfacing,
-      agentId: ownerId,
-      sourceConversationId,
-      messageId: sourceMessageId,
-    };
-  }
-
-  for (const adapter of ['postgres', 'firestore'] as const) {
-    describe(adapter, () => {
-      for (const scenario of scenarios) {
-        it(scenario.name, async (ctx) => {
-          const outcome = await actualRecall({ adapter, scenario, ctx });
-          if (!outcome) return;
-          expect(Boolean(outcome.fused.block)).toBe(scenario.expected);
-          if (scenario.expected) {
-            expect(outcome.fused.sources.length).toBeGreaterThan(0);
-            expect(
-              outcome.fused.sources.every((source) => source.surfaceKey && source.sourceRevision),
-            ).toBe(true);
-          } else {
-            expect(outcome.fused.sources).toEqual([]);
-          }
-        });
+      let queryText = scenario.query;
+      if (scenario.antecedent) {
+        queryText = assembleDiscussionFrame({
+          currentText: scenario.query,
+          turns: [{ role: 'user', text: scenario.antecedent }],
+        }).queryText;
       }
+      const result = await recallRelevantContext(
+        store,
+        {
+          agentId: ownerId,
+          queryText,
+          embed: async ([text]) => [localEmbedding(text ?? '')],
+          exclude: {
+            conversationId: scenario.live ? sourceConversationId : liveConversationPlaceholder,
+            sinceCreatedAt: liveAt,
+          },
+        },
+        {
+          limit: 4,
+          minSimilarity: 0.35,
+          embeddingSpaceKey: embeddingSpaceIdentityKey(space),
+          isSuppressed: async (sourceKey, sourceRevision) =>
+            (await surfacing.suppressed(ownerId, [sourceKey], { [sourceKey]: sourceRevision })).has(
+              sourceKey,
+            ),
+        },
+      );
+      const fused = fuseContextCandidates(result.rankedContext ?? [], { limit: 4, maxBytes: 1000 });
+      return { result, fused, surfacing, store, agentId: ownerId, messageId };
+    }
 
-      it('enforces current-version mute and allows a newer source revision', async (ctx) => {
-        const scenario: Scenario = {
-          name: 'revision suppression',
-          query: 'changed source revision garden plan',
-          source: 'changed source revision garden plan',
-          expected: true,
-        };
-        const first = await actualRecall({ adapter, scenario, ctx });
-        if (!first) return;
-        const source = first.result.sources[0];
-        if (!source?.surfaceKey || !source.sourceRevision)
-          throw new Error('Missing recall provenance');
-        await first.surfacing.recordSurfaced({
-          agentId: first.agentId,
-          messageId: first.messageId,
-          refs: [
-            { sourceKey: source.surfaceKey, sourceRevision: source.sourceRevision, kind: 'chat' },
-          ],
-        });
-        await first.surfacing.setSuppressed({
-          agentId: first.agentId,
-          sourceKey: source.surfaceKey,
-          expectedSourceRevision: source.sourceRevision,
-          suppressed: true,
-        });
-        if (adapter === 'firestore' && !fsStore) return ctx.skip();
-        const recallStore: Parameters<typeof recallRelevantContext>[0] =
-          adapter === 'postgres'
-            ? db
-            : new FirestoreHistoryRecallRepository(fsStore as InstallationStore, space);
-        const hidden = await recallRelevantContext(
-          // actualRecall seeded and returned the exact same actual repository.
-          recallStore,
-          {
-            agentId: first.agentId,
-            queryText: scenario.query,
-            embed: async ([text]) => [localEmbedding(text ?? '')],
-            exclude: { conversationId: randomUUID(), sinceCreatedAt: liveAt },
-          },
-          {
-            minSimilarity: 0.35,
-            embeddingSpaceKey: embeddingSpaceIdentityKey(space),
-            isSuppressed: async (key, revision) =>
-              (await first.surfacing.suppressed(first.agentId, [key], { [key]: revision })).has(
-                key,
-              ),
-          },
-        );
-        expect(hidden.block).toBe('');
-        const revised = 'changed source revision garden plan latest';
-        if (adapter === 'postgres') {
-          await db
-            .update(messages)
-            .set({
-              text: revised,
-              embedding: localEmbedding(revised),
-              embeddingSpaceKey: embeddingSpaceIdentityKey(space),
-            })
-            .where(eq(messages.id, first.messageId));
+    for (const scenario of scenarios) {
+      it(scenario.name, async () => {
+        const outcome = await actualRecall(scenario);
+        expect(Boolean(outcome.fused.block)).toBe(scenario.expected);
+        if (scenario.expected) {
+          expect(outcome.fused.sources.length).toBeGreaterThan(0);
+          expect(
+            outcome.fused.sources.every((source) => source.surfaceKey && source.sourceRevision),
+          ).toBe(true);
         } else {
-          await fsStore?.doc('messages', first.messageId).update({
-            text: revised,
-            embedding: FieldValue.vector(localEmbedding(revised)),
-            embeddingSpace: embeddingSpaceKey(space),
-          });
+          expect(outcome.fused.sources).toEqual([]);
         }
-        const visible = await recallRelevantContext(
-          recallStore,
+      });
+    }
+
+    it('enforces current-version mute and allows a newer source revision', async () => {
+      const scenario: Scenario = {
+        name: 'revision suppression',
+        query: 'changed source revision garden plan',
+        source: 'changed source revision garden plan',
+        expected: true,
+      };
+      const first = await actualRecall(scenario);
+      const source = first.result.sources[0];
+      if (!source?.surfaceKey || !source.sourceRevision)
+        throw new Error('Missing recall provenance');
+      await first.surfacing.recordSurfaced({
+        agentId: first.agentId,
+        messageId: first.messageId,
+        refs: [
+          { sourceKey: source.surfaceKey, sourceRevision: source.sourceRevision, kind: 'chat' },
+        ],
+      });
+      await first.surfacing.setSuppressed({
+        agentId: first.agentId,
+        sourceKey: source.surfaceKey,
+        expectedSourceRevision: source.sourceRevision,
+        suppressed: true,
+      });
+      const recall = (queryText: string) =>
+        recallRelevantContext(
+          // actualRecall seeded and returned the exact same actual repository.
+          first.store,
           {
             agentId: first.agentId,
-            queryText: revised,
+            queryText,
             embed: async ([text]) => [localEmbedding(text ?? '')],
             exclude: { conversationId: randomUUID(), sinceCreatedAt: liveAt },
           },
@@ -424,8 +278,14 @@ describe('source-grounded offline recall scenarios (actual adapters)', () => {
               ),
           },
         );
-        expect(visible.block).toContain('latest');
+      expect((await recall(scenario.query)).block).toBe('');
+      const revised = 'changed source revision garden plan latest';
+      await fsStore.doc('messages', first.messageId).update({
+        text: revised,
+        embedding: FieldValue.vector(localEmbedding(revised)),
+        embeddingSpace: embeddingSpaceKey(space),
       });
+      expect((await recall(revised)).block).toContain('latest');
     });
-  }
-});
+  },
+);

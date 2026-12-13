@@ -4,14 +4,7 @@ import { getChatConversationView } from '@assistant/application/chat';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { executeTask, type ModelRouter } from '@assistant/core';
 import { resetQueueNotifierForTest } from '@assistant/core/queue';
-import {
-  agents,
-  createDb,
-  createPostgresApplicationChatPersistence,
-  createPostgresExecutionPersistence,
-  type Db,
-} from '@assistant/db';
-import { assertAllocatedTestTarget } from '@assistant/db/test-target';
+import type { Db } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
   FirestoreApplicationChatPersistence,
@@ -23,7 +16,6 @@ import {
   registerCalendarReadTools,
   registerGmailTools,
 } from '@assistant/tools/modules/google';
-import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { calendarCivilBoundary } from '../../../packages/core/src/workflow/calendar-read-window.js';
 import {
@@ -299,14 +291,14 @@ const firestoreEnabled = /^(127\.0\.0\.1|localhost):\d+$/.test(
   process.env.FIRESTORE_EMULATOR_HOST ?? '',
 );
 
-describe.each(['postgres', 'firestore'] as const)('F7 ordinary chat using %s', (driver) => {
+describe('F7 ordinary chat using Firestore', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     resetConfigForTest();
     resetQueueNotifierForTest();
   });
 
-  it.skipIf(driver === 'firestore' && !firestoreEnabled).each([
+  it.skipIf(!firestoreEnabled).each([
     {
       label: 'complete school answer',
       question: schoolQuestion,
@@ -365,57 +357,25 @@ describe.each(['postgres', 'firestore'] as const)('F7 ordinary chat using %s', (
       vi.stubEnv('QUEUE_DRIVER', 'local');
       resetQueueNotifierForTest();
       const now = new Date();
-      const store = driver === 'firestore' ? emulatorStore(() => new Date(now)) : undefined;
-      let db = unavailableDb;
-      if (driver === 'postgres') {
-        const databaseUrl = process.env.DATABASE_URL;
-        assertAllocatedTestTarget({
-          databaseUrl,
-          testDatabaseUrl: process.env.TEST_DATABASE_URL,
-          token: process.env.ASSISTANT_TEST_TARGET_TOKEN,
-          kind: 'standard',
-        });
-        if (!databaseUrl) throw new Error('Missing disposable test database');
-        db = createDb(databaseUrl);
-      }
-      let restoreOwner: (() => Promise<unknown>) | undefined;
+      const store = emulatorStore(() => new Date(now));
+      const db = unavailableDb;
       try {
-        const agentId = store
-          ? randomUUID()
-          : (await createPostgresApplicationChatPersistence(db).resolveAgent()).id;
-        if (store) {
-          await store.doc('agents', agentId).set({
-            id: agentId,
-            name: 'Synthetic F7 owner',
-            email: 'owner@example.test',
-            timezone: timeZone,
-            locale: test.locale ?? 'en',
-          });
-          await seedBudget(store);
-        } else {
-          const [prior] = await db.select().from(agents).where(eq(agents.id, agentId));
-          if (!prior) throw new Error('Missing disposable owner');
-          await db
-            .update(agents)
-            .set({ timezone: timeZone, locale: test.locale ?? 'en' })
-            .where(eq(agents.id, agentId));
-          restoreOwner = () =>
-            db
-              .update(agents)
-              .set({ timezone: prior.timezone, locale: prior.locale })
-              .where(eq(agents.id, agentId));
-        }
-        const chat = store
-          ? new FirestoreApplicationChatPersistence(store, agentId)
-          : createPostgresApplicationChatPersistence(db);
-        const persistence = store
-          ? createFirestoreExecutionPersistence(store, agentId, space)
-          : createPostgresExecutionPersistence(db);
+        const agentId = randomUUID();
+        await store.doc('agents', agentId).set({
+          id: agentId,
+          name: 'Synthetic F7 owner',
+          email: 'owner@example.test',
+          timezone: timeZone,
+          locale: test.locale ?? 'en',
+        });
+        await seedBudget(store);
+        const chat = new FirestoreApplicationChatPersistence(store, agentId);
+        const persistence = createFirestoreExecutionPersistence(store, agentId, space);
         const config = loadConfig({
           NODE_ENV: 'test',
-          PERSISTENCE_DRIVER: driver,
+          PERSISTENCE_DRIVER: 'firestore',
           FIRESTORE_AGENT_ID: agentId,
-          ASSISTANT_WORKSPACE_ID: store?.installationId ?? 'synthetic-f7',
+          ASSISTANT_WORKSPACE_ID: store.installationId,
           FIRESTORE_EMBEDDING_SPACE: JSON.stringify(space),
           OPENROUTER_API_KEY: 'synthetic',
           QUEUE_DRIVER: 'local',
@@ -582,11 +542,7 @@ describe.each(['postgres', 'firestore'] as const)('F7 ordinary chat using %s', (
           expect(result.outcome).toBe('needs_attention');
         }
       } finally {
-        if (store) await disposeStore(store);
-        else {
-          await restoreOwner?.();
-          await db.$client.end();
-        }
+        await disposeStore(store);
       }
     },
     40_000,
