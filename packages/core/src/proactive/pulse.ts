@@ -90,6 +90,7 @@ import { listSituationPacks, type SituationPackView } from '../situations.js';
 import type {
   BriefingCalendarEvent,
   BriefingCalendarReader,
+  BriefingCalendarWindow,
   CalendarEventReader,
 } from '../workflow/briefing.js';
 import { canonicalEventIdentity } from '../workflow/calendar-occurrence-identity.js';
@@ -1722,27 +1723,31 @@ export async function runPulse(
 
     // A calendar failure degrades to "no event moments", exactly as it does in
     // the briefing: a provider outage must not cost the owner the mail half.
-    const calendar = deps.calendarReader
-      ? await deps
-          .calendarReader({
+    const readCalendar = async () => {
+      try {
+        return (
+          (await deps.calendarReader?.({
             timeMin: now,
             timeMax: momentHorizonEnd(now, 'interrupt'),
             agentId: agent.id,
+          })) ?? null
+        );
+      } catch (err) {
+        console.error('pulse: calendar read failed', err);
+        return null;
+      }
+    };
+    const scoreCalendar = (window: BriefingCalendarWindow | null, allowOverlaps = true) =>
+      window
+        ? salientEvents(window.events, {
+            timeZone: agent.timezone,
+            selfEmails: [config.OWNER_EMAIL, agent.email],
+            explicitHourReasons: rankingDedupeV2,
+            verifiedSubjectConflicts: allowOverlaps && rankingDedupeV2 && window.complete,
           })
-          .catch((err) => {
-            console.error('pulse: calendar read failed', err);
-            return null;
-          })
-      : null;
-
-    const salient = calendar
-      ? salientEvents(calendar.events, {
-          timeZone: agent.timezone,
-          selfEmails: [loadConfig().OWNER_EMAIL, agent.email],
-          explicitHourReasons: rankingDedupeV2,
-          verifiedSubjectConflicts: rankingDedupeV2 && calendar.complete,
-        })
-      : [];
+        : [];
+    const calendar = await readCalendar();
+    const salient = scoreCalendar(calendar);
 
     // Change detection runs ONLY inside the branch where the read is known to
     // have succeeded. `calendar` is `null` on a failed read (caught above);
@@ -1925,7 +1930,6 @@ export async function runPulse(
           return null;
         })
       : null);
-    const selectedLeads = eventLeadMoments(salient, now, rankingDedupeV2, true);
     const bookings = opts.awarenessScheduleId
       ? []
       : await store.tripBookings?.(agent.id).catch(() => {
@@ -1936,6 +1940,29 @@ export async function runPulse(
       const moment = tripPackMoment(booking, agent.id, agent.timezone, now);
       return moment ? [moment] : [];
     });
+    let leadCalendar = calendar;
+    let selectedLeads = eventLeadMoments(salient, now, rankingDedupeV2, true);
+    const overlapEvents = new Set(
+      salient
+        .filter(({ verifiedHouseholdOverlap }) => verifiedHouseholdOverlap)
+        .map(({ event }) => event),
+    );
+    if (
+      selectedLeads.some(
+        ({ eventLeadSource }) => eventLeadSource && overlapEvents.has(eventLeadSource),
+      )
+    ) {
+      // Other producer reads may have allowed the second event or its authority to
+      // change. Reconfirm the bounded window before claiming shared consequence.
+      await deps.heartbeat?.();
+      leadCalendar = await readCalendar();
+      selectedLeads = eventLeadMoments(
+        scoreCalendar(leadCalendar ?? calendar, leadCalendar !== null),
+        now,
+        rankingDedupeV2,
+        true,
+      );
+    }
     const candidates: PulseMoment[] = [
       ...packMoments,
       ...tripPacks,
@@ -1943,7 +1970,7 @@ export async function runPulse(
       ...(opts.awarenessScheduleId
         ? selectedLeads.filter(
             ({ eventLeadSource: event }) =>
-              calendar?.complete &&
+              leadCalendar?.complete &&
               event &&
               event.status === 'confirmed' &&
               canonicalEventIdentity(event) &&
@@ -1967,7 +1994,7 @@ export async function runPulse(
     ];
     if (opts.awarenessScheduleId)
       result.groundedCoverage = {
-        calendar: calendar ? (calendar.complete ? 'complete' : 'partial') : 'unavailable',
+        calendar: leadCalendar ? (leadCalendar.complete ? 'complete' : 'partial') : 'unavailable',
         mail: !deps.emailThreadReader
           ? 'unavailable'
           : partialMail || observed.length > MAIL_REFRESH_LIMIT
@@ -2037,12 +2064,12 @@ export async function runPulse(
     const auditAttempt: Omit<PulseAuditReadback, 'at' | 'eventLeadPreference'> = {
       held: heldBy === 'daily-cap' || heldBy === 'min-gap',
       coverage:
-        calendar?.complete && heldBy !== 'stale-source'
+        leadCalendar?.complete && heldBy !== 'stale-source'
           ? ('complete' as const)
-          : calendar === null && deps.calendarReader
+          : leadCalendar === null && deps.calendarReader
             ? ('failed' as const)
             : ('unknown' as const),
-      events: calendar?.events ?? [],
+      events: leadCalendar?.events ?? [],
       selected: selectedLeads.map((candidate) => candidate.key),
       disabledKeys,
       ...(deps.weeklyCommitmentObserver
