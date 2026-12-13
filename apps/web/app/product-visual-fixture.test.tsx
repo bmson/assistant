@@ -615,11 +615,28 @@ vi.mock('@/lib/task-activity', () => ({
   getActivityMorningStackCandidates: async () => [
     { label: 'Morning calendar cards', produced: 8, capacityHeld: 1, scoreHeld: 0 },
   ],
+  getActivityEveningCandidates: async () =>
+    state.empty
+      ? []
+      : [{ label: 'Evening commitments', produced: 3, sectionLimitHeld: 1, sourceChangedHeld: 1 }],
   getActivityPulseCandidates: async () =>
     state.empty
       ? []
       : [{ label: 'Commitments due', produced: 2, held: [{ label: 'Kind turned off', count: 1 }] }],
-  getActivityWatchTelemetry: async () => ({ matches: [], suggestions: null }),
+  getActivityWatchTelemetry: async () => ({
+    matches: [],
+    suggestions: state.empty
+      ? null
+      : {
+          produced: 3,
+          delivered: 2,
+          dismissed: 1,
+          knownCost: 1,
+          reportedMicros: 17_000,
+          estimatedMicros: 0,
+          unknownCost: 1,
+        },
+  }),
   getActivityPulsePhoneHolds: async () => ({ total: 0, byKind: [] }),
   getActivityPulseCardRatings: async () => [],
   getActivityPlanReviewDismissals: async () =>
@@ -1359,6 +1376,14 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   expect(html.replaceAll('<!-- -->', '')).toContain(
     'Morning calendar cards · 8 produced · 1 held (briefing limit)',
   );
+  const text = html.replaceAll('<!-- -->', '');
+  expect(text).toContain(
+    'Evening commitments · 3 produced · 1 held (section limit) · 1 held (source changed before saving)',
+  );
+  expect(text).toContain('Email watch suggestions');
+  expect(text).toContain('3 produced · 2 delivered in Chat · 1 dismissed');
+  expect(text).toContain('$0.017000 model cost per priced suggestion');
+  expect(text).toContain('1 with unknown model cost');
   expect(html).toContain('Phone alerts held');
 });
 
