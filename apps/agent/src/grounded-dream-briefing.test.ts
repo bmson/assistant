@@ -155,10 +155,10 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             }),
           },
         );
-        const confirmedBirthday = async (day: number) => {
+        const confirmedBirthday = async (day: number, name = `Studio Fixture ${day}`) => {
           const person = {
             id: randomUUID(),
-            name: `Studio Fixture ${day}`,
+            name,
             identityAuthority: 'owner' as const,
           };
           const birthday = {
@@ -2194,6 +2194,50 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             expect(await pulseCardRating(chat, repository, order.target, operation)).toEqual(
               order.voted,
             );
+            const otherBirthday = await confirmedBirthday(25, 'Lighthouse Fixture');
+            const currentAuthority = (target: BirthdayGiftReference) =>
+              store.db.runTransaction(
+                (tx) =>
+                  readFirestoreBirthdayOrderFeedbackAuthority(
+                    store,
+                    tx,
+                    agentId,
+                    target,
+                    deliveredAt,
+                    clock,
+                  ),
+                { readOnly: true },
+              );
+            const otherAuthority = await currentAuthority({
+              ...gift,
+              contactId: otherBirthday.contactId,
+              occasionId: otherBirthday.id,
+            });
+            if (!otherAuthority) throw new Error('Missing distinct owned order authority');
+            const ratingRef = store.doc('pulseCardRatings', order.target.messageId);
+            await ratingRef.update(
+              encodeRecord({
+                cards: cards.map((card) =>
+                  card.cardId === order.target.cardId
+                    ? {
+                        ...card,
+                        morningSourceProof: {
+                          ...card.morningSourceProof,
+                          gift: otherAuthority.reference,
+                        },
+                      }
+                    : card,
+                ),
+              }),
+            );
+            expect(await pulseCardRating(chat, repository, order.target, operation)).toBeNull();
+            expect(
+              await pulseCardRating(chat, repository, overflowTarget(birthdayRow.cardId)),
+            ).not.toBeNull();
+            await ratingRef.update({ cards });
+            expect(await pulseCardRating(chat, repository, order.target, operation)).toEqual(
+              order.voted,
+            );
             await editor.forgetMemory(gift.memoryId);
             expect(await pulseCardRating(chat, repository, order.target, operation)).toBeNull();
             expect(
@@ -2208,18 +2252,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 subjectContactId: orderBirthday.contactId,
               }),
             ).toEqual({});
-            const replacement = await store.db.runTransaction(
-              (tx) =>
-                readFirestoreBirthdayOrderFeedbackAuthority(
-                  store,
-                  tx,
-                  agentId,
-                  gift,
-                  deliveredAt,
-                  clock,
-                ),
-              { readOnly: true },
-            );
+            const replacement = await currentAuthority(gift);
             expect(replacement?.reference.memoryId).toEqual(expect.any(String));
             expect(replacement?.reference.memoryId).not.toBe(gift.memoryId);
             expect(await pulseCardRating(chat, repository, order.target)).toBeNull();
@@ -2240,6 +2273,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 originalAuthority: gift,
                 replacementAuthority: replacement?.reference,
                 independentShippingCardId: birthdayRow.cardId,
+                deniedOtherOwnedAuthority: otherAuthority.reference,
               }),
             );
             await store.doc('occasions', birthday.id).update({ ownerConfirmed: false });

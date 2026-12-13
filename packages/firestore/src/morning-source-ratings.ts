@@ -1,6 +1,7 @@
 import {
   type BirthdayGiftReference,
   type BirthdayReminder,
+  birthdayGiftOrderTarget,
   birthdayReminderIsCurrent,
   birthdayStackLeadMomentKey,
   currentSchoolDeadlineCandidates,
@@ -9,6 +10,7 @@ import {
   type Records,
   type SchoolDeadlineCandidate,
   sameBirthdayGift,
+  sameBirthdayGiftTarget,
   savedMorningStackParts,
   schoolDeadlineMomentKey,
 } from '@assistant/persistence';
@@ -259,6 +261,8 @@ export async function liveMorningSourceRatingKeys(
         );
       if (!current) return null;
       if (proof.kind === 'gift-ship-by') return cardId;
+      if (!proof.gift || !sameBirthdayGiftTarget(birthdayGiftOrderTarget(reminder), proof.gift))
+        return null;
       const gift = await readFirestoreBirthdayOrderFeedbackAuthority(
         store,
         tx,
