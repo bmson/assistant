@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getChatConversationView, pulseCardRating } from '@assistant/application/chat';
+import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import { profileMemoryCommands } from '@assistant/application/profile';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { type ExecutorDeps, executeTask, runBriefing } from '@assistant/core';
@@ -63,6 +64,7 @@ import {
   type SavedCommitmentCardTarget,
   savedCommitmentCardBinding,
   savedMorningStackParts,
+  savedOrdinaryMorningCommitmentRatingRows,
 } from '@assistant/persistence';
 import { and, eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
@@ -1774,6 +1776,27 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           if (!completeRow || !wakeRow || !independentRow)
             throw new Error('Missing ordinary commitment fixture');
           const exact = targetFor(completeRow.id);
+          const ratingRepository = store ? new FirestorePulseCardRatingRepository(store) : null;
+          const ordinaryFeedback = savedOrdinaryMorningCommitmentRatingRows(
+            Array.isArray(saved) ? saved : [],
+            ordinaryPublished.task.id,
+          );
+          const expectedIds = ordinary.map(({ id }) => targetFor(id).cardId);
+          expect(new Set(ordinaryFeedback?.rows.map(({ cardId }) => cardId))).toEqual(
+            new Set(expectedIds),
+          );
+          expect(ordinaryFeedback?.marker).toEqual(
+            store ? expect.arrayContaining(expectedIds) : undefined,
+          );
+          const rate = (
+            target: SavedCommitmentCardTarget,
+            choice?: Parameters<typeof pulseCardRating>[3],
+          ) => (ratingRepository ? pulseCardRating(chat, ratingRepository, target, choice) : null);
+          if (store)
+            expect(await rate(exact)).toEqual({
+              receipt: { verdict: null, revision: 0 },
+              conflict: false,
+            });
           expect(await action(exact)).toEqual({ status: 'active', canSnooze: true });
           const foreignOwner = randomUUID();
           if (!store) {
@@ -1792,6 +1815,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           const snoozed = await action(exact, 'snooze');
           expect(snoozed).toMatchObject({ status: 'snoozed', canDone: true });
           expect(await action(exact)).toEqual(snoozed);
+          if (store) expect(await rate(exact)).toMatchObject({ receipt: { revision: 0 } });
           const closed = await action(exact, 'done');
           expect(closed).toMatchObject({ status: 'done', receipt: { id: completeRow.id } });
           expect(await action(exact, 'done')).toEqual(closed);
@@ -1856,6 +1880,118 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               .where(eq(messages.id, wakeRow.sourceMessageId));
           expect(await action(wakeTarget)).toBeNull();
           expect(await action(wakeTarget, 'snooze')).toBeNull();
+          if (store) {
+            const choice = {
+              operationId: randomUUID(),
+              expectedRevision: 0,
+              verdict: 'not_useful',
+              reason: 'already_knew',
+            } as const;
+            expect(await rate({ ...exact, conversationId: randomUUID() }, choice)).toBeNull();
+            expect(
+              await ratingRepository?.rating({ ...exact, agentId: foreignOwner }, choice),
+            ).toBeNull();
+            expect(await rate(exact, { ...choice, reason: undefined })).toBeNull();
+            expect(await rate(wakeTarget, choice)).toBeNull();
+            const rated = await rate(exact, choice);
+            expect(rated).toMatchObject({
+              receipt: { revision: 1, verdict: 'not_useful' },
+              feedback: { operationId: choice.operationId, reason: choice.reason },
+              conflict: false,
+            });
+            expect(await rate(exact)).toEqual(rated);
+            expect(await rate(exact, choice)).toEqual(rated);
+            expect(await rate(exact, { ...choice, operationId: randomUUID() })).toMatchObject({
+              receipt: rated?.receipt,
+              feedback: rated?.feedback,
+              conflict: true,
+            });
+            expect(await rate(independent)).toMatchObject({
+              receipt: { revision: 0, verdict: null },
+            });
+            expect(await action(exact)).toEqual(closed);
+
+            const savedBinding = await store.doc('pulseCardRatings', exact.messageId).get();
+            const deliveredAt = decodeRecord<{ deliveredAt?: Date }>(
+              savedBinding.data(),
+            )?.deliveredAt;
+            if (!(deliveredAt instanceof Date)) throw new Error('Missing rating delivery time');
+            const savedRows = savedBinding.get('cards');
+            expect(savedRows).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({
+                  cardId: exact.cardId,
+                  revision: 1,
+                  ordinaryCommitmentRevision: expect.stringMatching(/^[a-f0-9]{64}$/),
+                  feedback: expect.objectContaining({ operationId: choice.operationId }),
+                }),
+              ]),
+            );
+            const read = firestorePulseCardRatings(store);
+            const until = new Date(+clock + 1);
+            expect(
+              (
+                await read({
+                  agentId,
+                  since: deliveredAt,
+                  until,
+                  limit: 100,
+                  source: 'morning-stack',
+                })
+              ).filter(({ kind }) => kind === 'commitment-due'),
+            ).toEqual([]);
+            const activity = await pulseCardRatingsView(read, agentId, until);
+            expect(activity).toContainEqual({
+              label: 'Commitments due',
+              eligible: 2,
+              rated: 1,
+              useful: 0,
+            });
+            expect(JSON.stringify(activity)).not.toContain(choice.reason);
+
+            const ordinaryIndex = ordinaryFeedback?.index;
+            if (!Array.isArray(saved) || ordinaryIndex === undefined)
+              throw new Error('Missing saved briefing envelope');
+            const envelopeRef = store.doc('messages', exact.messageId);
+            const envelope = saved[ordinaryIndex];
+            const sections = envelope.data.sections;
+            const commitmentSection = sections.find(
+              ({ type, title }: { type: unknown; title: unknown }) =>
+                type === 'attention' && title === 'Commitments to follow through',
+            );
+            await envelopeRef.update(
+              encodeRecord({
+                parts: saved.map((part, index) =>
+                  index === ordinaryIndex
+                    ? {
+                        ...envelope,
+                        data: { ...envelope.data, sections: [...sections, commitmentSection] },
+                      }
+                    : part,
+                ),
+              }),
+            );
+            expect(await rate(exact, choice)).toBeNull();
+            await envelopeRef.update(encodeRecord({ parts: saved }));
+            const commitmentRef = store.doc('commitments', completeRow.id);
+            await commitmentRef.update({ title: 'A different studio errand' });
+            expect(await rate(exact, choice)).toBeNull();
+            expect(await rate(independent)).toMatchObject({ receipt: { revision: 0 } });
+            expect(
+              (await store.doc('pulseCardRatings', exact.messageId).get()).get('cards'),
+            ).toEqual(savedRows);
+            console.info(
+              'E4_ORDINARY_COMMITMENT_RATING_READBACK',
+              JSON.stringify({
+                agentId,
+                taskId: ordinaryPublished.task.id,
+                target: exact,
+                rated,
+                activity,
+                rankedCommitmentVotes: [],
+              }),
+            );
+          }
           console.info(
             'E4_ORDINARY_COMMITMENT_READBACK',
             JSON.stringify({

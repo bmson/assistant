@@ -1,6 +1,10 @@
 import { billNoticeCardId, billNoticeSnoozeMs, billNoticeSnoozeReceipt } from './bill-notice.js';
 import { morningGiftIdeaKey, storedBirthdayGiftReference } from './birthday-gift-idea.js';
 import { isMorningCalendarChangeKey } from './calendar-change-digest.js';
+import {
+  MORNING_COMMITMENT_SECTION,
+  morningCommitmentRowAction,
+} from './commitment-card-actions.js';
 import { type CommitmentReminderDecision, commitmentCardBinding } from './commitment-resolution.js';
 import {
   COMMITMENT_NOTIFICATION_SNOOZE_MS,
@@ -210,6 +214,42 @@ export function rankedMorningRatingCards(parts: unknown, taskId: string) {
       },
     ];
   });
+}
+
+/** Ordinary rows live in the briefing envelope and never enter the ranked stack. */
+export function savedOrdinaryMorningCommitmentRatingRows(
+  parts: readonly unknown[],
+  taskId: string,
+) {
+  const stack = savedMorningStackParts(parts, taskId);
+  if (!stack || !Array.isArray(stack.sections)) return null;
+  const index = stack.firstCardIndex - 1;
+  const { data } = parts[index] as { data: Record<string, unknown> };
+  if (data.review === 'weekly' || data.presentation != null) return null;
+  const sections = stack.sections.filter(
+    (section) => section?.type === 'attention' && section.title === MORNING_COMMITMENT_SECTION,
+  );
+  const [section] = sections;
+  if (sections.length !== 1 || !Array.isArray(section.items) || section.items.length > 5)
+    return null;
+  const counts = new Map<string, number>();
+  const count = (id: unknown) => {
+    if (typeof id === 'string') counts.set(id, (counts.get(id) ?? 0) + 1);
+  };
+  for (const part of parts as ({ type?: unknown; data?: { id?: unknown } } | null)[]) {
+    if (part?.type === 'data-card') count(part.data?.id);
+  }
+  for (const section of stack.sections) {
+    if (!Array.isArray(section?.items)) continue;
+    for (const item of section.items) count(item?.commitmentAction?.cardId);
+  }
+  const items: readonly ({ title?: unknown; commitmentAction?: unknown } | null)[] = section.items;
+  const rows = items.flatMap((item) => {
+    if (typeof item?.title !== 'string' || !item.title.trim()) return [];
+    const parsed = morningCommitmentRowAction.safeParse(item.commitmentAction);
+    return parsed.success && counts.get(parsed.data.cardId) === 1 ? [parsed.data] : [];
+  });
+  return { rows, index, marker: data.ordinaryCommitmentRatingIds };
 }
 
 const eveningCards = {
