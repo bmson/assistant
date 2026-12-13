@@ -207,6 +207,11 @@ export function notificationOutboxDeliveryKey(agentId: string, deliveryKey: stri
   return notificationDeliveryKey('outbox', agentId, deliveryKey);
 }
 
+/** The whole saved Morning Briefing owns one notification, including the shipment variant. */
+export function morningBriefingNotificationKey(taskId: string, messageId: string): string {
+  return notificationDeliveryKey('morning-briefing', taskId, messageId);
+}
+
 /** Stable dashboard message identity for one durable outbox leg, shared with erasure cleanup. */
 export function notificationDashboardMessageId(
   agentId: string,

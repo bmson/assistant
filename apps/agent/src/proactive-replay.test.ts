@@ -32,6 +32,7 @@ import {
   FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
   firestoreBillNotice,
+  firestoreBriefingPublicationEvidence,
   firestoreDeliveryNotice,
   readFirestoreRenewalSource,
 } from '@assistant/firestore';
@@ -48,7 +49,11 @@ import {
   type ExecutionPersistence,
   emailIngestReadable,
   matchesCommitmentDueOccurrence,
+  morningBriefingNotificationKey,
+  notificationDeliveryKey,
   notificationLeg,
+  notificationOutboxDeliveryKey,
+  notificationOutboxLegId,
   practiceChangeFromMail,
   prepareRenewalSignal,
   type Records,
@@ -244,13 +249,15 @@ describe('frozen proactive replay', () => {
             await store.doc('agents', agentId).set(encodeRecord(owner));
             persistence = createFirestoreExecutionPersistence(store, agentId, SPACE);
           }
-          const pushChannel = (apns: ApnsClient) => ({
+          const pushChannel = (apns: ApnsClient, deviceCount = 1) => ({
             apns,
             owner: async () => owner,
             devices: {
-              listActive: async () => [
-                { token: 'fictional-device', environment: 'sandbox' as const },
-              ],
+              listActive: async () =>
+                ['fictional-device', 'fictional-device-two'].slice(0, deviceCount).map((token) => ({
+                  token,
+                  environment: 'sandbox' as const,
+                })),
               invalidate: async () => {},
             },
             notificationOutbox: persistence.notificationOutbox,
@@ -263,12 +270,13 @@ describe('frozen proactive replay', () => {
           const sendReplayPush = async (
             apns: ApnsClient,
             input: Parameters<typeof notifyOwnerByPush>[1],
+            deviceCount = 1,
           ) => {
             // Firestore compares the enqueue time to the replay store's lease clock.
             // Freeze Date for the fake delivery so both clocks use this scenario tick.
             vi.setSystemTime(clock);
             try {
-              return await notifyOwnerByPush(pushChannel(apns), input);
+              return await notifyOwnerByPush(pushChannel(apns, deviceCount), input);
             } finally {
               vi.useRealTimers();
             }
@@ -1563,6 +1571,10 @@ describe('frozen proactive replay', () => {
           if (!scheduledTask) throw new Error('Missing scheduled briefing task');
           const invocation = { taskId: scheduledTask.id, trigger: scheduledTask.trigger };
           const scheduledBriefing = await deliveryBriefing(invocation, true);
+          const morningPushCounts = async () =>
+            store &&
+            (await firestoreBriefingPublicationEvidence(store, true)(agentId, new Date(+clock + 1)))
+              .morningPhoneOutcomes;
           expect(scheduledBriefing).toMatchObject({
             outcome: { kind: 'delivered' },
             pinged: true,
@@ -1591,6 +1603,7 @@ describe('frozen proactive replay', () => {
             expect(notifyOwner).toHaveBeenLastCalledWith(
               expect.objectContaining({
                 conversationId,
+                deliveryKey: morningBriefingNotificationKey(scheduledTask.id, messageId),
                 shipmentTarget: { agentId, messageId, cardId },
               }),
             );
@@ -1652,6 +1665,14 @@ describe('frozen proactive replay', () => {
               snoozeOperationId: expect.any(String),
               doneOperationId: expect.any(String),
             });
+            if (store)
+              expect(await morningPushCounts()).toEqual({
+                saved: 1,
+                acknowledged: 1,
+                skipped: 0,
+                failed: 0,
+                unknown: 0,
+              });
             expect(JSON.stringify(messageBefore)).toContain('Fictional ceramics class');
             expect(JSON.stringify(messageBefore)).toContain('Fictional library visit');
             const evidenceDirectory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
@@ -2161,7 +2182,7 @@ describe('frozen proactive replay', () => {
                     calendarPurpose: 'commitments' as const,
                   })),
                 }),
-                notifyOwner: (input) => sendReplayPush(briefingApns, input),
+                notifyOwner: (input) => sendReplayPush(briefingApns, input, 2),
               },
               mixedOptions,
             );
@@ -2171,7 +2192,7 @@ describe('frozen proactive replay', () => {
           const messageId = mixed.outcome.messageId;
           if (store) expect(messageId).toBe(`briefing:${mixedTask.id}`);
           expect((await runMixed()).outcome).toEqual(mixed.outcome);
-          expect(pushes).toHaveLength(1);
+          expect(pushes).toHaveLength(2);
           const [payload] = pushes;
           if (!payload) throw new Error('Missing generated briefing system payload');
           const briefingPush = JSON.parse(payload);
@@ -2193,6 +2214,84 @@ describe('frozen proactive replay', () => {
           const [saved] =
             (await chat.listMessagesByIds(agentId, conversationId, [messageId])) ?? [];
           if (!saved) throw new Error('Missing committed briefing message');
+          if (store) {
+            const firestore = store;
+            const key = notificationOutboxDeliveryKey(
+              agentId,
+              morningBriefingNotificationKey(mixedTask.id, messageId),
+            );
+            const { docs: legs } = await firestore
+              .collection('notificationOutbox')
+              .where('deliveryKey', '==', key)
+              .get();
+            expect(legs).toHaveLength(2);
+            expect(legs.map((leg) => leg.get('payload.data.messageId'))).toEqual([
+              messageId,
+              messageId,
+            ]);
+            expect(await morningPushCounts()).toEqual({
+              saved: 1,
+              acknowledged: 1,
+              skipped: 0,
+              failed: 0,
+              unknown: 0,
+            });
+            const legacyKey = notificationOutboxDeliveryKey(
+              agentId,
+              notificationDeliveryKey(
+                'owner-notice',
+                mixedTask.id,
+                conversationId,
+                briefingPush.aps.alert.body,
+              ),
+            );
+            const oldRefs = legs.map((leg) =>
+              firestore.doc(
+                'notificationOutbox',
+                notificationOutboxLegId(agentId, legacyKey, leg.get('legKey')),
+              ),
+            );
+            const state = async (changes: Record<string, unknown>) => {
+              const batch = firestore.db.batch();
+              for (const leg of legs) batch.update(leg.ref, changes);
+              await batch.commit();
+            };
+            try {
+              await state({
+                status: 'skipped',
+                providerMessageId: null,
+                result: { reason: 'sleep-window' },
+              });
+              expect(await morningPushCounts()).toMatchObject({
+                saved: 1,
+                skipped: 1,
+                acknowledged: 0,
+              });
+              await state({ status: 'failed', result: { reason: 'provider-rejected' } });
+              expect(await morningPushCounts()).toMatchObject({ saved: 1, failed: 1, skipped: 0 });
+              await state({ status: 'failed', retryable: true, finishedAt: null });
+              expect(await morningPushCounts()).toMatchObject({ saved: 1, unknown: 1, skipped: 0 });
+
+              const batch = firestore.db.batch();
+              for (const [index, leg] of legs.entries()) {
+                const historical = oldRefs[index];
+                if (!historical) throw new Error('Missing historical push fixture');
+                batch.set(historical, { ...leg.data(), id: historical.id, deliveryKey: legacyKey });
+                batch.delete(leg.ref);
+              }
+              await batch.commit();
+              expect(await morningPushCounts()).toMatchObject({
+                saved: 1,
+                acknowledged: 0,
+                unknown: 1,
+              });
+            } finally {
+              const restore = firestore.db.batch();
+              for (const leg of legs) restore.set(leg.ref, leg.data());
+              for (const hidden of oldRefs) restore.delete(hidden);
+              await restore.commit();
+            }
+          }
           expect(saved).toMatchObject({ id: messageId, conversationId, taskId: mixedTask.id });
           expect(saved.parts).toEqual(
             expect.arrayContaining([
@@ -2296,6 +2395,14 @@ describe('frozen proactive replay', () => {
           ).toBeNull();
           expect(await chat.setMessageHidden(agentId, conversationId, messageId, true)).toBe(true);
           expect(await lookup()).toBeNull();
+          if (store)
+            expect(await morningPushCounts()).toEqual({
+              saved: 0,
+              acknowledged: 0,
+              skipped: 0,
+              failed: 0,
+              unknown: 0,
+            });
           if (ratingRepository) {
             expect(await pulseCardRating(chat, ratingRepository, firstTarget)).toBeNull();
             expect(

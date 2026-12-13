@@ -1,5 +1,5 @@
 import {
-  firestoreBriefingCostPublications,
+  firestoreBriefingPublicationEvidence,
   firestoreGeneratedMailCardCostPublications,
   type InstallationStore,
 } from '@assistant/firestore';
@@ -17,7 +17,7 @@ export async function readFirestoreProactivePublicationEvidence(
   const includeEmailCardCosts = surface === 'costs';
   const [briefings, reminders, pulse, curiosity, applicationResults, emailCards] =
     await Promise.allSettled([
-      firestoreBriefingCostPublications(store)(agentId, asOf),
+      firestoreBriefingPublicationEvidence(store, surface === 'activity')(agentId, asOf),
       firestoreReminderCostPublications(store, agentId, asOf),
       firestorePulseCostPublications(store, agentId, asOf, surface === 'activity'),
       firestoreCuriosityCostPublications(store, agentId, asOf),
@@ -38,7 +38,7 @@ export async function readFirestoreProactivePublicationEvidence(
       missingKinds.length === (includeEmailCardCosts ? 6 : 5)
         ? null
         : [
-            ...(briefings.status === 'fulfilled' ? briefings.value : []),
+            ...(briefings.status === 'fulfilled' ? briefings.value.publications : []),
             ...(reminders.status === 'fulfilled' ? reminders.value : []),
             ...(pulse.status === 'fulfilled' ? pulse.value.publications : []),
             ...(curiosity.status === 'fulfilled' ? curiosity.value : []),
@@ -46,6 +46,8 @@ export async function readFirestoreProactivePublicationEvidence(
             ...(emailCards.status === 'fulfilled' ? emailCards.value : []),
           ],
     pulseClaims: pulse.status === 'fulfilled' ? pulse.value.claims : [],
+    morningPhoneOutcomes:
+      briefings.status === 'fulfilled' ? briefings.value.morningPhoneOutcomes : null,
     pulsePhoneOutcomes: pulse.status === 'fulfilled' ? pulse.value.phoneOutcomes : null,
   };
 }

@@ -76,6 +76,39 @@ function dayHeading(date: Date, now: Date): string {
   }).format(date);
 }
 
+function SettledPushOutcomeSummary({
+  acknowledged,
+  skipped,
+  failed,
+  unknown,
+}: {
+  acknowledged: number;
+  skipped: number;
+  failed: number;
+  unknown: number;
+}) {
+  return (
+    <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-2">
+      <div className="flex justify-between gap-3">
+        <dt>Acknowledged by Apple Push</dt>
+        <dd className="tabular-nums">{acknowledged}</dd>
+      </div>
+      <div className="flex justify-between gap-3">
+        <dt>Skipped at send time</dt>
+        <dd className="tabular-nums">{skipped}</dd>
+      </div>
+      <div className="flex justify-between gap-3">
+        <dt>Failed at send time</dt>
+        <dd className="tabular-nums">{failed}</dd>
+      </div>
+      <div className="flex justify-between gap-3">
+        <dt>Unknown push outcome</dt>
+        <dd className="tabular-nums">{unknown}</dd>
+      </div>
+    </dl>
+  );
+}
+
 const taskIcon = {
   pending: Clock3,
   running: Loader2,
@@ -132,6 +165,7 @@ export default async function TasksPage({
   ]);
   const pulseDeliveries = proactivePublications?.deliveries ?? null;
   const pulsePhoneOutcomes = proactivePublications?.pulsePhoneOutcomes ?? null;
+  const morningPhoneOutcomes = proactivePublications?.morningPhoneOutcomes ?? null;
   const reviewOwnerId =
     !archived && (filter === 'all' || filter === 'needs-you')
       ? (await getEmailObligationRepository().mailbox()).agentId
@@ -370,30 +404,38 @@ export default async function TasksPage({
                   Results count saved cards from the last 24 hours once across devices. Apple Push
                   can confirm acceptance. Display on a phone is unverified.
                 </p>
-                {pulsePhoneOutcomes.map(({ label, acknowledged, skipped, failed, unknown }) => (
+                {pulsePhoneOutcomes.map(({ label, ...counts }) => (
                   <div key={label} className="mt-3 text-sm text-strong">
                     <h4 className="font-medium">{label}</h4>
-                    <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-2">
-                      <div className="flex justify-between gap-3">
-                        <dt>Acknowledged by Apple Push</dt>
-                        <dd className="tabular-nums">{acknowledged}</dd>
-                      </div>
-                      <div className="flex justify-between gap-3">
-                        <dt>Skipped at send time</dt>
-                        <dd className="tabular-nums">{skipped}</dd>
-                      </div>
-                      <div className="flex justify-between gap-3">
-                        <dt>Failed at send time</dt>
-                        <dd className="tabular-nums">{failed}</dd>
-                      </div>
-                      <div className="flex justify-between gap-3">
-                        <dt>Unknown push outcome</dt>
-                        <dd className="tabular-nums">{unknown}</dd>
-                      </div>
-                    </dl>
+                    <SettledPushOutcomeSummary {...counts} />
                   </div>
                 ))}
               </>
+            )}
+          </section>
+          <section
+            aria-labelledby="morning-phone-results"
+            className="mt-4 border-t border-edge pt-4"
+          >
+            <h3 id="morning-phone-results" className="font-semibold text-strong">
+              Morning Briefing push results
+            </h3>
+            {morningPhoneOutcomes === null ? (
+              <p className="mt-1 text-sm text-muted">
+                Morning Briefing push results are unavailable.
+              </p>
+            ) : morningPhoneOutcomes.saved === 0 ? (
+              <p className="mt-1 text-sm text-muted">
+                No verified Morning Briefing was saved in the last 24 hours.
+              </p>
+            ) : (
+              <div className="mt-2 text-sm text-strong">
+                <SettledPushOutcomeSummary {...morningPhoneOutcomes} />
+                <p className="mt-2 text-sm text-muted">
+                  Each saved briefing counts once across devices. Apple Push can confirm acceptance.
+                  Device display is unverified.
+                </p>
+              </div>
             )}
           </section>
           <section
