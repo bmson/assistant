@@ -710,6 +710,13 @@ describe('H2 weekly missed-signal audit', () => {
             delivered: 2,
             quiet: 1,
             misses: 6,
+            missesByStage: {
+              scheduling: 0,
+              'source-read': 1,
+              selection: 5,
+              delivery: 0,
+              timing: 0,
+            },
             unresolved: 1,
           });
           if (!report) throw new Error('Report vanished');

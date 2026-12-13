@@ -1,6 +1,7 @@
 import {
   calendarOccurrenceKey,
   type Records,
+  recordWeeklyAuditMisses,
   WEEKLY_SIGNAL_AUDIT,
   type WeeklyAuditAuthority,
   type WeeklyAuditFact,
@@ -86,10 +87,6 @@ export function weeklyAuditEventRevision(event: BriefingCalendarEvent): string {
     String(event.allDay),
     String(isFlightLikeCalendarEvent(event)),
   );
-}
-
-function compareKey(left: string, right: string) {
-  return left < right ? -1 : left === right ? 0 : 1;
 }
 
 function observationKey(event: BriefingCalendarEvent, authority: WeeklyAuditAuthority) {
@@ -346,11 +343,7 @@ export async function runWeeklySignalAudit(
       });
     }
   }
-  ranked.sort(
-    (left, right) => compareKey(left.deadline, right.deadline) || compareKey(left.key, right.key),
-  );
-  report.misses = ranked.length;
-  report.top = ranked.slice(0, 5);
+  recordWeeklyAuditMisses(report, ranked);
   return store.file(
     { agentId: task.agentId, taskId: task.id, leaseToken: task.leaseToken },
     authority,

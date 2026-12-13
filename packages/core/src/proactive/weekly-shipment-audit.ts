@@ -4,6 +4,7 @@ import {
   deliveryMorning,
   ownerLocalDay,
   type Records,
+  recordWeeklyAuditMisses,
   sameWeeklyAuditAuthority,
   WEEKLY_SIGNAL_SLOT_MS,
   type WeeklyAuditReport,
@@ -221,7 +222,5 @@ export async function reduceShipmentWeek(
       sourceRef: weeklyAuditHash(report.scopeKey, key, failed.revision),
     });
   }
-  misses.sort((a, b) => a.deadline.localeCompare(b.deadline) || a.key.localeCompare(b.key));
-  report.top = misses.slice(0, 5);
-  report.misses = misses.length;
+  recordWeeklyAuditMisses(report, misses);
 }
