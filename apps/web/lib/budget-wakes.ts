@@ -5,16 +5,10 @@ import type { TaskWake } from '@assistant/persistence';
 export function dispatchBudgetWakes(
   queueDriver: string,
   wakes: readonly TaskWake[],
-  store?: InstallationStore,
+  store: InstallationStore,
 ): Promise<void> {
-  return dispatch(
-    queueDriver,
-    wakes,
-    store
-      ? {
-          outbox: new FirestoreOutbox(store),
-          ids: wakes.map(({ id, queueGeneration }) => wakeIntentId(id, queueGeneration)),
-        }
-      : {},
-  );
+  return dispatch(queueDriver, wakes, {
+    outbox: new FirestoreOutbox(store),
+    ids: wakes.map(({ id, queueGeneration }) => wakeIntentId(id, queueGeneration)),
+  });
 }

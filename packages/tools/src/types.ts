@@ -29,6 +29,8 @@ export interface ToolContext {
   taskId: string;
   /** Server-derived creation key for one accepted, saved birthday proposal. */
   acceptedBirthdayGiftPlan?: string;
+  /** Server-verified accepted booking, limited to an owner-only Calendar review. */
+  acceptedBookingCalendarProposal?: { title: string; start: string; end?: string; allDay: boolean };
   /** Lease token from the currently claimed durable task, when running one. */
   taskLeaseToken?: string | null;
   agentId: string;

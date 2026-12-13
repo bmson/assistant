@@ -4,6 +4,7 @@ import type {
   ProviderBilling,
 } from '@assistant/application/provider-billing';
 import { ChevronRight } from 'lucide-react';
+import { ownerCardTimeLabel } from '@/lib/saved-card-time';
 import { cardShellClass } from '@/lib/ui';
 
 function money(value: number, currency: string) {
@@ -14,15 +15,18 @@ function money(value: number, currency: string) {
   }).format(value);
 }
 
-function billingTimestamp(label: string, value: string | null | undefined) {
-  if (!value) return `${label}: time not reported`;
-  if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) return `${label}: ${value} (timezone not provided)`;
-  const parsed = new Date(value);
-  if (!Number.isFinite(parsed.getTime())) return `${label}: ${value} (timestamp unrecognized)`;
-  return `${label}: ${new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' }).format(parsed)} UTC`;
+function billingTimestamp(value: string | null | undefined, ownerTimeZone?: string) {
+  if (!value) return 'time not reported';
+  return ownerCardTimeLabel(value, ownerTimeZone) ?? 'time unavailable';
 }
 
-export function ProviderBillingCards({ reports }: { reports: ProviderBilling[] }) {
+export function ProviderBillingCards({
+  reports,
+  ownerTimeZone,
+}: {
+  reports: ProviderBilling[];
+  ownerTimeZone?: string;
+}) {
   return (
     <section className="mt-8 space-y-4" aria-label="Provider billing">
       <div>
@@ -112,14 +116,14 @@ export function ProviderBillingCards({ reports }: { reports: ProviderBilling[] }
             </p>
             <p className="mt-3 text-sm text-muted">{report.message}</p>
             <p className="mt-2 text-xs text-muted">
-              {billingTimestamp('Last checked', report.checkedAt)}
+              Last checked: {billingTimestamp(report.checkedAt, ownerTimeZone)}
             </p>
             <p className="mt-1 text-xs text-muted">
-              {billingTimestamp('Fetched', report.fetchedAt)}
+              Fetched: {billingTimestamp(report.fetchedAt, ownerTimeZone)}
             </p>
             <p className="mt-1 text-xs text-muted">
-              {billingTimestamp('Latest export', report.latestExportAt)} ·{' '}
-              {billingTimestamp('Latest usage', report.latestUsageAt)}
+              Latest export: {billingTimestamp(report.latestExportAt, ownerTimeZone)} · Latest
+              usage: {billingTimestamp(report.latestUsageAt, ownerTimeZone)}
             </p>
             {services.size > 0 || report.forecast ? (
               <details className="mt-3 rounded-xl bg-sunken/45 p-3">
@@ -147,8 +151,8 @@ export function ProviderBillingCards({ reports }: { reports: ProviderBilling[] }
                     <p className="mt-2 text-xs text-muted">
                       {report.forecast.message}{' '}
                       {report.forecast.throughBasis === 'provider_reported_usage'
-                        ? `Provider usage through ${report.forecast.through}.`
-                        : `Fetch time ${report.forecast.through} used as a proxy for the usage cutoff; provider usage timestamp unavailable.`}
+                        ? `Provider usage cutoff: ${billingTimestamp(report.forecast.through, ownerTimeZone)}.`
+                        : `Fetch time used as the usage cutoff: ${billingTimestamp(report.forecast.through, ownerTimeZone)}. Provider usage timestamp unavailable.`}
                     </p>
                   </div>
                 ) : report.status === 'reported' ? (

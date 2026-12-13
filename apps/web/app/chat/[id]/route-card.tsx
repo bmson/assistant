@@ -2,6 +2,7 @@
 
 import Image from 'next/image';
 import { useState } from 'react';
+import { savedCardRangeLabels } from '@/lib/saved-card-time';
 
 type Raw = Record<string, unknown>;
 
@@ -35,15 +36,6 @@ export function formatDistance(meters: number, timeZone: string): string {
     : `${(meters / 1000).toFixed(meters < 10_000 ? 1 : 0)} km`;
 }
 
-function clock(value: string, timeZone: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.valueOf())
-    ? ''
-    : new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone }).format(
-        date,
-      );
-}
-
 const MODE_WORD: Record<string, string> = { driving: 'drive', walking: 'walk', cycling: 'ride' };
 
 function snapshotSrc(data: Raw, scheme: 'light' | 'dark'): string | undefined {
@@ -71,8 +63,7 @@ export function RouteCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const seconds = num(data.durationSeconds);
   const meters = num(data.distanceMeters);
   const mode = str(data.mode) || 'driving';
-  const leave = clock(str(data.departAt), timeZone);
-  const arrive = clock(str(data.arriveAt), timeZone);
+  const clocks = savedCardRangeLabels(str(data.departAt), str(data.arriveAt), timeZone);
   const steps = Array.isArray(data.steps) ? data.steps.map(rec).filter((s): s is Raw => !!s) : [];
   const light = snapshotSrc(data, 'light');
   const dark = snapshotSrc(data, 'dark');
@@ -132,7 +123,7 @@ export function RouteCard({ data, timeZone }: { data: Raw; timeZone: string }) {
         <p className="mt-1 text-xs text-muted">
           {MODE_WORD[mode] ? `By ${MODE_WORD[mode]} from ` : 'From '}
           {origin.current === true ? 'where you are' : str(origin.label)}
-          {leave && arrive ? ` · leave ${leave}, arrive ${arrive}` : ''}
+          {clocks ? ` · leave ${clocks.start}, arrive ${clocks.end}` : ''}
           {data.hasTolls === true ? ' · tolls' : ''}
         </p>
       </div>

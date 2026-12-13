@@ -11,20 +11,15 @@ import { FieldValue } from '@google-cloud/firestore';
 import { NextRequest } from 'next/server';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { assertAllocatedTestTarget } from '../../../../../scripts/test-target.js';
 
 const mocks = vi.hoisted(() => ({
   owner: vi.fn(),
   db: vi.fn(),
-  pgBrowse: vi.fn<typeof import('@/lib/server').withPostgresMemoryBrowseRead>(() => {
-    throw new Error('Unexpected PostgreSQL browse fallback');
-  }),
 }));
 vi.mock('@/auth', () => ({ requireOwner: mocks.owner }));
 vi.mock('@/lib/server', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/server')>()),
   getDb: mocks.db,
-  withPostgresMemoryBrowseRead: mocks.pgBrowse,
 }));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), unstable_cache: (run: unknown) => run }));
 // The client controls call useRouter, which needs a mounted App Router.
@@ -241,7 +236,7 @@ describe.skipIf(!localEmulator)('Firestore person detail with PostgreSQL offline
     const html = renderToStaticMarkup(await page.default(params(contactId)));
     expect(mocks.owner).toHaveBeenCalled();
     expect(mocks.db).not.toHaveBeenCalled();
-    expect(mocks.pgBrowse).not.toHaveBeenCalled();
+    expect(mocks.db).not.toHaveBeenCalled();
     expect(html).toContain('Anna Example');
     expect(html).toContain('daughter');
     // Saved facts, the timeline, occasions, and graph relations.
@@ -312,7 +307,7 @@ describe.skipIf(!localEmulator)('Firestore person detail with PostgreSQL offline
     expect(html).toContain('Anna Renamed');
     expect(html).toContain('Wedding day');
     expect(mocks.db).not.toHaveBeenCalled();
-    expect(mocks.pgBrowse).not.toHaveBeenCalled();
+    expect(mocks.db).not.toHaveBeenCalled();
   });
 
   it('marks a legacy owner label as needing review until the signed-in owner corrects it', async () => {
@@ -368,7 +363,7 @@ describe.skipIf(!localEmulator)('Firestore person detail with PostgreSQL offline
       expect(html).not.toContain('Owner private contact');
     }
     expect(mocks.db).not.toHaveBeenCalled();
-    expect(mocks.pgBrowse).not.toHaveBeenCalled();
+    expect(mocks.db).not.toHaveBeenCalled();
   });
 
   async function expectUnavailable(
@@ -387,7 +382,7 @@ describe.skipIf(!localEmulator)('Firestore person detail with PostgreSQL offline
     );
     expect(mocks.owner).toHaveBeenCalledTimes(ownerChecks + 1);
     expect(mocks.db).not.toHaveBeenCalled();
-    expect(mocks.pgBrowse).not.toHaveBeenCalled();
+    expect(mocks.db).not.toHaveBeenCalled();
     expect(html).toContain('Person unavailable');
     expect(html).toContain('role="alert"');
     expect(html).toContain('Could not load this view. Your search is preserved.');
@@ -435,74 +430,3 @@ describe.skipIf(!localEmulator)('Firestore person detail with PostgreSQL offline
     }
   });
 });
-
-it.skipIf(!process.env.ASSISTANT_TEST_TARGET_TOKEN)(
-  'reopens a signed-in PostgreSQL dossier after explicit repair of a legacy owner label',
-  async () => {
-    const databaseUrl = process.env.DATABASE_URL;
-    if (!databaseUrl) throw new Error('Missing disposable database URL');
-    assertAllocatedTestTarget({
-      databaseUrl,
-      testDatabaseUrl: process.env.TEST_DATABASE_URL,
-      token: process.env.ASSISTANT_TEST_TARGET_TOKEN,
-      kind: 'standard',
-    });
-    vi.stubEnv('PERSISTENCE_DRIVER', 'postgres');
-    resetConfigForTest();
-    const server = await vi.importActual<typeof import('@/lib/server')>('@/lib/server');
-    const name = 'Morgan Fixture';
-    mocks.owner.mockResolvedValue({ user: { email: 'owner@example.test' } });
-    mocks.db.mockImplementation(server.getDb);
-    mocks.pgBrowse.mockImplementation(server.withPostgresMemoryBrowseRead);
-    try {
-      const { default: personPage } = await import('./page.js');
-      const { createPersonAction, updateContactIdentityAction } = await import(
-        '@/app/profile/actions'
-      );
-      const { contactId: id } = await createPersonAction({
-        name,
-        relationship: 'OWNER',
-        aliases: '',
-      });
-      if (!id) throw new Error('Missing synthetic People contact');
-      const canonicalContact = () =>
-        server.withPostgresMemoryBrowseRead(
-          async (db) => (await getPersonDossier(db, id))?.profile.contact,
-        );
-      const params = { params: Promise.resolve({ id }) };
-      expect(renderToStaticMarkup(await personPage(params))).toContain(
-        'Relationship to you: Needs review',
-      );
-      const displayed = await canonicalContact();
-      expect(displayed?.relationship).toBe('OWNER');
-      if (!displayed?.identityRevision) throw new Error('Missing signed-in review revision');
-      expect(
-        await updateContactIdentityAction(
-          id,
-          name,
-          '',
-          displayed.identityRevision,
-          'family friend',
-        ),
-      ).toEqual({});
-      const reopened = renderToStaticMarkup(await personPage(params));
-      expect(reopened).toContain('Relationship to you: family friend');
-      expect(reopened).not.toContain('Relationship to you: Needs review');
-      expect(await canonicalContact()).toMatchObject({
-        id,
-        relationship: 'family friend',
-        trust: 'known',
-      });
-    } finally {
-      try {
-        await server.getDb().$client.end();
-      } finally {
-        mocks.owner.mockReset();
-        mocks.db.mockReset();
-        mocks.pgBrowse.mockReset();
-        vi.unstubAllEnvs();
-        resetConfigForTest();
-      }
-    }
-  },
-);

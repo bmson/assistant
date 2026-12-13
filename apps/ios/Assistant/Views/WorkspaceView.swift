@@ -1233,7 +1233,8 @@ struct WorkspaceView: View {
                                 }
                                 .padding(.vertical, 6)
                             }
-                            Text("\(forecast.message) Observed \(forecast.observedDays.formatted()) of \(forecast.daysInMonth.formatted()) days through \(forecast.through).")
+                            let cutoff = billingInstant(forecast.through).map { "through \($0)" } ?? "(cutoff time unavailable)"
+                            Text("\(forecast.message) Observed \(forecast.observedDays.formatted()) of \(forecast.daysInMonth.formatted()) days \(cutoff).")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else if report.status == "reported" {
@@ -1307,28 +1308,20 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func billingTimestampLine(_ label: String, value: String?) -> some View {
-        if let value, !value.isEmpty {
-            Text("\(label): \(value)").font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
-        } else {
-            Text("\(label): time not reported").font(.caption2).foregroundStyle(.secondary)
-        }
+        let time = billingInstant(value) ?? (value?.isEmpty == false ? "time unavailable" : "time not reported")
+        Text("\(label): \(time)").font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
     }
 
     private func billingFreshnessSummary(_ report: WorkspaceProviderBilling) -> some View {
-        let checkedSummary: String?
-        if let rawCheckedAt = report.checkedAt {
-            checkedSummary = billingDate(rawCheckedAt).map {
-                "Checked \($0.formatted(date: .abbreviated, time: .shortened)) (local time)"
-            } ?? "Checked time unavailable"
-        } else {
-            checkedSummary = nil
+        let checkedSummary = report.checkedAt.map { stamp in
+            billingInstant(stamp).map { "Checked \($0)" } ?? "Checked time unavailable"
         }
-        let sourceTimestamp = report.latestUsageAt.map { ("Latest usage", billingDate($0)) }
-            ?? report.latestExportAt.map { ("Latest export", billingDate($0)) }
+        let sourceTimestamp = report.latestUsageAt.map { ("Latest usage", $0) }
+            ?? report.latestExportAt.map { ("Latest export", $0) }
         let parts = [
             checkedSummary,
             sourceTimestamp.map { source in
-                source.1.map { "\(source.0) \($0.formatted(date: .abbreviated, time: .shortened)) (local time)" }
+                billingInstant(source.1).map { "\(source.0) \($0)" }
                     ?? "\(source.0) time unavailable"
             }
         ].compactMap { $0 }
@@ -1338,8 +1331,10 @@ struct WorkspaceView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func billingDate(_ value: String) -> Date? {
-        value.assistantDate ?? AssistantFormatters.internetDateTime.date(from: value)
+    private func billingInstant(_ value: String?) -> String? {
+        value.flatMap {
+            GeneratedCardValue.displayInstant($0, ownerTimeZoneID: model.bootstrap?.conversation.agentTimezone)
+        }
     }
 
     @ViewBuilder

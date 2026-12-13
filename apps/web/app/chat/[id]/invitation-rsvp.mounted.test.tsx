@@ -34,7 +34,17 @@ const card = (reply: boolean) => ({
   ],
 });
 
-it('opens Review RSVP on the saved row and reads back a lost reply-request response', async () => {
+const rankedCard = (anchor: object = {}) => ({
+  kind: 'proactive-alert',
+  id: `rsvp-pending:first:${'b'.repeat(64)}`,
+  category: 'invitation',
+  title: item.title,
+  summary: item.detail,
+  source: { ...item.source, label: 'Review invitation' },
+  ...anchor,
+});
+
+it.each([false, true])('reads back a lost reply request with ranked=%s', async (ranked) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   let state: Record<string, unknown> = { ...base, status: 'available' };
   const fetchFixture = vi.fn(async (url: string, options?: RequestInit) => {
@@ -62,7 +72,9 @@ it('opens Review RSVP on the saved row and reads back a lost reply-request respo
       root.render(
         <ResponseCards
           key={String(reply)}
-          cards={[card(reply)]}
+          cards={[
+            ranked ? rankedCard(reply ? { invitationEmailReply: { signalId } } : {}) : card(reply),
+          ]}
           timeZone="UTC"
           conversationId={conversationId}
           messageId={messageId}
@@ -78,7 +90,7 @@ it('opens Review RSVP on the saved row and reads back a lost reply-request respo
   };
   try {
     await mount(false);
-    expect(element.textContent).toContain('Open source message');
+    expect(element.textContent).toContain(ranked ? 'Review invitation' : 'Open source message');
     expect(element.textContent).not.toContain('Review RSVP');
     expect(fetchFixture).not.toHaveBeenCalled();
     await mount(true);
@@ -112,58 +124,63 @@ it('opens Review RSVP on the saved row and reads back a lost reply-request respo
   }
 });
 
-it('opens only the verified provider event view and leaves ambiguous mail as review only', async () => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const providerRsvpURL = 'https://calendar.google.com/calendar/event?eid=synthetic-event-18';
-  const fetchFixture = vi.fn(async (_url: string, options?: RequestInit) => {
-    expect(options?.method).toBeUndefined();
-    return Response.json({ ...base, status: 'provider_available', providerRsvpURL });
-  });
-  vi.stubGlobal('fetch', fetchFixture);
-  const element = document.createElement('div');
-  const root = createRoot(element);
-  const mount = async (provider: boolean) =>
-    act(async () =>
-      root.render(
-        <ResponseCards
-          key={String(provider)}
-          conversationId={conversationId}
-          messageId={messageId}
-          timeZone="UTC"
-          cards={[
-            {
-              ...card(false),
-              sections: [
-                {
-                  type: 'attention',
-                  title: 'RSVP reminders',
-                  items: [
-                    {
-                      ...item,
-                      source: { ...item.source, label: 'Review invitation' },
-                      ...(provider ? { invitationProviderRsvp: { signalId } } : {}),
-                    },
-                  ],
-                },
-              ],
-            },
-          ]}
-        />,
-      ),
-    );
-  try {
-    await mount(false);
-    expect(element.textContent).toContain('Review invitation');
-    expect(element.querySelector('button')).toBeNull();
-    expect(element.querySelector(`a[href="${providerRsvpURL}"]`)).toBeNull();
-    expect(fetchFixture).not.toHaveBeenCalled();
-    await mount(true);
-    const link = element.querySelector(`a[href="${providerRsvpURL}"]`);
-    expect(link?.textContent).toBe('Open RSVP in Google Calendar');
-    expect(element.querySelector('button')).toBeNull();
-    expect(fetchFixture).toHaveBeenCalledTimes(1);
-  } finally {
-    await act(async () => root.unmount());
-    vi.unstubAllGlobals();
-  }
-});
+it.each([false, true])(
+  'opens the provider event only for verified mail with ranked=%s',
+  async (ranked) => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const providerRsvpURL = 'https://calendar.google.com/calendar/event?eid=synthetic-event-18';
+    const fetchFixture = vi.fn(async (_url: string, options?: RequestInit) => {
+      expect(options?.method).toBeUndefined();
+      return Response.json({ ...base, status: 'provider_available', providerRsvpURL });
+    });
+    vi.stubGlobal('fetch', fetchFixture);
+    const element = document.createElement('div');
+    const root = createRoot(element);
+    const mount = async (provider: boolean) =>
+      act(async () =>
+        root.render(
+          <ResponseCards
+            key={String(provider)}
+            conversationId={conversationId}
+            messageId={messageId}
+            timeZone="UTC"
+            cards={[
+              ranked
+                ? rankedCard(provider ? { invitationProviderRsvp: { signalId } } : {})
+                : {
+                    ...card(false),
+                    sections: [
+                      {
+                        type: 'attention',
+                        title: 'RSVP reminders',
+                        items: [
+                          {
+                            ...item,
+                            source: { ...item.source, label: 'Review invitation' },
+                            ...(provider ? { invitationProviderRsvp: { signalId } } : {}),
+                          },
+                        ],
+                      },
+                    ],
+                  },
+            ]}
+          />,
+        ),
+      );
+    try {
+      await mount(false);
+      expect(element.textContent).toContain('Review invitation');
+      expect(element.querySelector('button')).toBeNull();
+      expect(element.querySelector(`a[href="${providerRsvpURL}"]`)).toBeNull();
+      expect(fetchFixture).not.toHaveBeenCalled();
+      await mount(true);
+      const link = element.querySelector(`a[href="${providerRsvpURL}"]`);
+      expect(link?.textContent).toBe('Open RSVP in Google Calendar');
+      expect(element.querySelector('button')).toBeNull();
+      expect(fetchFixture).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  },
+);

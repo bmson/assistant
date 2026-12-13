@@ -18,10 +18,11 @@ private struct FixtureArguments {
             guard allowed.contains(key), values[key] == nil else { return nil }
             values[key] = args[index + 1]
         }
-        let scenes = ["approvals", "email-review", "email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient", "proactive", "pulse-mail", "household-calendar", "household-sharing", "household-rota", "calendar-recovery", "calendar-race",
+        let scenes = ["approvals", "email-review", "email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient", "proactive", "pulse-mail", "invoice-snooze", "household-calendar", "household-sharing", "household-rota", "calendar-recovery", "calendar-race",
                       "noticing-healthy", "noticing-attention", "noticing-unavailable", "noticing-cap", "school-rhythm", "school-rhythm-screen",
                       "phone-health", "phone-health-late", "phone-health-window-only", "phone-health-render-settings",
-                      "phone-health-render-early", "phone-health-render-late", "commitments", "reschedule", "reschedule-reopen", "derived-health", "derived-health-replay"]
+                      "phone-health-render-early", "phone-health-render-late", "commitments", "reschedule", "reschedule-reopen", "derived-health", "derived-health-replay",
+                      "calendar-support"]
         guard let scene = values["--fixture-case"], scenes.contains(scene),
               let theme = values["--fixture-theme"], ["light", "dark"].contains(theme),
               let text = values["--fixture-text-size"], ["default", "AX1", "AX5"].contains(text),
@@ -46,6 +47,39 @@ struct AssistantFixtureApp: App {
     }
 }
 
+private struct InvoiceSnoozeFixtureView: View {
+    let model: AppModel
+    @State private var presentation = 0
+    @State private var failed = false
+
+    var body: some View {
+        VStack {
+            Button("Reopen saved invoice") {
+                Task {
+                    guard let conversation = model.conversationId,
+                          await model.openConversation(id: conversation) else { failed = true; return }
+                    presentation += 1
+                }
+            }
+            Button("Advance fixture clock") { FixtureTransport.state.expireInvoice() }
+            Text(String(presentation)).font(.caption2)
+                .accessibilityIdentifier("fixture.invoice.reopens")
+            if failed {
+                Text("fixture.error").accessibilityIdentifier("fixture.error")
+            }
+            ScrollView {
+                ForEach(model.messages) { message in
+                    MessageBubble(message: message, userPrompt: nil, isStreaming: false,
+                        openApprovals: {}, runForReal: nil, retry: nil, decideApproval: nil)
+                        .padding(.horizontal, 16)
+                }
+            }
+            .id(presentation)
+            .environment(model)
+        }
+    }
+}
+
 private struct FixtureRoot: View {
     let arguments: FixtureArguments
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -58,7 +92,9 @@ private struct FixtureRoot: View {
     @State private var session: URLSession?
     @State private var showCommitments = false
     @State private var commitmentsVisible = false
+    @State private var openedCalendarURL: URL?
 
+    private var invoiceSnooze: Bool { arguments.scene == "invoice-snooze" }
     private var emailIntake: Bool { ["email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient"].contains(arguments.scene) }
     private var spokenEmail: Bool { arguments.scene.hasPrefix("email-talk") }
     private var rewriteEmail: Bool { arguments.scene.hasSuffix("-rewrite") }
@@ -81,6 +117,10 @@ private struct FixtureRoot: View {
                 TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                     Text(String(FixtureTransport.state.violations))
                         .font(.caption2).accessibilityIdentifier("fixture.transport.violations")
+                    if invoiceSnooze {
+                        Text(FixtureTransport.state.invoiceReceipt)
+                            .font(.caption2).accessibilityIdentifier("fixture.invoice.receipt")
+                    }
                     if arguments.scene == "noticing-cap" {
                         Text(String(FixtureTransport.state.dailyAlertCapReads))
                             .font(.caption2).accessibilityIdentifier("fixture.daily-cap.reads")
@@ -88,7 +128,9 @@ private struct FixtureRoot: View {
                 }
                 Text(String(registrations)).font(.caption2)
                     .accessibilityIdentifier("fixture.notifications.registrations")
-                if let phoneHealth, let model {
+                if invoiceSnooze, let model {
+                    InvoiceSnoozeFixtureView(model: model)
+                } else if let phoneHealth, let model {
                     if case .summary(let observation) = phoneHealth.statuses[.sleepWake],
                        let zone = model.bootstrap.flatMap({ TimeZone(identifier: $0.conversation.agentTimezone) }) {
                         let day = PhoneHealthDay(at: observation.availableAt, timeZone: zone)
@@ -145,6 +187,21 @@ private struct FixtureRoot: View {
                         Text(FixtureTransport.state.emailReceipt)
                             .font(.caption2).accessibilityIdentifier("fixture.email.receipt")
                     }
+                } else if arguments.scene == "calendar-support" {
+                    VStack {
+                        if let openedCalendarURL {
+                            Text(openedCalendarURL.absoluteString).accessibilityIdentifier("fixture.calendar.destination")
+                        }
+                        ScrollView {
+                            MessageBubble(message: calendarSupportMessage, userPrompt: nil, isStreaming: false,
+                                openApprovals: {}, runForReal: nil, retry: nil, decideApproval: nil)
+                                .padding(.horizontal, 16)
+                        }
+                    }
+                    .environment(\.openURL, OpenURLAction { url in
+                        openedCalendarURL = url
+                        return .handled
+                    })
                 } else if arguments.scene == "pulse-mail", let model {
                     ScrollView {
                         ForEach(model.messages) { message in
@@ -263,9 +320,73 @@ private struct FixtureRoot: View {
         arguments.scene == "phone-health-render-early" || arguments.scene == "phone-health-render-late"
     }
 
+    private var calendarSupportMessage: ChatMessage {
+        let conflictStart = "2026-11-01T08:30:00Z"
+        let conflictEnd = "2026-11-01T09:30:00Z"
+        let eventGroup: (String) -> JSONValue = { title in
+            .object(["events": .array([.object([
+                "title": .string(title),
+                "start": .string(conflictStart),
+                "end": .string(conflictEnd),
+                "calendar": .string("Fixture Calendar"),
+            ])])])
+        }
+        let conflict: JSONValue = .object([
+            "kind": .string("calendar-conflicts"),
+            "id": .string("fictional-calendar-conflict-fold"),
+            "title": .string("Fictional saved overlap"),
+            "timeZone": .string("America/Los_Angeles"),
+            "conflicts": .array([.object([
+                "overlapStart": .string(conflictStart),
+                "overlapEnd": .string(conflictEnd),
+                "groups": .array([eventGroup("Fictional first event"), eventGroup("Fictional second event")]),
+            ])]),
+        ])
+        return ChatMessage(id: "fixture-saved-calendar-response", role: .assistant, parts: [
+            .init(type: "text", text: "One event spans the repeated hour."),
+            .init(type: "data-card", data: .object([
+                "kind": .string("calendar-event"),
+                "id": .string("fictional-calendar-fold"),
+                "title": .string("Fictional repeated-hour meeting"),
+                "start": .string("2026-11-01T08:30:00Z"),
+                "end": .string("2026-11-01T01:30:00-08:00"),
+                "timeZone": .string("America/Los_Angeles"),
+                "calendarLink": .object(["url": .string("https://calendar.google.com/event?eid=fictional-a13-fold")]),
+            ])),
+            .init(type: "data-card", data: conflict),
+            .init(type: "data-card", data: .object([
+                "kind": .string("drive-results"),
+                "id": .string("fictional-drive"),
+                "title": .string("Drive results"),
+                "files": .array([.object([
+                    "name": .string("Fictional Drive reference"),
+                    "modifiedTime": .string("2026-11-26T07:45:00Z"),
+                ])]),
+            ])),
+            .init(type: "data-card", data: .object([
+                "kind": .string("email-results"),
+                "id": .string("fictional-email"),
+                "title": .string("Email results"),
+                "messages": .array([.object([
+                    "subject": .string("Fictional mail result"),
+                    "date": .string("Thu, 26 Nov 2026 07:45:00 +0000"),
+                ])]),
+            ])),
+            .init(type: "data-card", data: .object([
+                "kind": .string("email-thread"),
+                "id": .string("fictional-thread"),
+                "subject": .string("Fictional mail thread"),
+                "messages": .array([.object([
+                    "date": .string("Thu, 26 Nov 2026 08:15:00 +0000"),
+                    "excerpt": .string("Fictional thread excerpt"),
+                ])]),
+            ]))
+        ])
+    }
+
     @MainActor private func prepare() async {
         guard !ready, !failed else { return }
-        if arguments.scene == "proactive" { ready = true; return }
+        if ["proactive", "calendar-support"].contains(arguments.scene) { ready = true; return }
         do {
             let suite = "assistant.fixture.\(arguments.nonce)"
             guard let store = UserDefaults(suiteName: suite) else { throw APIError.invalidResponse }
@@ -316,7 +437,7 @@ private struct FixtureRoot: View {
             }
             let overview = OverviewResponse(generatedAt: "2026-11-04T09:00:00Z",
                 activity: .init(items: [], archivedCount: 0), goals: .init(items: [], archivedCount: 0),
-                approvals: .init(pending: [pending], resolved: []),
+                approvals: .init(pending: invoiceSnooze ? [] : [pending], resolved: []),
                 documents: .init(documents: [], stats: .init(total: 0, ready: 0, pending: 0, chunks: 0), primaryConversationId: "synthetic-main"))
             if emailIntake {
                 FixtureTransport.state.installEmail(
@@ -335,6 +456,7 @@ private struct FixtureRoot: View {
                     derivedHealth: showsHealth
                 )
             }
+            if invoiceSnooze { FixtureTransport.state.installInvoice() }
             if arguments.scene == "commitments" {
                 let target = Commitment(id: "RX-314", kind: "waiting_on", title: "Appointment RX-314",
                     details: "", nextAction: "Attend the appointment.", dueAt: "2026-11-26T19:00:00Z", status: "open")
@@ -385,6 +507,10 @@ private struct FixtureRoot: View {
                 guard model.composerDraftScope != nil, model.canAdmitOrdinarySend, registrations == 1 else {
                     throw APIError.invalidResponse
                 }
+            } else if invoiceSnooze {
+                await model.refreshAll(reportFailure: false)
+                guard model.bootstrap?.identity.id == "synthetic-invoice-owner",
+                      model.messages.count == 1 else { throw APIError.invalidResponse }
             } else if showsCalendar || showsHealth || isPhoneHealth || arguments.scene == "noticing-cap" {
                 await model.refreshAll(reportFailure: false)
                 guard model.bootstrap?.identity.id == "synthetic-owner" else { throw APIError.invalidResponse }

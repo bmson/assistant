@@ -171,6 +171,17 @@ export function proxy(request: NextRequest) {
   // Public branding assets must reach Next's static-file handler in either
   // persistence mode, including the isolated shipping-image smoke check.
   if (asset && ['GET', 'HEAD'].includes(request.method)) return NextResponse.next();
+  // The audit consent adapter has its own owner and same-origin checks.
+  if (path === '/api/weekly-renewal-audit') {
+    if (runtimeConfig.PERSISTENCE_DRIVER !== 'firestore')
+      return Response.json({ error: 'Renewal audit unavailable.' }, { status: 404 });
+    return request.method === 'POST'
+      ? NextResponse.next()
+      : Response.json(
+          { error: 'Method not allowed.' },
+          { status: 405, headers: { Allow: 'POST' } },
+        );
+  }
   // This exact page has its own owner check and no mutation actions.
   if (path === '/improvements/weekly') {
     return request.method === 'GET'

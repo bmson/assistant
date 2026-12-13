@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { savedSnoozeTimeLabel } from '@/lib/saved-card-time';
 
 type State =
   | { status: 'active'; canSnooze?: boolean }
@@ -64,17 +65,16 @@ export function CommitmentCardAction({
   }
 
   const actionClass = 'rounded-lg border border-edge px-3 py-2 text-sm';
+  const wakeLabel =
+    state?.status === 'snoozed'
+      ? savedSnoozeTimeLabel(state.receipt.snoozedUntil, timeZone)
+      : undefined;
   return (
     <>
       {state?.status === 'done' ? <p role="status">Done</p> : null}
       {state?.status === 'snoozed' ? (
         <p role="status">
-          Reminder snoozed until{' '}
-          {new Intl.DateTimeFormat(undefined, {
-            dateStyle: 'medium',
-            timeStyle: 'short',
-            timeZone,
-          }).format(new Date(state.receipt.snoozedUntil))}
+          {wakeLabel ? `Reminder snoozed until ${wakeLabel}` : 'Reminder snoozed'}
         </p>
       ) : null}
       {state?.status === 'active' ? (

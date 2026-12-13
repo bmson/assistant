@@ -4,7 +4,6 @@ import {
 } from '@assistant/application/owner-editor';
 import {
   createOwnerEditorDomain,
-  createPostgresOwnerEditorDomain,
   type PreparedOwnerEditor,
 } from '@assistant/application/owner-editor-domain';
 import {
@@ -18,14 +17,7 @@ import {
 } from '@assistant/firestore';
 import { isAuthed } from '@/auth';
 import { createOwnerEditorHttpHandlers } from './owner-editor-http';
-import {
-  assertPostgresInstallationOwner,
-  createPostgresOwnerEditorOperationRepository,
-  getDb,
-  getFirestoreInstallationStore,
-  getFirestoreOwnerEditorEmbedding,
-  getRouter,
-} from './server';
+import { getFirestoreInstallationStore, getFirestoreOwnerEditorEmbedding } from './server';
 
 export type OwnerEditorApiPath =
   | '/api/people/editor'
@@ -53,9 +45,7 @@ export async function handleOwnerEditorRequest(
   if (
     config.ASSISTANT_RELEASE_WRITES_PAUSED ||
     config.RESTORE_REHEARSAL ||
-    (request.method === 'POST' &&
-      config.PERSISTENCE_DRIVER !== 'firestore' &&
-      config.POSTGRES_SOURCE_WRITES_FENCED)
+    config.PERSISTENCE_DRIVER !== 'firestore'
   )
     return Response.json(
       { error: 'The editor is temporarily unavailable.' },
@@ -72,38 +62,26 @@ export async function handleOwnerEditorRequest(
     origin: config.AUTH_URL,
     secret: config.AUTH_SECRET,
     resolveOwnerId: async () => {
-      if (config.PERSISTENCE_DRIVER !== 'firestore')
-        return assertPostgresInstallationOwner(getDb());
       const problems = validateAgentPersistenceConfig(config);
       if (problems.length) throw new Error('Editor persistence is unavailable');
       return config.FIRESTORE_AGENT_ID;
     },
     async withBackend(scope, run) {
-      if (config.PERSISTENCE_DRIVER === 'firestore') {
-        const store = getFirestoreInstallationStore();
-        const operations = createFirestoreOwnerEditorOperationRepository(store, scope.ownerId);
-        const domain = lazyDomain(async () =>
-          createOwnerEditorDomain({
-            storage: createFirestoreOwnerEditorDomainStorage(
-              store,
-              scope.ownerId,
-              parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
-            ),
-            router: {
-              embeddingSpace: () => getFirestoreOwnerEditorEmbedding().embeddingSpace(),
-              embed: (texts) => getFirestoreOwnerEditorEmbedding().embed(texts),
-            },
-          }),
-        );
-        return run({
-          operations,
-          apply: (request, currentScope) =>
-            applyOwnerEditorCommand({ request, scope: currentScope, operations, domain }),
-        });
-      }
-      const db = getDb();
-      const operations = createPostgresOwnerEditorOperationRepository(db);
-      const domain = lazyDomain(() => createPostgresOwnerEditorDomain({ db, router: getRouter() }));
+      const store = getFirestoreInstallationStore();
+      const operations = createFirestoreOwnerEditorOperationRepository(store, scope.ownerId);
+      const domain = lazyDomain(async () =>
+        createOwnerEditorDomain({
+          storage: createFirestoreOwnerEditorDomainStorage(
+            store,
+            scope.ownerId,
+            parseFirestoreEmbeddingSpace(config.FIRESTORE_EMBEDDING_SPACE),
+          ),
+          router: {
+            embeddingSpace: () => getFirestoreOwnerEditorEmbedding().embeddingSpace(),
+            embed: (texts) => getFirestoreOwnerEditorEmbedding().embed(texts),
+          },
+        }),
+      );
       return run({
         operations,
         apply: (request, currentScope) =>

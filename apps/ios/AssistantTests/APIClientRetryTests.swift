@@ -6524,7 +6524,8 @@ extension APIClientRetryTests {
         let firstTask = taskIDs[0]
         let prematureText = "Fixture turn 1"
         model.send("Fixture turn 0")
-        let firstProgress = try await waitForReplyPollFixture {
+        // A loaded CI simulator can take more than three seconds to start its first request.
+        let firstProgress = try await waitForReplyPollFixture(seconds: 10) {
             requestCount(path) >= 1 && !model.toolActivity.isEmpty
         }
         try requireReplyPollFixtureStage(firstProgress, "First turn did not expose progress. \(diagnostics())")
@@ -8838,11 +8839,10 @@ extension APIClientRetryTests {
             "/api/mobile/v1/workspace": [.success(status: 401, body: Data())],
         ])
         model.send("Review this transfer")
-        let streamDeadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while !model.messages.contains(where: { $0.text.contains("918273") }), ContinuousClock.now < streamDeadline {
-            try await Task.sleep(for: .milliseconds(20))
+        let streamAppeared = try await waitForReplyPollFixture(seconds: 10) {
+            model.messages.contains(where: { $0.text.contains("918273") })
         }
-        XCTAssertTrue(model.messages.contains(where: { $0.text.contains("918273") }))
+        try requireReplyPollFixtureStage(streamAppeared, "The staged chat stream did not expose its first delta")
         XCTAssertTrue(spoken.isEmpty, "Streaming text must wait for the durable response's privacy classification")
 
         let request = try XCTUnwrap(StubURLProtocol.requests.first(where: { $0.1.path == chatPath }))

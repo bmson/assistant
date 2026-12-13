@@ -14,6 +14,70 @@ final class MobileControlsUITests: XCTestCase {
     private let sourceFact = "The phone calendar was not checked. These synthetic facts are not evidence of live calendar coverage."
     private let actionSummary = "Read both original listings before deciding."
 
+    func testSavedCalendarDetailsExpandBelowProseAndKeepTheEventAction() throws {
+        continueAfterFailure = false
+        deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        try launch(app, fixture: "calendar-support")
+
+        let collapsed = app.buttons["Calendar details"]
+        let event = app.staticTexts["Fictional repeated-hour meeting"]
+        XCTAssertTrue(app.staticTexts["One event spans the repeated hour."].exists)
+        XCTAssertTrue(collapsed.exists)
+        XCTAssertEqual(collapsed.value as? String, "Collapsed")
+        XCTAssertFalse(event.exists)
+        collapsed.tap()
+
+        let expanded = app.buttons["Hide calendar details"]
+        XCTAssertTrue(expanded.waitForExistence(timeout: try waitBudget()))
+        XCTAssertEqual(expanded.value as? String, "Expanded")
+        XCTAssertTrue(event.exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS %@ AND label CONTAINS %@", "GMT-7", "GMT-8"
+        )).firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label CONTAINS %@ AND label CONTAINS %@",
+            "Overlap ", "GMT-7", "GMT-8"
+        )).firstMatch.exists)
+        let link = app.descendants(matching: .any)["Open Fictional repeated-hour meeting in calendar"].firstMatch
+        try revealTogether([link], surface: app, app: app, fullyVisible: false)
+        link.tap()
+        let receipt = app.staticTexts["fixture.calendar.destination"]
+        XCTAssertTrue(receipt.waitForExistence(timeout: try waitBudget()))
+        XCTAssertEqual(receipt.label, "https://calendar.google.com/event?eid=fictional-a13-fold")
+        try revealTogether([expanded], surface: app, app: app, fullyVisible: false)
+        expanded.tap()
+        XCTAssertEqual(collapsed.value as? String, "Collapsed")
+        XCTAssertFalse(event.exists)
+        try assertTransport(app)
+    }
+
+    func testSavedDriveAndMailResultsAreAvailableBelowProse() throws {
+        continueAfterFailure = false
+        deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        try launch(app, fixture: "calendar-support")
+
+        func result(_ name: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        }
+        let names = ["Fictional Drive reference", "Fictional mail result", "Fictional mail thread"]
+        let disclosure = app.buttons["Sources and details"]
+        XCTAssertTrue(app.staticTexts["One event spans the repeated hour."].exists)
+        XCTAssertEqual(disclosure.value as? String, "Collapsed")
+        for name in names { XCTAssertFalse(result(name).exists) }
+
+        disclosure.tap()
+        let expanded = app.buttons["Hide sources and details"]
+        XCTAssertTrue(expanded.waitForExistence(timeout: try waitBudget()))
+        XCTAssertEqual(expanded.value as? String, "Expanded")
+        for name in names { XCTAssertTrue(result(name).exists, name) }
+        XCTAssertEqual(app.buttons["Calendar details"].value as? String, "Collapsed")
+        try assertTransport(app)
+    }
+
     func testDictatedEmailWordingChoices() throws {
         continueAfterFailure = false
         executionTimeAllowance = 180
@@ -237,9 +301,10 @@ final class MobileControlsUITests: XCTestCase {
     }
 
     func testNativeControlsCapability() throws {
+        let totalBudgetSeconds = 180
         continueAfterFailure = true
-        executionTimeAllowance = 60
-        deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        executionTimeAllowance = TimeInterval(totalBudgetSeconds)
+        deadline = ContinuousClock.now.advanced(by: .seconds(totalBudgetSeconds))
         attachmentCount = 0
         retainedPNGBytes = 0
         surfaceSwipes = [:]
@@ -287,7 +352,7 @@ final class MobileControlsUITests: XCTestCase {
                     "Fixture must capture exactly one injected notification registrar call", app)
 
         // Proactive disclosure assertions run in every matrix configuration
-        // below; keeping this method to one cold launch preserves its 60s cap.
+        // below; this method uses one cold launch for the approval journey.
         try checkBudget()
     }
 
@@ -414,6 +479,52 @@ final class MobileControlsUITests: XCTestCase {
         attachment.name = "Delivered pulse mail card after native snooze"
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    func testSavedInvoiceSnoozeReopensAndExpiresInOwnerZone() throws {
+        continueAfterFailure = false
+        executionTimeAllowance = 60
+        deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        try launch(app, fixture: "invoice-snooze")
+        let snooze = app.buttons["Snooze for 1 day"]
+        let receipt = app.staticTexts["fixture.invoice.receipt"]
+        let source = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "Open bill email")).firstMatch
+        let snoozed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Snoozed until")).firstMatch
+        try require(snooze.waitForExistence(timeout: 10), "Expected the exact invoice Snooze button", app)
+        try require(!app.buttons["Done"].exists && source.exists,
+                    "Invoice allows Snooze and the source email", app)
+        snooze.tap()
+        try require(snoozed.waitForExistence(timeout: 10) &&
+                    snoozed.label.replacingOccurrences(of: "\u{2212}", with: "-").contains("GMT-8"),
+                    "Expected the repeated-hour owner-zone receipt", app)
+        let savedOnce = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label ENDSWITH %@", "|1|snoozed"), object: receipt)
+        try require(XCTWaiter.wait(for: [savedOnce], timeout: 10) == .completed,
+                    "Expected successful receipt readback", app)
+        let saved = receipt.label.split(separator: "|").map(String.init)
+        try require(saved.count == 3 && UUID(uuidString: saved[0]) != nil && saved[1...] == ["1", "snoozed"],
+                    "Expected one successful operation", app)
+        try require(!snooze.exists && !source.exists,
+                    "Snoozed invoice hides its action and source", app)
+        try capture(app, "invoice-snoozed-owner-zone")
+
+        app.buttons["Reopen saved invoice"].tap()
+        let reopened = app.staticTexts["fixture.invoice.reopens"]
+        let hasReopened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "1"), object: reopened)
+        try require(XCTWaiter.wait(for: [hasReopened], timeout: 10) == .completed &&
+                    snoozed.waitForExistence(timeout: 10) && receipt.label == saved.joined(separator: "|"),
+                    "The reopened invoice should retain the same operation", app)
+        app.buttons["Advance fixture clock"].tap()
+        let sameActiveReceipt = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "\(saved[0])|1|active"), object: receipt)
+        try require(snooze.waitForExistence(timeout: 10) && !snoozed.exists && source.exists &&
+                    XCTWaiter.wait(for: [sameActiveReceipt], timeout: 10) == .completed,
+                    "Canonical expiry should restore the action and source without another reopen", app)
+        try assertTransport(app)
+        try capture(app, "invoice-expired-same-operation")
     }
 
     private func launch(_ app: XCUIApplication, fixture: String, theme: String = "light", textSize: String = "default") throws {

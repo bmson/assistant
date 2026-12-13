@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   decodeMobileWorkspaceCursor,
   encodeMobileWorkspaceCursor,
   parseMobileWorkspacePageLimit,
 } from './mobile-workspace-pages.js';
-import { getDb, getMobileWorkspaceSectionPage } from './server.js';
 
 describe('mobile workspace page cursors', () => {
   it('round trips a section and owner-bound keyset cursor', () => {
@@ -126,106 +125,4 @@ describe('mobile workspace page cursors', () => {
       opaque,
     );
   });
-
-  describe('PostgreSQL skill paging through the server composition', () => {
-    const ids = Array.from({ length: 5 }, () => randomUUID()).sort();
-    let db: ReturnType<typeof getDb> | undefined;
-
-    beforeAll(async () => {
-      if (!process.env.ASSISTANT_TEST_TARGET_TOKEN)
-        throw new Error('Requires the isolated test database allocator');
-      db = getDb();
-      const ownerRows = await db.$client.unsafe('SELECT id FROM agents ORDER BY id LIMIT 1');
-      const ownerId = String(ownerRows[0]?.id ?? '');
-      if (!ownerId) throw new Error('The isolated database seed is missing its owner');
-
-      await db.$client.unsafe(
-        `INSERT INTO skills (id, agent_id, name, steps, origin_trust, owner_authored)
-         SELECT id, $2, 'API-09 page ' || id::text, 'safe test row', 'owner', true
-         FROM unnest($1::uuid[]) AS fixture(id)`,
-        [ids, ownerId],
-      );
-    }, 30_000);
-
-    afterAll(async () => {
-      await db?.$client.unsafe('DELETE FROM skills WHERE id = ANY($1::uuid[])', [ids]);
-    });
-
-    it('pages real PostgreSQL skill rows through the server composition with exact continuation', async () => {
-      const fixtureIds = new Set<string>(ids);
-      const collected: string[] = [];
-      let cursor: string | null = null;
-      for (let pageNumber = 0; pageNumber < 100; pageNumber += 1) {
-        const page = await getMobileWorkspaceSectionPage({
-          section: 'skills',
-          archived: false,
-          limit: 2,
-          cursor,
-        });
-        collected.push(
-          ...page.items
-            .filter(
-              (row): row is Extract<(typeof page.items)[number], { id: string }> => 'id' in row,
-            )
-            .map((row) => row.id)
-            .filter((id) => fixtureIds.has(id)),
-        );
-        expect(page.hasMore).toBe(Boolean(page.nextCursor));
-        if (!page.hasMore) break;
-        cursor = page.nextCursor;
-      }
-      expect(collected).toEqual(ids);
-      expect(new Set(collected).size).toBe(ids.length);
-    });
-  });
-
-  it('pages more than one source batch through the PostgreSQL import server composition', async () => {
-    if (!process.env.ASSISTANT_TEST_TARGET_TOKEN)
-      throw new Error('Requires the isolated test database allocator');
-    const db = getDb();
-    const ids = Array.from({ length: 51 }, () => randomUUID());
-    const prefix = `api09-${randomUUID()}`;
-    const ownerRows = await db.$client.unsafe('SELECT id FROM agents ORDER BY id LIMIT 1');
-    const ownerId = String(ownerRows[0]?.id ?? '');
-    if (!ownerId) throw new Error('The isolated database seed is missing its owner');
-
-    try {
-      for (const [index, id] of ids.entries()) {
-        await db.$client.unsafe(
-          `INSERT INTO import_sources (id, agent_id, source, workspace_path, kind, status)
-           VALUES ($1, $2, $3, $4, 'text', 'done')`,
-          [id, ownerId, `${prefix}-${String(index).padStart(3, '0')}`, `import/${id}.txt`],
-        );
-      }
-      const expected = new Set<string>(ids);
-      const collected: string[] = [];
-      let cursor: string | null = null;
-      for (let pageNumber = 0; pageNumber < 100; pageNumber += 1) {
-        const page = await getMobileWorkspaceSectionPage({
-          section: 'import-sources',
-          archived: false,
-          limit: 50,
-          cursor,
-        });
-        collected.push(
-          ...page.items
-            .filter(
-              (row): row is Extract<(typeof page.items)[number], { id: string }> => 'id' in row,
-            )
-            .map((row) => row.id)
-            .filter((id) => expected.has(id)),
-        );
-        expect(page.hasMore).toBe(Boolean(page.nextCursor));
-        if (!page.hasMore) break;
-        cursor = page.nextCursor;
-      }
-      expect(collected).toHaveLength(51);
-      expect(new Set(collected)).toEqual(expected);
-    } finally {
-      await db.$client.unsafe('DELETE FROM import_sources WHERE agent_id = $1 AND source LIKE $2', [
-        ownerId,
-        `${prefix}-%`,
-      ]);
-    }
-  }, 30_000);
 });

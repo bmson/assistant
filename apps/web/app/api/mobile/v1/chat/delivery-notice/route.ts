@@ -1,4 +1,9 @@
-import { type DeliveryNoticeChoice, deliveryNoticeChoice } from '@assistant/persistence';
+import {
+  billNoticeCardId,
+  type DeliveryNoticeChoice,
+  deliveryNoticeChoice,
+} from '@assistant/persistence';
+import { readOrSnoozeBillNotice } from '@/lib/bill-notice';
 import { readMobileMutationBody } from '@/lib/mobile-mutation-body';
 import { readOrDecideDeliveryNotice } from '@/lib/server';
 import {
@@ -18,10 +23,11 @@ async function handle(request: Request) {
   const conversationId = searchParams.get('conversationId') ?? '';
   const messageId = searchParams.get('messageId') ?? '';
   const cardId = searchParams.get('cardId') ?? '';
+  const bill = billNoticeCardId.safeParse(cardId).success;
   if (
     !conversationPattern.test(conversationId) ||
     !messagePattern.test(messageId) ||
-    !/^delivery-today:gmail:[^\s/]{1,180}$/.test(cardId)
+    (!bill && !/^delivery-today:gmail:[^\s/]{1,180}$/.test(cardId))
   ) {
     return mobileJson({ error: 'Invalid delivery notice' }, { status: 400 });
   }
@@ -35,12 +41,28 @@ async function handle(request: Request) {
     ]);
     if (!body.ok) return body.response;
     const parsed = deliveryNoticeChoice.safeParse(body.value);
-    if (!parsed.success) return mobileJson({ error: 'Invalid delivery decision' }, { status: 400 });
+    if (!parsed.success || (bill && parsed.data.decision !== 'snooze'))
+      return mobileJson({ error: 'Invalid delivery decision' }, { status: 400 });
     choice = parsed.data;
   }
 
   const owner = await resolveAuthenticatedInstallationOwner();
   if (!owner.ok) return mobileJson({ error: 'Delivery notice unavailable' }, { status: 503 });
+  if (bill) {
+    const result = await readOrSnoozeBillNotice(
+      owner.ownerId,
+      { conversationId, messageId, cardId },
+      choice && { operationId: choice.operationId, expectedVersion: choice.expectedVersion },
+    );
+    return result
+      ? mobileJson({
+          ...result,
+          operationId: result.receipt?.operationId ?? null,
+          snoozedUntil: result.receipt?.snoozedUntil ?? null,
+          canSnooze: result.status === 'active',
+        })
+      : mobileJson({ error: 'Delivery notice unavailable' }, { status: 404 });
+  }
   const target = { agentId: owner.ownerId, conversationId, messageId, cardId, choice };
   const state = await readOrDecideDeliveryNotice(target);
   return state

@@ -49,7 +49,7 @@ export interface InlineSuggestionPart {
  */
 export function SuggestionCard({
   parts,
-  timeZone = 'UTC',
+  timeZone,
 }: {
   parts: InlineSuggestionPart[];
   timeZone?: string;
@@ -107,7 +107,7 @@ export function SuggestionCard({
             ...prev,
             [suggestionId]: {
               status: 'snoozed',
-              snoozedUntil: result.snoozedUntil ?? new Date(Date.now() + 86_400_000).toISOString(),
+              snoozedUntil: result.snoozedUntil,
             },
           }));
           setError(null);
@@ -146,8 +146,9 @@ export function SuggestionCard({
             : status === 'expired'
               ? 'Expired'
               : 'No longer available';
+    const localResolution = resolved[part.suggestionId];
     const wake = suggestionWakeLabel(
-      resolved[part.suggestionId]?.snoozedUntil ?? part.snoozedUntil,
+      localResolution ? localResolution.snoozedUntil : part.snoozedUntil,
       timeZone,
     );
     return (
@@ -175,8 +176,10 @@ export function SuggestionCard({
           ) : (
             <p className="text-sm leading-6 text-strong">{part.summary}</p>
           )}
-          {status === 'snoozed' && wake ? (
-            <p className="text-xs text-muted">Returns {wake}</p>
+          {status === 'snoozed' ? (
+            <p className="text-xs text-muted">
+              {wake ? `Returns ${wake}` : 'Return time unavailable'}
+            </p>
           ) : null}
           {status === 'accepted' && taskId ? (
             <Link

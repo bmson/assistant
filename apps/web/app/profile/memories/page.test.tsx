@@ -101,8 +101,6 @@ describe.skipIf(!localEmulator)('Firestore owner Memory hub page with PostgreSQL
     resetConfigForTest();
   });
 
-  const params = { searchParams: Promise.resolve({}) };
-
   it('admits only the new browse GETs and keeps retired page routes blocked', async () => {
     const { proxy } = await import('../../../proxy.js');
     const request = (path: string, method = 'GET') =>
@@ -125,7 +123,7 @@ describe.skipIf(!localEmulator)('Firestore owner Memory hub page with PostgreSQL
   });
 
   it('renders only configured-owner memory and feedback through the page', async () => {
-    const element = await page.default(params);
+    const element = await page.default();
     const html = renderToStaticMarkup(element);
     expect(auth.owner).toHaveBeenCalled();
     expect(html).toContain('What I remember');
@@ -143,13 +141,13 @@ describe.skipIf(!localEmulator)('Firestore owner Memory hub page with PostgreSQL
 
   it('rejects unauthenticated reads before returning private data', async () => {
     auth.owner.mockRejectedValueOnce(new Error('owner authentication required'));
-    await expect(page.default(params)).rejects.toThrow('owner authentication required');
+    await expect(page.default()).rejects.toThrow('owner authentication required');
   });
 
   it('fails closed when privacy erasure is active', async () => {
     await store.doc('privacyErasureJobs', agentId).set({ agentId, status: 'active' });
     try {
-      await expect(page.default(params)).rejects.toThrow('Privacy erasure is in progress');
+      await expect(page.default()).rejects.toThrow('Privacy erasure is in progress');
     } finally {
       await store.doc('privacyErasureJobs', agentId).delete();
     }
@@ -159,7 +157,7 @@ describe.skipIf(!localEmulator)('Firestore owner Memory hub page with PostgreSQL
     vi.stubEnv('FIRESTORE_AGENT_ID', foreignAgentId);
     resetConfigForTest();
     try {
-      await expect(page.default(params)).rejects.toThrow('one matching configured owner');
+      await expect(page.default()).rejects.toThrow('one matching configured owner');
     } finally {
       vi.stubEnv('FIRESTORE_AGENT_ID', agentId);
       resetConfigForTest();
@@ -169,7 +167,7 @@ describe.skipIf(!localEmulator)('Firestore owner Memory hub page with PostgreSQL
   it('fails closed if another agent appears in the installation', async () => {
     await store.doc('agents', foreignAgentId).set({ id: foreignAgentId, name: 'Other assistant' });
     try {
-      await expect(page.default(params)).rejects.toThrow(
+      await expect(page.default()).rejects.toThrow(
         'Memory hub requires exactly one configured agent',
       );
     } finally {
@@ -177,15 +175,13 @@ describe.skipIf(!localEmulator)('Firestore owner Memory hub page with PostgreSQL
     }
   });
 
-  it('preserves the PostgreSQL deep-link redirect', async () => {
+  it('requires owner authentication and Firestore before reading the hub', async () => {
     vi.stubEnv('PERSISTENCE_DRIVER', 'postgres');
     resetConfigForTest();
-    const ownerCalls = auth.owner.mock.calls.length;
+    auth.owner.mockClear();
     try {
-      await expect(
-        page.default({ searchParams: Promise.resolve({ state: 'review' }) }),
-      ).rejects.toThrow('NEXT_REDIRECT');
-      expect(auth.owner.mock.calls).toHaveLength(ownerCalls);
+      await expect(page.default()).rejects.toThrow('The Memory hub requires Firestore persistence');
+      expect(auth.owner).toHaveBeenCalledOnce();
     } finally {
       vi.stubEnv('PERSISTENCE_DRIVER', 'firestore');
       resetConfigForTest();

@@ -37,6 +37,7 @@ import {
   savedReminderMessageParts,
   WEEKLY_COMMITMENT_AUDIT,
   WEEKLY_OWNER_SCHOOL_AUDIT,
+  WEEKLY_RENEWAL_AUDIT,
   WEEKLY_SHIPMENT_AUDIT,
   WEEKLY_SIGNAL_AUDIT,
   WEEKLY_SIGNAL_COLLECTOR,
@@ -374,6 +375,7 @@ export async function runCodeJob(
     calendarReader?: BriefingCalendarReader;
     thanksgivingPackSources?: ThanksgivingPackSources;
     weeklyAuditEvidence?: WeeklyAuditEvidenceReader;
+    weeklyRenewalRuntime?: WeeklySignalRuntime;
     weeklySchoolRuntime?: WeeklySignalRuntime;
     weeklyShipmentRuntime?: WeeklySignalRuntime;
     weeklyCommitmentRuntime?: WeeklySignalRuntime;
@@ -828,12 +830,14 @@ export async function runCodeJob(
           ? deps.weeklyCommitmentRuntime
           : deps.weeklySignalRuntime;
       const captured =
-        schedule === weeklyCollectorDefinition('school').name
-          ? await deps.weeklySchoolRuntime?.schoolCollect?.(task)
-          : schedule === weeklyCollectorDefinition('shipment').name
-            ? deps.weeklyShipmentRuntime &&
-              (await collectWeeklyShipments(deps.weeklyShipmentRuntime, task))
-            : runtime && (await collectWeeklySignals(runtime, task));
+        schedule === weeklyCollectorDefinition('renewal').name
+          ? await deps.weeklyRenewalRuntime?.renewalCollect?.(task)
+          : schedule === weeklyCollectorDefinition('school').name
+            ? await deps.weeklySchoolRuntime?.schoolCollect?.(task)
+            : schedule === weeklyCollectorDefinition('shipment').name
+              ? deps.weeklyShipmentRuntime &&
+                (await collectWeeklyShipments(deps.weeklyShipmentRuntime, task))
+              : runtime && (await collectWeeklySignals(runtime, task));
       return {
         done: true,
         summary: captured ? 'Weekly audit evidence captured' : 'Weekly audit collection skipped',
@@ -1063,13 +1067,15 @@ export async function runCodeJob(
       const schedule = (task.trigger as { payload?: { schedule?: string } } | null)?.payload
         ?.schedule;
       const runtime =
-        schedule === WEEKLY_OWNER_SCHOOL_AUDIT.name
-          ? deps.weeklySchoolRuntime
-          : schedule === WEEKLY_SHIPMENT_AUDIT.name
-            ? deps.weeklyShipmentRuntime
-            : schedule === WEEKLY_COMMITMENT_AUDIT.name
-              ? deps.weeklyCommitmentRuntime
-              : deps.weeklySignalRuntime;
+        schedule === WEEKLY_RENEWAL_AUDIT.name
+          ? deps.weeklyRenewalRuntime
+          : schedule === WEEKLY_OWNER_SCHOOL_AUDIT.name
+            ? deps.weeklySchoolRuntime
+            : schedule === WEEKLY_SHIPMENT_AUDIT.name
+              ? deps.weeklyShipmentRuntime
+              : schedule === WEEKLY_COMMITMENT_AUDIT.name
+                ? deps.weeklyCommitmentRuntime
+                : deps.weeklySignalRuntime;
       const filed = await runWeeklySignalAudit(store, task, deps.weeklyAuditEvidence, runtime);
       return { done: true, summary: filed ? 'Weekly audit filed' : 'Weekly audit skipped' };
     }
