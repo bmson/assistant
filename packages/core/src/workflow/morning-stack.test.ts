@@ -1,0 +1,95 @@
+import { expect, it } from 'vitest';
+import { selectMorningStack } from './morning-stack.js';
+
+it.each([
+  ['spring forward', '2026-03-08T14:45:00Z', '2026-03-09T03:00:00Z', '2026-03-09'],
+  ['fall back', '2026-11-01T15:45:00Z', '2026-11-02T04:00:00Z', '2026-11-02'],
+])(
+  'ranks civil deadlines after an earlier timed event on %s',
+  (_, morning, appointment, deadline) => {
+    const now = new Date(morning);
+    const stack = selectMorningStack({
+      now,
+      timeZone: 'America/Los_Angeles',
+      rankingV2: true,
+      deliveries: [],
+      groundedBill: null,
+      commitments: [],
+      calendar: [
+        {
+          event: {
+            calendar: 'Appointments',
+            calendarId: 'appointments-calendar',
+            eventId: 'evening-appointment',
+            summary: 'Evening appointment',
+            start: appointment,
+            end: new Date(Date.parse(appointment) + 3_600_000).toISOString(),
+            allDay: false,
+            blocksTime: true,
+            calendarPurpose: 'commitments',
+            status: 'confirmed',
+          },
+          score: 3,
+          reasons: ['in-person appointment'],
+        },
+      ],
+      calendarLeadKeys: new Map(),
+      alreadyLedCalendar: new Set(),
+      schoolPickups: [],
+      schoolCare: [],
+      morningWeather: [],
+      birthdayReminders: [],
+      calendarBirthdays: [],
+      invitations: [
+        {
+          signalId: 'invitation-signal',
+          momentKey: 'rsvp-pending:fixture',
+          title: 'Reply to the invitation',
+          providerMessageId: 'invitation-mail',
+          eventDate: null,
+          deadline,
+        },
+      ],
+      schoolDeadlines: [
+        {
+          cutoff: {
+            kind: 'school-notice',
+            noticeType: 'form-deadline',
+            formName: 'Activity form',
+            iso: deadline,
+            precision: 'date',
+            what: 'School form deadline',
+            dateEvidence: `Please submit the activity form by ${deadline}.`,
+          },
+          ingestId: 'school-ingest',
+          channelMessageId: 'gmail:school-mail',
+          messageId: 'school-message',
+          conversationId: 'school-conversation',
+          providerMessageId: 'school-mail',
+          sender: 'newsletter@school.example.test',
+          mailbox: 'owner@example.test',
+          threadId: 'school-thread',
+          receivedAt: now,
+          admittedAt: now,
+          revision: 0,
+          bodyHash: 'school-body',
+          cleared: false,
+          snoozedUntil: null,
+        },
+      ],
+      displayEvent: (event) => event,
+    });
+
+    expect(stack.cards.map(({ data }) => data.category)).toEqual([
+      'calendar',
+      'invitation',
+      'school',
+    ]);
+    expect(stack.cards[1]?.data.details).toEqual([{ label: 'Reply by', value: deadline }]);
+    expect(stack.cards[2]?.data).toMatchObject({
+      date: deadline,
+      precision: 'date',
+      source: { messageId: 'school-message' },
+    });
+  },
+);
