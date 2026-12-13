@@ -527,6 +527,73 @@ final class MobileControlsUITests: XCTestCase {
         try capture(app, "invoice-expired-same-operation")
     }
 
+    func testOrdinaryMorningCommitmentSnoozesAndClosesTheSameSavedRow() throws {
+        continueAfterFailure = false
+        executionTimeAllowance = 90
+        deadline = ContinuousClock.now.advanced(by: .seconds(90))
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        try launch(app, fixture: "morning-commitment")
+
+        let receipt = app.staticTexts["fixture.morning-commitment.receipt"]
+        let reopens = app.staticTexts["fixture.morning-commitment.reopens"]
+        let reopen = app.buttons["Reopen saved briefing"]
+        let snooze = app.buttons["Snooze 1 hour"]
+        let markDone = app.buttons["Mark done"]
+        let done = app.staticTexts["Done"]
+        let stale = app.buttons["Review in Memory"]
+        let target = app.staticTexts["Return the studio pass"]
+        let neighboringRow = app.staticTexts["Bring the library map"]
+        let snoozed = app.staticTexts.matching(NSPredicate(
+            format: "label BEGINSWITH %@", "Reminder snoozed until "
+        )).firstMatch
+
+        func waitForLabel(_ label: String, on element: XCUIElement) throws {
+            try checkBudget()
+            let condition = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label == %@", label), object: element
+            )
+            try require(XCTWaiter.wait(for: [condition], timeout: 6) == .completed,
+                        "Expected \(label) from the saved briefing fixture", app)
+        }
+
+        try require(target.exists && neighboringRow.exists && stale.waitForExistence(timeout: 6),
+                    "The ordinary row, unrelated sibling and stale review should reopen together", app)
+        try waitForLabel("active|1|0|none|none|read", on: receipt)
+        try require(snooze.waitForExistence(timeout: 6) && markDone.exists &&
+                    app.buttons.matching(NSPredicate(format: "label == %@", "Mark done")).count == 1,
+                    "Only the current ordinary commitment should be actionable", app)
+        try revealTogether([snooze], surface: app, app: app, fullyVisible: false)
+        snooze.tap()
+        let savedSnooze = "42420000-0000-8000-8000-000000000055|2037-05-02T20:00:00.000Z"
+        try waitForLabel("snoozed|1|1|\(savedSnooze)|pending read", on: receipt)
+        try require(snoozed.waitForExistence(timeout: 6) && !snooze.exists && markDone.exists,
+                    "The snoozed row should show its wake and still offer Done", app)
+        let visibleWake = snoozed.label
+
+        reopen.tap()
+        try waitForLabel("1", on: reopens)
+        try waitForLabel("snoozed|2|1|\(savedSnooze)|read", on: receipt)
+        try require(snoozed.waitForExistence(timeout: 6) && snoozed.label == visibleWake && markDone.exists,
+                    "A fresh read should show the original wake and receipt", app)
+
+        try revealTogether([markDone], surface: app, app: app, fullyVisible: false)
+        markDone.tap()
+        let savedDone = "42420000-0000-8000-8000-000000000056|2037-05-02T19:00:00.002Z"
+        try waitForLabel("done|2|2|\(savedDone)|pending read", on: receipt)
+        try require(done.waitForExistence(timeout: 6) && !snoozed.exists && !markDone.exists,
+                    "Done should replace the selected row’s Snooze controls", app)
+
+        reopen.tap()
+        try waitForLabel("2", on: reopens)
+        try waitForLabel("done|3|2|\(savedDone)|read", on: receipt)
+        try require(done.waitForExistence(timeout: 6) && target.exists && neighboringRow.exists &&
+                    stale.waitForExistence(timeout: 6) && !snooze.exists && !markDone.exists,
+                    "Fresh Chat should show the same closed row, untouched sibling and stale review", app)
+        try assertTransport(app)
+        try capture(app, "ordinary-morning-commitment-done-reopened")
+    }
+
     func testSavedCardsRenderTimesInOwnerZone() throws {
         continueAfterFailure = false
         deadline = ContinuousClock.now.advanced(by: .seconds(90))

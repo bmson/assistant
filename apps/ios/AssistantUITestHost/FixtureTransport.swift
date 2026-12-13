@@ -15,6 +15,7 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
         private var data: Data?
         private var email: EmailIntakeFixture?
         private var invoice: InvoiceSnoozeFixture?
+        private var morningCommitment: MorningCommitmentFixture?
         private var noticing: Data?
         private var derivedHealth = false
         private var healthEnabled = false
@@ -111,15 +112,17 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
         func installInvoice() { lock.withLock { invoice = InvoiceSnoozeFixture() } }
         func expireInvoice() { lock.withLock { invoice?.expired = true } }
         var invoiceReceipt: String { lock.withLock { invoice?.receiptLabel ?? "" } }
+        func installMorningCommitment() { lock.withLock { morningCommitment = MorningCommitmentFixture() } }
+        var morningCommitmentReceipt: String { lock.withLock { morningCommitment?.receiptLabel ?? "" } }
 
         func response(for request: URLRequest) -> Reply? {
             lock.withLock {
                 if let url = request.url, url.scheme == "https", url.host == "fixture.invalid" {
-                    if let invoice {
+                    if invoice != nil || morningCommitment != nil {
                         let body = request.httpBody ?? request.httpBodyStream.map(readBody)
-                        if let reply = invoice.response(for: request, url: url, body: body, overview: data) {
-                            return reply
-                        }
+                        let reply = invoice?.response(for: request, url: url, body: body, overview: data)
+                            ?? morningCommitment?.response(for: request, url: url, body: body, overview: data)
+                        if let reply { return reply }
                         count = min(count + 1, 999)
                         return nil
                     }
@@ -522,6 +525,130 @@ private final class InvoiceSnoozeFixture {
                     "billSourceURL": .string("https://mail.google.com/mail/u/0/#all/synthetic-invoice")
                 ]))
             ])], models: [], goalTitle: nil, canArchive: false, cursor: nil, asyncTurn: nil)
+    }
+
+    private func encode<T: Encodable>(_ value: T) -> FixtureTransport.Reply? {
+        (try? JSONEncoder().encode(value)).map { .init(body: $0) }
+    }
+}
+
+/// Mirrors the saved ordinary-row lifecycle proved by the server fixture. Every
+/// read and decision must address the original briefing message and row.
+private final class MorningCommitmentFixture {
+    private enum Stage: String, Equatable { case active, snoozed, done }
+
+    private let conversationID = "42420000-0000-4000-8000-000000000051"
+    private let taskID = "42420000-0000-4000-8000-000000000052"
+    private let commitmentID = "42420000-0000-4000-8000-000000000053"
+    private let staleCommitmentID = "42420000-0000-4000-8000-000000000054"
+    private let dueAt = "2037-05-03T19:00:00.000Z"
+    private let expectedUpdatedAt = "2037-05-02T19:00:00.000Z"
+    private let wakeAt = "2037-05-02T20:00:00.000Z"
+    private let snoozeID = "42420000-0000-8000-8000-000000000055"
+    private let doneID = "42420000-0000-8000-8000-000000000056"
+
+    private var stage = Stage.active
+    private var lastRead: Stage?
+    private var reads = 0
+    private var writes = 0
+    private var messageID: String { "briefing:\(taskID)" }
+
+    var receiptLabel: String {
+        let operation = savedReceipt["operationId"] ?? "none"
+        let timestamp = savedReceipt["snoozedUntil"] ?? savedReceipt["resolvedAt"] ?? "none"
+        let readback = lastRead == stage ? "read" : "pending read"
+        return "\(stage.rawValue)|\(reads)|\(writes)|\(operation)|\(timestamp)|\(readback)"
+    }
+
+    func response(for request: URLRequest, url: URL, body: Data?, overview: Data?) -> FixtureTransport.Reply? {
+        guard request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-only" else { return nil }
+        switch (request.httpMethod, url.path) {
+        case ("GET", "/api/mobile/v1/bootstrap") where url.query == nil:
+            return encode(BootstrapResponse(generatedAt: expectedUpdatedAt,
+                identity: .init(id: "synthetic-morning-owner", name: "Assistant", avatarUrl: nil),
+                shell: .init(dashboard: .init(pendingApprovals: 0, needsAttention: 0, presence: .idle),
+                    memoryHealth: .init(totalUsable: 0, notYetOrganized: 0, ownerConfirmed: 0, lastOrganizedAt: nil)),
+                conversation: conversation))
+        case ("GET", "/api/mobile/v1/chats/" + conversationID) where url.query == nil:
+            return encode(conversation)
+        case ("GET", "/api/mobile/v1/overview") where url.query == nil:
+            return overview.map { .init(body: $0) }
+        case ("GET", "/api/mobile/v1/chat/commitment-card"), ("POST", "/api/mobile/v1/chat/commitment-card"):
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            guard query.count == 3,
+                  query.contains(.init(name: "conversationId", value: conversationID)),
+                  query.contains(.init(name: "messageId", value: messageID)),
+                  let cardID = query.first(where: { $0.name == "cardId" })?.value else { return nil }
+            if cardID == self.cardID(for: staleCommitmentID), request.httpMethod == "GET" {
+                return encode(["status": "review"])
+            }
+            guard cardID == self.cardID(for: commitmentID) else { return nil }
+            if request.httpMethod == "POST" {
+                guard let body,
+                      let choice = try? JSONDecoder().decode([String: String].self, from: body) else { return nil }
+                switch stage {
+                case .active where choice == ["action": "snooze"]: stage = .snoozed
+                case .snoozed where choice.isEmpty: stage = .done
+                default: return nil
+                }
+                writes += 1
+            } else {
+                reads += 1
+                lastRead = stage
+            }
+            let state: [String: Any] = switch stage {
+            case .active: ["status": "active", "canSnooze": true]
+            case .snoozed: ["status": "snoozed", "canDone": true, "receipt": savedReceipt]
+            case .done: ["status": "done", "receipt": savedReceipt]
+            }
+            return (try? JSONSerialization.data(withJSONObject: state)).map { .init(body: $0) }
+        default:
+            return nil
+        }
+    }
+
+    private var savedReceipt: [String: String] {
+        switch stage {
+        case .active:
+            return [:]
+        case .snoozed:
+            return ["id": commitmentID, "dueAt": dueAt, "expectedUpdatedAt": expectedUpdatedAt,
+                    "operationId": snoozeID, "status": "snoozed", "snoozedUntil": wakeAt]
+        case .done:
+            return ["id": commitmentID, "dueAt": dueAt, "expectedUpdatedAt": "2037-05-02T19:00:00.001Z",
+                    "operationId": doneID, "status": "resolved", "resolvedAt": "2037-05-02T19:00:00.002Z"]
+        }
+    }
+
+    private func cardID(for id: String) -> String { "morning-commitment:\(id):2124990000000" }
+
+    private func row(_ title: String, commitment: String) -> JSONValue {
+        .object(["title": .string(title), "commitmentAction": .object([
+            "cardId": .string(cardID(for: commitment)), "id": .string(commitment),
+            "dueAt": .string(dueAt), "expectedUpdatedAt": .string(expectedUpdatedAt),
+        ])])
+    }
+
+    private var conversation: ConversationView {
+        let ordinaryRows: [JSONValue] = [
+            row("Return the studio pass", commitment: commitmentID),
+            .object(["title": .string("Bring the library map")]),
+            row("Check the old rehearsal booking", commitment: staleCommitmentID),
+        ]
+        let briefing = ChatMessage(id: messageID, role: .assistant, parts: [
+            .init(type: "data-card", data: .object([
+                "kind": .string("briefing"), "id": .string("briefing-\(taskID)"),
+                "sections": .array([.object([
+                    "type": .string("attention"), "title": .string("Commitments to follow through"),
+                    "items": .array(ordinaryRows),
+                ])]),
+            ])),
+        ])
+        return .init(conversation: .init(id: conversationID, title: "Synthetic Morning Briefing",
+            modelOverride: nil, archivedAt: nil, isPrimary: true),
+            agentName: "Assistant", agentTimezone: "America/Los_Angeles",
+            messages: [briefing], models: [], goalTitle: nil, canArchive: false,
+            cursor: nil, asyncTurn: nil)
     }
 
     private func encode<T: Encodable>(_ value: T) -> FixtureTransport.Reply? {

@@ -18,7 +18,7 @@ private struct FixtureArguments {
             guard allowed.contains(key), values[key] == nil else { return nil }
             values[key] = args[index + 1]
         }
-        let scenes = ["approvals", "email-review", "email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient", "proactive", "pulse-mail", "invoice-snooze", "household-calendar", "household-sharing", "household-rota", "calendar-recovery", "calendar-race",
+        let scenes = ["approvals", "email-review", "email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient", "proactive", "pulse-mail", "invoice-snooze", "morning-commitment", "household-calendar", "household-sharing", "household-rota", "calendar-recovery", "calendar-race",
                       "noticing-healthy", "noticing-attention", "noticing-unavailable", "noticing-cap", "school-rhythm", "school-rhythm-screen",
                       "phone-health", "phone-health-late", "phone-health-window-only", "phone-health-render-settings",
                       "phone-health-render-early", "phone-health-render-late", "commitments", "reschedule", "reschedule-reopen", "derived-health", "derived-health-replay",
@@ -47,23 +47,26 @@ struct AssistantFixtureApp: App {
     }
 }
 
-private struct InvoiceSnoozeFixtureView: View {
+private struct SavedCardReopenFixtureView: View {
     let model: AppModel
+    let invoice: Bool
     @State private var presentation = 0
     @State private var failed = false
 
     var body: some View {
         VStack {
-            Button("Reopen saved invoice") {
+            Button(invoice ? "Reopen saved invoice" : "Reopen saved briefing") {
                 Task {
                     guard let conversation = model.conversationId,
                           await model.openConversation(id: conversation) else { failed = true; return }
                     presentation += 1
                 }
             }
-            Button("Advance fixture clock") { FixtureTransport.state.expireInvoice() }
+            if invoice {
+                Button("Advance fixture clock") { FixtureTransport.state.expireInvoice() }
+            }
             Text(String(presentation)).font(.caption2)
-                .accessibilityIdentifier("fixture.invoice.reopens")
+                .accessibilityIdentifier(invoice ? "fixture.invoice.reopens" : "fixture.morning-commitment.reopens")
             if failed {
                 Text("fixture.error").accessibilityIdentifier("fixture.error")
             }
@@ -182,6 +185,8 @@ private struct FixtureRoot: View {
     @State private var openedCalendarURL: URL?
 
     private var invoiceSnooze: Bool { arguments.scene == "invoice-snooze" }
+    private var morningCommitment: Bool { arguments.scene == "morning-commitment" }
+    private var reopensSavedCard: Bool { invoiceSnooze || morningCommitment }
     private var emailIntake: Bool { ["email-compose", "email-talk", "email-compose-rewrite", "email-talk-rewrite", "email-ambiguous", "email-ambiguous-rewrite", "email-recipient"].contains(arguments.scene) }
     private var spokenEmail: Bool { arguments.scene.hasPrefix("email-talk") }
     private var rewriteEmail: Bool { arguments.scene.hasSuffix("-rewrite") }
@@ -208,6 +213,13 @@ private struct FixtureRoot: View {
                         Text(FixtureTransport.state.invoiceReceipt)
                             .font(.caption2).accessibilityIdentifier("fixture.invoice.receipt")
                     }
+                    if morningCommitment {
+                        let receipt = FixtureTransport.state.morningCommitmentReceipt
+                        Text(receipt)
+                            .font(.caption2).lineLimit(1)
+                            .accessibilityLabel(receipt)
+                            .accessibilityIdentifier("fixture.morning-commitment.receipt")
+                    }
                     if arguments.scene == "noticing-cap" {
                         Text(String(FixtureTransport.state.dailyAlertCapReads))
                             .font(.caption2).accessibilityIdentifier("fixture.daily-cap.reads")
@@ -215,8 +227,8 @@ private struct FixtureRoot: View {
                 }
                 Text(String(registrations)).font(.caption2)
                     .accessibilityIdentifier("fixture.notifications.registrations")
-                if invoiceSnooze, let model {
-                    InvoiceSnoozeFixtureView(model: model)
+                if reopensSavedCard, let model {
+                    SavedCardReopenFixtureView(model: model, invoice: invoiceSnooze)
                 } else if let phoneHealth, let model {
                     if case .summary(let observation) = phoneHealth.statuses[.sleepWake],
                        let zone = model.bootstrap.flatMap({ TimeZone(identifier: $0.conversation.agentTimezone) }) {
@@ -531,7 +543,7 @@ private struct FixtureRoot: View {
             }
             let overview = OverviewResponse(generatedAt: "2026-11-04T09:00:00Z",
                 activity: .init(items: [], archivedCount: 0), goals: .init(items: [], archivedCount: 0),
-                approvals: .init(pending: invoiceSnooze ? [] : [pending], resolved: []),
+                approvals: .init(pending: reopensSavedCard ? [] : [pending], resolved: []),
                 documents: .init(documents: [], stats: .init(total: 0, ready: 0, pending: 0, chunks: 0), primaryConversationId: "synthetic-main"))
             if emailIntake {
                 FixtureTransport.state.installEmail(
@@ -552,6 +564,7 @@ private struct FixtureRoot: View {
                 )
             }
             if invoiceSnooze { FixtureTransport.state.installInvoice() }
+            if morningCommitment { FixtureTransport.state.installMorningCommitment() }
             if arguments.scene == "commitments" {
                 let target = Commitment(id: "RX-314", kind: "waiting_on", title: "Appointment RX-314",
                     details: "", nextAction: "Attend the appointment.", dueAt: "2026-11-26T19:00:00Z", status: "open")
@@ -602,9 +615,10 @@ private struct FixtureRoot: View {
                 guard model.composerDraftScope != nil, model.canAdmitOrdinarySend, registrations == 1 else {
                     throw APIError.invalidResponse
                 }
-            } else if invoiceSnooze {
+            } else if reopensSavedCard {
                 await model.refreshAll(reportFailure: false)
-                guard model.bootstrap?.identity.id == "synthetic-invoice-owner",
+                let owner = invoiceSnooze ? "synthetic-invoice-owner" : "synthetic-morning-owner"
+                guard model.bootstrap?.identity.id == owner,
                       model.messages.count == 1 else { throw APIError.invalidResponse }
             } else if savedCardClock {
                 await model.refreshAll(reportFailure: false)
