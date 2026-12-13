@@ -7,7 +7,12 @@ import type { UIMessage } from 'ai';
 import { type ComponentType, createElement, type ReactNode } from 'react';
 import { renderToString } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
-import { createProductVisualData, visualId, visualNow } from './product-visual-data';
+import {
+  createProductVisualData,
+  visualId,
+  visualNow,
+  visualSecondId,
+} from './product-visual-data';
 
 /** Actual retained pages, with only their authenticated I/O seams replaced. */
 type RepairVisualState =
@@ -441,7 +446,7 @@ vi.mock('@/lib/server', () => ({
   getGeneratedCards: () => ({}),
   getCallsPorts: async () => ({}),
   getBillingOverview: async () => billingForVisualFixture(),
-  getFirestoreInstallationStore: () => ({}),
+  getFirestoreInstallationStore: () => visualInstallationStore(),
   getWorkspace: () => ({}),
   getApplication: () => ({
     listClosedCommitments: async () =>
@@ -547,9 +552,19 @@ vi.mock('@assistant/application/provider-billing', async () => {
 vi.mock('@assistant/application/goals', () => ({
   listGoalsDashboardWithRepository: async () => data().goals,
 }));
-vi.mock('@assistant/application/people', () => ({
-  listPeopleDirectory: async () => data().people,
-  getPersonDossier: async () => data().dossier,
+vi.mock('@/lib/firestore-people', () => ({
+  listFirestorePeopleDirectory: async () => data().people,
+  getFirestorePersonDossier: async (_store: unknown, _owner: string, id: string) =>
+    id === data().dossier.profile.contact.id ? data().dossier : null,
+}));
+vi.mock('@/lib/firestore-knowledge', () => ({
+  loadFirestoreMemoryLibrary: async () => [
+    data().library,
+    { subjects: [data().owner], domains: ['home', 'preferences'], sources: [] },
+  ],
+  getFirestoreKnowledgeWorkspace: () => ({
+    load: async () => ({ map: async () => data().map }),
+  }),
 }));
 vi.mock('@assistant/application/profile', () => ({
   getMemoryHubOverview: async () => data().hub,
@@ -577,13 +592,14 @@ vi.mock('@assistant/application', async () => ({
   listMobileWorkspaceSkills: async () => visualSkillRows(),
 }));
 vi.mock('@assistant/firestore', () => ({
-  // One configured owner, so the import page's owner check passes without a database.
-  createInstallationStore: () => ({
-    db: { terminate: async () => {} },
-    collection: () => ({
-      limit: () => ({ get: async () => ({ size: 1, docs: [{ get: () => visualId }] }) }),
-    }),
-  }),
+  createInstallationStore: () => visualInstallationStore(),
+  assertFirestoreInstallationOwner: async () => {},
+  FirestoreProfilePeopleReadRepository: class {
+    async getOwnerContact() {
+      return data().owner;
+    }
+  },
+  FirestoreProfileVoiceOverviewRepository: class {},
   readPrivacyErasureFence: async () => null,
   assertPrivacyErasureFenceUnchanged: async () => {},
   getFirestoreMobileCosts: async () => data().costs,
@@ -858,7 +874,7 @@ const products: PageEntry[] = [
   { name: 'people', route: '/people', module: './people/page' },
   {
     name: 'person-detail',
-    route: `/people/${visualId}`,
+    route: `/people/${visualSecondId}`,
     module: './people/[id]/page',
     empty: false,
   },
@@ -1011,14 +1027,27 @@ it.each(fixtureStates)(
     state.empty = page.empty;
     state.path = page.route.split('?')[0];
     state.search = new URLSearchParams(page.query ?? {}).toString();
-    state.firestore = page.productName === 'memory-read-only' || page.productName === 'costs';
+    state.firestore = [
+      'about',
+      'costs',
+      'knowledge',
+      'knowledge-cleanup',
+      'knowledge-map',
+      'memory-read-only',
+      'people',
+      'person-detail',
+      'writing-voice',
+    ].includes(page.productName);
     state.chatState = page.chatState ?? null;
     state.costScenario = page.costMode ?? null;
     state.repairState = page.repairState ?? null;
     if (directory) process.stdout.write(`Rendering ${page.name}\n`);
     const { default: Page } = await import(page.module);
     const child = await Page({
-      params: Promise.resolve({ id: visualId, operationId: visualId }),
+      params: Promise.resolve({
+        id: page.productName === 'person-detail' ? visualSecondId : visualId,
+        operationId: visualId,
+      }),
       searchParams: Promise.resolve(page.query ?? {}),
     });
     const html = renderToString(await fixtureLayout(child));
@@ -1028,6 +1057,14 @@ it.each(fixtureStates)(
       goals: 'Plan a relaxed family weekend',
       import: 'Old work email',
       skills: 'Plan a weekend away',
+      about: 'Use plain language and show what needs my decision.',
+      knowledge: 'Alex lives in San Francisco and prefers a short, practical answer.',
+      'knowledge-cleanup': 'Alex lives in San Francisco and prefers a short, practical answer.',
+      'knowledge-map': 'Sam Rivera',
+      'memory-read-only': 'In use by the assistant',
+      people: 'Jordan Lee',
+      'person-detail': 'Sam enjoys hiking and vegetarian cooking.',
+      'writing-voice': 'Warm, direct, and concise. Lead with the point.',
     }[page.productName as string];
     if (firestoreRow && !page.empty) expect(html).toContain(firestoreRow);
     if (page.productName === 'activity') {
@@ -1243,6 +1280,19 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
   expect(html).toContain('Pulse delivery counts are unavailable.');
   expect(html).not.toContain('0 saved Chat deliveries');
 });
+
+function visualInstallationStore() {
+  // Supply the same singleton configured owner to the signed-in browse guards.
+  return {
+    db: { terminate: async () => {} },
+    doc: (_table: string, id: string) => ({ id }),
+    collection: () => ({
+      limit: () => ({
+        get: async () => ({ size: 1, docs: [{ id: visualId, get: () => visualId }] }),
+      }),
+    }),
+  };
+}
 
 function visualDocumentsOverview() {
   return {
