@@ -2137,9 +2137,12 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               'Gift shipping reminders',
             ])
               expect(activity).toContainEqual({ label, eligible: 1, rated: 1, useful: 0 });
+            const binding = await store.doc('pulseCardRatings', overflow.receipt.messageId).get();
+            const deliveredAt = decodeRecord<{ deliveredAt?: Date }>(binding.data())?.deliveredAt;
+            if (!(deliveredAt instanceof Date)) throw new Error('Missing rating delivery time');
             const learned = await read({
               agentId,
-              since: overflow.receipt.createdAt,
+              since: deliveredAt,
               until,
               limit: 100,
               source: 'morning-stack',
