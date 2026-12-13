@@ -248,7 +248,8 @@ it('keeps portable record types compatible with all PostgreSQL tables', () => {
   expectTypeOf<Required<Records['proactivePings']>>().toEqualTypeOf<
     typeof schema.proactivePings.$inferSelect
   >();
-  expectTypeOf<Records['proactiveMoments']>().toEqualTypeOf<
+  // Firestore records the saved notice beside the occurrence; the frozen PostgreSQL table has no column.
+  expectTypeOf<Omit<Records['proactiveMoments'], 'messageId'>>().toEqualTypeOf<
     typeof schema.proactiveMoments.$inferSelect
   >();
   expectTypeOf<Records['calendarChangeDigests']>().toEqualTypeOf<
