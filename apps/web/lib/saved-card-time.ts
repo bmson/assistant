@@ -13,8 +13,11 @@ export function savedCardInstant(value: string): number | undefined {
   return Number.isFinite(instant) ? instant : undefined;
 }
 
-function ownerTimeFormatter(timeZone: string): Intl.DateTimeFormat {
-  return new Intl.DateTimeFormat('en-US', {
+function ownerTimeFormatter(
+  timeZone: string,
+  locales: Intl.LocalesArgument = 'en-US',
+): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat(locales, {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -25,15 +28,27 @@ function ownerTimeFormatter(timeZone: string): Intl.DateTimeFormat {
   });
 }
 
-export function ownerCardTimeLabel(value: string, timeZone?: string): string | undefined {
+export function ownerCardTimeLabel(
+  value: string,
+  timeZone?: string,
+  locales?: Intl.LocalesArgument,
+): string | undefined {
   const instant = savedCardInstant(value);
   if (instant === undefined || !timeZone) return undefined;
   try {
-    return ownerTimeFormatter(timeZone).format(instant);
+    return ownerTimeFormatter(timeZone, locales).format(instant);
   } catch (error) {
     if (error instanceof RangeError) return undefined;
     throw error;
   }
+}
+
+export function savedSnoozeTimeLabel(
+  value: string | null | undefined,
+  timeZone?: string,
+): string | undefined {
+  // The receipt is populated by a client read and keeps the reader's locale.
+  return value ? ownerCardTimeLabel(value, timeZone, []) : undefined;
 }
 
 export function savedCardTemporalLabel(

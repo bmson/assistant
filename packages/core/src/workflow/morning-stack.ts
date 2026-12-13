@@ -11,12 +11,16 @@ import {
   eligibleRankedPromise,
   type GroundedBill,
   horizonUrgency,
+  type InvitationReminder,
   inMomentHorizon,
   MAX_MORNING_STACK_CARDS,
   morningPromiseRevision,
   ownerLocalDay,
   type Records,
+  type SchoolDeadlineCandidate,
+  schoolDeadlineMomentKey,
   scoreEligibleMoment,
+  scoreMoment,
 } from '@assistant/persistence';
 import { collapseWhitespace, ownerDateTime, truncateAtBoundary } from '../owner-text.js';
 import type { EventSalience } from '../proactive/calendar-salience.js';
@@ -34,7 +38,7 @@ const text = (value: string) => truncateAtBoundary(collapseWhitespace(value), 18
 
 function moment(
   id: string,
-  category: 'calendar' | 'commitment' | 'email' | 'school' | 'weather' | 'occasion',
+  category: 'calendar' | 'commitment' | 'email' | 'school' | 'weather' | 'occasion' | 'invitation',
   due: number,
   title: string,
   why: string,
@@ -214,6 +218,36 @@ function birthdayMoment(
   return candidate;
 }
 
+export function invitationReminderDisplay(item: InvitationReminder) {
+  return {
+    title: item.title,
+    detail: 'RSVP requested · no confirmed response on record',
+    ...(item.emailReply ? { invitationEmailReply: item.emailReply } : {}),
+    ...(item.providerRsvp ? { invitationProviderRsvp: item.providerRsvp } : {}),
+    ...(item.deadline ? { meta: `Reply by ${item.deadline}` } : {}),
+    source: {
+      label: 'Review invitation' as const,
+      href: `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(item.providerMessageId)}`,
+    },
+  };
+}
+
+export function schoolDeadlineDisplay(item: SchoolDeadlineCandidate) {
+  const { cutoff, messageId, channelMessageId, providerMessageId } = item;
+  return {
+    title: cutoff.formName,
+    detail: `Due ${new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(cutoff.iso))}`,
+    date: cutoff.iso,
+    precision: cutoff.precision,
+    source: {
+      href: `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(providerMessageId)}`,
+      messageId,
+      channelMessageId,
+      providerMessageId,
+    },
+  };
+}
+
 export function selectMorningStack(input: {
   now: Date;
   timeZone: string;
@@ -230,6 +264,8 @@ export function selectMorningStack(input: {
   morningWeather: readonly RankedMorningWeather[];
   birthdayReminders: readonly BirthdayReminder[];
   calendarBirthdays: readonly CalendarBirthdayItem[];
+  invitations: readonly InvitationReminder[];
+  schoolDeadlines: readonly SchoolDeadlineCandidate[];
   displayEvent: (event: BriefingCalendarEvent) => BriefingCalendarEvent;
 }) {
   const { now, timeZone } = input;
@@ -485,6 +521,76 @@ export function selectMorningStack(input: {
       },
     };
   });
+  const invitations = input.invitations.map((item) => {
+    const { title, detail, meta, ...actions } = invitationReminderDisplay(item);
+    const due = item.deadline ? Date.parse(item.deadline) : Infinity;
+    // A qualifying first reminder has its own 48-hour urgency even when the
+    // invitation has no confirmed deadline or the deadline is far away.
+    const urgency =
+      item.deadline === today ? 1 : Math.max(0.5, horizonUrgency(new Date(due), now, 'digest'));
+    const candidate = moment(
+      item.momentKey,
+      'invitation',
+      due,
+      title,
+      detail,
+      '',
+      timeZone,
+      scoreEligibleMoment('rsvp-pending', {
+        urgency,
+        confidence: 1,
+        novelty: 1,
+        preference: 1,
+      }),
+    );
+    return {
+      ...candidate,
+      part: {
+        ...candidate.part,
+        data: {
+          ...candidate.part.data,
+          ...actions,
+          meta,
+          details: item.deadline ? [{ label: 'Reply by', value: item.deadline }] : [],
+        },
+      },
+    };
+  });
+  const schoolDeadlines = input.schoolDeadlines.map((item) => {
+    const { title, detail, date, precision, source } = schoolDeadlineDisplay(item);
+    const due = new Date(date);
+    const candidate = moment(
+      schoolDeadlineMomentKey(item),
+      'school',
+      +due,
+      title,
+      detail,
+      '',
+      timeZone,
+      scoreMoment({
+        consequence: 2,
+        urgency: horizonUrgency(due, now, 'digest'),
+        confidence: 1,
+        novelty: 1,
+        preference: 1,
+      }),
+    );
+    return {
+      ...candidate,
+      part: {
+        ...candidate.part,
+        data: {
+          ...candidate.part.data,
+          urgencyLabel: 'Upcoming',
+          details: [],
+          date,
+          precision,
+          source,
+        },
+      },
+    };
+  });
+
   const ranked = [
     ...invoice,
     ...shipments,
@@ -495,6 +601,8 @@ export function selectMorningStack(input: {
     ...weatherMoments,
     ...birthdays,
     ...calendarBirthdays,
+    ...invitations,
+    ...schoolDeadlines,
   ].sort((a, b) => {
     // A verified invoice due this morning and an explicit current Dream nomination
     // retain their reserved places. The remaining seven-card capacity uses common scoring.

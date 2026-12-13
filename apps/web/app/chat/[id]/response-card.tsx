@@ -201,17 +201,20 @@ function link(value: unknown): { label: string; url: string } | undefined {
   return { label: str(parsed.label) || 'Open', url };
 }
 
-function timeRange(start: string, end: string, timeZone: string): string {
-  const fmt = (value: string) => {
-    const date = new Date(value);
-    if (Number.isNaN(date.valueOf())) return value;
-    return new Intl.DateTimeFormat('en-US', {
-      hour: 'numeric',
-      minute: '2-digit',
-      timeZone,
-    }).format(date);
-  };
-  return [fmt(start), end ? fmt(end) : ''].filter(Boolean).join('–');
+function timeRange(
+  start: string,
+  end: string,
+  cardTimeZone: string,
+  ownerTimeZone: string,
+): string {
+  const range =
+    savedCardRangeLabels(start, end, cardTimeZone) ??
+    savedCardRangeLabels(start, end, ownerTimeZone);
+  if (range) return `${range.start}–${range.end}`;
+  const first = savedCardTemporalLabel(start, ownerTimeZone, cardTimeZone);
+  const last = end ? savedCardTemporalLabel(end, ownerTimeZone, cardTimeZone) : undefined;
+  if (!first || (end && !last)) return 'Time unavailable';
+  return last ? `${first}–${last}` : first;
 }
 
 export function generatedFactRevealKey(revision: string, id: string, value: string): string {
@@ -679,6 +682,13 @@ function sourceMessageLink(value: unknown, label = 'Open source message') {
   );
 }
 
+function briefingInvitationAction(item: Raw, conversationId?: string, messageId?: string) {
+  const signalId = str(rec(item.invitationEmailReply ?? item.invitationProviderRsvp)?.signalId);
+  return conversationId && messageId && /^[a-f0-9]{64}$/.test(signalId) ? (
+    <InvitationRsvp conversationId={conversationId} messageId={messageId} signalId={signalId} />
+  ) : null;
+}
+
 function BriefingList({
   section,
   conversationId,
@@ -707,19 +717,7 @@ function BriefingList({
                   </span>
                 ) : null}
                 {sourceMessageLink(item.source, sourceMailLabel(rec(item.source)?.label))}
-                {conversationId &&
-                messageId &&
-                /^[a-f0-9]{64}$/.test(
-                  str(rec(item.invitationEmailReply ?? item.invitationProviderRsvp)?.signalId),
-                ) ? (
-                  <InvitationRsvp
-                    conversationId={conversationId}
-                    messageId={messageId}
-                    signalId={str(
-                      rec(item.invitationEmailReply ?? item.invitationProviderRsvp)?.signalId,
-                    )}
-                  />
-                ) : null}
+                {briefingInvitationAction(item, conversationId, messageId)}
               </span>
               {str(item.meta) ? (
                 <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted">
@@ -1550,6 +1548,15 @@ function ProactiveAlertCard({
           />
         </div>
       ) : null}
+      {messageId && category === 'school' && str(data.id).startsWith('school-form-deadline:')
+        ? sourceMessageLink(data.source)
+        : null}
+      {messageId && category === 'invitation' && str(data.id).startsWith('rsvp-pending:') ? (
+        <>
+          {sourceMessageLink(data.source, 'Review invitation')}
+          {briefingInvitationAction(data, conversationId, messageId)}
+        </>
+      ) : null}
       {messageId && str(data.id).startsWith('bill-due:')
         ? sourceMessageLink({ href: data.billSourceURL }, 'Open bill email')
         : null}
@@ -2127,7 +2134,8 @@ function CalendarConflictsCard({ data, timeZone }: { data: Raw; timeZone: string
                 {timeRange(
                   str(conflict.overlapStart),
                   str(conflict.overlapEnd),
-                  str(data.timeZone) || timeZone,
+                  str(data.timeZone),
+                  timeZone,
                 )}
               </p>
               <div className="grid gap-2 sm:grid-cols-2">
@@ -2148,11 +2156,7 @@ function CalendarConflictsCard({ data, timeZone }: { data: Raw; timeZone: string
                       className="min-w-0 border-l-2 border-accent/35 py-1 pl-3"
                     >
                       <p className="text-xs font-medium tabular-nums text-accent">
-                        {timeRange(
-                          str(event.start),
-                          str(event.end),
-                          str(data.timeZone) || timeZone,
-                        )}
+                        {timeRange(str(event.start), str(event.end), str(data.timeZone), timeZone)}
                       </p>
                       <p className="mt-1 text-sm font-medium text-strong [overflow-wrap:anywhere]">
                         {str(event.title) || 'Untitled event'}
@@ -2186,7 +2190,8 @@ function CalendarConflictsCard({ data, timeZone }: { data: Raw; timeZone: string
                                 {timeRange(
                                   str(source.start),
                                   str(source.end),
-                                  str(data.timeZone) || timeZone,
+                                  str(data.timeZone),
+                                  timeZone,
                                 )}
                               </p>
                               {str(source.location) ? <p>{str(source.location)}</p> : null}

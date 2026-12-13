@@ -233,7 +233,7 @@ struct MessageBubble: View {
                 if !isStreaming, message.isDurableLogRow, message.hasSupportingResultCards {
                     let calendarCards = responseCards.filter { card in
                         switch card {
-                        case .event, .availability: true
+                        case .event, .availability, .calendarConflicts: true
                         default: false
                         }
                     }
@@ -241,6 +241,18 @@ struct MessageBubble: View {
                         CardDisclosure(collapsedLabel: "Calendar details", expandedLabel: "Hide calendar details",
                                        standalone: true, showsBottomCollapse: true) {
                             RichResponseCards(cards: calendarCards, savedMessageId: message.id)
+                        }
+                    }
+                    let fileAndMailCards = responseCards.filter { card in
+                        switch card {
+                        case .drive, .emails, .thread: true
+                        default: false
+                        }
+                    }
+                    if !fileAndMailCards.isEmpty {
+                        CardDisclosure(collapsedLabel: "Sources and details", expandedLabel: "Hide sources and details",
+                                       standalone: true, showsBottomCollapse: true) {
+                            RichResponseCards(cards: fileAndMailCards, savedMessageId: message.id)
                         }
                     }
                 }
@@ -356,7 +368,7 @@ struct MessageBubble: View {
                     deliveryNotice: deliveryNoticeContext(for: responseCards),
                     savedMessageId: message.isDurableLogRow ? message.id : nil,
                     invitationRsvpOpenApprovals: openApprovals,
-                    proactiveSourceURLs: proactiveSourceURLs,
+                    proactiveMailSources: proactiveMailSources,
                     securityReviewCardIds: securityReviewCardIds,
                     pulseRatingCardIDs: pulseRatingCardIDs
                 )
@@ -390,30 +402,47 @@ struct MessageBubble: View {
         })
     }
 
-    private var proactiveSourceURLs: [String: URL] {
+    private var proactiveMailSources: [String: ProactiveMailSource] {
         guard message.isDurableLogRow else { return [:] }
-        return Dictionary(partsForProactiveSource(), uniquingKeysWith: { first, _ in first })
-    }
-
-    private func partsForProactiveSource() -> [(String, URL)] {
-        message.parts.compactMap { part in
+        let sources: [(String, ProactiveMailSource)] = message.parts.compactMap { part in
             guard part.type == "data-card",
                   let data = part.data?.objectValue,
                   let id = data["id"]?.string else { return nil }
-            let sourceField: String
+            let category = data["category"]?.string
+            let source = data["source"]?.objectValue
+            let href: String?
+            let label: String
+            let signalId: String?
             if id.hasPrefix("bill-due:") {
-                sourceField = "billSourceURL"
-            } else if id.hasPrefix("mail-action:"), data["category"]?.string == "event" {
-                sourceField = "practiceSourceURL"
+                href = data["billSourceURL"]?.string
+                label = "Open bill email"
+                signalId = nil
+            } else if id.hasPrefix("mail-action:"), category == "event" {
+                href = data["practiceSourceURL"]?.string
+                label = "Open practice change email"
+                signalId = nil
+            } else if data["kind"]?.string == "proactive-alert", id.hasPrefix("rsvp-pending:"), category == "invitation" {
+                href = source?["href"]?.string
+                label = "Review invitation"
+                let anchor = data["invitationEmailReply"] ?? data["invitationProviderRsvp"]
+                signalId = anchor?.objectValue?["signalId"]?.string
+            } else if data["kind"]?.string == "proactive-alert", id.hasPrefix("school-form-deadline:"), category == "school" {
+                href = source?["href"]?.string
+                label = "Open source message"
+                signalId = nil
             } else {
                 return nil
             }
-            guard let href = data[sourceField]?.string,
-                  href.range(of: #"^https://mail\.google\.com/mail/u/0/#all/[A-Za-z0-9_-]+$"#,
-                      options: .regularExpression) != nil,
+            let sourcePattern = category == "invitation" || category == "school"
+                ? #"^https://mail\.google\.com/mail/u/0/#all/[\w%-]+$"#
+                : #"^https://mail\.google\.com/mail/u/0/#all/[A-Za-z0-9_-]+$"#
+            guard let href, href.range(of: sourcePattern, options: .regularExpression) != nil,
                   let url = URL(string: href) else { return nil }
-            return (id, url)
+            let rsvpSignalId = signalId?.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil
+                ? signalId : nil
+            return (id, ProactiveMailSource(url: url, label: label, invitationRsvpSignalId: rsvpSignalId))
         }
+        return Dictionary(sources, uniquingKeysWith: { first, _ in first })
     }
 
     private var pulseMailCardContext: PulseMailCardContext? {
@@ -432,7 +461,7 @@ struct MessageBubble: View {
         guard let model, let conversationId = model.conversationId, message.isDurableLogRow,
               responseCards.contains(where: {
                   $0.id.hasPrefix("delivery-today:gmail:") ||
-                      ($0.id.hasPrefix("bill-due:") && proactiveSourceURLs[$0.id] != nil)
+                      ($0.id.hasPrefix("bill-due:") && proactiveMailSources[$0.id] != nil)
               }) else { return nil }
         let messageId = message.id
         return DeliveryNoticeContext(messageId: messageId) { cardId, choice in
@@ -1774,7 +1803,7 @@ enum MessageResponseCard: Identifiable {
     case resource(id: String, resourceType: String, title: String, subtitle: String, details: [Detail], linkLabel: String?, linkURL: String?)
     case status(id: String, title: String, detail: String, symbol: String, details: [Detail], linkLabel: String?, linkURL: String?)
     case knowledgeGraph(id: String, title: String, edges: [KnowledgeEdge], complete: Bool)
-    case calendarConflicts(id: String, title: String, conflicts: [CalendarConflict], complete: Bool)
+    case calendarConflicts(id: String, title: String, conflicts: [CalendarConflict], complete: Bool, timeZoneID: String?)
     case proactiveAlert(id: String, category: String, urgency: String, title: String, summary: String, startsAt: String, dueAt: String, timeZone: TimeZone?, details: [Detail])
     case generated(GeneratedCard)
     case briefing(BriefingCard)
@@ -1801,7 +1830,7 @@ enum MessageResponseCard: Identifiable {
         case let .resource(id, _, _, _, _, _, _): id
         case let .status(id, _, _, _, _, _, _): id
         case let .knowledgeGraph(id, _, _, _): id
-        case let .calendarConflicts(id, _, _, _): id
+        case let .calendarConflicts(id, _, _, _, _): id
         case let .proactiveAlert(id, _, _, _, _, _, _, _, _): id
         case let .generated(card): card.id
         case let .briefing(card): card.id
@@ -2028,7 +2057,8 @@ enum MessageResponseCard: Identifiable {
                 id: data["id"]?.string ?? "calendar-conflicts",
                 title: data["title"]?.string ?? "Schedule conflict",
                 conflicts: conflicts,
-                complete: data["complete"]?.boolValue ?? true
+                complete: data["complete"]?.boolValue ?? true,
+                timeZoneID: data["timeZone"]?.string
             )
         case "web-search-results":
             let results: [SearchResult] = {
@@ -2886,6 +2916,12 @@ enum CalendarEventProjection {
     }
 }
 
+struct ProactiveMailSource {
+    let url: URL
+    let label: String
+    let invitationRsvpSignalId: String?
+}
+
 struct RichResponseCards: View {
     @ScaledMetric(relativeTo: .subheadline) private var weatherWeekdayFontSize: CGFloat = 14
     @State private var copiedAction: String?
@@ -2931,7 +2967,7 @@ struct RichResponseCards: View {
     let pulseMailContext: PulseMailCardContext?
     let savedMessageId: String?
     let invitationRsvpOpenApprovals: (() -> Void)?
-    let proactiveSourceURLs: [String: URL]
+    let proactiveMailSources: [String: ProactiveMailSource]
     let securityReviewCardIds: Set<String>
     let pulseRatingCardIDs: Set<String>
 
@@ -2943,7 +2979,7 @@ struct RichResponseCards: View {
          deliveryNotice: DeliveryNoticeContext? = nil,
          savedMessageId: String? = nil,
          invitationRsvpOpenApprovals: (() -> Void)? = nil,
-         proactiveSourceURLs: [String: URL] = [:], securityReviewCardIds: Set<String> = [],
+         proactiveMailSources: [String: ProactiveMailSource] = [:], securityReviewCardIds: Set<String> = [],
          pulseRatingCardIDs: Set<String> = []) {
         self.cards = cards
         self.onSend = onSend
@@ -2954,7 +2990,7 @@ struct RichResponseCards: View {
         self.deliveryNotice = deliveryNotice
         self.savedMessageId = savedMessageId
         self.invitationRsvpOpenApprovals = invitationRsvpOpenApprovals
-        self.proactiveSourceURLs = proactiveSourceURLs
+        self.proactiveMailSources = proactiveMailSources
         self.securityReviewCardIds = securityReviewCardIds
         self.pulseRatingCardIDs = pulseRatingCardIDs
     }
@@ -3085,8 +3121,8 @@ struct RichResponseCards: View {
                 statusCard(title: title, detail: detail, symbol: symbol, details: details, linkLabel: linkLabel, linkURL: linkURL)
             case let .knowledgeGraph(_, title, edges, complete):
                 knowledgeGraphCard(title: title, edges: edges, complete: complete)
-            case let .calendarConflicts(_, title, conflicts, complete):
-                calendarConflictsCard(title: title, conflicts: conflicts, complete: complete)
+            case let .calendarConflicts(_, title, conflicts, complete, timeZoneID):
+                calendarConflictsCard(title: title, conflicts: conflicts, complete: complete, timeZoneID: timeZoneID)
             case let .proactiveAlert(id, category, urgency, title, summary, startsAt, dueAt, timeZone, details):
                 proactiveAlertCard(
                     id: id,
@@ -3888,8 +3924,19 @@ struct RichResponseCards: View {
     private func calendarConflictsCard(
         title: String,
         conflicts: [MessageResponseCard.CalendarConflict],
-        complete: Bool
+        complete: Bool,
+        timeZoneID: String?
     ) -> some View {
+        let ownerTimeZoneID = model?.bootstrap?.conversation.agentTimezone
+        func clock(_ value: String) -> String? {
+            CardText.calendarConflictTimeLabel(value, cardTimeZoneID: timeZoneID, ownerTimeZoneID: ownerTimeZoneID)
+        }
+        func range(_ start: String, _ end: String) -> String {
+            guard let first = clock(start) else { return "Time unavailable" }
+            if end.isEmpty { return first }
+            guard let last = clock(end) else { return "Time unavailable" }
+            return "\(first)–\(last)"
+        }
         let unique = conflicts.flatMap { $0.groups.flatMap { $0 } }.reduce(into: [MessageResponseCard.ConflictEvent]()) { rows, event in
             if !rows.contains(event) { rows.append(event) }
         }
@@ -3908,7 +3955,7 @@ struct RichResponseCards: View {
                 subtitle: complete ? "" : "Calendar coverage is partial", countLabel: "")
             ForEach(notices) { notice in
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Overlap \(cardTime(notice.start))–\(cardTime(notice.end))", systemImage: "calendar.badge.exclamationmark")
+                    Label("Overlap \(range(notice.start, notice.end))", systemImage: "calendar.badge.exclamationmark")
                         .assistantTextStyle(.supporting).fontWeight(.semibold)
                         .foregroundStyle(AssistantTheme.warningInk(for: colorScheme))
                     if let note = notice.note, !note.isEmpty {
@@ -3923,13 +3970,13 @@ struct RichResponseCards: View {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 if index > 0 { AssistantDivider().padding(.horizontal, -24) }
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("\(cardTime(row.event.start))–\(cardTime(row.event.end))")
+                    Text(range(row.event.start, row.event.end))
                         .assistantTextStyle(.supporting)
                         .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                     Text(row.event.title).assistantTextStyle(.title)
                         .fixedSize(horizontal: false, vertical: true)
                     if let earlier = row.earlierStart {
-                        Text("Earlier calendar start: \(cardTime(earlier))").assistantTextStyle(.supporting)
+                        Text("Earlier calendar start: \(range(earlier, ""))").assistantTextStyle(.supporting)
                             .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                     }
                     if !row.calendars.isEmpty {
@@ -4315,25 +4362,28 @@ struct RichResponseCards: View {
                     alert
                 }
                 .id("\(deliveryNotice.messageId)/\(id)")
-            } else if let deliveryNotice, id.hasPrefix("bill-due:"), let source = proactiveSourceURLs[id] {
+            } else if let deliveryNotice, id.hasPrefix("bill-due:"), let source = proactiveMailSources[id] {
                 DeliveryNoticeCard(title: title, kind: .invoice(ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone),
                     load: { try await deliveryNotice.load(id, $0) }) {
                     VStack(alignment: .leading, spacing: 10) {
                         alert
-                        proactiveSourceLink(source, label: "Open bill email")
+                        proactiveSourceLink(source.url, label: source.label)
                     }
                 }
                 .id("\(deliveryNotice.messageId)/\(id)")
             } else {
         VStack(alignment: .leading, spacing: 10) {
             alert
-            if let source = proactiveSourceURLs[id] {
-                proactiveSourceLink(source,
-                    label: id.hasPrefix("bill-due:") ? "Open bill email" : "Open practice change email")
+            if let source = proactiveMailSources[id] {
+                proactiveSourceLink(source.url, label: source.label)
+            }
+            if let messageId = savedMessageId, let signalId = proactiveMailSources[id]?.invitationRsvpSignalId {
+                InvitationRsvpRow(messageId: messageId, signalId: signalId, openApprovals: invitationRsvpOpenApprovals)
+                    .id("\(messageId)/\(signalId)")
             }
             if let messageId = savedMessageId, let model,
                id.hasPrefix("evening-commitment:") || id.hasPrefix("commitment-due:") {
-                SavedCommitmentCardAction(timeZone: timeZone ?? .current) { action in
+                SavedCommitmentCardAction(ownerTimeZone: ownerZone) { action in
                     try await model.savedCommitmentCard(messageId: messageId, cardId: id, action: action)
                 }
                 .id("\(messageId)/\(id)")
@@ -4345,7 +4395,7 @@ struct RichResponseCards: View {
                 .id("\(messageId)/\(id)")
             }
             if let context = pulseMailContext, context.cardId == id {
-                PulseMailCardActions(context: context, timeZone: timeZone ?? .current)
+                PulseMailCardActions(context: context, ownerTimeZone: ownerZone)
                     .id(context.messageId)
             }
             if pulseRatingCardIDs.contains(id), let messageId = savedMessageId, let model {
@@ -4826,11 +4876,6 @@ struct RichResponseCards: View {
     private func emailCountLabel(messages: [MessageResponseCard.EmailResult], estimate: Int?, complete: Bool) -> String {
         if !complete { return "Partial · \(estimate ?? messages.count)" }
         return "\(messages.count) \(messages.count == 1 ? "email" : "emails")"
-    }
-
-    private func cardTime(_ value: String, timeZone: TimeZone = .current) -> String {
-        guard let date = cardTimestamp(value) else { return value }
-        return date.formatted(Date.FormatStyle(timeZone: timeZone).hour().minute())
     }
 
     /// ISO 8601 from the Google APIs, or a raw RFC 5322 header off a Gmail
@@ -5536,6 +5581,16 @@ enum CardText {
     }
 
     // MARK: Timestamps
+
+    static func calendarConflictTimeLabel(
+        _ value: String, cardTimeZoneID: String?, ownerTimeZoneID: String?, locale: Locale = .autoupdatingCurrent
+    ) -> String? {
+        if let day = GeneratedCardValue.literalDate(value) {
+            return day.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, timeZone: .gmt))
+        }
+        let zone = cardTimeZoneID.flatMap(TimeZone.init(identifier:))?.identifier ?? ownerTimeZoneID
+        return GeneratedCardValue.displayInstant(value, ownerTimeZoneID: zone, locale: locale)
+    }
 
     static func reminderNextRunLabel(
         _ value: String, ownerTimeZoneID: String?, locale: Locale = .autoupdatingCurrent

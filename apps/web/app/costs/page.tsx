@@ -1,16 +1,9 @@
-import { classifyDailyBudgetHolds, getCostsDashboard } from '@assistant/application/costs';
+import { classifyDailyBudgetHolds } from '@assistant/application/costs';
 import { billingCoverageProjection } from '@assistant/application/provider-billing';
 import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
-import {
-  createInstallationStore,
-  firestoreBriefingCostPublications,
-  getFirestoreMobileCosts,
-} from '@assistant/firestore';
-import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
-import { firestoreReminderCostPublications } from '@assistant/firestore/reminder-cost-publications';
+import { createInstallationStore, getFirestoreMobileCosts } from '@assistant/firestore';
 import { COST_BASIS_LABELS, costBasis } from '@assistant/persistence';
-import Link from 'next/link';
 import { AutoRefresh } from '@/app/auto-refresh';
 import { BudgetCapsForm } from '@/app/costs/budget-caps-form';
 import { PendingSpendingOverview } from '@/app/costs/pending-spending-overview';
@@ -20,7 +13,8 @@ import { ProactivePublishingCosts } from '@/app/tasks/proactive-publications';
 import { requireOwner } from '@/auth';
 import { getOwnerEstimatedCostOverview } from '@/lib/estimated-cost-overview';
 import { formatDateTime, formatUsd, truncate } from '@/lib/format';
-import { getBillingOverview, getDb } from '@/lib/server';
+import { readFirestoreProactivePublicationEvidence } from '@/lib/proactive-publication-evidence';
+import { getBillingOverview } from '@/lib/server';
 import { cardShellClass, InfoGrid, InfoItem, PageHeader, PageShell } from '@/lib/ui';
 import { taskTypeLabel } from '@/lib/views';
 
@@ -44,52 +38,32 @@ function Bar({ spent, held, limit }: { spent: number; held: number; limit: numbe
 export default async function CostsPage() {
   await requireOwner();
   const config = loadConfig();
-  const firestore = config.PERSISTENCE_DRIVER === 'firestore';
-  let dashboard: Awaited<ReturnType<typeof getCostsDashboard>>;
+  if (config.PERSISTENCE_DRIVER !== 'firestore')
+    throw new Error('The Costs console requires Firestore persistence');
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  const store = createInstallationStore({
+    projectId: config.GCP_PROJECT,
+    installationId: config.ASSISTANT_WORKSPACE_ID,
+    databaseId: config.FIRESTORE_DATABASE_ID,
+  });
+  let dashboard: Awaited<ReturnType<typeof getFirestoreMobileCosts>>;
   let publishingCosts: ReturnType<typeof proactivePublishingCostsView> | null = null;
-  const missingPublicationKinds: string[] = [];
-  if (firestore) {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    const store = createInstallationStore({
-      projectId: config.GCP_PROJECT,
-      installationId: config.ASSISTANT_WORKSPACE_ID,
-      databaseId: config.FIRESTORE_DATABASE_ID,
-    });
-    try {
-      dashboard = await getFirestoreMobileCosts(store, config.FIRESTORE_AGENT_ID);
-      const asOf = new Date();
-      const [briefings, reminders, pulse] = await Promise.allSettled([
-        firestoreBriefingCostPublications(store)(config.FIRESTORE_AGENT_ID, asOf),
-        firestoreReminderCostPublications(store, config.FIRESTORE_AGENT_ID, asOf),
-        firestorePulseCostPublications(store, config.FIRESTORE_AGENT_ID, asOf),
-      ]);
-      if (briefings.status === 'rejected') missingPublicationKinds.push('Briefings');
-      if (reminders.status === 'rejected') missingPublicationKinds.push('Scheduled reminders');
-      if (pulse.status === 'rejected') missingPublicationKinds.push('Pulse and monthly renewals');
-      if (
-        briefings.status === 'fulfilled' ||
-        reminders.status === 'fulfilled' ||
-        pulse.status === 'fulfilled'
-      ) {
-        try {
-          publishingCosts = proactivePublishingCostsView(
-            pulse.status === 'fulfilled' ? pulse.value.claims : [],
-            [
-              ...(briefings.status === 'fulfilled' ? briefings.value : []),
-              ...(reminders.status === 'fulfilled' ? reminders.value : []),
-              ...(pulse.status === 'fulfilled' ? pulse.value.publications : []),
-            ],
-          );
-        } catch {
-          publishingCosts = null;
-        }
+  let missingPublicationKinds: string[];
+  try {
+    dashboard = await getFirestoreMobileCosts(store, config.FIRESTORE_AGENT_ID);
+    const { publications, pulseClaims, missingKinds } =
+      await readFirestoreProactivePublicationEvidence(store, config.FIRESTORE_AGENT_ID, new Date());
+    missingPublicationKinds = missingKinds;
+    if (publications) {
+      try {
+        publishingCosts = proactivePublishingCostsView(pulseClaims, publications);
+      } catch {
+        publishingCosts = null;
       }
-    } finally {
-      await store.db.terminate();
     }
-  } else {
-    dashboard = await getCostsDashboard(getDb());
+  } finally {
+    await store.db.terminate();
   }
   const {
     timezone: tz,
@@ -121,18 +95,7 @@ export default async function CostsPage() {
       {parked > 0 ? (
         <p className="mt-4 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
           {parked} {parked === 1 ? 'task is' : 'tasks are'} paused because a spending limit was
-          reached
-          {firestore ? (
-            '.'
-          ) : (
-            <>
-              {' — '}
-              <Link href="/tasks" className="underline">
-                see tasks
-              </Link>{' '}
-              or adjust the limits below.
-            </>
-          )}
+          reached.
         </p>
       ) : null}
 
@@ -185,12 +148,10 @@ export default async function CostsPage() {
 
       <PendingSpendingOverview overview={estimatedCostOverview} />
 
-      {firestore ? (
-        <ProactivePublishingCosts
-          publishingCosts={publishingCosts}
-          missingKinds={missingPublicationKinds}
-        />
-      ) : null}
+      <ProactivePublishingCosts
+        publishingCosts={publishingCosts}
+        missingKinds={missingPublicationKinds}
+      />
 
       {/* Cap editing */}
       <section className="mt-6">
@@ -323,33 +284,18 @@ export default async function CostsPage() {
           <section className="mt-6">
             <h2 className="text-sm font-medium">Most expensive tasks this month</h2>
             <div className="mt-3 flex flex-col gap-2">
-              {topTasks.map((row) => {
-                const content = (
-                  <>
-                    <span className="min-w-0 truncate">
-                      <span className="text-xs text-muted">[{taskTypeLabel(row.type)}]</span>{' '}
-                      {truncate(row.progress || row.taskId || '', 80)}
-                    </span>
-                    <span className="shrink-0">{formatUsd(String(row.usd ?? '0'))}</span>
-                  </>
-                );
-                return firestore ? (
-                  <div
-                    key={row.taskId}
-                    className="flex items-center justify-between gap-3 rounded-xl bg-raised px-3 py-2 text-sm"
-                  >
-                    {content}
-                  </div>
-                ) : (
-                  <Link
-                    key={row.taskId}
-                    href={`/tasks/${row.taskId}`}
-                    className="flex items-center justify-between gap-3 rounded-xl bg-raised px-3 py-2 text-sm motion-safe:transition-colors hover:bg-sunken/30"
-                  >
-                    {content}
-                  </Link>
-                );
-              })}
+              {topTasks.map((row) => (
+                <div
+                  key={row.taskId}
+                  className="flex items-center justify-between gap-3 rounded-xl bg-raised px-3 py-2 text-sm"
+                >
+                  <span className="min-w-0 truncate">
+                    <span className="text-xs text-muted">[{taskTypeLabel(row.type)}]</span>{' '}
+                    {truncate(row.progress || row.taskId || '', 80)}
+                  </span>
+                  <span className="shrink-0">{formatUsd(String(row.usd ?? '0'))}</span>
+                </div>
+              ))}
               {topTasks.length === 0 ? (
                 <p className="text-sm text-muted">No task spending yet this month</p>
               ) : null}

@@ -1,665 +1,669 @@
 {
-  "format": 1,
-  "purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
-  "runtimeSources": {
-    "packages/config/src/index.ts": "b11c59c79d5737d982666d36f84000e4eef67b8801e98b3ef32ef580beca7b6c",
-    "apps/agent/src/deps.ts": "7381bc7411e4afc491057ab0c61ac1503698fc0be77686e27f73d920006f34ae",
-    "apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
-    "apps/web/lib/server.ts": "f1008b133da9f09e34f4bed688998788a7320aa8672855c6ad878a5425182faf",
-    "apps/web/proxy.ts": "e309e2c841292521cceaccf706fd411b565272f9d67a4d5ce54ba7d06aa7d25c",
-    "packages/db/drizzle/meta/_journal.json": "89d02000bec1d8b1e15ca9bd16748af2291f2af90ef5820d63bce1d374aff434",
-    "infra/gcp/release-contracts.json": "5726030513595468bda31652a04bcdfc6af46427eda1e29b2ba7fb29db1539d5"
-  },
-  "latestPostgresMigration": "0177_e7_commitment_person",
-  "postgresSchemaVersion": 177,
-  "releaseContracts": {
-    "agent": {
-      "apiContract": 3,
-      "peerApi": {
-        "min": 3,
-        "max": 3
-      },
-      "postgresSchema": {
-        "min": 177,
-        "max": 177
-      },
-      "currentPostgresSchemaCompatible": true
-    },
-    "web": {
-      "apiContract": 3,
-      "peerApi": {
-        "min": 3,
-        "max": 3
-      },
-      "postgresSchema": {
-        "min": 177,
-        "max": 177
-      },
-      "currentPostgresSchemaCompatible": true
-    },
-    "browser": {
-      "apiContract": 1,
-      "peerApi": {
-        "min": 1,
-        "max": 1
-      },
-      "postgresSchema": {
-        "min": 177,
-        "max": 177
-      },
-      "currentPostgresSchemaCompatible": true
-    },
-    "code": {
-      "apiContract": 1,
-      "peerApi": {
-        "min": 1,
-        "max": 1
-      },
-      "postgresSchema": {
-        "min": 177,
-        "max": 177
-      },
-      "currentPostgresSchemaCompatible": true
-    },
-    "processor": {
-      "apiContract": 1,
-      "peerApi": {
-        "min": 1,
-        "max": 1
-      },
-      "postgresSchema": {
-        "min": 177,
-        "max": 177
-      },
-      "currentPostgresSchemaCompatible": true
-    }
-  },
-  "agentWebSchemaCompatible": true,
-  "webApiRouteCount": 146,
-  "routes": {
-    "apps/web/app/api/audit/[id]/route.ts": {
-      "methods": ["GET"],
-      "sha256": "1967fff839a75511c2546be991475d4aad54a81a2def36b85f94123ea22dbe16"
-    },
-    "apps/web/app/api/auth/[...nextauth]/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "447ba29a07f6e6c6b9c2d47096763ee3808bde2f148326c742ef35c627d3b210"
-    },
-    "apps/web/app/api/card-image/route.ts": {
-      "methods": ["GET"],
-      "sha256": "d56605084ca4c53bc8c3967e60e30852eae85a4da53863e75be0dda3c30ad6b5"
-    },
-    "apps/web/app/api/chat/cancel/route.ts": {
-      "methods": ["POST"],
-      "sha256": "6f291e1e5c252e73c553a7547208ef242bd0b91992fc0e6858c7a24b58c08bf8"
-    },
-    "apps/web/app/api/chat/estimated-cost/decision/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "57e38b80798c61a32065867a7b26720672fd8ebbd80b572ecef263287fd88280"
-    },
-    "apps/web/app/api/chat/estimated-cost/overview/route.ts": {
-      "methods": ["GET"],
-      "sha256": "e27bd1980be7023ef75b75e1ea9f609f68455921a9e9496efc2955f8ccbf5a37"
-    },
-    "apps/web/app/api/chat/estimated-cost/quote/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "c67df7213906b224dafaec37176608d1a5ea4a904b79cf362f6e0e3ed56e6e19"
-    },
-    "apps/web/app/api/chat/route.ts": {
-      "methods": ["POST"],
-      "sha256": "255eb5867ebdbea3a151b0268568cac6421dfe1f278cb19316277dbd58c5e2f2"
-    },
-    "apps/web/app/api/chat/status/route.ts": {
-      "methods": ["GET"],
-      "sha256": "6b81de814c1c3429deaad7451994a3864c093c594f54bbc4f24219444a9cf672"
-    },
-    "apps/web/app/api/documents/[id]/route.ts": {
-      "methods": ["GET"],
-      "sha256": "7887515a9f2713fcb62d184071c04ceae4b51d76aac2afb84b9a9836d869d92d"
-    },
-    "apps/web/app/api/documents/upload/route.ts": {
-      "methods": ["POST"],
-      "sha256": "3867968da9128c17a61dadc7954fe09bce051ff8417937aa48fbbb201f037fc9"
-    },
-    "apps/web/app/api/files/route.ts": {
-      "methods": ["GET"],
-      "sha256": "258f01ce13712d143bdd8eeb63873ca66d70aac51071a7f589c4b7fe2782522a"
-    },
-    "apps/web/app/api/health/route.ts": {
-      "methods": ["GET"],
-      "sha256": "afe36248e17f44ea1118d69c04a31842078c4eecb979163ed916f7d733fd4e91"
-    },
-    "apps/web/app/api/household-calendar-sharing/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "87f466983661e3a4b9738dc12cf1d01c1482cbd7cc6416d9849193886345265b"
-    },
-    "apps/web/app/api/household-mail-sharing/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "ac474b7126b497d8f4e338f437857d2aa789ebbc00e7f6fc6d8caa7709757227"
-    },
-    "apps/web/app/api/import/upload/route.ts": {
-      "methods": ["POST"],
-      "sha256": "a46770b8145848c7e36a610f8b3f77e426ff43328c854c5a9d9bef7b5e741e2e"
-    },
-    "apps/web/app/api/internal/briefing-news/route.ts": {
-      "methods": ["POST"],
-      "sha256": "d4e995323eca3dd3848876e3ade5175992a3e2bd54816294cc0516f9e7fcfac0"
-    },
-    "apps/web/app/api/live/scoreboard/route.ts": {
-      "methods": ["GET"],
-      "sha256": "d1ba9f65318da5598fb9dcd16407c053f29bf47ea521171c96bcd5e19f44a11d"
-    },
-    "apps/web/app/api/maps/snapshot/route.ts": {
-      "methods": ["GET"],
-      "sha256": "7f869b57778f7d43943ac1651852f29fefc9bb696219eb659d4556b6a6caf944"
-    },
-    "apps/web/app/api/mobile/v1/activity/[id]/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "81da1b7b8f5ab9f1eba25a8129ab1a500714d61641d4a0b19eaaaf42c36ca9fd"
-    },
-    "apps/web/app/api/mobile/v1/activity/foreground/route.ts": {
-      "methods": ["POST"],
-      "sha256": "d2e45bbe248ad0520a56c0be6b1e4481425c857db98c7ed8caba83a76e502dc4"
-    },
-    "apps/web/app/api/mobile/v1/activity/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "38992c973414b84f5b5947f389550f2d497471441643fc41a128101e9f5c5bb3"
-    },
-    "apps/web/app/api/mobile/v1/anomalies/[id]/route.ts": {
-      "methods": ["POST"],
-      "sha256": "65f9889706716db546fa4c87fd52ef1dcd3feef6ec15387e59dcfce40ae18232"
-    },
-    "apps/web/app/api/mobile/v1/approvals/[id]/route.ts": {
-      "methods": ["POST"],
-      "sha256": "176ebc090bb03496a7802eab35ec37501bbf53a3dc87df17bd63a5cc15517923"
-    },
-    "apps/web/app/api/mobile/v1/bootstrap/route.ts": {
-      "methods": ["GET"],
-      "sha256": "114f4f3803727c84617b59c30df2679159257e8bba5b9135ef0ba953d312123a"
-    },
-    "apps/web/app/api/mobile/v1/calendar-duplicates/route.ts": {
-      "methods": ["POST"],
-      "sha256": "cf4b3fb123339b040826433bdc6b92469e93d2366a34a69378141ffb2507ec11"
-    },
-    "apps/web/app/api/mobile/v1/calendars/route.ts": {
-      "methods": ["DELETE", "GET", "POST", "PUT"],
-      "sha256": "d6cb093e09b030f9dd09819eb1d89630d39563d61b4e2d7f57d8957ddf66c47c"
-    },
-    "apps/web/app/api/mobile/v1/calls/[id]/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "caccf381745475f9cd9f7915f5a6386c33589a2afda62e3146332c6f2b8f5339"
-    },
-    "apps/web/app/api/mobile/v1/calls/route.ts": {
-      "methods": ["GET"],
-      "sha256": "832384a350b9441367122a05570a8466ba0035713a556dfc5f913588cf57b2dd"
-    },
-    "apps/web/app/api/mobile/v1/cards/[id]/route.ts": {
-      "methods": ["POST"],
-      "sha256": "1ec351665a67cbc99a943ec26d6e4189adec37c9a1517d125acb5f96ce357b81"
-    },
-    "apps/web/app/api/mobile/v1/cards/route.ts": {
-      "methods": ["GET"],
-      "sha256": "d11eb4c264fd80b6e469fd0614e17269c5e2e3fd0c62439c15365a6aef82e1f4"
-    },
-    "apps/web/app/api/mobile/v1/chat/cancel/route.ts": {
-      "methods": ["POST"],
-      "sha256": "e05355b355491e52c60dece42c3d232c5aa5ceb0f06c50e4dcced622313b18da"
-    },
-    "apps/web/app/api/mobile/v1/chat/commitment-card/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "3446203b6aaac0921474d32e197d10b84225b15f3c64ac13d0c184e9b3789c13"
-    },
-    "apps/web/app/api/mobile/v1/chat/delivery-notice/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "5f1a0b0d3386f60ccc9ded952d5b4c47a43ce862b88371b669fc6967efa204d5"
-    },
-    "apps/web/app/api/mobile/v1/chat/estimated-cost/decision/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "7b4818c455b518f23d94b5e689dd1ecca10ada1fdc72d625c2473d55085c6f1f"
-    },
-    "apps/web/app/api/mobile/v1/chat/estimated-cost/overview/route.ts": {
-      "methods": ["GET"],
-      "sha256": "ce8b7d2b770657e58f9cce1e9b94e96a29dcc69dbd9da12d962900edd7aa391c"
-    },
-    "apps/web/app/api/mobile/v1/chat/estimated-cost/quote/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "4f634358e8e289a7454094b17aa720ca531a7a7974d53ecb4b0af9252af49743"
-    },
-    "apps/web/app/api/mobile/v1/chat/forms/route.ts": {
-      "methods": ["POST"],
-      "sha256": "44a78429066937fc497afdf46f53e5d81e8e8d4ffc2f4d483e1302043bdcdeb4"
-    },
-    "apps/web/app/api/mobile/v1/chat/pulse-rating/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "a5f364936d7c76472dabac44a21938ac7adee1d4fab6dca19df0b8fb3df4d758"
-    },
-    "apps/web/app/api/mobile/v1/chat/route.ts": {
-      "methods": ["POST"],
-      "sha256": "2e63385791b19c9a5e317acabfad573a5f07b52cc0c6dfa65d4f46c8b508a1e6"
-    },
-    "apps/web/app/api/mobile/v1/chat/security-card/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "ed6ee8cad8d6f0d09ad1b3d53ca5adcaf04ee22bf4ff0254c938590ec7ee8995"
-    },
-    "apps/web/app/api/mobile/v1/chat/status/route.ts": {
-      "methods": ["GET"],
-      "sha256": "ede4a4f39d356d1d36761a9bcccaa430c487052b8b48b040fff7b9d1329985ec"
-    },
-    "apps/web/app/api/mobile/v1/chats/[id]/messages/[messageId]/invitation-rsvp/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "bf75b89efe7634920f1c25bd87be72119dbfebb0defa4c72665b8a300614ac3a"
-    },
-    "apps/web/app/api/mobile/v1/chats/[id]/messages/[messageId]/mail-obligation/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "857926a58d08f55fa537b732e0197af27ab2fb85d806d90733ff162c7a16226f"
-    },
-    "apps/web/app/api/mobile/v1/chats/[id]/messages/[messageId]/route.ts": {
-      "methods": ["POST"],
-      "sha256": "c6d61aa4225beb5731bbef269f96c61fe7298344e4c104ef6ae39200ae73ed65"
-    },
-    "apps/web/app/api/mobile/v1/chats/[id]/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "c9a683c9a46ffefe6b4b61c6372f1299ac4473ac837a9cadc43066f211a2c1ad"
-    },
-    "apps/web/app/api/mobile/v1/chats/route.ts": {
-      "methods": ["POST"],
-      "sha256": "b78060a118ab1fb0907c54077c60e6c0e3a45f7efa2179e53a2b5f4563d611b6"
-    },
-    "apps/web/app/api/mobile/v1/connections/google-calendar/connect/route.ts": {
-      "methods": ["POST"],
-      "sha256": "6bf8d46a723be9ec547d3c58fc9e3cd5d41ad4b1409c33dcad1f80f0f8b20454"
-    },
-    "apps/web/app/api/mobile/v1/connections/google-calendar/flow/route.ts": {
-      "methods": ["DELETE", "GET"],
-      "sha256": "e29a3f9f6fb10222e7b12d174d6a2ec96f034e849e597d571bae9d2d4b942c0a"
-    },
-    "apps/web/app/api/mobile/v1/connections/google-calendar/household/route.ts": {
-      "methods": ["GET", "PUT"],
-      "sha256": "2dd73ba7af26e3242016d3fb3a7d1a061ce8182660d53855972cdb4f412abf34"
-    },
-    "apps/web/app/api/mobile/v1/connections/google-calendar/route.ts": {
-      "methods": ["DELETE", "GET"],
-      "sha256": "42a24a8698be3eb4e336187ecda5a41f9701eedf753bedb9f1805cea6d0c84f6"
-    },
-    "apps/web/app/api/mobile/v1/costs/route.ts": {
-      "methods": ["PATCH"],
-      "sha256": "0aa45401bce9668eef18b43e9f2ca77f60568a26a4249bad4db365f0fd569a25"
-    },
-    "apps/web/app/api/mobile/v1/derived-health/route.ts": {
-      "methods": ["GET", "POST", "PUT"],
-      "sha256": "4ad0de3b5513c887d07d3dbe7e851569bce3920b25de53e5014b9df82d5a4f29"
-    },
-    "apps/web/app/api/mobile/v1/devices/route.ts": {
-      "methods": ["POST"],
-      "sha256": "72941443e66af7950ff5381b7344e928160e452f57ea9247cf36fa209e31034f"
-    },
-    "apps/web/app/api/mobile/v1/documents/[id]/route.ts": {
-      "methods": ["DELETE", "GET"],
-      "sha256": "ff0ae4d8825fb3fe829f13b244be4590d61cc8533616cf3a94ac6f7300632c57"
-    },
-    "apps/web/app/api/mobile/v1/documents/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "7d1cd1489c54b10b953564c0e44cb619b5698b09e447bf79d1aa1d7a2aa1f3a1"
-    },
-    "apps/web/app/api/mobile/v1/email-obligations/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "0434368c0fa625c2fc817d7519998cc8e063b4b58f38d82ccfa5409b6a09eb2f"
-    },
-    "apps/web/app/api/mobile/v1/goals/[id]/route.ts": {
-      "methods": ["GET", "PATCH", "POST"],
-      "sha256": "96c1b5526c9576c3d0c9804c6af1ec36ca03f03865d2655c9c16afa4617240eb"
-    },
-    "apps/web/app/api/mobile/v1/goals/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "38d00e3d4fe857af4e1bac47e355b99e7c7275b22e6789bf5bd39ff76ccf64bc"
-    },
-    "apps/web/app/api/mobile/v1/imports/route.ts": {
-      "methods": ["POST"],
-      "sha256": "03591996d57d09634930e2ac3d49ccce66a836d48519e4a50ce6133f3c643330"
-    },
-    "apps/web/app/api/mobile/v1/improvements/[id]/route.ts": {
-      "methods": ["POST"],
-      "sha256": "258b357faf9753f5548414b8edaa56d83b65def090d471a26f23d99c904c781c"
-    },
-    "apps/web/app/api/mobile/v1/knowledge/[id]/route.ts": {
-      "methods": ["GET", "PATCH"],
-      "sha256": "b98413502cfe5c85e0aa9adf3eb821cb3205d2466988c2cd1023030c8273f7b1"
-    },
-    "apps/web/app/api/mobile/v1/knowledge/cleanup/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "7603f3cab2aa8933291308cde973cdfe71c6d17850c501b841826d4e76a57f21"
-    },
-    "apps/web/app/api/mobile/v1/knowledge/graph/route.ts": {
-      "methods": ["GET"],
-      "sha256": "7ac38188d883777b4962ace24bf87fe77d7d3504660ad0f48c9d937cea292b6e"
-    },
-    "apps/web/app/api/mobile/v1/knowledge/relations/[id]/route.ts": {
-      "methods": ["DELETE", "GET", "POST"],
-      "sha256": "0503e5edf79b3633cd696bcf801db51c12080049d48266956144603bafbaa68f"
-    },
-    "apps/web/app/api/mobile/v1/knowledge/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "4d11440a381a6e042adb3b02689fbef78a0c4b4e404ff5d30944ec26e09c34e5"
-    },
-    "apps/web/app/api/mobile/v1/knowledge/sources/[id]/route.ts": {
-      "methods": ["DELETE", "GET", "PATCH"],
-      "sha256": "45df46e689189182d0fac92c869ea34c0ad19eda9ca8c6cf5b38e11af0f545a0"
-    },
-    "apps/web/app/api/mobile/v1/knowledge/workspace/route.ts": {
-      "methods": ["GET"],
-      "sha256": "8775355a40f2071a4dd661453196d1479fc721c03c143a607f62b7a1cba8c7f1"
-    },
-    "apps/web/app/api/mobile/v1/live/scoreboard/route.ts": {
-      "methods": ["GET"],
-      "sha256": "0688f9fbbd573c253bec443855139fc084f2e975f8d983a374f1ed9a9099d929"
-    },
-    "apps/web/app/api/mobile/v1/location/route.ts": {
-      "methods": ["POST"],
-      "sha256": "e815144b7358cc1fed8ab41ed31cdb05fd8ea00eafcaf55cdf0af422156b4d1a"
-    },
-    "apps/web/app/api/mobile/v1/mcp/[id]/authorization/route.ts": {
-      "methods": ["GET"],
-      "sha256": "97b6f970ab82d8a92daef0253774dd5bf76a8c6b49ccfee4e3033acb779213e2"
-    },
-    "apps/web/app/api/mobile/v1/mcp/[id]/oauth/flow/route.ts": {
-      "methods": ["DELETE", "GET"],
-      "sha256": "bf1b001c8892012a426c99140f5016b439299a5e97755aafa072264cf2d27355"
-    },
-    "apps/web/app/api/mobile/v1/mcp/[id]/oauth/route.ts": {
-      "methods": ["DELETE", "GET", "POST"],
-      "sha256": "344715a609ac1e1881248628a7e020ca2904f9bbf4c7d42108519cfb77352b5c"
-    },
-    "apps/web/app/api/mobile/v1/mcp/[id]/route.ts": {
-      "methods": ["DELETE", "POST"],
-      "sha256": "180d0fd9df2f479d7f45b0284d5db0a0c1e13ca073bbd56275fd7f5befef9b69"
-    },
-    "apps/web/app/api/mobile/v1/mcp/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "9d4ff58db567ad1abfbf3b769ee996f1ac90af2b6af035eafd327ea9f7517929"
-    },
-    "apps/web/app/api/mobile/v1/memory/[id]/correction/[operationId]/apply/route.ts": {
-      "methods": ["POST"],
-      "sha256": "7ae01ff10c2bc72d9ea210bf84e4e95cd1fa7687830847e1495c2e2d7ecb20f5"
-    },
-    "apps/web/app/api/mobile/v1/memory/[id]/correction/[operationId]/status/route.ts": {
-      "methods": ["GET"],
-      "sha256": "51c8f40e7d8f01558ffd0787f5392becbd6dca34ed889f7c55c24722c67d54ea"
-    },
-    "apps/web/app/api/mobile/v1/memory/[id]/correction/authorize/route.ts": {
-      "methods": ["POST"],
-      "sha256": "282a65039fcf38b9f775dc2cfbe78afc83d625ef52bdcb93636b6f39fb2863a3"
-    },
-    "apps/web/app/api/mobile/v1/memory/[id]/route.ts": {
-      "methods": ["PATCH", "POST"],
-      "sha256": "244df7dfae65ae1be31586a1e779bb5699010e31d244e917f4ac9c5908acbd3e"
-    },
-    "apps/web/app/api/mobile/v1/memory/[id]/snapshot/route.ts": {
-      "methods": ["GET"],
-      "sha256": "2e0cfa4850cf41c2afdd57b32f3a6c6020d71036b889274296a7b786bc25c35b"
-    },
-    "apps/web/app/api/mobile/v1/memory/commitments/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "e47ffb14112537fdda63f992f9a25d55951b78cc04154eb52c0dda0e733d7376"
-    },
-    "apps/web/app/api/mobile/v1/memory/export/route.ts": {
-      "methods": ["GET"],
-      "sha256": "7aff785afadc9496b5363d0e0718d76ac83728a6529b44c2526f0ce725d81664"
-    },
-    "apps/web/app/api/mobile/v1/memory/library/route.ts": {
-      "methods": ["GET"],
-      "sha256": "4e0ef12ad574da1898774d453729321a7f8d0ca3f14545ab38aa6b0ce188472d"
-    },
-    "apps/web/app/api/mobile/v1/memory/occasions/[id]/route.ts": {
-      "methods": ["DELETE", "PATCH", "POST"],
-      "sha256": "5de4a2d5837f771dbc9daea8f1ad10f0703ce5f4ca0277ce2caeed64a131fd15"
-    },
-    "apps/web/app/api/mobile/v1/memory/people/[id]/contact-anniversary/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "976e7ca8c7f06c9746b89d8242dd4fff36d64e9bd3621a906873421860861699"
-    },
-    "apps/web/app/api/mobile/v1/memory/people/[id]/contact-birthday/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "49c109dabbc40959871a354fe4bbe5b6701058ba3a24367c024f245825c7c7cf"
-    },
-    "apps/web/app/api/mobile/v1/memory/people/[id]/contact-email/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "9ef12852a68237e485243dff088a1551c5d0e9e0442b592ece421a3050e20535"
-    },
-    "apps/web/app/api/mobile/v1/memory/people/[id]/contact-phone/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "02de784ae30cac5bfab143f2cc1606968fcc41e40924e638f9c62d91d60e56bd"
-    },
-    "apps/web/app/api/mobile/v1/memory/people/[id]/contact-relationship/route.ts": {
-      "methods": ["POST"],
-      "sha256": "601ee2b8da5732bbb0d5e37f9fb8bf3074006942981d1c097858027141709d90"
-    },
-    "apps/web/app/api/mobile/v1/memory/people/[id]/occasions/route.ts": {
-      "methods": ["POST"],
-      "sha256": "cfc664e4f09aeffa72725c2cc18066baa9d08d1036a6ea67740b8df2e34733ca"
-    },
-    "apps/web/app/api/mobile/v1/memory/people/[id]/route.ts": {
-      "methods": ["DELETE", "GET", "PATCH", "POST"],
-      "sha256": "ca9087f619a845f4617d250f8ad42e2acc9f5d5f2919a43fae40959131bd2c80"
-    },
-    "apps/web/app/api/mobile/v1/memory/people/route.ts": {
-      "methods": ["POST"],
-      "sha256": "585973f2bcaffb583a98203fab5f6c1a5d1e541dec79490bb2fb7e031d7d08a8"
-    },
-    "apps/web/app/api/mobile/v1/memory/profile/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "9c2b73ce3aeb076d2c47d3ca40389e88efbb179c41a29d04dc7db4967133c68f"
-    },
-    "apps/web/app/api/mobile/v1/memory/route.ts": {
-      "methods": ["POST"],
-      "sha256": "13a8251f97114051a219a336237c36aae8858219f797f06ef42a11586ff06482"
-    },
-    "apps/web/app/api/mobile/v1/overview/route.ts": {
-      "methods": ["GET"],
-      "sha256": "d5e930e319f6028f0a1402f65765e374f9f4c40a25777ad877bb983f9a506ce6"
-    },
-    "apps/web/app/api/mobile/v1/packs/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "2c8bf4e1db67dabfc117ef82c9b5024df627f7351aa5efe1cfedd18c46112a0e"
-    },
-    "apps/web/app/api/mobile/v1/payroll/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "9ebe6a1f788786d2016c5fc9707394893524d4b917931cf9b2e00afeb907a3f9"
-    },
-    "apps/web/app/api/mobile/v1/people/[id]/route.ts": {
-      "methods": ["GET"],
-      "sha256": "ebc4885c9a16bc251eab8a30597d2a73b0bfaf161cc437aee41f4470bd01a074"
-    },
-    "apps/web/app/api/mobile/v1/people/route.ts": {
-      "methods": ["GET"],
-      "sha256": "ea0562aa4e7a2f64bcc8f5af3dc1a22e94886c2a98cc415f7e1b5316384a658f"
-    },
-    "apps/web/app/api/mobile/v1/proactive-health/route.ts": {
-      "methods": ["GET"],
-      "sha256": "18cccde2600b547ff3a2528b765d44e69686e310a9611e8666b5124cbe993350"
-    },
-    "apps/web/app/api/mobile/v1/providers/[id]/route.ts": {
-      "methods": ["POST"],
-      "sha256": "eaa643adc694fc8634a71759417dc07fc99fbbcb0d1a430cd0e7db625503137f"
-    },
-    "apps/web/app/api/mobile/v1/providers/choice/route.ts": {
-      "methods": ["PUT"],
-      "sha256": "3a3ce0a7d5dd979f863bbec951a2ff8c9660b0ed3593fb621ecdb1270606990f"
-    },
-    "apps/web/app/api/mobile/v1/providers/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "2e22f6089c5a7646fb3c9b3692e28c6ddc768fde13fd7811f3c9ce1122089f7c"
-    },
-    "apps/web/app/api/mobile/v1/recall/sources/[sourceKey]/route.ts": {
-      "methods": ["GET", "PATCH"],
-      "sha256": "ae4ba15bee30c50bcfa77728ed80e51d741923a4c739cbe66824cd3582b38865"
-    },
-    "apps/web/app/api/mobile/v1/repairs/[id]/route.ts": {
-      "methods": ["POST"],
-      "sha256": "f1a5e1705ab11df63a6f195936d97ed09c7e783964622686ea2d85bf16da1ae4"
-    },
-    "apps/web/app/api/mobile/v1/repairs/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "b32dfc3113a65b3addc171f1a2c9c857f1e1ab91571a74919d890b3dece2bfac"
-    },
-    "apps/web/app/api/mobile/v1/security-reviews/[id]/route.ts": {
-      "methods": ["POST"],
-      "sha256": "7b7418f521218eb12fee8c581cff9f6b05c5bbf3a681d408dc18a25a7cc6a073"
-    },
-    "apps/web/app/api/mobile/v1/security-reviews/route.ts": {
-      "methods": ["GET"],
-      "sha256": "82b3f14e5ca74baf8315c0d06d6b82e10497bbaa11f9b39ed162ef49b3a1fb4b"
-    },
-    "apps/web/app/api/mobile/v1/settings/daily-alert-limit/route.ts": {
-      "methods": ["GET", "PATCH"],
-      "sha256": "1f1420f501af255d34dd6f9d2f6f3ea7e17a76137a2da272fc235c16c93c45f3"
-    },
-    "apps/web/app/api/mobile/v1/settings/policies/[id]/route.ts": {
-      "methods": ["DELETE", "POST"],
-      "sha256": "b7ea2b429cf2c00618140bb44aa036c6c6ef6cd24b1551a732bbb9357a57628b"
-    },
-    "apps/web/app/api/mobile/v1/settings/pulse-kinds/route.ts": {
-      "methods": ["GET", "PATCH"],
-      "sha256": "88439e098e52a0cc7596688ca86991ae82e692b6afef6b575107196aae799950"
-    },
-    "apps/web/app/api/mobile/v1/settings/quiet-hours/route.ts": {
-      "methods": ["GET", "PATCH"],
-      "sha256": "eed546f6dfede4abe0ac6ccdec18dd0f71f0bb49b3d671f70202ad11ef8eb674"
-    },
-    "apps/web/app/api/mobile/v1/settings/reminders/[id]/route.ts": {
-      "methods": ["DELETE"],
-      "sha256": "233f45af7dac7f2ec6f523f79fd80e025bd0ac5c81cb9ab895c8adb3dee0a9d4"
-    },
-    "apps/web/app/api/mobile/v1/settings/route.ts": {
-      "methods": ["PATCH"],
-      "sha256": "604b52ac67e07a4fc7891a5a1f976400f76be001998e62829de70f2360ddd592"
-    },
-    "apps/web/app/api/mobile/v1/settings/schedules/[id]/route.ts": {
-      "methods": ["POST"],
-      "sha256": "cedac659250c39d9979d8c0a895727b793cbc052904252c731e6a0f66cf9b408"
-    },
-    "apps/web/app/api/mobile/v1/skills/[id]/route.ts": {
-      "methods": ["DELETE", "PATCH", "POST"],
-      "sha256": "5f460858cd1567b70e8a6f137f895ac633d23ea69c32c7206874537f2f06e08e"
-    },
-    "apps/web/app/api/mobile/v1/skills/route.ts": {
-      "methods": ["POST"],
-      "sha256": "6dfadfd22e4e40b0b9d9e4f910b2ca0df2fcd6d4df691f7bfb9bd209ab289eec"
-    },
-    "apps/web/app/api/mobile/v1/suggestions/[id]/route.ts": {
-      "methods": ["POST"],
-      "sha256": "6547ca9a7d3e8f3582d1b189ee97da4a2a3a76aebd75fe87d9e3c8704431d737"
-    },
-    "apps/web/app/api/mobile/v1/today/route.ts": {
-      "methods": ["GET"],
-      "sha256": "a7464207342efe311b618f169ffd1dcc52207db7c1cb75b6c719561a4143b1aa"
-    },
-    "apps/web/app/api/mobile/v1/workspace/route.ts": {
-      "methods": ["GET"],
-      "sha256": "41f2df05940d004e72b8d1a19964f985229ef8a528511583a70996b594e3df65"
-    },
-    "apps/web/app/api/mobile/v1/workspace/sections/[section]/route.ts": {
-      "methods": ["GET"],
-      "sha256": "505529d5a57e7cb906d1fceb30c68463374e687aa82a746e2b07d7c92f27f996"
-    },
-    "apps/web/app/api/oauth/google-calendar/callback/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "69194a482b30943e308477edf7cb28a044b1da99bda3350be7316614dab1dde2"
-    },
-    "apps/web/app/api/oauth/mcp/callback/route.ts": {
-      "methods": ["GET"],
-      "sha256": "75b230cbcce509939a6195ae7d8cfb5d2734185efac9948882743de87f79a0c0"
-    },
-    "apps/web/app/api/oauth/mcp/client-metadata/route.ts": {
-      "methods": ["GET"],
-      "sha256": "e493f4206b6a64c15dd906790260c46dd300745488013237715f6f5a126faf4d"
-    },
-    "apps/web/app/api/owner/browser-signout/route.ts": {
-      "methods": ["POST"],
-      "sha256": "5664484e09fb4c63aec9b01401e59844bf373b09ab72848c31f2f378bd0dc3c1"
-    },
-    "apps/web/app/api/owner/claim/route.ts": {
-      "methods": ["POST"],
-      "sha256": "d8f73e96af73f4de0bfe4c8d40a567b42ccb884c5398a26a8e11fdf195c9e596"
-    },
-    "apps/web/app/api/owner/devices/route.ts": {
-      "methods": ["DELETE", "GET", "POST"],
-      "sha256": "90876095702f39834457230cd254e187fe334e81460d3247b270563137c3a846"
-    },
-    "apps/web/app/api/owner/login/route.ts": {
-      "methods": ["POST"],
-      "sha256": "1708622d60d34ef609592faa61a3c78f3ff3a6a5f546667da6e70fef7fddaefb"
-    },
-    "apps/web/app/api/owner/logout/route.ts": {
-      "methods": ["POST"],
-      "sha256": "037fc8fe5e7e011441db064f81fb491e12f8a18bc4f992bc54e10e6482441646"
-    },
-    "apps/web/app/api/owner/passkeys/route.ts": {
-      "methods": ["DELETE", "GET", "POST"],
-      "sha256": "c3972b6dffd765f6db7104a26c2831984d541ec6df1b8bc566baf4cd9010882d"
-    },
-    "apps/web/app/api/owner/recovery/route.ts": {
-      "methods": ["POST"],
-      "sha256": "c7c5311b148f7943372ee35e4e6cd12c949f7531fc8979c4faf941259010466d"
-    },
-    "apps/web/app/api/owner/recovery-code/route.ts": {
-      "methods": ["POST"],
-      "sha256": "a0f1dac4746fbcbbf16300c67032ee0ae4147a643b173fce75422868894bfe98"
-    },
-    "apps/web/app/api/owner/status/route.ts": {
-      "methods": ["GET"],
-      "sha256": "bd25f59c024f5d52e3e9a0843ea34627abaf1e8d0e1fcfa0aeed9d649ed1a76c"
-    },
-    "apps/web/app/api/people/editor/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "fb918e16b5c68860963ef69f6202c4615893f262a24ba495e82e55099d43a7e5"
-    },
-    "apps/web/app/api/people/family-occasions/route.ts": {
-      "methods": ["POST"],
-      "sha256": "cfe29c34fd7e1bb50bd22f29751bc5c32d63616e94e234225559ca4b7243f3cf"
-    },
-    "apps/web/app/api/people/reconnect-cadence/route.ts": {
-      "methods": ["POST"],
-      "sha256": "7c7226e4d568e9d35f370c5be7fc8d9cb054c9f39cbbecfacc3f52cddbf360c1"
-    },
-    "apps/web/app/api/people/reconnect-encounter/route.ts": {
-      "methods": ["POST"],
-      "sha256": "abaca0d428bd659f16cfa0005ef13e9fee837c23dc371eee7215b92612107ec3"
-    },
-    "apps/web/app/api/people/reconnect-text-receipt/route.ts": {
-      "methods": ["POST"],
-      "sha256": "ef367e6b0ef4543503d3ece2773ccf3d99f33cd9a78e5866e9147a092e743097"
-    },
-    "apps/web/app/api/people/weekly-reconnect/route.ts": {
-      "methods": ["POST"],
-      "sha256": "058f234396afb279f9ae090671259b30edc651cda8eee987564bd990fe68fc78"
-    },
-    "apps/web/app/api/profile/knowledge/family/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "dfafb26dd6a0fc306da9acf4fc03cdc1589c0325c0dcafa7135216b77533eeb6"
-    },
-    "apps/web/app/api/profile/knowledge/memory/route.ts": {
-      "methods": ["GET", "POST"],
-      "sha256": "39b84bbfcf8a754910e592646c602e1c22679548548fabbaabbf9fbbbc7ba231"
-    },
-    "apps/web/app/api/profile-export/route.ts": {
-      "methods": ["GET"],
-      "sha256": "103e39b96b2f403a76802393d4ce0ce37fa9a5d5b9f8c9d253aa3b847a489ce9"
-    },
-    "apps/web/app/api/ready/route.ts": {
-      "methods": ["GET"],
-      "sha256": "13efffcd2b25913a8e732452aa79f727f1fb3317197acc533ff9c54c357becc9"
-    },
-    "apps/web/app/api/recall/sources/[sourceKey]/route.ts": {
-      "methods": ["GET", "PATCH"],
-      "sha256": "53144872293e9786abb202f3352d664e281410e7c97d510292affb910a2b7e14"
-    },
-    "apps/web/app/api/release-probe/route.ts": {
-      "methods": ["GET"],
-      "sha256": "851d6661d4333452e535e41d5773a61c1d3c7d09af0a8d1fff3d19c48817965d"
-    },
-    "apps/web/app/api/shell/status/route.ts": {
-      "methods": ["GET"],
-      "sha256": "c541ed8797ef5cf2ccbe8826d9fd178eb92566984595b881350489ce846a12f7"
-    }
-  }
+	"format": 1,
+	"purpose": "Source composition and route drift evidence only; not a deployment or configured-runtime receipt.",
+	"runtimeSources": {
+		"packages/config/src/index.ts": "b11c59c79d5737d982666d36f84000e4eef67b8801e98b3ef32ef580beca7b6c",
+		"apps/agent/src/deps.ts": "7381bc7411e4afc491057ab0c61ac1503698fc0be77686e27f73d920006f34ae",
+		"apps/agent/src/index.ts": "bc65b1a16ba83c6351a74e2c071189fb4288d5d3ec2c4425accc185da77fe6ab",
+		"apps/web/lib/server.ts": "e321f917b30ef21a7ec31f5e9d325f57612b4caf9298cafd2a49ba2dcc8dc899",
+		"apps/web/proxy.ts": "dc34079290f5706558ab44df41bb180ee1bf59d8e58adc592f0b4a7048989cc8",
+		"packages/db/drizzle/meta/_journal.json": "89d02000bec1d8b1e15ca9bd16748af2291f2af90ef5820d63bce1d374aff434",
+		"infra/gcp/release-contracts.json": "5726030513595468bda31652a04bcdfc6af46427eda1e29b2ba7fb29db1539d5"
+	},
+	"latestPostgresMigration": "0177_e7_commitment_person",
+	"postgresSchemaVersion": 177,
+	"releaseContracts": {
+		"agent": {
+			"apiContract": 3,
+			"peerApi": {
+				"min": 3,
+				"max": 3
+			},
+			"postgresSchema": {
+				"min": 177,
+				"max": 177
+			},
+			"currentPostgresSchemaCompatible": true
+		},
+		"web": {
+			"apiContract": 3,
+			"peerApi": {
+				"min": 3,
+				"max": 3
+			},
+			"postgresSchema": {
+				"min": 177,
+				"max": 177
+			},
+			"currentPostgresSchemaCompatible": true
+		},
+		"browser": {
+			"apiContract": 1,
+			"peerApi": {
+				"min": 1,
+				"max": 1
+			},
+			"postgresSchema": {
+				"min": 177,
+				"max": 177
+			},
+			"currentPostgresSchemaCompatible": true
+		},
+		"code": {
+			"apiContract": 1,
+			"peerApi": {
+				"min": 1,
+				"max": 1
+			},
+			"postgresSchema": {
+				"min": 177,
+				"max": 177
+			},
+			"currentPostgresSchemaCompatible": true
+		},
+		"processor": {
+			"apiContract": 1,
+			"peerApi": {
+				"min": 1,
+				"max": 1
+			},
+			"postgresSchema": {
+				"min": 177,
+				"max": 177
+			},
+			"currentPostgresSchemaCompatible": true
+		}
+	},
+	"agentWebSchemaCompatible": true,
+	"webApiRouteCount": 147,
+	"routes": {
+		"apps/web/app/api/audit/[id]/route.ts": {
+			"methods": ["GET"],
+			"sha256": "1967fff839a75511c2546be991475d4aad54a81a2def36b85f94123ea22dbe16"
+		},
+		"apps/web/app/api/auth/[...nextauth]/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "447ba29a07f6e6c6b9c2d47096763ee3808bde2f148326c742ef35c627d3b210"
+		},
+		"apps/web/app/api/card-image/route.ts": {
+			"methods": ["GET"],
+			"sha256": "d56605084ca4c53bc8c3967e60e30852eae85a4da53863e75be0dda3c30ad6b5"
+		},
+		"apps/web/app/api/chat/cancel/route.ts": {
+			"methods": ["POST"],
+			"sha256": "6f291e1e5c252e73c553a7547208ef242bd0b91992fc0e6858c7a24b58c08bf8"
+		},
+		"apps/web/app/api/chat/estimated-cost/decision/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "57e38b80798c61a32065867a7b26720672fd8ebbd80b572ecef263287fd88280"
+		},
+		"apps/web/app/api/chat/estimated-cost/overview/route.ts": {
+			"methods": ["GET"],
+			"sha256": "e27bd1980be7023ef75b75e1ea9f609f68455921a9e9496efc2955f8ccbf5a37"
+		},
+		"apps/web/app/api/chat/estimated-cost/quote/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "c67df7213906b224dafaec37176608d1a5ea4a904b79cf362f6e0e3ed56e6e19"
+		},
+		"apps/web/app/api/chat/route.ts": {
+			"methods": ["POST"],
+			"sha256": "255eb5867ebdbea3a151b0268568cac6421dfe1f278cb19316277dbd58c5e2f2"
+		},
+		"apps/web/app/api/chat/status/route.ts": {
+			"methods": ["GET"],
+			"sha256": "6b81de814c1c3429deaad7451994a3864c093c594f54bbc4f24219444a9cf672"
+		},
+		"apps/web/app/api/documents/[id]/route.ts": {
+			"methods": ["GET"],
+			"sha256": "7887515a9f2713fcb62d184071c04ceae4b51d76aac2afb84b9a9836d869d92d"
+		},
+		"apps/web/app/api/documents/upload/route.ts": {
+			"methods": ["POST"],
+			"sha256": "3867968da9128c17a61dadc7954fe09bce051ff8417937aa48fbbb201f037fc9"
+		},
+		"apps/web/app/api/files/route.ts": {
+			"methods": ["GET"],
+			"sha256": "258f01ce13712d143bdd8eeb63873ca66d70aac51071a7f589c4b7fe2782522a"
+		},
+		"apps/web/app/api/health/route.ts": {
+			"methods": ["GET"],
+			"sha256": "afe36248e17f44ea1118d69c04a31842078c4eecb979163ed916f7d733fd4e91"
+		},
+		"apps/web/app/api/household-calendar-sharing/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "87f466983661e3a4b9738dc12cf1d01c1482cbd7cc6416d9849193886345265b"
+		},
+		"apps/web/app/api/household-mail-sharing/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "ac474b7126b497d8f4e338f437857d2aa789ebbc00e7f6fc6d8caa7709757227"
+		},
+		"apps/web/app/api/import/upload/route.ts": {
+			"methods": ["POST"],
+			"sha256": "a46770b8145848c7e36a610f8b3f77e426ff43328c854c5a9d9bef7b5e741e2e"
+		},
+		"apps/web/app/api/internal/briefing-news/route.ts": {
+			"methods": ["POST"],
+			"sha256": "d4e995323eca3dd3848876e3ade5175992a3e2bd54816294cc0516f9e7fcfac0"
+		},
+		"apps/web/app/api/live/scoreboard/route.ts": {
+			"methods": ["GET"],
+			"sha256": "d1ba9f65318da5598fb9dcd16407c053f29bf47ea521171c96bcd5e19f44a11d"
+		},
+		"apps/web/app/api/maps/snapshot/route.ts": {
+			"methods": ["GET"],
+			"sha256": "7f869b57778f7d43943ac1651852f29fefc9bb696219eb659d4556b6a6caf944"
+		},
+		"apps/web/app/api/mobile/v1/activity/[id]/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "81da1b7b8f5ab9f1eba25a8129ab1a500714d61641d4a0b19eaaaf42c36ca9fd"
+		},
+		"apps/web/app/api/mobile/v1/activity/foreground/route.ts": {
+			"methods": ["POST"],
+			"sha256": "d2e45bbe248ad0520a56c0be6b1e4481425c857db98c7ed8caba83a76e502dc4"
+		},
+		"apps/web/app/api/mobile/v1/activity/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "38992c973414b84f5b5947f389550f2d497471441643fc41a128101e9f5c5bb3"
+		},
+		"apps/web/app/api/mobile/v1/anomalies/[id]/route.ts": {
+			"methods": ["POST"],
+			"sha256": "65f9889706716db546fa4c87fd52ef1dcd3feef6ec15387e59dcfce40ae18232"
+		},
+		"apps/web/app/api/mobile/v1/approvals/[id]/route.ts": {
+			"methods": ["POST"],
+			"sha256": "176ebc090bb03496a7802eab35ec37501bbf53a3dc87df17bd63a5cc15517923"
+		},
+		"apps/web/app/api/mobile/v1/bootstrap/route.ts": {
+			"methods": ["GET"],
+			"sha256": "114f4f3803727c84617b59c30df2679159257e8bba5b9135ef0ba953d312123a"
+		},
+		"apps/web/app/api/mobile/v1/calendar-duplicates/route.ts": {
+			"methods": ["POST"],
+			"sha256": "cf4b3fb123339b040826433bdc6b92469e93d2366a34a69378141ffb2507ec11"
+		},
+		"apps/web/app/api/mobile/v1/calendars/route.ts": {
+			"methods": ["DELETE", "GET", "POST", "PUT"],
+			"sha256": "d6cb093e09b030f9dd09819eb1d89630d39563d61b4e2d7f57d8957ddf66c47c"
+		},
+		"apps/web/app/api/mobile/v1/calls/[id]/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "caccf381745475f9cd9f7915f5a6386c33589a2afda62e3146332c6f2b8f5339"
+		},
+		"apps/web/app/api/mobile/v1/calls/route.ts": {
+			"methods": ["GET"],
+			"sha256": "832384a350b9441367122a05570a8466ba0035713a556dfc5f913588cf57b2dd"
+		},
+		"apps/web/app/api/mobile/v1/cards/[id]/route.ts": {
+			"methods": ["POST"],
+			"sha256": "1ec351665a67cbc99a943ec26d6e4189adec37c9a1517d125acb5f96ce357b81"
+		},
+		"apps/web/app/api/mobile/v1/cards/route.ts": {
+			"methods": ["GET"],
+			"sha256": "d11eb4c264fd80b6e469fd0614e17269c5e2e3fd0c62439c15365a6aef82e1f4"
+		},
+		"apps/web/app/api/mobile/v1/chat/cancel/route.ts": {
+			"methods": ["POST"],
+			"sha256": "e05355b355491e52c60dece42c3d232c5aa5ceb0f06c50e4dcced622313b18da"
+		},
+		"apps/web/app/api/mobile/v1/chat/commitment-card/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "3446203b6aaac0921474d32e197d10b84225b15f3c64ac13d0c184e9b3789c13"
+		},
+		"apps/web/app/api/mobile/v1/chat/delivery-notice/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "5f1a0b0d3386f60ccc9ded952d5b4c47a43ce862b88371b669fc6967efa204d5"
+		},
+		"apps/web/app/api/mobile/v1/chat/estimated-cost/decision/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "7b4818c455b518f23d94b5e689dd1ecca10ada1fdc72d625c2473d55085c6f1f"
+		},
+		"apps/web/app/api/mobile/v1/chat/estimated-cost/overview/route.ts": {
+			"methods": ["GET"],
+			"sha256": "ce8b7d2b770657e58f9cce1e9b94e96a29dcc69dbd9da12d962900edd7aa391c"
+		},
+		"apps/web/app/api/mobile/v1/chat/estimated-cost/quote/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "4f634358e8e289a7454094b17aa720ca531a7a7974d53ecb4b0af9252af49743"
+		},
+		"apps/web/app/api/mobile/v1/chat/forms/route.ts": {
+			"methods": ["POST"],
+			"sha256": "44a78429066937fc497afdf46f53e5d81e8e8d4ffc2f4d483e1302043bdcdeb4"
+		},
+		"apps/web/app/api/mobile/v1/chat/pulse-rating/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "a5f364936d7c76472dabac44a21938ac7adee1d4fab6dca19df0b8fb3df4d758"
+		},
+		"apps/web/app/api/mobile/v1/chat/route.ts": {
+			"methods": ["POST"],
+			"sha256": "2e63385791b19c9a5e317acabfad573a5f07b52cc0c6dfa65d4f46c8b508a1e6"
+		},
+		"apps/web/app/api/mobile/v1/chat/security-card/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "ed6ee8cad8d6f0d09ad1b3d53ca5adcaf04ee22bf4ff0254c938590ec7ee8995"
+		},
+		"apps/web/app/api/mobile/v1/chat/status/route.ts": {
+			"methods": ["GET"],
+			"sha256": "ede4a4f39d356d1d36761a9bcccaa430c487052b8b48b040fff7b9d1329985ec"
+		},
+		"apps/web/app/api/mobile/v1/chats/[id]/messages/[messageId]/invitation-rsvp/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "bf75b89efe7634920f1c25bd87be72119dbfebb0defa4c72665b8a300614ac3a"
+		},
+		"apps/web/app/api/mobile/v1/chats/[id]/messages/[messageId]/mail-obligation/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "857926a58d08f55fa537b732e0197af27ab2fb85d806d90733ff162c7a16226f"
+		},
+		"apps/web/app/api/mobile/v1/chats/[id]/messages/[messageId]/route.ts": {
+			"methods": ["POST"],
+			"sha256": "c6d61aa4225beb5731bbef269f96c61fe7298344e4c104ef6ae39200ae73ed65"
+		},
+		"apps/web/app/api/mobile/v1/chats/[id]/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "c9a683c9a46ffefe6b4b61c6372f1299ac4473ac837a9cadc43066f211a2c1ad"
+		},
+		"apps/web/app/api/mobile/v1/chats/route.ts": {
+			"methods": ["POST"],
+			"sha256": "b78060a118ab1fb0907c54077c60e6c0e3a45f7efa2179e53a2b5f4563d611b6"
+		},
+		"apps/web/app/api/mobile/v1/connections/google-calendar/connect/route.ts": {
+			"methods": ["POST"],
+			"sha256": "6bf8d46a723be9ec547d3c58fc9e3cd5d41ad4b1409c33dcad1f80f0f8b20454"
+		},
+		"apps/web/app/api/mobile/v1/connections/google-calendar/flow/route.ts": {
+			"methods": ["DELETE", "GET"],
+			"sha256": "e29a3f9f6fb10222e7b12d174d6a2ec96f034e849e597d571bae9d2d4b942c0a"
+		},
+		"apps/web/app/api/mobile/v1/connections/google-calendar/household/route.ts": {
+			"methods": ["GET", "PUT"],
+			"sha256": "2dd73ba7af26e3242016d3fb3a7d1a061ce8182660d53855972cdb4f412abf34"
+		},
+		"apps/web/app/api/mobile/v1/connections/google-calendar/route.ts": {
+			"methods": ["DELETE", "GET"],
+			"sha256": "42a24a8698be3eb4e336187ecda5a41f9701eedf753bedb9f1805cea6d0c84f6"
+		},
+		"apps/web/app/api/mobile/v1/costs/route.ts": {
+			"methods": ["PATCH"],
+			"sha256": "0aa45401bce9668eef18b43e9f2ca77f60568a26a4249bad4db365f0fd569a25"
+		},
+		"apps/web/app/api/mobile/v1/derived-health/route.ts": {
+			"methods": ["GET", "POST", "PUT"],
+			"sha256": "4ad0de3b5513c887d07d3dbe7e851569bce3920b25de53e5014b9df82d5a4f29"
+		},
+		"apps/web/app/api/mobile/v1/devices/route.ts": {
+			"methods": ["POST"],
+			"sha256": "72941443e66af7950ff5381b7344e928160e452f57ea9247cf36fa209e31034f"
+		},
+		"apps/web/app/api/mobile/v1/documents/[id]/route.ts": {
+			"methods": ["DELETE", "GET"],
+			"sha256": "ff0ae4d8825fb3fe829f13b244be4590d61cc8533616cf3a94ac6f7300632c57"
+		},
+		"apps/web/app/api/mobile/v1/documents/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "7d1cd1489c54b10b953564c0e44cb619b5698b09e447bf79d1aa1d7a2aa1f3a1"
+		},
+		"apps/web/app/api/mobile/v1/email-obligations/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "0434368c0fa625c2fc817d7519998cc8e063b4b58f38d82ccfa5409b6a09eb2f"
+		},
+		"apps/web/app/api/mobile/v1/goals/[id]/route.ts": {
+			"methods": ["GET", "PATCH", "POST"],
+			"sha256": "96c1b5526c9576c3d0c9804c6af1ec36ca03f03865d2655c9c16afa4617240eb"
+		},
+		"apps/web/app/api/mobile/v1/goals/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "38d00e3d4fe857af4e1bac47e355b99e7c7275b22e6789bf5bd39ff76ccf64bc"
+		},
+		"apps/web/app/api/mobile/v1/imports/route.ts": {
+			"methods": ["POST"],
+			"sha256": "03591996d57d09634930e2ac3d49ccce66a836d48519e4a50ce6133f3c643330"
+		},
+		"apps/web/app/api/mobile/v1/improvements/[id]/route.ts": {
+			"methods": ["POST"],
+			"sha256": "258b357faf9753f5548414b8edaa56d83b65def090d471a26f23d99c904c781c"
+		},
+		"apps/web/app/api/mobile/v1/knowledge/[id]/route.ts": {
+			"methods": ["GET", "PATCH"],
+			"sha256": "b98413502cfe5c85e0aa9adf3eb821cb3205d2466988c2cd1023030c8273f7b1"
+		},
+		"apps/web/app/api/mobile/v1/knowledge/cleanup/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "7603f3cab2aa8933291308cde973cdfe71c6d17850c501b841826d4e76a57f21"
+		},
+		"apps/web/app/api/mobile/v1/knowledge/graph/route.ts": {
+			"methods": ["GET"],
+			"sha256": "7ac38188d883777b4962ace24bf87fe77d7d3504660ad0f48c9d937cea292b6e"
+		},
+		"apps/web/app/api/mobile/v1/knowledge/relations/[id]/route.ts": {
+			"methods": ["DELETE", "GET", "POST"],
+			"sha256": "0503e5edf79b3633cd696bcf801db51c12080049d48266956144603bafbaa68f"
+		},
+		"apps/web/app/api/mobile/v1/knowledge/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "4d11440a381a6e042adb3b02689fbef78a0c4b4e404ff5d30944ec26e09c34e5"
+		},
+		"apps/web/app/api/mobile/v1/knowledge/sources/[id]/route.ts": {
+			"methods": ["DELETE", "GET", "PATCH"],
+			"sha256": "45df46e689189182d0fac92c869ea34c0ad19eda9ca8c6cf5b38e11af0f545a0"
+		},
+		"apps/web/app/api/mobile/v1/knowledge/workspace/route.ts": {
+			"methods": ["GET"],
+			"sha256": "8775355a40f2071a4dd661453196d1479fc721c03c143a607f62b7a1cba8c7f1"
+		},
+		"apps/web/app/api/mobile/v1/live/scoreboard/route.ts": {
+			"methods": ["GET"],
+			"sha256": "0688f9fbbd573c253bec443855139fc084f2e975f8d983a374f1ed9a9099d929"
+		},
+		"apps/web/app/api/mobile/v1/location/route.ts": {
+			"methods": ["POST"],
+			"sha256": "e815144b7358cc1fed8ab41ed31cdb05fd8ea00eafcaf55cdf0af422156b4d1a"
+		},
+		"apps/web/app/api/mobile/v1/mcp/[id]/authorization/route.ts": {
+			"methods": ["GET"],
+			"sha256": "97b6f970ab82d8a92daef0253774dd5bf76a8c6b49ccfee4e3033acb779213e2"
+		},
+		"apps/web/app/api/mobile/v1/mcp/[id]/oauth/flow/route.ts": {
+			"methods": ["DELETE", "GET"],
+			"sha256": "bf1b001c8892012a426c99140f5016b439299a5e97755aafa072264cf2d27355"
+		},
+		"apps/web/app/api/mobile/v1/mcp/[id]/oauth/route.ts": {
+			"methods": ["DELETE", "GET", "POST"],
+			"sha256": "344715a609ac1e1881248628a7e020ca2904f9bbf4c7d42108519cfb77352b5c"
+		},
+		"apps/web/app/api/mobile/v1/mcp/[id]/route.ts": {
+			"methods": ["DELETE", "POST"],
+			"sha256": "180d0fd9df2f479d7f45b0284d5db0a0c1e13ca073bbd56275fd7f5befef9b69"
+		},
+		"apps/web/app/api/mobile/v1/mcp/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "9d4ff58db567ad1abfbf3b769ee996f1ac90af2b6af035eafd327ea9f7517929"
+		},
+		"apps/web/app/api/mobile/v1/memory/[id]/correction/[operationId]/apply/route.ts": {
+			"methods": ["POST"],
+			"sha256": "7ae01ff10c2bc72d9ea210bf84e4e95cd1fa7687830847e1495c2e2d7ecb20f5"
+		},
+		"apps/web/app/api/mobile/v1/memory/[id]/correction/[operationId]/status/route.ts": {
+			"methods": ["GET"],
+			"sha256": "51c8f40e7d8f01558ffd0787f5392becbd6dca34ed889f7c55c24722c67d54ea"
+		},
+		"apps/web/app/api/mobile/v1/memory/[id]/correction/authorize/route.ts": {
+			"methods": ["POST"],
+			"sha256": "282a65039fcf38b9f775dc2cfbe78afc83d625ef52bdcb93636b6f39fb2863a3"
+		},
+		"apps/web/app/api/mobile/v1/memory/[id]/route.ts": {
+			"methods": ["PATCH", "POST"],
+			"sha256": "244df7dfae65ae1be31586a1e779bb5699010e31d244e917f4ac9c5908acbd3e"
+		},
+		"apps/web/app/api/mobile/v1/memory/[id]/snapshot/route.ts": {
+			"methods": ["GET"],
+			"sha256": "2e0cfa4850cf41c2afdd57b32f3a6c6020d71036b889274296a7b786bc25c35b"
+		},
+		"apps/web/app/api/mobile/v1/memory/commitments/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "e47ffb14112537fdda63f992f9a25d55951b78cc04154eb52c0dda0e733d7376"
+		},
+		"apps/web/app/api/mobile/v1/memory/export/route.ts": {
+			"methods": ["GET"],
+			"sha256": "7aff785afadc9496b5363d0e0718d76ac83728a6529b44c2526f0ce725d81664"
+		},
+		"apps/web/app/api/mobile/v1/memory/library/route.ts": {
+			"methods": ["GET"],
+			"sha256": "4e0ef12ad574da1898774d453729321a7f8d0ca3f14545ab38aa6b0ce188472d"
+		},
+		"apps/web/app/api/mobile/v1/memory/occasions/[id]/route.ts": {
+			"methods": ["DELETE", "PATCH", "POST"],
+			"sha256": "5de4a2d5837f771dbc9daea8f1ad10f0703ce5f4ca0277ce2caeed64a131fd15"
+		},
+		"apps/web/app/api/mobile/v1/memory/people/[id]/contact-anniversary/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "976e7ca8c7f06c9746b89d8242dd4fff36d64e9bd3621a906873421860861699"
+		},
+		"apps/web/app/api/mobile/v1/memory/people/[id]/contact-birthday/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "49c109dabbc40959871a354fe4bbe5b6701058ba3a24367c024f245825c7c7cf"
+		},
+		"apps/web/app/api/mobile/v1/memory/people/[id]/contact-email/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "9ef12852a68237e485243dff088a1551c5d0e9e0442b592ece421a3050e20535"
+		},
+		"apps/web/app/api/mobile/v1/memory/people/[id]/contact-phone/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "02de784ae30cac5bfab143f2cc1606968fcc41e40924e638f9c62d91d60e56bd"
+		},
+		"apps/web/app/api/mobile/v1/memory/people/[id]/contact-relationship/route.ts": {
+			"methods": ["POST"],
+			"sha256": "601ee2b8da5732bbb0d5e37f9fb8bf3074006942981d1c097858027141709d90"
+		},
+		"apps/web/app/api/mobile/v1/memory/people/[id]/occasions/route.ts": {
+			"methods": ["POST"],
+			"sha256": "cfc664e4f09aeffa72725c2cc18066baa9d08d1036a6ea67740b8df2e34733ca"
+		},
+		"apps/web/app/api/mobile/v1/memory/people/[id]/route.ts": {
+			"methods": ["DELETE", "GET", "PATCH", "POST"],
+			"sha256": "ca9087f619a845f4617d250f8ad42e2acc9f5d5f2919a43fae40959131bd2c80"
+		},
+		"apps/web/app/api/mobile/v1/memory/people/route.ts": {
+			"methods": ["POST"],
+			"sha256": "585973f2bcaffb583a98203fab5f6c1a5d1e541dec79490bb2fb7e031d7d08a8"
+		},
+		"apps/web/app/api/mobile/v1/memory/profile/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "9c2b73ce3aeb076d2c47d3ca40389e88efbb179c41a29d04dc7db4967133c68f"
+		},
+		"apps/web/app/api/mobile/v1/memory/route.ts": {
+			"methods": ["POST"],
+			"sha256": "13a8251f97114051a219a336237c36aae8858219f797f06ef42a11586ff06482"
+		},
+		"apps/web/app/api/mobile/v1/overview/route.ts": {
+			"methods": ["GET"],
+			"sha256": "d5e930e319f6028f0a1402f65765e374f9f4c40a25777ad877bb983f9a506ce6"
+		},
+		"apps/web/app/api/mobile/v1/packs/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "2c8bf4e1db67dabfc117ef82c9b5024df627f7351aa5efe1cfedd18c46112a0e"
+		},
+		"apps/web/app/api/mobile/v1/payroll/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "9ebe6a1f788786d2016c5fc9707394893524d4b917931cf9b2e00afeb907a3f9"
+		},
+		"apps/web/app/api/mobile/v1/people/[id]/route.ts": {
+			"methods": ["GET"],
+			"sha256": "ebc4885c9a16bc251eab8a30597d2a73b0bfaf161cc437aee41f4470bd01a074"
+		},
+		"apps/web/app/api/mobile/v1/people/route.ts": {
+			"methods": ["GET"],
+			"sha256": "ea0562aa4e7a2f64bcc8f5af3dc1a22e94886c2a98cc415f7e1b5316384a658f"
+		},
+		"apps/web/app/api/mobile/v1/proactive-health/route.ts": {
+			"methods": ["GET"],
+			"sha256": "18cccde2600b547ff3a2528b765d44e69686e310a9611e8666b5124cbe993350"
+		},
+		"apps/web/app/api/mobile/v1/providers/[id]/route.ts": {
+			"methods": ["POST"],
+			"sha256": "eaa643adc694fc8634a71759417dc07fc99fbbcb0d1a430cd0e7db625503137f"
+		},
+		"apps/web/app/api/mobile/v1/providers/choice/route.ts": {
+			"methods": ["PUT"],
+			"sha256": "3a3ce0a7d5dd979f863bbec951a2ff8c9660b0ed3593fb621ecdb1270606990f"
+		},
+		"apps/web/app/api/mobile/v1/providers/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "2e22f6089c5a7646fb3c9b3692e28c6ddc768fde13fd7811f3c9ce1122089f7c"
+		},
+		"apps/web/app/api/mobile/v1/recall/sources/[sourceKey]/route.ts": {
+			"methods": ["GET", "PATCH"],
+			"sha256": "ae4ba15bee30c50bcfa77728ed80e51d741923a4c739cbe66824cd3582b38865"
+		},
+		"apps/web/app/api/mobile/v1/repairs/[id]/route.ts": {
+			"methods": ["POST"],
+			"sha256": "f1a5e1705ab11df63a6f195936d97ed09c7e783964622686ea2d85bf16da1ae4"
+		},
+		"apps/web/app/api/mobile/v1/repairs/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "b32dfc3113a65b3addc171f1a2c9c857f1e1ab91571a74919d890b3dece2bfac"
+		},
+		"apps/web/app/api/mobile/v1/security-reviews/[id]/route.ts": {
+			"methods": ["POST"],
+			"sha256": "7b7418f521218eb12fee8c581cff9f6b05c5bbf3a681d408dc18a25a7cc6a073"
+		},
+		"apps/web/app/api/mobile/v1/security-reviews/route.ts": {
+			"methods": ["GET"],
+			"sha256": "82b3f14e5ca74baf8315c0d06d6b82e10497bbaa11f9b39ed162ef49b3a1fb4b"
+		},
+		"apps/web/app/api/mobile/v1/settings/daily-alert-limit/route.ts": {
+			"methods": ["GET", "PATCH"],
+			"sha256": "1f1420f501af255d34dd6f9d2f6f3ea7e17a76137a2da272fc235c16c93c45f3"
+		},
+		"apps/web/app/api/mobile/v1/settings/policies/[id]/route.ts": {
+			"methods": ["DELETE", "POST"],
+			"sha256": "b7ea2b429cf2c00618140bb44aa036c6c6ef6cd24b1551a732bbb9357a57628b"
+		},
+		"apps/web/app/api/mobile/v1/settings/pulse-kinds/route.ts": {
+			"methods": ["GET", "PATCH"],
+			"sha256": "88439e098e52a0cc7596688ca86991ae82e692b6afef6b575107196aae799950"
+		},
+		"apps/web/app/api/mobile/v1/settings/quiet-hours/route.ts": {
+			"methods": ["GET", "PATCH"],
+			"sha256": "eed546f6dfede4abe0ac6ccdec18dd0f71f0bb49b3d671f70202ad11ef8eb674"
+		},
+		"apps/web/app/api/mobile/v1/settings/reminders/[id]/route.ts": {
+			"methods": ["DELETE"],
+			"sha256": "233f45af7dac7f2ec6f523f79fd80e025bd0ac5c81cb9ab895c8adb3dee0a9d4"
+		},
+		"apps/web/app/api/mobile/v1/settings/route.ts": {
+			"methods": ["PATCH"],
+			"sha256": "604b52ac67e07a4fc7891a5a1f976400f76be001998e62829de70f2360ddd592"
+		},
+		"apps/web/app/api/mobile/v1/settings/schedules/[id]/route.ts": {
+			"methods": ["POST"],
+			"sha256": "cedac659250c39d9979d8c0a895727b793cbc052904252c731e6a0f66cf9b408"
+		},
+		"apps/web/app/api/mobile/v1/skills/[id]/route.ts": {
+			"methods": ["DELETE", "PATCH", "POST"],
+			"sha256": "5f460858cd1567b70e8a6f137f895ac633d23ea69c32c7206874537f2f06e08e"
+		},
+		"apps/web/app/api/mobile/v1/skills/route.ts": {
+			"methods": ["POST"],
+			"sha256": "6dfadfd22e4e40b0b9d9e4f910b2ca0df2fcd6d4df691f7bfb9bd209ab289eec"
+		},
+		"apps/web/app/api/mobile/v1/suggestions/[id]/route.ts": {
+			"methods": ["POST"],
+			"sha256": "6547ca9a7d3e8f3582d1b189ee97da4a2a3a76aebd75fe87d9e3c8704431d737"
+		},
+		"apps/web/app/api/mobile/v1/today/route.ts": {
+			"methods": ["GET"],
+			"sha256": "a7464207342efe311b618f169ffd1dcc52207db7c1cb75b6c719561a4143b1aa"
+		},
+		"apps/web/app/api/mobile/v1/workspace/route.ts": {
+			"methods": ["GET"],
+			"sha256": "41f2df05940d004e72b8d1a19964f985229ef8a528511583a70996b594e3df65"
+		},
+		"apps/web/app/api/mobile/v1/workspace/sections/[section]/route.ts": {
+			"methods": ["GET"],
+			"sha256": "505529d5a57e7cb906d1fceb30c68463374e687aa82a746e2b07d7c92f27f996"
+		},
+		"apps/web/app/api/oauth/google-calendar/callback/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "69194a482b30943e308477edf7cb28a044b1da99bda3350be7316614dab1dde2"
+		},
+		"apps/web/app/api/oauth/mcp/callback/route.ts": {
+			"methods": ["GET"],
+			"sha256": "75b230cbcce509939a6195ae7d8cfb5d2734185efac9948882743de87f79a0c0"
+		},
+		"apps/web/app/api/oauth/mcp/client-metadata/route.ts": {
+			"methods": ["GET"],
+			"sha256": "e493f4206b6a64c15dd906790260c46dd300745488013237715f6f5a126faf4d"
+		},
+		"apps/web/app/api/owner/browser-signout/route.ts": {
+			"methods": ["POST"],
+			"sha256": "5664484e09fb4c63aec9b01401e59844bf373b09ab72848c31f2f378bd0dc3c1"
+		},
+		"apps/web/app/api/owner/claim/route.ts": {
+			"methods": ["POST"],
+			"sha256": "d8f73e96af73f4de0bfe4c8d40a567b42ccb884c5398a26a8e11fdf195c9e596"
+		},
+		"apps/web/app/api/owner/devices/route.ts": {
+			"methods": ["DELETE", "GET", "POST"],
+			"sha256": "90876095702f39834457230cd254e187fe334e81460d3247b270563137c3a846"
+		},
+		"apps/web/app/api/owner/login/route.ts": {
+			"methods": ["POST"],
+			"sha256": "1708622d60d34ef609592faa61a3c78f3ff3a6a5f546667da6e70fef7fddaefb"
+		},
+		"apps/web/app/api/owner/logout/route.ts": {
+			"methods": ["POST"],
+			"sha256": "037fc8fe5e7e011441db064f81fb491e12f8a18bc4f992bc54e10e6482441646"
+		},
+		"apps/web/app/api/owner/passkeys/route.ts": {
+			"methods": ["DELETE", "GET", "POST"],
+			"sha256": "c3972b6dffd765f6db7104a26c2831984d541ec6df1b8bc566baf4cd9010882d"
+		},
+		"apps/web/app/api/owner/recovery/route.ts": {
+			"methods": ["POST"],
+			"sha256": "c7c5311b148f7943372ee35e4e6cd12c949f7531fc8979c4faf941259010466d"
+		},
+		"apps/web/app/api/owner/recovery-code/route.ts": {
+			"methods": ["POST"],
+			"sha256": "a0f1dac4746fbcbbf16300c67032ee0ae4147a643b173fce75422868894bfe98"
+		},
+		"apps/web/app/api/owner/status/route.ts": {
+			"methods": ["GET"],
+			"sha256": "bd25f59c024f5d52e3e9a0843ea34627abaf1e8d0e1fcfa0aeed9d649ed1a76c"
+		},
+		"apps/web/app/api/people/editor/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "fb918e16b5c68860963ef69f6202c4615893f262a24ba495e82e55099d43a7e5"
+		},
+		"apps/web/app/api/people/family-occasions/route.ts": {
+			"methods": ["POST"],
+			"sha256": "cfe29c34fd7e1bb50bd22f29751bc5c32d63616e94e234225559ca4b7243f3cf"
+		},
+		"apps/web/app/api/people/reconnect-cadence/route.ts": {
+			"methods": ["POST"],
+			"sha256": "7c7226e4d568e9d35f370c5be7fc8d9cb054c9f39cbbecfacc3f52cddbf360c1"
+		},
+		"apps/web/app/api/people/reconnect-encounter/route.ts": {
+			"methods": ["POST"],
+			"sha256": "abaca0d428bd659f16cfa0005ef13e9fee837c23dc371eee7215b92612107ec3"
+		},
+		"apps/web/app/api/people/reconnect-text-receipt/route.ts": {
+			"methods": ["POST"],
+			"sha256": "ef367e6b0ef4543503d3ece2773ccf3d99f33cd9a78e5866e9147a092e743097"
+		},
+		"apps/web/app/api/people/weekly-reconnect/route.ts": {
+			"methods": ["POST"],
+			"sha256": "058f234396afb279f9ae090671259b30edc651cda8eee987564bd990fe68fc78"
+		},
+		"apps/web/app/api/profile/knowledge/family/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "dfafb26dd6a0fc306da9acf4fc03cdc1589c0325c0dcafa7135216b77533eeb6"
+		},
+		"apps/web/app/api/profile/knowledge/memory/route.ts": {
+			"methods": ["GET", "POST"],
+			"sha256": "39b84bbfcf8a754910e592646c602e1c22679548548fabbaabbf9fbbbc7ba231"
+		},
+		"apps/web/app/api/profile-export/route.ts": {
+			"methods": ["GET"],
+			"sha256": "103e39b96b2f403a76802393d4ce0ce37fa9a5d5b9f8c9d253aa3b847a489ce9"
+		},
+		"apps/web/app/api/ready/route.ts": {
+			"methods": ["GET"],
+			"sha256": "13efffcd2b25913a8e732452aa79f727f1fb3317197acc533ff9c54c357becc9"
+		},
+		"apps/web/app/api/recall/sources/[sourceKey]/route.ts": {
+			"methods": ["GET", "PATCH"],
+			"sha256": "53144872293e9786abb202f3352d664e281410e7c97d510292affb910a2b7e14"
+		},
+		"apps/web/app/api/release-probe/route.ts": {
+			"methods": ["GET"],
+			"sha256": "851d6661d4333452e535e41d5773a61c1d3c7d09af0a8d1fff3d19c48817965d"
+		},
+		"apps/web/app/api/shell/status/route.ts": {
+			"methods": ["GET"],
+			"sha256": "c541ed8797ef5cf2ccbe8826d9fd178eb92566984595b881350489ce846a12f7"
+		},
+		"apps/web/app/api/weekly-renewal-audit/route.ts": {
+			"methods": ["POST"],
+			"sha256": "3c75c8272cb435f6cb9268af0e51160b0bfbc7c86d6419d8b666ffa62c1c54ea"
+		}
+	}
 }

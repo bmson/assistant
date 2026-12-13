@@ -7,6 +7,7 @@ import {
 const labels = {
   curiosity: 'Curiosity questions',
   'morning-briefing': 'Morning Briefing',
+  'scheduled-reminder': 'Scheduled reminders',
   'evening-look-ahead': 'Evening look-ahead',
   'morning-calendar': 'Morning calendar cards',
   'morning-school-pickup': 'Morning school pickup changes',

@@ -321,7 +321,28 @@ private struct FixtureRoot: View {
     }
 
     private var calendarSupportMessage: ChatMessage {
-        ChatMessage(id: "fixture-saved-calendar-response", role: .assistant, parts: [
+        let conflictStart = "2026-11-01T08:30:00Z"
+        let conflictEnd = "2026-11-01T09:30:00Z"
+        let eventGroup: (String) -> JSONValue = { title in
+            .object(["events": .array([.object([
+                "title": .string(title),
+                "start": .string(conflictStart),
+                "end": .string(conflictEnd),
+                "calendar": .string("Fixture Calendar"),
+            ])])])
+        }
+        let conflict: JSONValue = .object([
+            "kind": .string("calendar-conflicts"),
+            "id": .string("fictional-calendar-conflict-fold"),
+            "title": .string("Fictional saved overlap"),
+            "timeZone": .string("America/Los_Angeles"),
+            "conflicts": .array([.object([
+                "overlapStart": .string(conflictStart),
+                "overlapEnd": .string(conflictEnd),
+                "groups": .array([eventGroup("Fictional first event"), eventGroup("Fictional second event")]),
+            ])]),
+        ])
+        return ChatMessage(id: "fixture-saved-calendar-response", role: .assistant, parts: [
             .init(type: "text", text: "One event spans the repeated hour."),
             .init(type: "data-card", data: .object([
                 "kind": .string("calendar-event"),
@@ -331,6 +352,34 @@ private struct FixtureRoot: View {
                 "end": .string("2026-11-01T01:30:00-08:00"),
                 "timeZone": .string("America/Los_Angeles"),
                 "calendarLink": .object(["url": .string("https://calendar.google.com/event?eid=fictional-a13-fold")]),
+            ])),
+            .init(type: "data-card", data: conflict),
+            .init(type: "data-card", data: .object([
+                "kind": .string("drive-results"),
+                "id": .string("fictional-drive"),
+                "title": .string("Drive results"),
+                "files": .array([.object([
+                    "name": .string("Fictional Drive reference"),
+                    "modifiedTime": .string("2026-11-26T07:45:00Z"),
+                ])]),
+            ])),
+            .init(type: "data-card", data: .object([
+                "kind": .string("email-results"),
+                "id": .string("fictional-email"),
+                "title": .string("Email results"),
+                "messages": .array([.object([
+                    "subject": .string("Fictional mail result"),
+                    "date": .string("Thu, 26 Nov 2026 07:45:00 +0000"),
+                ])]),
+            ])),
+            .init(type: "data-card", data: .object([
+                "kind": .string("email-thread"),
+                "id": .string("fictional-thread"),
+                "subject": .string("Fictional mail thread"),
+                "messages": .array([.object([
+                    "date": .string("Thu, 26 Nov 2026 08:15:00 +0000"),
+                    "excerpt": .string("Fictional thread excerpt"),
+                ])]),
             ]))
         ])
     }

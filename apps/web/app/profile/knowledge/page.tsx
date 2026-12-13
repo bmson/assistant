@@ -1,17 +1,14 @@
 import {
   asGraphEntityKind,
-  getKnowledgeGraphOverview,
-  getKnowledgeMapSnapshot,
+  type getKnowledgeMapSnapshot,
   PREDICATE_VOCABULARY,
 } from '@assistant/application';
-import {
+import type {
   listMemoryLibrary,
-  listMemoryLibraryFilters,
-  type MemoryFilter,
-  type MemorySnapshot,
-  type MemoryState,
+  MemoryFilter,
+  MemorySnapshot,
+  MemoryState,
 } from '@assistant/application/profile';
-import { loadConfig } from '@assistant/config';
 import Link from 'next/link';
 import { BrowseFact } from '@/app/profile/browse-fact';
 import type { FactView } from '@/app/profile/fact-row';
@@ -28,7 +25,6 @@ import {
 } from '@/lib/memory-library-diagnostics';
 import { memoryNoteHref, memoryNoteReturnTo } from '@/lib/memory-note-context';
 import { savedNoteCreatedLabel, savedNoteValidityLabel } from '@/lib/saved-note-date-display';
-import { withPostgresMemoryBrowseRead } from '@/lib/server';
 import {
   btn,
   EmptyState,
@@ -97,57 +93,31 @@ function fact(
     noteHref: memoryNoteHref(memory.id, href({ ...context, view: 'library', page })) ?? undefined,
   };
 }
-/** Reuse bounded queries; no cleanup/header scan is needed for PostgreSQL browse. */
 async function loadWorkspace(
   view: 'library' | 'map' | 'connections',
   libraryInput: LibraryInput,
   mapInput: MapInput,
   diagnostics?: ReturnType<typeof createMemoryLibraryDiagnosticContext>,
 ) {
-  if (loadConfig().PERSISTENCE_DRIVER === 'firestore') {
-    if (view === 'library') {
-      const [library, filters] = await loadFirestoreMemoryLibrary(libraryInput, diagnostics);
-      return { library, filters, map: null, missingEntity: false };
-    }
-    // The existing fenced Firestore shared snapshot includes overview/findings.
-    // It remains bounded; no cleanup actions or processing are invoked.
-    const workspace = await getFirestoreKnowledgeWorkspace().load();
-    const focus = mapInput.entityId ? await workspace.focus(mapInput.entityId) : null;
-    const map = await workspace.map({
-      ...mapInput,
-      completeOverview: true,
-      entityId: focus?.selected.id,
-    });
-    return {
-      library: null,
-      filters: null,
-      map,
-      missingEntity: Boolean(mapInput.entityId && !focus),
-    };
+  if (view === 'library') {
+    const [library, filters] = await loadFirestoreMemoryLibrary(libraryInput, diagnostics);
+    return { library, filters, map: null, missingEntity: false };
   }
-  return withPostgresMemoryBrowseRead(async (db) => {
-    if (view === 'library') {
-      const [library, filters] = await Promise.all([
-        listMemoryLibrary(db, libraryInput),
-        listMemoryLibraryFilters(db),
-      ]);
-      return { library, filters, map: null, missingEntity: false };
-    }
-    const graph = mapInput.entityId
-      ? await getKnowledgeGraphOverview(db, { entityId: mapInput.entityId, page: 1 })
-      : null;
-    const map = await getKnowledgeMapSnapshot(db, {
-      ...mapInput,
-      completeOverview: false,
-      entityId: graph?.selected?.id,
-    });
-    return {
-      library: null,
-      filters: null,
-      map,
-      missingEntity: Boolean(mapInput.entityId && !graph?.selected),
-    };
+  // The existing fenced Firestore shared snapshot includes overview/findings.
+  // It remains bounded; no cleanup actions or processing are invoked.
+  const workspace = await getFirestoreKnowledgeWorkspace().load();
+  const focus = mapInput.entityId ? await workspace.focus(mapInput.entityId) : null;
+  const map = await workspace.map({
+    ...mapInput,
+    completeOverview: true,
+    entityId: focus?.selected.id,
   });
+  return {
+    library: null,
+    filters: null,
+    map,
+    missingEntity: Boolean(mapInput.entityId && !focus),
+  };
 }
 export default async function KnowledgePage({
   searchParams,

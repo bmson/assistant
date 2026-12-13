@@ -8,14 +8,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const auth = vi.hoisted(() => ({
   owner: vi.fn(),
-  pgBrowse: vi.fn(() => {
-    throw new Error('Unexpected PostgreSQL browse fallback');
-  }),
 }));
 vi.mock('@/auth', () => ({ requireOwner: auth.owner }));
 vi.mock('@/lib/server', async (original) => ({
   ...(await original<typeof import('@/lib/server')>()),
-  withPostgresMemoryBrowseRead: auth.pgBrowse,
 }));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), unstable_cache: (run: unknown) => run }));
 
@@ -120,7 +116,6 @@ describe.skipIf(!localEmulator)('Firestore memory hub page with PostgreSQL offli
       const html = renderToStaticMarkup(await page.default());
       expect(auth.owner).toHaveBeenCalled();
       expect(sqlRead).not.toHaveBeenCalled();
-      expect(auth.pgBrowse).not.toHaveBeenCalled();
       expect(hubRead).not.toHaveBeenCalled();
       expect(storeRead).not.toHaveBeenCalled();
       expect(html).toContain('What I remember');

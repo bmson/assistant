@@ -22,7 +22,8 @@ import { type WeeklyAuditWindow, weeklyAuditFacts } from './weekly-signal-audit.
 
 const LEAD = 45 * 60_000;
 const LOOKAHEAD = 2 * 60 * 60_000;
-export function weeklyAuditLead(family?: 'commitment' | 'shipment' | 'school') {
+export function weeklyAuditLead(family?: 'commitment' | 'shipment' | 'school' | 'renewal') {
+  if (family === 'renewal') return 0;
   if (family === 'school') return 3 * 86_400_000;
   if (family === 'shipment') return 86_400_000;
   return family === 'commitment' ? PULSE_COMMITMENT_HORIZON_HOURS * 3_600_000 : LEAD;
@@ -44,7 +45,8 @@ type Task = Records['tasks'];
 export interface WeeklySignalRuntime {
   collection: WeeklySignalCollectionRepository;
   accountKey: string;
-  family?: 'commitment' | 'shipment' | 'school';
+  family?: 'commitment' | 'shipment' | 'school' | 'renewal';
+  renewalCollect?(task: Task): Promise<boolean>;
   schoolCollect?(task: Task): Promise<boolean>;
   schoolPhase?(
     task: Task,
