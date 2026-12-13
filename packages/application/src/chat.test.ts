@@ -202,6 +202,77 @@ describe('notification chat read', () => {
     },
   );
 
+  it.each(['forwarded-mail', 'graph-curiosity'] as const)(
+    'reopens the exact %s message beyond the current page',
+    async (kind) => {
+      const messageId = '00000000-0000-4000-8000-000000000041';
+      const sibling = row(
+        '00000000-0000-4000-8000-000000000042',
+        'A newer message',
+        [],
+        '2026-12-02T09:00:00Z',
+      );
+      const agentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const forwarded = kind === 'forwarded-mail';
+      const text = forwarded
+        ? 'A forwarded library notice'
+        : 'Would you like to remember the library hours?';
+      const parts = [{ type: 'text', text }];
+      const saved: MessageRow = {
+        ...row(messageId, text, parts, '2026-12-01T09:00:00Z'),
+        role: forwarded ? 'user' : 'assistant',
+        channelMessageId: forwarded ? 'gmail:synthetic-forward' : null,
+        parts: forwarded
+          ? parts
+          : [...parts, { type: 'data-curiosity-notice', data: { id: messageId } }],
+      };
+      const { store } = hydrationStore();
+      const listMessagesByIds = vi.fn().mockResolvedValue([saved]);
+      const markConversationRead = vi.fn();
+      Object.assign(store, {
+        getConversation: vi.fn().mockResolvedValue({ id: saved.conversationId, isPrimary: false }),
+        markConversationRead,
+        listMessages: vi.fn().mockResolvedValue({ messages: [sibling], hasMore: true }),
+        listMessagesByIds,
+        countActiveTasks: vi.fn().mockResolvedValue(0),
+        listEnabledModels: vi.fn().mockResolvedValue([]),
+      });
+      const target = { kind, agentId, conversationId: saved.conversationId, messageId };
+      const open = (savedMessageTarget = target) =>
+        getChatConversationView(store, saved.conversationId, { savedMessageTarget });
+      const baseline = await getChatConversationView(store, saved.conversationId, {});
+      const opened = await open();
+      expect(opened?.notificationMessageId).toBe(messageId);
+      expect(opened?.notificationMessageOutsideWindow).toBe(true);
+      expect(opened?.messages.map(({ id }) => id)).toEqual([messageId, sibling.id]);
+      expect(opened?.messages[0]).toMatchObject({
+        role: saved.role,
+        parts: expect.arrayContaining(parts),
+      });
+      expect(opened?.cursor).toBe(baseline?.cursor);
+      expect(listMessagesByIds).toHaveBeenCalledWith(agentId, saved.conversationId, [messageId]);
+      expect(await open()).toEqual(opened);
+
+      listMessagesByIds.mockClear();
+      markConversationRead.mockClear();
+      expect(await open({ ...target, agentId: 'foreign-owner' })).toBeNull();
+      expect(listMessagesByIds).not.toHaveBeenCalled();
+      const wrongSource = forwarded
+        ? { ...saved, channelMessageId: 'sms:fixture' }
+        : {
+            ...saved,
+            parts: [...parts, { type: 'data-curiosity-notice', data: { id: sibling.id } }],
+          };
+      listMessagesByIds
+        .mockResolvedValueOnce([sibling])
+        .mockResolvedValueOnce([wrongSource])
+        .mockResolvedValueOnce([{ ...saved, role: forwarded ? 'assistant' : 'user' }])
+        .mockResolvedValueOnce([]);
+      for (let attempt = 0; attempt < 4; attempt++) expect(await open()).toBeNull();
+      expect(markConversationRead).not.toHaveBeenCalled();
+    },
+  );
+
   it('does not open a gift-only briefing after its private suggestion becomes unavailable', async () => {
     const messageId = '00000000-0000-4000-8000-000000000041';
     const agentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
