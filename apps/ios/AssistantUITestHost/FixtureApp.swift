@@ -477,7 +477,8 @@ private struct FixtureRoot: View {
     @MainActor private func prepare() async {
         guard !ready, !failed else { return }
         if ["proactive", "calendar-support"].contains(arguments.scene) { ready = true; return }
-        if arguments.scene == "saved-card-clock" {
+        let savedCardClock = arguments.scene == "saved-card-clock"
+        if savedCardClock {
             NSTimeZone.default = TimeZone(identifier: "Asia/Tokyo")!
         }
         do {
@@ -546,7 +547,8 @@ private struct FixtureRoot: View {
                     phoneHealth: isPhoneHealth,
                     noticing: try noticingResponse(),
                     dailyCapScenario: arguments.scene == "noticing-cap",
-                    derivedHealth: showsHealth
+                    derivedHealth: showsHealth,
+                    savedCardClock: savedCardClock
                 )
             }
             if invoiceSnooze { FixtureTransport.state.installInvoice() }
@@ -604,6 +606,11 @@ private struct FixtureRoot: View {
                 await model.refreshAll(reportFailure: false)
                 guard model.bootstrap?.identity.id == "synthetic-invoice-owner",
                       model.messages.count == 1 else { throw APIError.invalidResponse }
+            } else if savedCardClock {
+                await model.refreshAll(reportFailure: false)
+                guard model.bootstrap?.identity.id == "synthetic-owner",
+                      model.bootstrap?.conversation.agentTimezone == "America/Los_Angeles",
+                      registrations == 1 else { throw APIError.invalidResponse }
             } else if showsCalendar || showsHealth || isPhoneHealth || arguments.scene == "noticing-cap" {
                 await model.refreshAll(reportFailure: false)
                 guard model.bootstrap?.identity.id == "synthetic-owner" else { throw APIError.invalidResponse }
