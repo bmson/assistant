@@ -638,6 +638,10 @@ vi.mock('@/lib/task-activity', () => ({
         },
   }),
   getActivityPulsePhoneHolds: async () => ({ total: 0, byKind: [] }),
+  getActivityReminderPhoneOutcomes: async () =>
+    state.empty
+      ? { saved: 0, acknowledged: 0, sleepWindowSkipped: 0, failedOrSkipped: 0, unknown: 0 }
+      : { saved: 5, acknowledged: 2, sleepWindowSkipped: 1, failedOrSkipped: 0, unknown: 2 },
   getActivityPulseCardRatings: async () => [],
   getActivityPlanReviewDismissals: async () =>
     state.empty ? { eligible: 0, dismissed: 0 } : { eligible: 2, dismissed: 1 },

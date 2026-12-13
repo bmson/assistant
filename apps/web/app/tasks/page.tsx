@@ -22,6 +22,7 @@ import {
   getActivityPulseCandidates,
   getActivityPulseCardRatings,
   getActivityPulsePhoneHolds,
+  getActivityReminderPhoneOutcomes,
   getActivityWatchTelemetry,
   listTaskActivity,
 } from '@/lib/task-activity';
@@ -114,6 +115,7 @@ export default async function TasksPage({
     morningStackCandidates,
     eveningCandidates,
     pulsePhoneHolds,
+    reminderPhoneOutcomes,
     pulseCardRatings,
     watchActivity,
   ] = await Promise.all([
@@ -124,6 +126,7 @@ export default async function TasksPage({
     showPulseActivity ? getActivityMorningStackCandidates(now) : null,
     showPulseActivity ? getActivityEveningCandidates(now) : null,
     showPulseActivity ? getActivityPulsePhoneHolds(now) : null,
+    showPulseActivity ? getActivityReminderPhoneOutcomes(now) : null,
     showPulseActivity ? getActivityPulseCardRatings(now) : null,
     showWatchActivity ? getActivityWatchTelemetry(now) : null,
   ]);
@@ -348,6 +351,47 @@ export default async function TasksPage({
               </>
             ) : (
               <p className="mt-1 text-sm text-muted">Phone alert hold counts are unavailable.</p>
+            )}
+          </section>
+          <section
+            aria-labelledby="reminder-phone-outcomes"
+            className="mt-4 border-t border-edge pt-4"
+          >
+            <h3 id="reminder-phone-outcomes" className="font-semibold text-strong">
+              Scheduled reminder push results
+            </h3>
+            {reminderPhoneOutcomes === null ? (
+              <p className="mt-1 text-sm text-muted">Reminder push results are unavailable.</p>
+            ) : reminderPhoneOutcomes.saved === 0 ? (
+              <p className="mt-1 text-sm text-muted">
+                No verified reminders were saved in the last 24 hours.
+              </p>
+            ) : (
+              <>
+                <dl className="mt-2 grid gap-x-6 gap-y-1 text-sm text-strong sm:grid-cols-2">
+                  <div className="flex justify-between gap-3">
+                    <dt>Acknowledged by Apple Push</dt>
+                    <dd className="tabular-nums">{reminderPhoneOutcomes.acknowledged}</dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt>Skipped at send time during sleep window</dt>
+                    <dd className="tabular-nums">{reminderPhoneOutcomes.sleepWindowSkipped}</dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt>Other final skips or failures</dt>
+                    <dd className="tabular-nums">{reminderPhoneOutcomes.failedOrSkipped}</dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt>Unknown push result</dt>
+                    <dd className="tabular-nums">{reminderPhoneOutcomes.unknown}</dd>
+                  </div>
+                </dl>
+                <p className="mt-2 text-sm text-muted">
+                  Each saved reminder from the last 24 hours counts once. Apple Push acknowledgment
+                  confirms provider acceptance. Alerts held before push was queued appear in the
+                  policy counts and have no push result.
+                </p>
+              </>
             )}
           </section>
           {pulsePhoneHolds?.unlinked?.length ? (

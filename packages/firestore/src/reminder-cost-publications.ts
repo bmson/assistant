@@ -1,5 +1,8 @@
 import {
   briefingCostReadLimit,
+  notificationDeliveryKey,
+  notificationOutboxDeliveryKey,
+  notificationOutboxLegId,
   type OutOfBandPingInput,
   type ProactiveCostPublication,
   pulseDeliveryWindowStart,
@@ -7,6 +10,7 @@ import {
   reminderDeliveryReceiptKey,
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
+import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { readFirestorePublicationCosts } from './proactive-publishing-costs.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
@@ -101,7 +105,7 @@ export async function savedReminderPublication(
     taskDone: task.get('status') === 'done',
     noModelDispatch: false,
   } satisfies Omit<ProactiveCostPublication, 'events' | 'attempts'>;
-  return { publication, conversationId: message.conversationId };
+  return { publication, conversationId: message.conversationId, text: message.text, createdAt };
 }
 
 export async function readReminderPingReceipt(
@@ -137,23 +141,164 @@ export async function firestoreReminderCostPublications(
 ): Promise<ProactiveCostPublication[]> {
   return store.db.runTransaction(
     async (tx) => {
-      const receipts = await tx.get(
-        store
-          .collection('reminderDeliveries')
-          .where('createdAt', '>=', pulseDeliveryWindowStart(asOf))
-          .where('createdAt', '<', asOf)
-          .select('createdAt', 'messageId', 'taskId', 'scheduleId', 'occurrenceId')
-          .limit(briefingCostReadLimit + 1),
+      const saved = await savedReminderPublications(tx, store, agentId, asOf);
+      return Promise.all(
+        saved.map(({ publication }) => readFirestorePublicationCosts(tx, store, publication)),
       );
-      if (receipts.size > briefingCostReadLimit)
-        throw new Error('Reminder publication read exceeded its bound');
-      const rows = await Promise.all(
-        receipts.docs.map(async (receipt) => {
-          const saved = await savedReminderPublication(tx, store, agentId, receipt);
-          return saved ? readFirestorePublicationCosts(tx, store, saved.publication) : null;
-        }),
+    },
+    { readOnly: true },
+  );
+}
+
+async function savedReminderPublications(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  asOf: Date,
+) {
+  const receipts = await tx.get(
+    store
+      .collection('reminderDeliveries')
+      .where('createdAt', '>=', pulseDeliveryWindowStart(asOf))
+      .where('createdAt', '<', asOf)
+      .select('createdAt', 'messageId', 'taskId', 'scheduleId', 'occurrenceId')
+      .limit(briefingCostReadLimit + 1),
+  );
+  if (receipts.size > briefingCostReadLimit)
+    throw new Error('Reminder publication read exceeded its bound');
+  const rows = await Promise.all(
+    receipts.docs.map((receipt) => savedReminderPublication(tx, store, agentId, receipt)),
+  );
+  return rows.filter((row) => row !== null);
+}
+
+type VerifiedReminder = NonNullable<Awaited<ReturnType<typeof savedReminderPublication>>>;
+type ReminderPhoneOutcome = 'acknowledged' | 'sleepWindowSkipped' | 'failedOrSkipped' | 'unknown';
+
+function reminderPushLeg(
+  leg: DocumentSnapshot,
+  reminder: VerifiedReminder,
+  agentId: string,
+  deliveryKey: string,
+  asOf: Date,
+): ReminderPhoneOutcome {
+  const { publication, conversationId, createdAt } = reminder;
+  const id: unknown = leg.get('id');
+  const legKey: unknown = leg.get('legKey');
+  const data = leg.get('payload.data');
+  const startedAt = decodeRecord<Date | undefined>(leg.get('createdAt'));
+  const finishedAt = decodeRecord<Date | null | undefined>(leg.get('finishedAt'));
+  const attempts: unknown = leg.get('attempts');
+  if (
+    !validId(id) ||
+    typeof legKey !== 'string' ||
+    !/^push:[a-f0-9]{64}$/.test(legKey) ||
+    id !== notificationOutboxLegId(agentId, deliveryKey, legKey) ||
+    documentKey(id) !== leg.id ||
+    leg.get('agentId') !== agentId ||
+    leg.get('deliveryKey') !== deliveryKey ||
+    leg.get('payload.urgency') !== 'ambient' ||
+    data?.route !== 'chat' ||
+    data.agentId !== agentId ||
+    data.conversationId !== conversationId ||
+    data.messageKind !== 'reminder' ||
+    data.messageId !== publication.messageId ||
+    data.taskId !== publication.taskId ||
+    !(startedAt instanceof Date) ||
+    !(finishedAt instanceof Date) ||
+    !(createdAt <= startedAt && startedAt <= finishedAt && finishedAt < asOf) ||
+    typeof attempts !== 'number' ||
+    !Number.isSafeInteger(attempts) ||
+    attempts < 1 ||
+    leg.get('retryable') !== false ||
+    leg.get('leaseToken') !== null ||
+    leg.get('leaseUntil') !== null
+  )
+    return 'unknown';
+
+  const status = leg.get('status');
+  if (status === 'delivered')
+    return validId(leg.get('providerMessageId')) ? 'acknowledged' : 'unknown';
+  if (status === 'skipped')
+    return leg.get('result.reason') === 'sleep-window' ? 'sleepWindowSkipped' : 'failedOrSkipped';
+  return status === 'failed' ? 'failedOrSkipped' : 'unknown';
+}
+
+async function reminderPhoneOutcome(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  reminder: VerifiedReminder,
+  asOf: Date,
+): Promise<ReminderPhoneOutcome> {
+  const { publication, conversationId, text } = reminder;
+  if (typeof text !== 'string' || !text.trim()) return 'unknown';
+  const deliveryKey = notificationOutboxDeliveryKey(
+    agentId,
+    notificationDeliveryKey('owner-notice', publication.taskId, conversationId, text),
+  );
+  const legs = await tx.get(
+    store
+      .collection('notificationOutbox')
+      .where('deliveryKey', '==', deliveryKey)
+      .select(
+        'id',
+        'agentId',
+        'deliveryKey',
+        'adapter',
+        'legKey',
+        'payload.urgency',
+        'payload.data.route',
+        'payload.data.agentId',
+        'payload.data.conversationId',
+        'payload.data.messageKind',
+        'payload.data.messageId',
+        'payload.data.taskId',
+        'createdAt',
+        'finishedAt',
+        'attempts',
+        'status',
+        'retryable',
+        'leaseToken',
+        'leaseUntil',
+        'providerMessageId',
+        'result.reason',
+      )
+      .limit(briefingCostReadLimit + 1),
+  );
+  if (legs.size > briefingCostReadLimit) return 'unknown';
+  const outcomes = legs.docs
+    .filter((leg) => leg.get('adapter') === 'push')
+    .map((leg) => reminderPushLeg(leg, reminder, agentId, deliveryKey, asOf));
+  if (outcomes.includes('acknowledged')) return 'acknowledged';
+  if (outcomes.length === 0 || outcomes.includes('unknown')) return 'unknown';
+  return outcomes.every((outcome) => outcome === 'sleepWindowSkipped')
+    ? 'sleepWindowSkipped'
+    : 'failedOrSkipped';
+}
+
+/** Outbox settlements cover provider acknowledgment, never phone display or an initial policy decision. */
+export async function firestoreReminderPhoneOutcomes(
+  store: InstallationStore,
+  agentId: string,
+  asOf: Date,
+) {
+  return store.db.runTransaction(
+    async (tx) => {
+      await assertPrivacyErasureInactiveInTransaction(tx, store, agentId);
+      const saved = await savedReminderPublications(tx, store, agentId, asOf);
+      const counts = {
+        saved: saved.length,
+        acknowledged: 0,
+        sleepWindowSkipped: 0,
+        failedOrSkipped: 0,
+        unknown: 0,
+      };
+      const outcomes = await Promise.all(
+        saved.map((reminder) => reminderPhoneOutcome(tx, store, agentId, reminder, asOf)),
       );
-      return rows.filter((row) => row !== null);
+      for (const outcome of outcomes) counts[outcome]++;
+      return counts;
     },
     { readOnly: true },
   );

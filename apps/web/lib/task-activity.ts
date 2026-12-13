@@ -40,6 +40,7 @@ import {
   readFirestorePulseActivity,
   readFirestoreWatchSuggestionActivity,
 } from '@assistant/firestore';
+import { firestoreReminderPhoneOutcomes } from '@assistant/firestore/reminder-cost-publications';
 import { firestoreWatchActivity } from '@assistant/firestore/watch-activity';
 import type {
   ActivityArchiveScope,
@@ -245,6 +246,15 @@ export async function getActivityMorningStackCandidates(asOf: Date) {
         ({ counts }) => counts,
       ),
     );
+  } catch {
+    return null;
+  }
+}
+
+export async function getActivityReminderPhoneOutcomes(asOf: Date) {
+  try {
+    const { id } = await getAgentIdentity();
+    return await firestoreReminderPhoneOutcomes(getFirestoreInstallationStore(), id, asOf);
   } catch {
     return null;
   }

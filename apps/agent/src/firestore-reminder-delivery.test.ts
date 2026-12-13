@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getChatConversationView } from '@assistant/application/chat';
+import { pulsePhoneHoldsView } from '@assistant/application/proactive-health';
 import { loadConfig } from '@assistant/config';
 import { type ExecutorDeps, executeTask, runDueSchedules } from '@assistant/core';
 import type { Db } from '@assistant/db';
@@ -10,9 +11,17 @@ import {
   FirestoreApplicationChatPersistence,
   FirestoreReminderRepository,
   FirestoreScheduleRepository,
+  firestorePulsePhoneHoldClaims,
 } from '@assistant/firestore';
+import { firestoreReminderPhoneOutcomes } from '@assistant/firestore/reminder-cost-publications';
 import { remindersModule } from '@assistant/modules';
-import { notificationLeg, reminderOccurrenceOperation } from '@assistant/persistence';
+import {
+  notificationDeliveryKey,
+  notificationLeg,
+  notificationOutboxDeliveryKey,
+  reminderOccurrenceOperation,
+} from '@assistant/persistence';
+import { AmbiguousApnsDeliveryError } from '@assistant/tools/modules/push';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstallationStore } from '../../../packages/firestore/src/store.js';
@@ -20,6 +29,7 @@ import { decodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { notifyOwnerByPush } from '../../../packages/modules/src/push/channel.js';
 import { capturePush, replayAmbientSleepAdmission } from './capture-push.fixture.js';
+import { type AgentDeps, agentServices, policyGatedOutOfBand } from './deps.js';
 
 const TIMEZONE = 'America/Los_Angeles';
 const CHAT_ID = randomUUID();
@@ -277,6 +287,195 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       ]);
       expect(await messagesIn(CHAT_ID)).toHaveLength(0);
       expect(sqlAccesses).toEqual([]);
+    });
+
+    it('reports only exact settled reminder pushes and keeps policy holds separate', async () => {
+      const persistence = deps.persistence;
+      const policy = persistence?.nudgePolicy;
+      if (!persistence || !policy) throw new Error('Missing Firestore reminder persistence');
+      const firedAt = new Date('2026-12-20T22:30:00Z');
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(firedAt);
+      try {
+        const owner = { id: agentId, name: 'Synthetic owner', timezone: 'UTC' };
+        const pushes: string[] = [];
+        const apns = capturePush(pushes);
+        const devices = [
+          { token: 'fictional-reminder-device-one', environment: 'sandbox' as const },
+          { token: 'fictional-reminder-device-two', environment: 'sandbox' as const },
+        ];
+        const preferences = store.doc('notificationPrefs', agentId);
+        let deviceCount = 2;
+        let startSleepAtDispatch = false;
+        const composed = agentServices({
+          config: { PERSISTENCE_DRIVER: 'firestore', FIRESTORE_AGENT_ID: agentId },
+          firestoreStore: store,
+          persistence,
+          modules: { emailObservers: [], durableEmailObservers: [] },
+          outOfBandNotifier: policyGatedOutOfBand(policy, async () => owner, {
+            notifyApprovals: async () => undefined,
+            notifyOwner: (input) =>
+              notifyOwnerByPush(
+                {
+                  owner: async () => owner,
+                  apns,
+                  notificationOutbox: persistence.notificationOutbox,
+                  devices: {
+                    listActive: async () => {
+                      if (startSleepAtDispatch)
+                        await preferences.set({
+                          agentId,
+                          sleepStartMin: 22 * 60,
+                          sleepEndMin: 7 * 60,
+                        });
+                      return devices.slice(0, deviceCount);
+                    },
+                    invalidate: async () => {},
+                  },
+                  admitAmbientSleepWindow: replayAmbientSleepAdmission(
+                    policy,
+                    owner,
+                    () => firedAt,
+                  ),
+                },
+                input,
+              ),
+          }),
+        } as unknown as AgentDeps).ownerNotifier;
+        notifyOwner.mockImplementation((input) => composed.notifyOwner(input));
+        const asOf = new Date(+firedAt + 1_000);
+        const read = (ownerId = agentId) => firestoreReminderPhoneOutcomes(store, ownerId, asOf);
+
+        async function send(text: string) {
+          await createReminder({ text, inMinutes: 1 }, new Date(+firedAt - 120_000), CHAT_ID);
+          const [taskId] = await fire(firedAt);
+          if (!taskId) throw new Error('Reminder did not fire');
+          expect(await executeTask(deps, taskId)).toMatchObject({ outcome: 'done' });
+          const target = notifyOwner.mock.calls.at(-1)?.[0].savedMessageTarget;
+          if (!target) throw new Error('Missing saved reminder target');
+          const key = notificationOutboxDeliveryKey(
+            agentId,
+            notificationDeliveryKey('owner-notice', taskId, CHAT_ID, text),
+          );
+          const matchingLegs = await store
+            .collection('notificationOutbox')
+            .where('deliveryKey', '==', key)
+            .get();
+          return {
+            key,
+            target,
+            taskId,
+            legs: matchingLegs.docs.filter((leg) => leg.get('adapter') === 'push'),
+          };
+        }
+
+        const accepted = await send('Bring the rehearsal script');
+        expect(pushes).toHaveLength(2);
+        expect(accepted.legs).toHaveLength(2);
+        for (const leg of accepted.legs)
+          expect(leg.data()).toMatchObject({
+            status: 'delivered',
+            providerMessageId: 'fictional-push',
+            payload: {
+              data: {
+                agentId,
+                conversationId: CHAT_ID,
+                messageKind: 'reminder',
+                messageId: accepted.target.messageId,
+                taskId: accepted.taskId,
+              },
+            },
+          });
+        expect(await read()).toEqual({
+          saved: 1,
+          acknowledged: 1,
+          sleepWindowSkipped: 0,
+          failedOrSkipped: 0,
+          unknown: 0,
+        });
+
+        deviceCount = 1;
+        startSleepAtDispatch = true;
+        const sleepSkipped = await send('Set out a fictional prop');
+        expect(sleepSkipped.legs).toHaveLength(1);
+        expect(sleepSkipped.legs[0]?.data()).toMatchObject({
+          status: 'skipped',
+          result: { reason: 'sleep-window' },
+        });
+        expect(pushes).toHaveLength(2);
+
+        startSleepAtDispatch = false;
+        await preferences.set({ agentId, quietStartMin: 22 * 60, quietEndMin: 7 * 60 });
+        expect((await send('Check the fictional call sheet')).legs).toEqual([]);
+        expect(
+          await pulsePhoneHoldsView(firestorePulsePhoneHoldClaims(store), agentId, asOf),
+        ).toEqual({
+          total: 1,
+          byKind: [{ label: 'Scheduled reminders', reasons: [{ label: 'Quiet hours', count: 1 }] }],
+        });
+        await preferences.delete();
+        deviceCount = 0;
+        const noDevice = await send('Pack a fictional costume');
+        expect(noDevice.legs).toEqual([]);
+
+        deviceCount = 1;
+        const dispatch = vi.spyOn(apns, 'send');
+        dispatch.mockRejectedValueOnce(
+          new AmbiguousApnsDeliveryError('Synthetic dropped response'),
+        );
+        const ambiguous = await send('Review the fictional seating plan');
+        expect(ambiguous.legs[0]?.data()).toMatchObject({ status: 'unknown' });
+        dispatch.mockResolvedValueOnce({
+          ok: false,
+          unregistered: false,
+          status: 400,
+          reason: 'Synthetic provider rejection',
+        });
+        const failed = await send('Review the fictional cue sheet');
+        expect(failed.legs[0]?.data()).toMatchObject({ status: 'failed', retryable: false });
+
+        const legacy = await send('Collect the fictional tickets');
+        const [legacyLeg] = legacy.legs;
+        if (!legacyLeg) throw new Error('Missing legacy-control push leg');
+        await legacyLeg.ref.update({ 'payload.data.messageKind': null });
+        const expected = {
+          saved: 7,
+          acknowledged: 1,
+          sleepWindowSkipped: 1,
+          failedOrSkipped: 1,
+          unknown: 4,
+        };
+        expect(await read()).toEqual(expected);
+
+        const [firstAccepted, secondAccepted] = accepted.legs;
+        if (!firstAccepted || !secondAccepted) throw new Error('Missing accepted push legs');
+        await firstAccepted.ref.update({ status: 'unknown', providerMessageId: null });
+        expect(await read()).toEqual(expected);
+        await secondAccepted.ref.update({ 'payload.data.messageId': randomUUID() });
+        expect(await read()).toEqual({ ...expected, acknowledged: 0, unknown: 5 });
+        await secondAccepted.ref.update({ payload: null });
+        expect(await read()).toEqual({ ...expected, acknowledged: 0, unknown: 5 });
+        await store.doc('messages', ambiguous.target.messageId).update({ hiddenAt: firedAt });
+        await store.doc('messages', failed.target.messageId).delete();
+        expect(await read()).toEqual({
+          saved: 5,
+          acknowledged: 0,
+          sleepWindowSkipped: 1,
+          failedOrSkipped: 0,
+          unknown: 4,
+        });
+        expect(await read(randomUUID())).toEqual({
+          saved: 0,
+          acknowledged: 0,
+          sleepWindowSkipped: 0,
+          failedOrSkipped: 0,
+          unknown: 0,
+        });
+        dispatch.mockRestore();
+        expect(sqlAccesses).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('never delivers a reminder cancelled after it fired', async () => {
