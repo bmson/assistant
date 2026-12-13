@@ -192,15 +192,9 @@ export async function runPostgresSweep(
     await step(
       'publishSweepRecovery',
       async () => {
-        const notice = await publishPostgresSweepRecovery(deps.db, recovery, clock());
-        if (notice.status === 'persisted') {
-          await agentServices(deps).ownerNotifier.notifyOwner({
-            text: 'Scheduled checks resumed. Your catch-up is ready in chat.',
-            conversationId: notice.conversationId,
-            urgency: 'ambient',
-            deliveryKey: `sweep-recovery:${recovery.fromMs}`,
-          });
-        }
+        const notice = await publishPostgresSweepRecovery(deps.db, recovery, clock(), (input) =>
+          agentServices(deps).ownerNotifier.notifyOwner(input),
+        );
         await acknowledgePostgresSweepRecovery(deps.db, recovery);
         return Number(notice.status === 'persisted');
       },

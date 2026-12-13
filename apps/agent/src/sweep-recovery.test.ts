@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { getChatConversationView } from '@assistant/application/chat';
 import {
   assertPostgresInstallationOwner,
   calendarEventSnapshots,
+  createPostgresApplicationChatPersistence,
   createPostgresNotificationOutboxRepository,
+  createPostgresNudgePolicyRepository,
   createPostgresPulseAdmissionRepository,
   emailBookingOccurrences,
   emailIngest,
@@ -11,18 +14,25 @@ import {
   recordPostgresCalendarRecovery,
 } from '@assistant/db';
 import {
+  FirestoreApplicationChatPersistence,
   FirestoreNotificationOutboxRepository,
   FirestorePulseRepository,
 } from '@assistant/firestore';
+import type { OwnerNotifier } from '@assistant/modules';
 import {
+  type ApplicationChatPersistence,
   type CalendarRecoveryObservation,
   calendarRecoveryFact,
   calendarRecoveryHash,
   type NotificationOutboxRepository,
+  type NudgePolicyRepository,
   sendNotificationOutboxLeg,
 } from '@assistant/persistence';
 import { describe, expect, it, vi } from 'vitest';
+import { FirestoreNudgePolicyRepository } from '../../../packages/firestore/src/nudge-policy.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import { notifyOwnerByPush } from '../../../packages/modules/src/push/channel.js';
+import { capturePush, replayAmbientSleepAdmission } from './capture-push.fixture.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 import {
   acknowledgeFirestoreSweepRecovery,
@@ -59,7 +69,13 @@ interface Fixture {
   alert(episode: WatchdogEpisode, notify: Alert): Promise<string>;
   episode(observation: WatchdogObservation, at: Date): Promise<WatchdogEpisode | null>;
   push(provider: () => void): Alert;
-  publish(recovery: SweepRecovery): Promise<{ status: string }>;
+  chat: ApplicationChatPersistence;
+  outbox: NotificationOutboxRepository;
+  nudgePolicy: NudgePolicyRepository;
+  publish(
+    recovery: SweepRecovery,
+    notify?: OwnerNotifier['notifyOwner'],
+  ): ReturnType<typeof publishPostgresSweepRecovery>;
   acknowledge(recovery: SweepRecovery): Promise<void>;
   seed(): Promise<void>;
   seedCalendar(complete: boolean): Promise<void>;
@@ -241,7 +257,10 @@ async function postgres(): Promise<Fixture> {
     episode: (observation, at) => recordPostgresWatchdogEpisode(db, agentId, observation, at),
     push: (provider) =>
       durablePush(createPostgresNotificationOutboxRepository(db), agentId, provider),
-    publish: (recovery) => publishPostgresSweepRecovery(db, recovery, end),
+    chat: createPostgresApplicationChatPersistence(db),
+    outbox: createPostgresNotificationOutboxRepository(db),
+    nudgePolicy: createPostgresNudgePolicyRepository(db),
+    publish: (recovery, notify) => publishPostgresSweepRecovery(db, recovery, end, notify),
     acknowledge: (recovery) => acknowledgePostgresSweepRecovery(db, recovery),
     async seed() {
       const { mail, bookings } = records(agentId);
@@ -272,9 +291,12 @@ async function postgres(): Promise<Fixture> {
 }
 
 async function firestore(): Promise<Fixture> {
-  const store = emulatorStore(() => end);
+  // The push transport and outbox share the same live dispatch clock.
+  const store = emulatorStore();
   const agentId = randomUUID();
-  await store.doc('agents', agentId).set({ id: agentId, timezone: 'UTC' });
+  await store
+    .doc('agents', agentId)
+    .set({ id: agentId, name: 'Fixture Assistant', timezone: 'UTC' });
   return {
     read: (at) => readFirestoreSweepHealth(store, agentId, at),
     record: (at, failed = []) => recordFirestoreSweepHeartbeat(store, agentId, at, at, failed, []),
@@ -283,7 +305,11 @@ async function firestore(): Promise<Fixture> {
     episode: (observation, at) => recordFirestoreWatchdogEpisode(store, agentId, observation, at),
     push: (provider) =>
       durablePush(new FirestoreNotificationOutboxRepository(store, agentId), agentId, provider),
-    publish: (recovery) => publishFirestoreSweepRecovery(store, agentId, recovery, end),
+    chat: new FirestoreApplicationChatPersistence(store, agentId),
+    outbox: new FirestoreNotificationOutboxRepository(store, agentId),
+    nudgePolicy: new FirestoreNudgePolicyRepository(store, agentId),
+    publish: (recovery, notify) =>
+      publishFirestoreSweepRecovery(store, agentId, recovery, end, notify),
     acknowledge: (recovery) => acknowledgeFirestoreSweepRecovery(store, recovery),
     async seed() {
       const { mail, bookings } = records(agentId);
@@ -454,8 +480,85 @@ for (const [driver, fixture] of [
           expect(await f.record(later)).toEqual(elapsed);
           expect(await f.record(end)).toBeUndefined();
           await f.seed();
-          const result = await Promise.all([f.publish(elapsed), f.publish(elapsed)]);
+          const owner = await f.chat.resolveAgent();
+          const payloads: string[] = [];
+          const apns = capturePush(payloads);
+          const notify = vi.fn<OwnerNotifier['notifyOwner']>(async (input) => {
+            const target = input.savedMessageTarget;
+            if (!target) throw new Error('Recovery push is missing its saved message');
+            const exact = await getChatConversationView(f.chat, target.conversationId, {
+              savedMessageTarget: target,
+            });
+            expect(exact?.notificationMessageId).toBe(target.messageId);
+            expect(exact?.messages.find(({ id }) => id === target.messageId)?.parts).toContainEqual(
+              expect.objectContaining({
+                type: 'text',
+                text: expect.stringContaining('While I was away'),
+              }),
+            );
+            const delivery = await notifyOwnerByPush(
+              {
+                apns,
+                owner: async () => owner,
+                devices: {
+                  listActive: async () => [
+                    { token: 'synthetic-recovery-device', environment: 'sandbox' },
+                  ],
+                  invalidate: async () => {},
+                },
+                notificationOutbox: f.outbox,
+                admitAmbientSleepWindow: replayAmbientSleepAdmission(
+                  f.nudgePolicy,
+                  owner,
+                  () => end,
+                ),
+              },
+              input,
+            );
+            expect(delivery.legs).toMatchObject([{ channel: 'push', status: 'delivered' }]);
+            return delivery;
+          });
+          const result = await Promise.all([
+            f.publish(elapsed, notify),
+            f.publish(elapsed, notify),
+          ]);
           expect(result.map((row) => row.status).sort()).toEqual(['already-said', 'persisted']);
+          const persisted = result.find(({ status }) => status === 'persisted');
+          if (persisted?.status !== 'persisted') throw new Error('Recovery did not save a digest');
+          const target = {
+            kind: 'pulse-review' as const,
+            agentId: owner.id,
+            conversationId: persisted.conversationId,
+            messageId: persisted.messageId,
+          };
+          expect(notify).toHaveBeenCalledOnce();
+          expect(payloads).toHaveLength(1);
+          const [payload] = payloads;
+          if (!payload) throw new Error('Missing generated recovery push');
+          expect(JSON.parse(payload)).toMatchObject({
+            aps: { category: 'ASSISTANT_PULSE_REVIEW' },
+            route: 'chat',
+            agentId: target.agentId,
+            conversationId: target.conversationId,
+            messageId: target.messageId,
+            messageKind: target.kind,
+          });
+          const read = (savedMessageTarget = target) =>
+            getChatConversationView(f.chat, target.conversationId, { savedMessageTarget });
+          expect(await read({ ...target, agentId: randomUUID() })).toBeNull();
+          const view = await read();
+          expect(view?.notificationMessageId).toBe(target.messageId);
+          const watchdog = view?.messages.find(({ id }) => id !== target.messageId);
+          if (!watchdog) throw new Error('Expected the neighboring saved watchdog alert');
+          expect(await read({ ...target, messageId: watchdog.id })).toBeNull();
+          expect(
+            await f.chat.setMessageHidden(owner.id, target.conversationId, target.messageId, true),
+          ).toBe(true);
+          expect(await read()).toBeNull();
+          expect(
+            await f.chat.setMessageHidden(owner.id, target.conversationId, target.messageId, false),
+          ).toBe(true);
+          expect((await read())?.notificationMessageId).toBe(target.messageId);
           await f.acknowledge(elapsed);
           expect(await f.record(new Date(later.getTime() + 60_000))).toBeUndefined();
 
