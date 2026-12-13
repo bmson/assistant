@@ -278,6 +278,7 @@ const scheduledRatingSources = [
   'evening-look-ahead',
   'scheduled-reminder',
   'school-care-lead',
+  'weekly-review',
   'weekly-renewal',
 ] as const;
 export type ScheduledCardRatingSource = (typeof scheduledRatingSources)[number];
@@ -290,7 +291,7 @@ export function isCombinedEveningRatingMessageId(id: string) {
   return /^evening-look-ahead:combined:[A-Za-z0-9_-]{1,128}:\d{4}-\d{2}-\d{2}$/.test(id);
 }
 
-export function schoolCareLeadRatingKind(id: string) {
+export function schoolCareRatingKind(id: string) {
   if (/^school-closure:[a-f0-9]{64}$/.test(id)) return 'school-day-change';
   if (/^break-coverage:[a-f0-9]{64}$/.test(id)) return 'break-coverage';
   return null;
@@ -306,7 +307,7 @@ export function scheduledRatingCards(
     const news = savedMorningNewsSection(parts, taskId);
     return news ? [...ranked, { ...news, kind: newsDigestKind }] : ranked;
   }
-  if (source === 'weekly-renewal' || !Array.isArray(parts)) return [];
+  if (source === 'weekly-renewal' || source === 'weekly-review' || !Array.isArray(parts)) return [];
   const counts = new Map<string, number>();
   for (const part of parts) {
     if (part?.type === 'data-card' && typeof part.data?.id === 'string') {
@@ -319,7 +320,7 @@ export function scheduledRatingCards(
     if (source === 'school-care-lead') {
       if (part?.type !== 'data-card' || card?.kind !== 'briefing' || typeof card.id !== 'string')
         return [];
-      const kind = schoolCareLeadRatingKind(card.id);
+      const kind = schoolCareRatingKind(card.id);
       return kind && counts.get(card.id) === 1
         ? [
             {

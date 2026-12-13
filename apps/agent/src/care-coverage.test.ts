@@ -2006,6 +2006,20 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             expect(await readPublication()).toEqual(review);
             for (const key of review.cursor.delivered)
               expect(await readCursor(`school-care-delivery:${ownerId}:${key}`)).toBe(message?.id);
+            if (actualStore && message) {
+              const key = createHash('sha256')
+                .update(JSON.stringify(['school-closure', childId, friday]))
+                .digest('hex');
+              const rating = new FirestorePulseCardRatingRepository(actualStore);
+              expect(
+                await rating.rating({
+                  agentId: ownerId,
+                  conversationId: message.conversationId,
+                  messageId: message.id,
+                  cardId: `school-closure:${key}`,
+                }),
+              ).toMatchObject({ receipt: { verdict: null, revision: 0 } });
+            }
             if (proofDirectory)
               await writeFile(
                 join(proofDirectory, `closure-unknown-${driver.toLowerCase()}-readback.json`),
@@ -2332,6 +2346,41 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
           expect(cursor.delivered).toContain(fridayGapKey);
           expect(await readCursor(receipt)).toBe(weeklyMessage?.id);
           expect(await readLead()).toEqual({ summaries: [], cursor: null });
+          if (actualStore && weeklyMessage) {
+            const readsBeforeFeedback = providerReads;
+            const rating = new FirestorePulseCardRatingRepository(actualStore);
+            const target = {
+              agentId: ownerId,
+              conversationId: weeklyMessage.conversationId,
+              messageId: weeklyMessage.id,
+              cardId: `break-coverage:${fridayGapKey}`,
+            };
+            const choice = {
+              verdict: 'not_useful',
+              expectedRevision: 0,
+              reason: 'already_knew',
+              operationId: randomUUID(),
+            } as const;
+            const saved = await rating.rating(target, choice);
+            expect(saved).toMatchObject({
+              receipt: { verdict: 'not_useful', revision: 1 },
+              feedback: { operationId: choice.operationId, reason: 'already_knew' },
+            });
+            expect(await rating.rating(target, choice)).toEqual(saved);
+            expect(
+              await rating.rating({ ...target, cardId: `break-coverage:${'a'.repeat(64)}` }),
+            ).toBeNull();
+            expect(await rating.rating({ ...target, agentId: randomUUID() })).toBeNull();
+            const receiptRef = actualStore.doc('maintenanceCursors', receipt);
+            await receiptRef.update({ cursor: randomUUID() });
+            try {
+              expect(await rating.rating(target)).toBeNull();
+            } finally {
+              await receiptRef.update({ cursor: weeklyMessage.id });
+            }
+            expect(await rating.rating(target)).toMatchObject({ receipt: saved?.receipt });
+            expect(providerReads).toBe(readsBeforeFeedback);
+          }
           if (proofDirectory) {
             await writeFile(
               join(proofDirectory, `scheduled-${driver.toLowerCase()}-readback.json`),

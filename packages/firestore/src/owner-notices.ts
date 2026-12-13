@@ -118,7 +118,8 @@ import { readFirestoreSchoolDeadlines } from './school-deadline-briefing.js';
 import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
 import {
   prepareSchoolLeadCardRatings,
-  type SchoolLeadRatingCandidate,
+  prepareWeeklySchoolCardRatings,
+  type WeeklySchoolRatingCandidate,
 } from './school-lead-ratings.js';
 import { readFirestoreInvitationReminder } from './signals.js';
 import {
@@ -366,11 +367,12 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       weeklyRenewalRating?: WeeklyRenewalRatingPublication;
       schoolLeadRating?: {
         task: Records['tasks'];
-        candidates: readonly SchoolLeadRatingCandidate[];
+        candidates: readonly WeeklySchoolRatingCandidate[];
+        combined: boolean;
       };
     },
   ) {
-    const ratings = input.weeklyRenewalRating
+    const renewals = input.weeklyRenewalRating
       ? prepareWeeklyRenewalCardRatings(
           this.agentId,
           input.id,
@@ -378,8 +380,18 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           input.now,
           input.weeklyRenewalRating,
         )
-      : input.schoolLeadRating
-        ? prepareSchoolLeadCardRatings(
+      : null;
+    const school = input.schoolLeadRating
+      ? input.schoolLeadRating.combined
+        ? prepareWeeklySchoolCardRatings(
+            this.agentId,
+            input.id,
+            input.schoolLeadRating.task,
+            renewals?.parts ?? input.extraParts,
+            input.now,
+            input.schoolLeadRating.candidates,
+          )
+        : prepareSchoolLeadCardRatings(
             this.agentId,
             input.id,
             input.schoolLeadRating.task,
@@ -387,7 +399,18 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             input.now,
             input.schoolLeadRating.candidates,
           )
-        : null;
+      : null;
+    const ratings =
+      school && renewals && school.binding.source === 'weekly-review'
+        ? {
+            parts: school.parts,
+            binding: {
+              ...school.binding,
+              weeklyRenewalGrant: renewals.binding.weeklyRenewalGrant,
+              cards: [...renewals.binding.cards, ...school.binding.cards],
+            },
+          }
+        : (renewals ?? school);
     if (ratings)
       tx.create(this.store.doc('pulseCardRatings', input.id), encodeRecord(ratings.binding));
     const message = messageRecord(
