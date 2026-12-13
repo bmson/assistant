@@ -4,6 +4,7 @@ import {
   isPulseMailFeedbackReason,
   isScheduledCardRatingSource,
   matchesPulseRatingDelivery,
+  newsDigestKind,
   type PulseCardRating,
   type PulseCardRatingChoice,
   type PulseCardRatingRepository,
@@ -206,6 +207,7 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             if (!message?.conversationId) return [];
             const cards = await readScheduledCardRatings(tx, store, agentId, binding, message);
             return cards.flatMap(({ card, kind, snoozedAt }) => {
+              if (source && kind === newsDigestKind) return [];
               const chatId = message.conversationId;
               if (
                 source !== 'morning-stack' ||

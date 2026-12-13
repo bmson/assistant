@@ -22,7 +22,8 @@ export function PulseCardRating({
   messageId,
   cardId,
   reasoned,
-}: Omit<PulseCardRatingTarget, 'agentId'> & { reasoned: boolean }) {
+  question = 'Was this card useful?',
+}: Omit<PulseCardRatingTarget, 'agentId'> & { reasoned: boolean; question?: string }) {
   const [receipt, setReceipt] = useState<PulseCardRatingReceipt>();
   const [feedback, setFeedback] = useState<PulseMailFeedbackReceipt>();
   const [editing, setEditing] = useState(false);
@@ -109,7 +110,7 @@ export function PulseCardRating({
     <div className="mt-3 border-t border-edge/55 pt-3">
       {receipt ? (
         <fieldset className="flex flex-wrap items-center gap-2">
-          <legend className="text-sm text-muted">Was this card useful?</legend>
+          <legend className="text-sm text-muted">{question}</legend>
           {choices.map(([verdict, label]) => (
             <button
               key={verdict}

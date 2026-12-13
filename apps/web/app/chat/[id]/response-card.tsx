@@ -769,10 +769,12 @@ function BriefingNews({
   section,
   conversationId,
   messageId,
+  ratingId,
 }: {
   section: Raw;
   conversationId?: string;
   messageId?: string;
+  ratingId?: string;
 }) {
   return (
     <div>
@@ -806,6 +808,16 @@ function BriefingNews({
       <a href="/settings#news" className="mt-2 inline-block text-xs text-accent underline">
         News settings
       </a>
+      {conversationId && messageId && ratingId ? (
+        <PulseCardRating
+          key={JSON.stringify([conversationId, messageId, ratingId])}
+          conversationId={conversationId}
+          messageId={messageId}
+          cardId={ratingId}
+          reasoned
+          question="Was this Personal news section useful?"
+        />
+      ) : null}
     </div>
   );
 }
@@ -1015,6 +1027,10 @@ function BriefingCard({
   messageId?: string;
 }) {
   const sections = recs(data.sections).filter(validBriefingSection);
+  const newsRatingId =
+    sections.filter(({ type }) => type === 'news').length === 1
+      ? str(data.newsDigestRatingId)
+      : undefined;
   return (
     <CardShell
       icon={Sun}
@@ -1050,6 +1066,7 @@ function BriefingCard({
                   section={section}
                   conversationId={conversationId}
                   messageId={messageId}
+                  ratingId={newsRatingId}
                 />
               );
             case 'weather':

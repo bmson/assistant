@@ -345,6 +345,19 @@ export async function qualifyScheduledNews(input: {
       ),
     };
   }
+  async function readNewsRatingCount(asOf: Date) {
+    const { getActivityPulseCardRatings } = await import('@/lib/task-activity');
+    const ratings = await getActivityPulseCardRatings(asOf);
+    expect(ratings).not.toBeNull();
+    return ratings?.find(({ label }) => label === 'Personal news');
+  }
+  function newsRatingTarget(
+    taskId: string,
+    receipt: { messageId: string; conversationId: string },
+  ) {
+    const { messageId, conversationId } = receipt;
+    return { messageId, conversationId, cardId: persistence.newsDigestMomentKey(taskId) };
+  }
   async function loseLease(taskId: string, status: 'pending' | 'running') {
     const update =
       status === 'running'
@@ -519,6 +532,10 @@ export async function qualifyScheduledNews(input: {
         delivery: undefined,
         cost: undefined,
       });
+      if (store) {
+        const { pulseCardRatingAction } = await import('../chat/pulse-rating-actions');
+        expect(await pulseCardRatingAction(newsRatingTarget(taskId, saved.receipt))).toBeNull();
+      }
       expect(saved.html).toContain(`Independent reminder ${day}`);
       expect(saved.html).not.toContain(`Robotics Race ${day}`);
       expect(JSON.stringify(router.mock.calls)).not.toContain('Robotics Race');
@@ -636,6 +653,86 @@ export async function qualifyScheduledNews(input: {
     expect(await newsStoryFeedbackAction(anchor(0))).toMatchObject({
       choices: expect.arrayContaining([{ command: 'mute-story', active: false }]),
     });
+
+    if (store) {
+      const { pulseCardRatingAction } = await import('../chat/pulse-rating-actions');
+      const target = newsRatingTarget(firstId, first.receipt);
+      const asOf = new Date(+first.receipt.createdAt + 60_000);
+      const count = { label: 'Personal news', eligible: 1, rated: 0, useful: 0 };
+      expect(await readNewsRatingCount(asOf)).toEqual(count);
+      expect(await pulseCardRatingAction(target)).toEqual({
+        receipt: { revision: 0, verdict: null },
+        conflict: false,
+      });
+      const resumeAt = new Date();
+      vi.setSystemTime(new Date(+first.receipt.createdAt + 1_000));
+      input.authenticate();
+      try {
+        const useful = {
+          verdict: 'useful' as const,
+          expectedRevision: 0,
+          operationId: randomUUID(),
+        };
+        const usefulReceipt = { receipt: { revision: 1, verdict: 'useful' }, conflict: false };
+        expect(await pulseCardRatingAction(target, useful)).toEqual(usefulReceipt);
+        expect(await pulseCardRatingAction(target, useful)).toEqual(usefulReceipt);
+        expect(await readNewsRatingCount(asOf)).toEqual({ ...count, rated: 1, useful: 1 });
+        expect(
+          await pulseCardRatingAction(target, { ...useful, operationId: randomUUID() }),
+        ).toEqual({ ...usefulReceipt, conflict: true });
+        expect(
+          await pulseCardRatingAction({ ...target, conversationId: randomUUID() }, useful),
+        ).toBeNull();
+        expect(
+          await new firestore.FirestorePulseCardRatingRepository(store).rating({
+            ...target,
+            agentId: randomUUID(),
+          }),
+        ).toBeNull();
+        const negative = {
+          verdict: 'not_useful' as const,
+          reason: 'not_relevant' as const,
+          expectedRevision: 1,
+          operationId: randomUUID(),
+        };
+        const savedVote = await pulseCardRatingAction(target, negative);
+        expect(savedVote).toMatchObject({
+          receipt: { revision: 2, verdict: 'not_useful' },
+          conflict: false,
+          feedback: { reason: negative.reason, operationId: negative.operationId },
+        });
+        expect(await pulseCardRatingAction(target)).toEqual(savedVote);
+        expect(await pulseCardRatingAction(target, negative)).toEqual(savedVote);
+        expect(await readNewsRatingCount(asOf)).toEqual({ ...count, rated: 1 });
+        const rankingFeedback = await firestore.firestorePulseCardRatings(store)({
+          agentId,
+          since: first.receipt.createdAt,
+          until: asOf,
+          limit: 20,
+          source: 'morning-stack',
+        });
+        expect(rankingFeedback.map(({ kind }) => kind)).not.toContain(persistence.newsDigestKind);
+        expect((await (await newsSettingsService()).view()).feedback).toEqual([]);
+        const message = store.doc('messages', messageId);
+        await message.update({ hiddenAt: new Date() });
+        try {
+          expect(await pulseCardRatingAction(target)).toBeNull();
+          expect(await readNewsRatingCount(asOf)).toBeUndefined();
+        } finally {
+          await message.update({ hiddenAt: null });
+        }
+        expect(await pulseCardRatingAction(target)).toEqual(savedVote);
+        console.log(
+          'H3_MORNING_NEWS_RATING',
+          target.cardId,
+          messageId,
+          savedVote?.receipt.revision,
+        );
+      } finally {
+        vi.setSystemTime(resumeAt);
+        input.authenticate();
+      }
+    }
 
     const controlId = await scheduleDue(8);
     fixture.get.mockResolvedValueOnce(
@@ -976,6 +1073,38 @@ export async function qualifyScheduledNews(input: {
     expect(providerCalls()).toEqual(afterRestoredRead);
     expect(restoredQuery.receipt.morningStackCount).toBe(1);
     expect(await readNewsMetrics(restoredQueryId, restoredQuery.receipt)).toEqual(newsMetrics);
+    if (store) {
+      const { pulseCardRatingAction } = await import('../chat/pulse-rating-actions');
+      const target = newsRatingTarget(restoredQueryId, restoredQuery.receipt);
+      expect(
+        await pulseCardRatingAction({
+          ...target,
+          cardId: persistence.newsDigestMomentKey(firstId),
+        }),
+      ).toBeNull();
+      const ratingDoc = store.doc('pulseCardRatings', target.messageId);
+      const original = (await ratingDoc.get()).get('cards') as {
+        cardId: string;
+        revision: number;
+        verdict: string | null;
+      }[];
+      expect(original).toHaveLength(2);
+      const sibling = original.find((card) => card.cardId !== target.cardId);
+      if (!sibling) throw new Error('Missing ranked rating beside Personal news');
+      expect(
+        await pulseCardRatingAction(target, {
+          verdict: 'useful',
+          expectedRevision: 0,
+          operationId: randomUUID(),
+        }),
+      ).toEqual({ receipt: { revision: 1, verdict: 'useful' }, conflict: false });
+      expect(await pulseCardRatingAction({ ...target, cardId: sibling.cardId })).toEqual({
+        receipt: { revision: 0, verdict: null },
+        conflict: false,
+      });
+      const count = await readNewsRatingCount(new Date(+restoredQuery.receipt.createdAt + 60_000));
+      expect(count).toEqual({ label: 'Personal news', eligible: 1, rated: 1, useful: 1 });
+    }
     expect(restoredQuery.html).toContain(rankedTitle);
     expect(restoredQuery.html).toContain('Independent reminder 17');
     expect(sent).toHaveLength(1);

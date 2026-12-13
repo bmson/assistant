@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { DAILY_BRIEFING, scheduledBriefingIdentity } from './briefing.js';
 import type { NewsProfileWithFeedback } from './news-profile.js';
+import { savedMorningStackParts } from './notifications.js';
 import type { Records } from './records.js';
 import {
   newsSearchFromTemplate,
@@ -305,6 +306,31 @@ export function savedNewsStories(parts: unknown): NewsBriefingStory[] {
       return parsed.success ? parsed.data : [];
     });
   });
+}
+
+export const newsDigestKind = 'news-digest';
+
+export function newsDigestMomentKey(taskId: string) {
+  return `${newsDigestKind}:${taskId}`;
+}
+
+/** One news section in the canonical briefing envelope is one delivered moment. */
+export function savedMorningNewsSection(parts: unknown, taskId: string) {
+  if (!Array.isArray(parts)) return null;
+  const stack = savedMorningStackParts(parts, taskId);
+  if (
+    !stack ||
+    !Array.isArray(stack.sections) ||
+    stack.sections.filter((section) => section?.type === 'news').length !== 1
+  )
+    return null;
+  const index = stack.firstCardIndex - 1;
+  const envelope = parts[index];
+  const stories = savedNewsStories([envelope]);
+  if (!stories.length || stories.some(({ title, reason }) => !title.trim() || !reason.value.trim()))
+    return null;
+  const cardId = newsDigestMomentKey(taskId);
+  return { cardId, index, available: envelope.data.newsDigestRatingId === cardId };
 }
 
 export function sameNewsAuthority(a: NewsBriefingFence, b: NewsBriefingFence): boolean {

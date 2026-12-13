@@ -3,9 +3,11 @@ import {
   briefingMessageKey,
   isPulseCardVerdict,
   isPulseMailFeedbackReason,
+  isScheduledMorningStackActivityTask,
   momentReceiptId,
   morningGiftIdeaKey,
   morningGiftThanksKey,
+  newsDigestKind,
   type PulseCardRatingState,
   type PulseMailFeedbackReceipt,
   type Records,
@@ -50,7 +52,7 @@ export function prepareScheduledCardRatings(
 ) {
   const selected = scheduledRatingCards(source, parts, taskId);
   if (!selected.length) return null;
-  const indices = new Set(selected.map(({ index }) => index));
+  const targets = new Map(selected.map((card) => [card.index, card]));
   const binding: ScheduledCardRatings = {
     source,
     agentId,
@@ -68,9 +70,14 @@ export function prepareScheduledCardRatings(
   return {
     binding,
     parts: parts.map((part, index) => {
-      if (!indices.has(index)) return part;
+      const target = targets.get(index);
+      if (!target) return part;
       const cardPart = part as { type: string; data: Record<string, unknown> };
-      return { ...cardPart, data: { ...cardPart.data, pulseRatingAvailable: true } };
+      const rating =
+        target.kind === newsDigestKind
+          ? { newsDigestRatingId: target.cardId }
+          : { pulseRatingAvailable: true };
+      return { ...cardPart, data: { ...cardPart.data, ...rating } };
     }),
   };
 }
@@ -234,6 +241,7 @@ export async function readScheduledCardRatings(
     const card = binding.cards[index];
     if (
       card?.cardId !== cardId ||
+      (kind === newsDigestKind && !isScheduledMorningStackActivityTask(task)) ||
       (kind === 'change-digest' && !liveChanges.has(cardId)) ||
       (kind === 'conflict-proposal' && !savedConflicts.has(cardId)) ||
       (giftKeys.includes(cardId) && !liveGifts?.has(cardId)) ||
