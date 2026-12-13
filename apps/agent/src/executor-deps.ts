@@ -45,6 +45,7 @@ import {
   savedNewsSearchScope,
   WEEKLY_COMMITMENT_SOURCE,
   WEEKLY_OWNER_SCHOOL_SOURCE,
+  WEEKLY_RENEWAL_AUDIT_SOURCE,
   WEEKLY_SHIPMENT_SOURCE,
   weeklyPulseAccountKey,
 } from '@assistant/persistence';
@@ -70,6 +71,7 @@ import { repairRepositoryReader } from './repair-repository.js';
 import { savedSchoolCareSources } from './saved-school-care.js';
 import { morningCareWithDuty, weeklyOnCallReader } from './weekly-on-call.js';
 import { weeklyReconnectJob } from './weekly-reconnect-job.js';
+import { collectWeeklyRenewalAudit } from './weekly-renewal-audit.js';
 import {
   type WeeklyCalendarReader,
   type WeeklyCareCoverage,
@@ -318,12 +320,32 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
           onAssessment,
         )
     : undefined;
+  const mayReadRenewalMail = () =>
+    deps.config.EMAIL_INGEST_MODE === 'direct' &&
+    gmailSyncEnabled(deps.config) &&
+    deps.modules.requireExports(googleModule).configured();
+  const renewalStore =
+    weeklyAuditWritesAllowed && deps.firestoreStore && mayReadRenewalMail()
+      ? deps.firestoreStore
+      : undefined;
   const schoolStore = weeklyAuditWritesAllowed ? deps.firestoreStore : undefined;
   const schoolCollection = schoolStore
     ? createFirestoreWeeklySignalCollection(schoolStore, 'school')
     : undefined;
   return {
     db: deps.db,
+    ...(renewalStore
+      ? {
+          weeklyRenewalRuntime: {
+            family: 'renewal',
+            accountKey: WEEKLY_RENEWAL_AUDIT_SOURCE,
+            now: clock,
+            pulseSchedule,
+            collection: createFirestoreWeeklySignalCollection(renewalStore, 'renewal'),
+            renewalCollect: (task) => collectWeeklyRenewalAudit(renewalStore, task),
+          } satisfies NonNullable<ExecutorDeps['weeklyRenewalRuntime']>,
+        }
+      : {}),
     ...(schoolStore && schoolCollection
       ? {
           weeklySchoolRuntime: {
@@ -442,10 +464,7 @@ export function executorDeps(deps: AgentDeps, clock: () => Date = () => new Date
           }),
         savedSchool?.readDismissals,
         readOnCall,
-        () =>
-          deps.config.EMAIL_INGEST_MODE === 'direct' &&
-          gmailSyncEnabled(deps.config) &&
-          deps.modules.requireExports(googleModule).configured(),
+        mayReadRenewalMail,
       ),
     dispatcher: deps.dispatcher,
     savedNewsSearch: savedNewsSearchForAgent(deps),

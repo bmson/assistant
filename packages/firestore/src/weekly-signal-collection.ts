@@ -16,6 +16,7 @@ import {
   weeklyScheduleTemplate,
 } from '@assistant/persistence';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
+import { firestoreRenewalAuditAllowed } from './renewal-audit-authority.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
 
 function scheduleId(agentId: string, name: string) {
@@ -111,6 +112,11 @@ export function createFirestoreWeeklySignalCollection(
           ) !== expectedRevision
         )
           return false;
+        if (
+          grant?.family === 'renewal' &&
+          !(await firestoreRenewalAuditAllowed(store, tx, agentId, grant))
+        )
+          return false;
         if (!grant && audit.empty) return true;
         for (const [rows, definition, taskTemplate] of [
           [audit, auditDefinition, weeklyScheduleTemplate(grant, grant?.revision ?? randomUUID())],
@@ -192,7 +198,9 @@ export function createFirestoreWeeklySignalCollection(
         const current = await tx.get(store.doc('schedules', authority.scheduleId));
         if (
           !current.exists ||
-          !sameWeeklyAuditAuthority(authorityFor([current], agentId), authority)
+          !sameWeeklyAuditAuthority(authorityFor([current], agentId), authority) ||
+          (family === 'renewal' &&
+            !(await firestoreRenewalAuditAllowed(store, tx, agentId, authority.grant)))
         )
           return [];
         const snapshot = await tx.get(
@@ -204,10 +212,35 @@ export function createFirestoreWeeklySignalCollection(
             .limit(family === 'commitment' ? 2201 : 1701),
         );
         if (snapshot.size > (family === 'commitment' ? 2200 : 1700)) return [];
-        return snapshot.docs.flatMap((doc) => {
+        const evidence = snapshot.docs.flatMap((doc) => {
           const row = decodeRecord<{ expiresAt: Date; evidence: WeeklySignalEvidence }>(doc.data());
           return row.expiresAt > now ? [row.evidence] : [];
         });
+        if (family !== 'renewal') return evidence;
+        // An ordinary receipt without an exact audit revision cannot clear a miss as delivered,
+        // but it rules out a definitive claim that publication failed.
+        const refs = [
+          ...new Set(
+            evidence.flatMap((item) =>
+              item.kind === 'renewal-lead-source' ? item.facts.map((fact) => fact.receiptRef) : [],
+            ),
+          ),
+        ];
+        if (refs.length > 150) return [];
+        if (refs.length) {
+          const receipts = await tx.getAll(
+            ...refs.map((ref) => store.collection('maintenanceCursors').doc(ref)),
+          );
+          for (const receipt of receipts) {
+            if (receipt.exists)
+              evidence.push({
+                kind: 'renewal-lead-unbound-receipt',
+                at: +now,
+                receiptRef: receipt.id,
+              });
+          }
+        }
+        return evidence;
       });
     },
     async prune(now) {
