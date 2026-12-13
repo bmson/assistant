@@ -316,6 +316,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
               .get()
           ).docs[0];
           if (!suggestion) throw new Error('Missing exact saved suggestion');
+          const suggestionId = suggestion.get('id');
+          if (typeof suggestionId !== 'string') throw new Error('Missing the saved suggestion ID');
           const published = (
             await store.collection('messages').where('taskId', '==', task.id).get()
           ).docs[0];
@@ -323,6 +325,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           return {
             task,
             suggestion,
+            suggestionId,
             published,
             source: store.doc(automated ? 'emailObserverSources' : 'messages', sourceId),
           };
@@ -337,13 +340,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           reportedMicros: 17_000,
           unknownCost: 0,
         });
-        expect(await decisions.decide(first.suggestion.id, 'snoozed')).toMatchObject({ ok: true });
+        expect(await decisions.decide(first.suggestionId, 'snoozed')).toMatchObject({ ok: true });
         expect(await read()).toMatchObject({ dismissed: 0 });
-        expect(await decisions.decide(first.suggestion.id, 'dismissed')).toMatchObject({
+        expect(await decisions.decide(first.suggestionId, 'dismissed')).toMatchObject({
           ok: true,
         });
         const dismissedAt = (await first.suggestion.ref.get()).get('updatedAt');
-        expect(await decisions.decide(first.suggestion.id, 'dismissed')).toMatchObject({
+        expect(await decisions.decide(first.suggestionId, 'dismissed')).toMatchObject({
           ok: true,
         });
         expect((await first.suggestion.ref.get()).get('updatedAt')).toEqual(dismissedAt);
@@ -372,7 +375,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         await copy.delete();
 
         const second = await publish(true);
-        const accepted = await decisions.decide(second.suggestion.id, 'accepted');
+        const accepted = await decisions.decide(second.suggestionId, 'accepted');
         expect(accepted).toMatchObject({ ok: true });
         expect(await read()).toMatchObject({
           produced: 2,
