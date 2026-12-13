@@ -3,6 +3,7 @@ import {
   briefingCostReadLimit,
   costBasis,
   type ProactivePublishingCostEvidence,
+  type PublicationModelCostEvidence,
   type PulseDeliveryClaim,
   pulseDeliveryReadLimit,
   savedScheduledCardClaims,
@@ -10,7 +11,7 @@ import {
 } from '@assistant/persistence';
 import { proactiveKindLabel, verifiedProactiveCohort } from './pulse-deliveries.js';
 
-function publicationCost(publication: ProactivePublishingCostEvidence) {
+export function publicationModelCost(publication: PublicationModelCostEvidence) {
   const { events, attempts } = publication;
   if (events.length > briefingCostReadLimit || attempts.length > briefingCostReadLimit)
     throw new Error('Briefing cost read exceeded its bound');
@@ -160,9 +161,9 @@ export function proactivePublishingCostsView(
       totals.unknown++;
       continue;
     }
-    let cost: ReturnType<typeof publicationCost>;
+    let cost: ReturnType<typeof publicationModelCost>;
     try {
-      cost = publicationCost(publication);
+      cost = publicationModelCost(publication);
     } catch {
       totals.unknown++;
       continue;

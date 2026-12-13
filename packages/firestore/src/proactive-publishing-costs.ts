@@ -190,7 +190,7 @@ export function firestoreBriefingCostPublications(
 }
 
 export async function readFirestorePublicationCosts<
-  T extends Omit<ProactiveCostPublication, 'events' | 'attempts'>,
+  T extends Pick<ProactiveCostPublication, 'taskId' | 'taskDone' | 'noModelDispatch'>,
 >(tx: Transaction, store: InstallationStore, publication: T) {
   const [events, attempts, calls] = await Promise.all([
     tx.get(

@@ -4,6 +4,7 @@ import { cardShellClass } from '@/lib/ui';
 type Totals = Awaited<ReturnType<typeof getActivityWatchTelemetry>>;
 
 export function WatchActivity({ totals }: { totals: Totals }) {
+  const { matches, suggestions } = totals ?? {};
   const reasons = {
     'quiet-hours': 'Quiet hours',
     'sleep-window': 'Sleep window',
@@ -14,7 +15,7 @@ export function WatchActivity({ totals }: { totals: Totals }) {
       <h2 id="watch-activity" className="text-base font-semibold text-strong">
         Watch activity
       </h2>
-      {totals ? (
+      {matches ? (
         <>
           <p className="mt-1 text-sm text-muted">
             Watch matches admitted in the last 24 hours. Phone holds reflect the latest saved
@@ -32,7 +33,7 @@ export function WatchActivity({ totals }: { totals: Totals }) {
                 </tr>
               </thead>
               <tbody>
-                {totals.map(({ kind, produced, delivered, holds }) => (
+                {matches.map(({ kind, produced, delivered, holds }) => (
                   <tr key={kind}>
                     <th scope="row" className="py-1 font-medium">
                       {kind === 'email' ? 'Email' : 'Website'}
@@ -59,6 +60,27 @@ export function WatchActivity({ totals }: { totals: Totals }) {
       ) : (
         <p className="mt-1 text-sm text-muted">Watch activity is unavailable.</p>
       )}
+      <div className="mt-4 border-t border-edge pt-4">
+        <h3 className="font-semibold text-strong">Email watch suggestions</h3>
+        {suggestions ? (
+          <>
+            <p className="mt-1 text-sm text-muted">
+              {suggestions.produced} produced · {suggestions.delivered} delivered in Chat ·{' '}
+              {suggestions.dismissed} dismissed
+            </p>
+            {suggestions.delivered > 0 && (
+              <p className="mt-1 text-sm text-muted">
+                {suggestions.knownCost > 0
+                  ? `$${((suggestions.reportedMicros + suggestions.estimatedMicros) / suggestions.knownCost / 1_000_000).toFixed(6)} model cost per priced suggestion · `
+                  : ''}
+                {suggestions.unknownCost} with unknown model cost
+              </p>
+            )}
+          </>
+        ) : (
+          <p className="mt-1 text-sm text-muted">Email watch suggestion counts are unavailable.</p>
+        )}
+      </div>
     </section>
   );
 }

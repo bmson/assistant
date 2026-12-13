@@ -88,6 +88,16 @@ export interface ProactiveCostPublication {
   attempts: { id: string; status: string; attemptStartedAt: Date | null }[];
 }
 
+export type PublicationModelCostEvidence = Pick<
+  ProactiveCostPublication,
+  | 'taskDone'
+  | 'noModelDispatch'
+  | 'modelCallObserved'
+  | 'costEvidenceUnavailable'
+  | 'events'
+  | 'attempts'
+>;
+
 export const recoveryPublicationKinds = ['sweep-recovery', 'watchdog-outage'] as const;
 type RecoveryPublicationKind = (typeof recoveryPublicationKinds)[number];
 

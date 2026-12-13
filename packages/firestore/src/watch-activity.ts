@@ -24,10 +24,10 @@ function validId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && Buffer.byteLength(value, 'utf8') <= 1000;
 }
 
-function exactEffect(
+export function exactWatchActivityEffect(
   doc: DocumentSnapshot | undefined,
   fire: Fire,
-  kind: 'dashboard_notice' | 'owner_notification',
+  kind: 'dashboard_notice' | 'owner_notification' | 'suggestion_enqueue' | 'suggestion_message',
   asOf: Date,
 ) {
   if (!doc?.exists) return null;
@@ -162,7 +162,7 @@ export async function firestoreWatchActivity(
             tx,
             store,
             fire,
-            exactEffect(dashboard, fire, 'dashboard_notice', asOf),
+            exactWatchActivityEffect(dashboard, fire, 'dashboard_notice', asOf),
           );
           return {
             kind: kind as WatchKind,
@@ -170,7 +170,7 @@ export async function firestoreWatchActivity(
             delivered,
             reason: delivered
               ? latestPolicyReason(
-                  exactEffect(phone, fire, 'owner_notification', asOf),
+                  exactWatchActivityEffect(phone, fire, 'owner_notification', asOf),
                   fire.summary,
                 )
               : null,
