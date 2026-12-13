@@ -300,6 +300,7 @@ export interface CodeJobOutcome {
   pulseCompleted?: boolean;
   pulseCandidates?: import('@assistant/persistence').PulseCandidateObservation[];
   briefingOutcome?: import('@assistant/persistence').BriefingRunOutcome;
+  morningStackActivity?: import('@assistant/persistence').MorningStackCandidateCounts;
 }
 
 export function codeJobName(task: TaskRow): CodeJobName | null {
@@ -961,7 +962,12 @@ export async function runCodeJob(
           runAfter: result.deferredUntil,
         };
       }
-      return { done: true, summary: briefingSummary(result), briefingOutcome: result.outcome };
+      return {
+        done: true,
+        summary: briefingSummary(result),
+        briefingOutcome: result.outcome,
+        morningStackActivity: result.morningStackActivity,
+      };
     }
     case 'memory.consolidate': {
       await deps.heartbeat?.();

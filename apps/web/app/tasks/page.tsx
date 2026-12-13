@@ -15,6 +15,7 @@ import { requireOwner } from '@/auth';
 import { formatUsd, relativeTime, stripMarkdown, truncate } from '@/lib/format';
 import { getEmailObligationRepository } from '@/lib/server';
 import {
+  getActivityMorningStackCandidates,
   getActivityPlanReviewDismissals,
   getActivityProactivePublications,
   getActivityPulseCandidates,
@@ -109,6 +110,7 @@ export default async function TasksPage({
     planReview,
     proactivePublications,
     pulseCandidates,
+    morningStackCandidates,
     pulsePhoneHolds,
     pulseCardRatings,
     watchActivity,
@@ -117,6 +119,7 @@ export default async function TasksPage({
     showPulseActivity ? getActivityPlanReviewDismissals(now) : null,
     showPulseActivity ? getActivityProactivePublications(now) : null,
     showPulseActivity ? getActivityPulseCandidates(now) : null,
+    showPulseActivity ? getActivityMorningStackCandidates(now) : null,
     showPulseActivity ? getActivityPulsePhoneHolds(now) : null,
     showPulseActivity ? getActivityPulseCardRatings(now) : null,
     showWatchActivity ? getActivityWatchTelemetry(now) : null,
@@ -254,6 +257,36 @@ export default async function TasksPage({
               </>
             ) : (
               <p className="mt-1 text-sm text-muted">Pulse candidate counts are unavailable.</p>
+            )}
+          </section>
+          <section
+            aria-labelledby="morning-stack-candidates"
+            className="mt-4 border-t border-edge pt-4"
+          >
+            <h3 id="morning-stack-candidates" className="font-semibold text-strong">
+              Morning Stack candidates
+            </h3>
+            {morningStackCandidates === null ? (
+              <p className="mt-1 text-sm text-muted">
+                Morning Stack candidate counts are unavailable.
+              </p>
+            ) : morningStackCandidates.length ? (
+              <>
+                <p className="mt-1 text-sm text-muted">
+                  Candidates from briefings checked in the last 24 hours.
+                </p>
+                <ul className="mt-3 grid gap-1 text-sm text-strong sm:grid-cols-2">
+                  {morningStackCandidates.map(({ label, produced, capacityHeld, scoreHeld }) => (
+                    <li key={label}>
+                      {label} · {produced} produced
+                      {capacityHeld ? ` · ${capacityHeld} held (briefing limit)` : null}
+                      {scoreHeld ? ` · ${scoreHeld} held (ranking score)` : null}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <p className="mt-1 text-sm text-muted">No Morning Stack candidates observed.</p>
             )}
           </section>
           <section aria-labelledby="pulse-phone-holds" className="mt-4 border-t border-edge pt-4">

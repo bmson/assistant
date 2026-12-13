@@ -3,6 +3,8 @@ import type { BriefingDelivery } from './briefing-delivery.js';
 import type { OccasionToolRow } from './builtin-tools.js';
 import { commitmentIsActive } from './commitment-maintenance.js';
 import type { InvitationReminder, InvitationReminderSlot } from './invitation-reminder.js';
+import { morningStackCandidateCounts } from './morning-stack-activity.js';
+import { savedMorningStackParts } from './notifications.js';
 import { ownerLocalDay } from './nudge-policy.js';
 import {
   isOwnerContextFixtureConversationMetadata,
@@ -324,6 +326,41 @@ export function scheduledBriefingIdentity(task: ScheduledBriefingTask) {
   )
     return null;
   return { scheduleId: payload.scheduleId, agentId: task.agentId, taskId: task.id };
+}
+
+export function isScheduledMorningStackActivityTask(
+  task: ScheduledBriefingTask &
+    Pick<Records['tasks'], 'type' | 'trust' | 'parentTaskId' | 'externalEventId'>,
+) {
+  const run = scheduledBriefingIdentity(task);
+  const trigger = task.trigger as {
+    externalEventId?: unknown;
+    payload?: { occurrenceId?: unknown };
+  } | null;
+  return Boolean(
+    run &&
+      task.type === 'scheduled' &&
+      task.trust === 'assistant' &&
+      !task.parentTaskId &&
+      task.externalEventId?.startsWith(`schedule:${run.scheduleId}:`) &&
+      task.externalEventId === trigger?.externalEventId &&
+      task.externalEventId === trigger?.payload?.occurrenceId,
+  );
+}
+
+export function savedMorningStackActivity(parts: unknown, taskId: string) {
+  if (!Array.isArray(parts)) return undefined;
+  const stack = savedMorningStackParts(parts, taskId);
+  if (!stack || new Set(stack.cards.map(({ id }) => id)).size !== stack.cards.length)
+    return undefined;
+  const envelope = parts[stack.firstCardIndex - 1];
+  const counts = morningStackCandidateCounts.safeParse(envelope?.data?.morningStackActivity);
+  if (!counts.success) return undefined;
+  const selected = counts.data.reduce(
+    (total, row) => total + row.produced - row.capacityHeld - row.scoreHeld,
+    0,
+  );
+  return selected === envelope.data.morningStackCount ? counts.data : undefined;
 }
 
 export function briefingCursorName(agentId: string, scheduleId: string) {

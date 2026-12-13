@@ -9,6 +9,7 @@ import type { GiftThankYouReference } from './gift-thank-you.js';
 import type { GroundedBill, GroundedBillWindow } from './grounded-bill.js';
 import type { HouseholdHandoffPublication } from './household-handoff.js';
 import type { InvitationReminder, InvitationReminderSlot } from './invitation-reminder.js';
+import type { MorningStackCandidateCounts } from './morning-stack-activity.js';
 import type { NewsBriefingFence } from './news-briefing.js';
 import type { BirthdayReminder } from './occasion-reminders.js';
 import type { SchoolDeadlinePublication } from './school-deadline-reminder.js';
@@ -41,7 +42,12 @@ export interface OwnerNoticeRepository {
   readBriefingPublication?(
     agentId: string,
     taskId: string,
-  ): Promise<{ conversationId: string; messageId: string; morningStackCount?: number } | null>;
+  ): Promise<{
+    conversationId: string;
+    messageId: string;
+    morningStackCount?: number;
+    morningStackActivity?: MorningStackCandidateCounts;
+  } | null>;
   readBirthdayGift?(
     agentId: string,
     target: BirthdayGiftTarget,
@@ -192,6 +198,7 @@ export type OwnerNoticeDecisionFenceResult =
       replayed?: boolean;
       shipmentCardId?: string;
       morningStackCount?: number;
+      morningStackActivity?: MorningStackCandidateCounts;
       householdHandoffPublished?: boolean;
     }
   | {
