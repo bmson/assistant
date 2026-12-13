@@ -86,7 +86,7 @@ New ranked Morning Briefing cards, fired reminders and individual Evening Look-a
 
 Fired reminders in web and iPhone Chat offer one-hour Snooze and Mark done. The card reopens the same saved decision as the lock-screen action, shows the wake time in the owner’s time zone, and leaves the recurring schedule intact.
 
-Morning commitment cards and eligible commitments in the ordinary Morning list support Snooze and Mark done. A saved Snooze keeps its original wake on retry. The card offers review when it can no longer verify the current commitment revision.
+Morning commitment cards and eligible commitments in the ordinary Morning list support Snooze and Mark done. A saved Snooze keeps its original wake on retry. The card offers review when it can no longer verify the current commitment revision. Newly saved ordinary Morning commitment rows on Firestore also offer private usefulness feedback while their original evidence remains visible, including after Snooze or Done. Those votes appear under Commitments due in Activity and are excluded from ranked preferences.
 
 E4’s saved booking proposal opens a separate review for the personal primary calendar. The reviewed event keeps the saved title and start time, includes no attendees, and checks the booking revision again before creating the event.
 

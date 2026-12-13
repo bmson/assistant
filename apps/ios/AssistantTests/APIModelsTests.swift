@@ -2459,6 +2459,43 @@ final class APIModelsTests: XCTestCase {
         XCTAssertNil(try parsed(["review": .string("weekly")]).newsDigestRatingID)
     }
 
+    func testOrdinaryMorningCommitmentRatingBindsOnlyTheMarkedRow() throws {
+        let task = "40d70cba-a79c-4d4c-ba1b-62fda185a8bd"
+        let rated = "morning-commitment:14c87eb5-c80b-4206-9f7b-3559b0f87d2a:1893456000000"
+        let neighbor = "morning-commitment:3a0b57df-60d0-4504-b030-3255faf356af:1893456000000"
+        func commitment(_ id: String) -> JSONValue {
+            .object([
+                "title": .string(id),
+                "commitmentAction": .object(["cardId": .string(id)]),
+            ])
+        }
+        let rows: JSONValue = .object([
+            "type": .string("attention"),
+            "title": .string("Commitments to follow through"),
+            "items": .array([commitment(rated), commitment(neighbor)]),
+        ])
+        let news: JSONValue = .object([
+            "type": .string("news"),
+            "title": .string("Personal news"),
+            "items": .array([.object(["title": .string("Library opens a new branch")])]),
+        ])
+        let data: [String: JSONValue] = [
+            "id": .string("briefing-\(task)"),
+            "newsDigestRatingId": .string("news-digest:\(task)"),
+            "ordinaryCommitmentRatingIds": .array([.string(rated)]),
+            "sections": .array([rows, news]),
+        ]
+        func parsed(_ changes: [String: JSONValue] = [:]) throws -> MessageResponseCard.BriefingCard {
+            try XCTUnwrap(MessageResponseCard.BriefingCard(data: data.merging(changes) { _, replacement in replacement }))
+        }
+        XCTAssertEqual(try parsed().ordinaryCommitmentRatingIDs, [rated])
+        XCTAssertEqual(try parsed().newsDigestRatingID, "news-digest:\(task)")
+        XCTAssertTrue(try parsed(["ordinaryCommitmentRatingIds": .null]).ordinaryCommitmentRatingIDs.isEmpty)
+        XCTAssertTrue(try parsed(["ordinaryCommitmentRatingIds": .array([.string(rated), .string(rated)])]).ordinaryCommitmentRatingIDs.isEmpty)
+        XCTAssertTrue(try parsed(["sections": .array([rows, rows, news])]).ordinaryCommitmentRatingIDs.isEmpty)
+        XCTAssertTrue(try parsed(["review": .string("weekly")]).ordinaryCommitmentRatingIDs.isEmpty)
+    }
+
     func testWeeklyReviewUsesBriefingPresentation() throws {
         let data: [String: JSONValue] = [
             "kind": .string("briefing"),

@@ -205,7 +205,14 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
               docs[2 * ratings.length + i]?.data(),
             );
             if (!message?.conversationId) return [];
-            const cards = await readScheduledCardRatings(tx, store, agentId, binding, message);
+            const cards = await readScheduledCardRatings(
+              tx,
+              store,
+              agentId,
+              binding,
+              message,
+              source !== 'morning-stack',
+            );
             return cards.flatMap(({ card, kind, snoozedAt }) => {
               if (source && kind === newsDigestKind) return [];
               const chatId = message.conversationId;

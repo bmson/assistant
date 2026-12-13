@@ -52,16 +52,19 @@ import {
   invitationReminderWindowOpen,
   isMorningCalendarChangeKey,
   isMorningCalendarFindingKey,
+  isScheduledMorningStackActivityTask,
   MAX_MORNING_STACK_CARDS,
   matchesApplicationConfirmationNoticeLineage,
   matchesPreparedEmailObserverClaim,
   momentReceiptId,
   morningBirthdayKey,
   morningCalendarChangeIsAdvance,
+  morningCommitmentCardId,
   morningCommitmentIsCurrent,
   morningCommitmentSourceIds,
   morningGiftIdeaKey,
   morningGiftThanksKey,
+  morningPromiseRevision,
   nextCivilDay,
   type OwnerSchoolAuditFact,
   onCallBindingCurrent,
@@ -105,7 +108,10 @@ import {
   privacyErasureIsActive,
   readPrivacyErasureFence,
 } from './privacy-erasure.js';
-import { prepareScheduledCardRatings } from './scheduled-card-ratings.js';
+import {
+  type OrdinaryCommitmentRatingProof,
+  prepareScheduledCardRatings,
+} from './scheduled-card-ratings.js';
 import { readFirestoreSchoolDeadlines } from './school-deadline-briefing.js';
 import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
 import { readFirestoreInvitationReminder } from './signals.js';
@@ -1190,6 +1196,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       const commitmentMomentKeys: string[] = [];
       const commitmentDigestIds = new Set(input.commitmentDigestIds);
       const commitmentDigests: Array<{ id: string; dueAt: Date; momentKey: string }> = [];
+      const ordinaryCommitmentRatings = new Map<string, OrdinaryCommitmentRatingProof>();
       const morningCandidates = [
         ...(input.morningCommitments ?? []).map((expected) => ({ expected, revision: null })),
         ...(input.ordinaryMorningCommitments ?? []).map((expected) => ({
@@ -1253,8 +1260,26 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           commitmentDigests.push({ id: expected.id, dueAt: expected.dueAt, momentKey: digestKey });
         } else if (!revision) {
           commitmentMomentKeys.push(momentKey);
+        } else if (row) {
+          ordinaryCommitmentRatings.set(
+            morningCommitmentCardId({ id: row.id, dueAt: expected.dueAt.toISOString() }),
+            {
+              expectedUpdatedAt: revision.toISOString(),
+              sourceRevision: morningPromiseRevision(row),
+            },
+          );
         }
       }
+      const ordinaryRatingTask =
+        ordinaryCommitmentRatings.size && input.deduplicateBriefing && input.taskId
+          ? decodeRecord<Records['tasks'] | undefined>(
+              (await tx.get(this.store.doc('tasks', input.taskId))).data(),
+            )
+          : undefined;
+      const ordinaryRatingTaskMatches =
+        ordinaryRatingTask?.id === input.taskId &&
+        ordinaryRatingTask?.agentId === this.agentId &&
+        isScheduledMorningStackActivityTask(ordinaryRatingTask);
       const grounded = input.groundedBill;
       const groundedMoment = grounded
         ? this.store.doc(
@@ -1604,6 +1629,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
               input.taskId,
               noticeParts,
               publicationNow,
+              ordinaryRatingTaskMatches ? ordinaryCommitmentRatings : undefined,
             )
           : null;
       const message = this.appendNoticeInTransaction(tx, destination, {

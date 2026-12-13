@@ -713,16 +713,22 @@ function briefingInvitationAction(item: Raw, conversationId?: string, messageId?
   ) : null;
 }
 
+function isBriefingCommitmentSection(section: Raw) {
+  return section.type === 'attention' && section.title === 'Commitments to follow through';
+}
+
 function BriefingList({
   section,
   conversationId,
   messageId,
   timeZone,
+  commitmentRatingIds,
 }: {
   section: Raw;
   conversationId?: string;
   messageId?: string;
   timeZone: string;
+  commitmentRatingIds?: ReadonlySet<string>;
 }) {
   return (
     <div>
@@ -730,45 +736,53 @@ function BriefingList({
       <ul className="flex flex-col gap-1.5">
         {recs(section.items)
           .filter(validBriefingItem)
-          .map((item) => (
-            <li
-              key={`${str(item.meta)}-${str(item.title)}`}
-              className="flex items-baseline gap-2 text-sm"
-            >
-              <div className="min-w-0 flex-1">
-                <span className="text-strong">{str(item.title)}</span>
-                {str(item.detail) ? (
-                  <span className="block text-xs text-muted [overflow-wrap:anywhere]">
-                    {str(item.detail)}
+          .map((item) => {
+            const cardId = isBriefingCommitmentSection(section)
+              ? str(rec(item.commitmentAction)?.cardId)
+              : undefined;
+            return (
+              <li
+                key={cardId || `${str(item.meta)}-${str(item.title)}`}
+                className="flex items-baseline gap-2 text-sm"
+              >
+                <div className="min-w-0 flex-1">
+                  <span className="text-strong">{str(item.title)}</span>
+                  {str(item.detail) ? (
+                    <span className="block text-xs text-muted [overflow-wrap:anywhere]">
+                      {str(item.detail)}
+                    </span>
+                  ) : null}
+                  {sourceMessageLink(item.source, sourceMailLabel(rec(item.source)?.label))}
+                  {briefingInvitationAction(item, conversationId, messageId)}
+                  {conversationId && messageId && cardId ? (
+                    <>
+                      <CommitmentCardAction
+                        key={JSON.stringify([conversationId, messageId, cardId])}
+                        conversationId={conversationId}
+                        messageId={messageId}
+                        cardId={cardId}
+                        timeZone={timeZone}
+                      />
+                      {commitmentRatingIds?.has(cardId) ? (
+                        <PulseCardRating
+                          key={JSON.stringify(['rating', conversationId, messageId, cardId])}
+                          conversationId={conversationId}
+                          messageId={messageId}
+                          cardId={cardId}
+                          reasoned
+                        />
+                      ) : null}
+                    </>
+                  ) : null}
+                </div>
+                {str(item.meta) ? (
+                  <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted">
+                    {str(item.meta)}
                   </span>
                 ) : null}
-                {sourceMessageLink(item.source, sourceMailLabel(rec(item.source)?.label))}
-                {briefingInvitationAction(item, conversationId, messageId)}
-                {conversationId &&
-                messageId &&
-                section.type === 'attention' &&
-                str(section.title) === 'Commitments to follow through' &&
-                typeof rec(item.commitmentAction)?.cardId === 'string' ? (
-                  <CommitmentCardAction
-                    key={JSON.stringify([
-                      conversationId,
-                      messageId,
-                      rec(item.commitmentAction)?.cardId,
-                    ])}
-                    conversationId={conversationId}
-                    messageId={messageId}
-                    cardId={str(rec(item.commitmentAction)?.cardId)}
-                    timeZone={timeZone}
-                  />
-                ) : null}
-              </div>
-              {str(item.meta) ? (
-                <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted">
-                  {str(item.meta)}
-                </span>
-              ) : null}
-            </li>
-          ))}
+              </li>
+            );
+          })}
       </ul>
     </div>
   );
@@ -1034,6 +1048,30 @@ function SharedCalendarDisclosure({ path, timeZone }: { path: string; timeZone: 
   );
 }
 
+function briefingCommitmentRatingIds(data: Raw, sections: Raw[]): ReadonlySet<string> | undefined {
+  const candidates = data.ordinaryCommitmentRatingIds;
+  const matching = sections.filter(isBriefingCommitmentSection);
+  if (
+    data.presentation != null ||
+    data.review === 'weekly' ||
+    !/^briefing-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(str(data.id)) ||
+    !Array.isArray(candidates) ||
+    !candidates.length ||
+    candidates.length > 5 ||
+    new Set(candidates).size !== candidates.length ||
+    matching.length !== 1
+  )
+    return;
+  const anchors = recs(matching[0]?.items).map((item) => rec(item.commitmentAction)?.cardId);
+  const ids = candidates.filter(
+    (id): id is string =>
+      typeof id === 'string' &&
+      id.startsWith('morning-commitment:') &&
+      anchors.filter((anchor) => anchor === id).length === 1,
+  );
+  return ids.length === candidates.length ? new Set(ids) : undefined;
+}
+
 function BriefingCard({
   data,
   timeZone,
@@ -1046,6 +1084,7 @@ function BriefingCard({
   messageId?: string;
 }) {
   const sections = recs(data.sections).filter(validBriefingSection);
+  const commitmentRatingIds = briefingCommitmentRatingIds(data, recs(data.sections));
   const newsRatingId =
     sections.filter(({ type }) => type === 'news').length === 1
       ? str(data.newsDigestRatingId)
@@ -1098,6 +1137,7 @@ function BriefingCard({
                   conversationId={conversationId}
                   messageId={messageId}
                   timeZone={timeZone}
+                  commitmentRatingIds={commitmentRatingIds}
                 />
               );
           }
