@@ -131,6 +131,7 @@ export default async function TasksPage({
     showWatchActivity ? getActivityWatchTelemetry(now) : null,
   ]);
   const pulseDeliveries = proactivePublications?.deliveries ?? null;
+  const pulsePhoneOutcomes = proactivePublications?.pulsePhoneOutcomes ?? null;
   const reviewOwnerId =
     !archived && (filter === 'all' || filter === 'needs-you')
       ? (await getEmailObligationRepository().mailbox()).agentId
@@ -351,6 +352,48 @@ export default async function TasksPage({
               </>
             ) : (
               <p className="mt-1 text-sm text-muted">Phone alert hold counts are unavailable.</p>
+            )}
+          </section>
+          <section aria-labelledby="pulse-phone-results" className="mt-4 border-t border-edge pt-4">
+            <h3 id="pulse-phone-results" className="font-semibold text-strong">
+              Pulse push results
+            </h3>
+            {pulsePhoneOutcomes === null ? (
+              <p className="mt-1 text-sm text-muted">Pulse push results are unavailable.</p>
+            ) : pulsePhoneOutcomes.length === 0 ? (
+              <p className="mt-1 text-sm text-muted">
+                No verified Pulse cards with an exact push target were saved in the last 24 hours.
+              </p>
+            ) : (
+              <>
+                <p className="mt-1 text-sm text-muted">
+                  Results count saved cards from the last 24 hours once across devices. Apple Push
+                  can confirm acceptance. Display on a phone is unverified.
+                </p>
+                {pulsePhoneOutcomes.map(({ label, acknowledged, skipped, failed, unknown }) => (
+                  <div key={label} className="mt-3 text-sm text-strong">
+                    <h4 className="font-medium">{label}</h4>
+                    <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-2">
+                      <div className="flex justify-between gap-3">
+                        <dt>Acknowledged by Apple Push</dt>
+                        <dd className="tabular-nums">{acknowledged}</dd>
+                      </div>
+                      <div className="flex justify-between gap-3">
+                        <dt>Skipped at send time</dt>
+                        <dd className="tabular-nums">{skipped}</dd>
+                      </div>
+                      <div className="flex justify-between gap-3">
+                        <dt>Failed at send time</dt>
+                        <dd className="tabular-nums">{failed}</dd>
+                      </div>
+                      <div className="flex justify-between gap-3">
+                        <dt>Unknown push outcome</dt>
+                        <dd className="tabular-nums">{unknown}</dd>
+                      </div>
+                    </dl>
+                  </div>
+                ))}
+              </>
             )}
           </section>
           <section

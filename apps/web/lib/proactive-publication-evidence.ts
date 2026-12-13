@@ -12,13 +12,14 @@ export async function readFirestoreProactivePublicationEvidence(
   store: InstallationStore,
   agentId: string,
   asOf: Date,
-  includeEmailCardCosts = false,
+  surface: 'activity' | 'costs',
 ) {
+  const includeEmailCardCosts = surface === 'costs';
   const [briefings, reminders, pulse, curiosity, applicationResults, emailCards] =
     await Promise.allSettled([
       firestoreBriefingCostPublications(store)(agentId, asOf),
       firestoreReminderCostPublications(store, agentId, asOf),
-      firestorePulseCostPublications(store, agentId, asOf),
+      firestorePulseCostPublications(store, agentId, asOf, surface === 'activity'),
       firestoreCuriosityCostPublications(store, agentId, asOf),
       firestoreApplicationNoticeCostPublications(store, agentId, asOf),
       includeEmailCardCosts ? firestoreGeneratedMailCardCostPublications(store, agentId, asOf) : [],
@@ -45,5 +46,6 @@ export async function readFirestoreProactivePublicationEvidence(
             ...(emailCards.status === 'fulfilled' ? emailCards.value : []),
           ],
     pulseClaims: pulse.status === 'fulfilled' ? pulse.value.claims : [],
+    pulsePhoneOutcomes: pulse.status === 'fulfilled' ? pulse.value.phoneOutcomes : null,
   };
 }
