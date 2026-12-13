@@ -74,6 +74,7 @@ import { z } from 'zod';
 import { ConfirmCalendarEncounter } from '@/app/people/reconnect-encounter';
 import {
   ownerCardTimeLabel,
+  savedAgendaClock,
   savedCardInstant,
   savedCardRangeLabels,
   savedCardTemporalLabel,
@@ -575,7 +576,22 @@ function BriefingHeading({ children }: { children: ReactNode }) {
   return <h3 className={`mb-2 text-accent ${microLabelClass}`}>{children}</h3>;
 }
 
-function BriefingAgenda({ section }: { section: Raw }) {
+function agendaClock(item: Raw, timeZone: string, cardTimeZone: string): string {
+  return savedAgendaClock(
+    {
+      day: str(item.day),
+      time: str(item.time),
+      start: str(item.start),
+      end: str(item.end),
+    },
+    timeZone,
+    cardTimeZone,
+  );
+}
+
+type AgendaClockZones = { timeZone: string; cardTimeZone: string };
+
+function BriefingAgenda({ section, timeZone, cardTimeZone }: { section: Raw } & AgendaClockZones) {
   const items = recs(section.items).filter((item) => validAgendaItem(item, true));
   const days = [...new Set(items.map((item) => str(item.day)))];
   const omittedCount =
@@ -594,19 +610,16 @@ function BriefingAgenda({ section }: { section: Raw }) {
               .filter((item) => str(item.day) === day)
               .map((item) => {
                 const flag = str(item.flag);
+                const [start, ...end] = agendaClock(item, timeZone, cardTimeZone).split(' – ');
                 return (
                   <li
-                    key={`${str(item.time)}-${str(item.title)}`}
-                    className="grid grid-cols-[4.75rem_1fr] gap-x-3 text-sm"
+                    key={str(item.id) || `${str(item.start)}-${str(item.time)}-${str(item.title)}`}
+                    className="grid grid-cols-[minmax(4.75rem,0.4fr)_minmax(0,1fr)] gap-x-3 text-sm"
                   >
-                    {/* Start over end in a fixed column, so titles line up and
-                        a clock range never crowds the event it belongs to. */}
-                    <span className="flex flex-col whitespace-nowrap tabular-nums">
-                      <span className="text-strong">{str(item.time).split(' – ')[0]}</span>
-                      {str(item.time).includes(' – ') ? (
-                        <span className="text-xs text-muted">
-                          {str(item.time).split(' – ').slice(1).join(' – ')}
-                        </span>
+                    <span className="flex min-w-0 flex-col tabular-nums">
+                      <span className="text-strong">{start}</span>
+                      {end.length ? (
+                        <span className="text-xs text-muted">{end.join(' – ')}</span>
                       ) : null}
                     </span>
                     <span className="min-w-0">
@@ -1012,7 +1025,14 @@ function BriefingCard({
           const key = `${str(section.type)}-${index}`;
           switch (str(section.type)) {
             case 'agenda':
-              return <BriefingAgenda key={key} section={section} />;
+              return (
+                <BriefingAgenda
+                  key={key}
+                  section={section}
+                  timeZone={timeZone}
+                  cardTimeZone={str(data.timeZone)}
+                />
+              );
             case 'news':
               return (
                 <BriefingNews
@@ -1040,7 +1060,7 @@ function BriefingCard({
   );
 }
 
-function CalendarAgendaRow({ item }: { item: Raw }) {
+function CalendarAgendaRow({ item, timeZone, cardTimeZone }: { item: Raw } & AgendaClockZones) {
   const calendars = strs(item.calendars)
     .map((calendar) => calendar.trim())
     .filter(Boolean);
@@ -1050,12 +1070,13 @@ function CalendarAgendaRow({ item }: { item: Raw }) {
   const eventLink = link(item.eventLink);
   const meetingLink = link(item.meetingLink);
   const day = str(item.day);
-  const time = day === 'Timed' ? str(item.time) : day;
+  const time =
+    day === 'Timed' || day === 'All day' ? agendaClock(item, timeZone, cardTimeZone) : day;
 
   return (
     <li className="grid min-w-0 grid-cols-1 gap-x-3 border-l-2 border-accent/35 py-2 pl-3 text-sm sm:grid-cols-[4.75rem_minmax(0,1fr)]">
       <span className="min-w-0 text-xs leading-5 font-medium tabular-nums text-accent [overflow-wrap:anywhere]">
-        {day === 'All day' ? str(item.time) : time}
+        {time}
       </span>
       <div className="min-w-0">
         <span className="block font-medium leading-5 text-strong [overflow-wrap:anywhere]">
@@ -1091,14 +1112,24 @@ function CalendarAgendaRow({ item }: { item: Raw }) {
   );
 }
 
-function CalendarAgendaGroup({ title, items }: { title: string; items: Raw[] }) {
+function CalendarAgendaGroup({
+  title,
+  items,
+  timeZone,
+  cardTimeZone,
+}: { title: string; items: Raw[] } & AgendaClockZones) {
   if (!items.length) return null;
   return (
     <section className="min-w-0">
       <h4 className="mb-1.5 text-xs font-medium text-muted">{title}</h4>
       <ul className="flex min-w-0 flex-col gap-2">
         {items.map((item, index) => (
-          <CalendarAgendaRow key={str(item.id) || `${str(item.title)}-${index}`} item={item} />
+          <CalendarAgendaRow
+            key={str(item.id) || `${str(item.title)}-${index}`}
+            item={item}
+            timeZone={timeZone}
+            cardTimeZone={cardTimeZone}
+          />
         ))}
       </ul>
     </section>
@@ -1109,11 +1140,13 @@ function CalendarAgendaSection({
   section,
   date,
   showCoverage,
+  timeZone,
+  cardTimeZone,
 }: {
   section: Raw;
   date: string;
   showCoverage: boolean;
-}) {
+} & AgendaClockZones) {
   const items = recs(section.items).filter(validCalendarAgendaItem);
   const [showAll, setShowAll] = useState(false);
   const visibleItems = visibleCalendarAgendaItems(items, showAll);
@@ -1138,9 +1171,24 @@ function CalendarAgendaSection({
       ) : null}
       {items.length ? (
         <div className="flex min-w-0 flex-col gap-2.5">
-          <CalendarAgendaGroup title="All day" items={allDay} />
-          <CalendarAgendaGroup title="Timed" items={timed} />
-          <CalendarAgendaGroup title="Time unavailable" items={unavailable} />
+          <CalendarAgendaGroup
+            title="All day"
+            items={allDay}
+            timeZone={timeZone}
+            cardTimeZone={cardTimeZone}
+          />
+          <CalendarAgendaGroup
+            title="Timed"
+            items={timed}
+            timeZone={timeZone}
+            cardTimeZone={cardTimeZone}
+          />
+          <CalendarAgendaGroup
+            title="Time unavailable"
+            items={unavailable}
+            timeZone={timeZone}
+            cardTimeZone={cardTimeZone}
+          />
           <p className="text-xs text-muted">
             Showing {visibleItems.length} of {items.length}{' '}
             {items.length === 1 ? 'event' : 'events'}
@@ -1289,6 +1337,8 @@ function CalendarAgendaCard({ data, timeZone }: { data: Raw; timeZone: string })
                   section={section}
                   date={str(data.date)}
                   showCoverage={!compact}
+                  timeZone={timeZone}
+                  cardTimeZone={str(data.timeZone)}
                 />
               );
             if (Object.hasOwn(section, 'overlaps') || typeof section.itemCount === 'number')
@@ -1473,7 +1523,7 @@ function CalendarDayCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   );
 }
 
-function AgendaCard({ data }: { data: Raw }) {
+function AgendaCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   const items = recs(data.items).filter((item) => validAgendaItem(item));
   return (
     <CardShell icon={CalendarDays} label={str(data.title) || 'Your schedule'}>
@@ -1484,7 +1534,9 @@ function AgendaCard({ data }: { data: Raw }) {
             key={str(item.id) || `${str(item.time)}-${index.toString()}`}
             className="grid min-w-0 grid-cols-1 sm:grid-cols-[5.5rem_minmax(0,1fr)] gap-3 border-t border-edge/55 pt-3 first:border-0 first:pt-0"
           >
-            <span className="font-mono text-xs font-semibold text-accent">{str(item.time)}</span>
+            <span className="font-mono text-xs font-semibold text-accent">
+              {agendaClock(item, timeZone, str(data.timeZone))}
+            </span>
             <span className="min-w-0">
               <span className="block text-sm font-medium text-strong">{str(item.title)}</span>
               {str(item.detail) ? (
@@ -3307,7 +3359,7 @@ function ResponseCardView({
       return <CalendarDayCard data={data} timeZone={timeZone} />;
     case 'calendar':
     case 'agenda':
-      return <AgendaCard data={data} />;
+      return <AgendaCard data={data} timeZone={timeZone} />;
     case 'weather':
       return <WeatherCard data={data} />;
     case 'briefing':
@@ -3608,12 +3660,18 @@ function validOptionalArray(card: Raw, key: string, valid: (row: unknown) => boo
 
 function validAgendaItem(value: unknown, withDay = false): boolean {
   const item = rec(value);
-  return !!item && (!withDay || hasText(item.day)) && hasText(item.time) && hasText(item.title);
+  return (
+    !!item &&
+    (!withDay || hasText(item.day)) &&
+    hasText(item.title) &&
+    (hasText(item.time) ||
+      item.day === 'All day' ||
+      savedCardInstant(str(item.start)) !== undefined)
+  );
 }
 
 function validCalendarAgendaItem(value: unknown): boolean {
-  const item = rec(value);
-  return !!item && hasText(item.day) && hasText(item.time) && hasText(item.title);
+  return validAgendaItem(value, true);
 }
 
 function validBriefingItem(value: unknown): boolean {

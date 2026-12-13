@@ -1537,19 +1537,43 @@ enum MessageResponseCard: Identifiable {
             }
 
             func localTimeLabel(timeZone: TimeZone?, locale: Locale = .current) -> String {
-                guard day != "All day", day != "Time unavailable",
-                      time != "All day", let timeZone, let start else { return time }
+                if day == "All day" || time == "All day" { return time.isEmpty ? "All day" : time }
+                if day == "Time unavailable" { return day }
+                guard let start else {
+                    return time.isEmpty || time.range(of: #"\b(?:UTC|GMT)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+                        ? "Time unavailable" : time
+                }
+                guard let timeZone else { return "Time unavailable" }
                 let formatter = DateFormatter()
                 formatter.locale = locale
                 formatter.timeZone = timeZone
                 formatter.timeStyle = .short
-                guard let end, end >= start else { return formatter.string(from: start) }
+
                 var calendar = Calendar(identifier: .gregorian)
                 calendar.timeZone = timeZone
-                if !calendar.isDate(start, inSameDayAs: end) {
+                let last = end.flatMap { $0 >= start ? $0 : nil }
+                if let last, !calendar.isDate(start, inSameDayAs: last) {
                     formatter.dateStyle = .medium
                 }
-                return "\(formatter.string(from: start)) – \(formatter.string(from: end))"
+                func repeatedClock(_ date: Date) -> Bool {
+                    let current = timeZone.secondsFromGMT(for: date)
+                    return [-86_400.0, 86_400.0].contains { day in
+                        let alternate = timeZone.secondsFromGMT(for: date.addingTimeInterval(day))
+                        return alternate != current &&
+                            timeZone.secondsFromGMT(for: date.addingTimeInterval(Double(current - alternate))) == alternate
+                    }
+                }
+                let offset = timeZone.secondsFromGMT(for: start)
+                let showOffsets = repeatedClock(start) || last.map {
+                    repeatedClock($0) || timeZone.secondsFromGMT(for: $0) != offset
+                } == true
+                func label(_ date: Date) -> String {
+                    let clock = formatter.string(from: date)
+                    guard showOffsets else { return clock }
+                    let zone = date.formatted(Date.FormatStyle(locale: locale, timeZone: timeZone).timeZone(.localizedGMT(.short)))
+                    return "\(clock) \(zone)"
+                }
+                return last.map { "\(label(start)) – \(label($0))" } ?? label(start)
             }
         }
         struct ListItem: Hashable {
@@ -1625,8 +1649,8 @@ enum MessageResponseCard: Identifiable {
                             }()
                             return AgendaItem(id: text(row, "id").isEmpty ? "agenda-\(index)-\(text(row, "title"))" : text(row, "id"),
                                               day: text(row, "day"), time: text(row, "time"),
-                                              start: row["start"]?.string.flatMap(ISO8601DateFormatter.flexible),
-                                              end: row["end"]?.string.flatMap(ISO8601DateFormatter.flexible),
+                                              start: row["start"]?.string.flatMap(GeneratedCardValue.instant)?.date,
+                                              end: row["end"]?.string.flatMap(GeneratedCardValue.instant)?.date,
                                               title: text(row, "title"),
                                               location: text(row, "location"), flag: text(row, "flag"), note: text(row, "note"),
                                               calendars: row["calendars"]?.arrayStrings ?? [], calendarLinks: links, meetingLink: meeting)
