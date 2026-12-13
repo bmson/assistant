@@ -1,11 +1,12 @@
-import { createHash } from 'node:crypto';
 import {
   briefingCostReadLimit,
+  type OutOfBandPingInput,
   type ProactiveCostPublication,
   pulseDeliveryWindowStart,
   type Records,
+  reminderDeliveryReceiptKey,
 } from '@assistant/persistence';
-import type { QueryDocumentSnapshot, Transaction } from '@google-cloud/firestore';
+import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import { readFirestorePublicationCosts } from './proactive-publishing-costs.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
@@ -13,11 +14,11 @@ function validId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && Buffer.byteLength(value, 'utf8') <= 1000;
 }
 
-async function savedReminderPublication(
+export async function savedReminderPublication(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
-  receipt: QueryDocumentSnapshot,
+  receipt: DocumentSnapshot,
 ) {
   const { messageId, taskId, scheduleId, occurrenceId, createdAt } = decodeRecord<{
     messageId?: unknown;
@@ -25,7 +26,7 @@ async function savedReminderPublication(
     scheduleId?: unknown;
     occurrenceId?: unknown;
     createdAt?: unknown;
-  }>(receipt.data());
+  }>(receipt.data() ?? {});
   if (
     !validId(messageId) ||
     !validId(taskId) ||
@@ -37,9 +38,7 @@ async function savedReminderPublication(
     return null;
 
   // The writer keys the durable receipt by the schedule and firing occurrence.
-  const key = createHash('sha256')
-    .update(JSON.stringify([scheduleId, occurrenceId]))
-    .digest('hex');
+  const key = reminderDeliveryReceiptKey(scheduleId, occurrenceId);
   if (receipt.id !== documentKey(key)) return null;
   const [saved, task] = await tx.getAll(
     store.doc('messages', messageId),
@@ -92,7 +91,7 @@ async function savedReminderPublication(
   )
     return null;
 
-  return {
+  const publication = {
     kind: 'scheduled-reminder',
     publicationKey: `scheduled-reminder:${key}`,
     messageId,
@@ -102,6 +101,33 @@ async function savedReminderPublication(
     taskDone: task.get('status') === 'done',
     noModelDispatch: false,
   } satisfies Omit<ProactiveCostPublication, 'events' | 'attempts'>;
+  return { publication, conversationId: message.conversationId };
+}
+
+export async function readReminderPingReceipt(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  origin: NonNullable<OutOfBandPingInput['reminderOrigin']>,
+): Promise<string | null> {
+  if (origin.kind !== 'reminder' || origin.agentId !== agentId || !validId(origin.taskId))
+    return null;
+  const task = await tx.get(store.doc('tasks', origin.taskId));
+  const payload = task.get('trigger')?.payload;
+  if (
+    task.get('agentId') !== agentId ||
+    !validId(payload?.scheduleId) ||
+    !validId(payload?.occurrenceId)
+  )
+    return null;
+  const key = reminderDeliveryReceiptKey(payload.scheduleId, payload.occurrenceId);
+  const receipt = await tx.get(store.doc('reminderDeliveries', key));
+  const saved = await savedReminderPublication(tx, store, agentId, receipt);
+  return saved?.publication.taskId === origin.taskId &&
+    saved.publication.messageId === origin.messageId &&
+    saved.conversationId === origin.conversationId
+    ? key
+    : null;
 }
 
 export async function firestoreReminderCostPublications(
@@ -123,8 +149,8 @@ export async function firestoreReminderCostPublications(
         throw new Error('Reminder publication read exceeded its bound');
       const rows = await Promise.all(
         receipts.docs.map(async (receipt) => {
-          const publication = await savedReminderPublication(tx, store, agentId, receipt);
-          return publication ? readFirestorePublicationCosts(tx, store, publication) : null;
+          const saved = await savedReminderPublication(tx, store, agentId, receipt);
+          return saved ? readFirestorePublicationCosts(tx, store, saved.publication) : null;
         }),
       );
       return rows.filter((row) => row !== null);

@@ -200,6 +200,8 @@ In Firestore Activity, email watch suggestions have their own counts for saved p
 
 H3 Activity verifies ranked Morning Briefing weather, commitment and invoice deliveries from the saved card and its occurrence evidence. On Firestore, ranked birthday reminders, school pickup changes and care plans count as delivered when their receipts name the exact saved briefing. RSVP reminders and new school-form notices use the exact saved occurrence, including RSVP and school forms in briefing sections and next-day school forms in Evening Look-ahead. Activity counts a weather occurrence when its receipt matches the exact saved Evening Look-ahead section. Those weather occurrences share the whole briefing’s model cost. A card without the required receipt remains record-only. The briefing retains its publication cost. Costs also verifies saved curiosity questions against their scheduled task and records a no-model run only when the saved witness and usage ledger agree.
 
+On Firestore, Activity groups new reminder holds under Scheduled reminders when the ambient policy checked the exact saved occurrence. The in-app reminder remains visible when quiet hours, the sleep window or the daily alert limit hold the phone alert. Older evaluations without that link stay in the unlinked count.
+
 On Firestore, Activity counts a saved application confirmation result when its Chat message, originating task and authenticated confirmation source still match. Costs uses the originating task’s recorded model ledger and reports unknown when evidence is missing. The result status describes the tracked update attempt.
 
 Activity counts school-break care gap cards when their owner-scoped receipts match the saved briefing and delivery time.

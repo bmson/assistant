@@ -343,7 +343,7 @@ export default async function TasksPage({
                 ))}
                 <p className="mt-3 text-sm text-muted">
                   A held phone alert can still have an in-app delivery. Older or unmatched records
-                  may lack a Pulse kind.
+                  may lack a verified source.
                 </p>
               </>
             ) : (

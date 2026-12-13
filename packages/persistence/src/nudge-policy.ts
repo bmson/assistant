@@ -1,5 +1,9 @@
 import { createHash } from 'node:crypto';
-import { isWatchdogOutageDeliveryKey, notificationDeliveryKey } from './notification-delivery.js';
+import {
+  isWatchdogOutageDeliveryKey,
+  notificationDeliveryKey,
+  type SavedMessageNotificationTarget,
+} from './notification-delivery.js';
 import type { SleepDeliveryOptions, SleepWindow } from './settings.js';
 
 /**
@@ -47,6 +51,7 @@ export interface OutOfBandPingInput {
   urgency: PingUrgency;
   channel?: string;
   pulseOrigin?: PulsePingOrigin;
+  reminderOrigin?: SavedMessageNotificationTarget & { taskId: string };
   watchdogDeliveryKey?: string;
   now?: Date;
   /** A send-time recheck on an already-admitted ambient outbox entry. */

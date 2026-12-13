@@ -18,7 +18,9 @@ import {
 } from '@assistant/persistence';
 import type { QueryDocumentSnapshot } from '@google-cloud/firestore';
 import { FirestoreDeviceTokenRepository } from './device-tokens.js';
+import type { FirestoreProactivePing } from './nudge-policy.js';
 import { firestoreCuriosityPublications } from './pulse-deliveries.js';
+import { savedReminderPublication } from './reminder-cost-publications.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
 const MAIL_SCAN_LIMIT = 10_000;
@@ -259,12 +261,15 @@ export function firestorePulsePhoneHoldClaims(store: InstallationStore): ReadPul
             .where('delivered', '==', false)
             .where('createdAt', '>=', since)
             .where('createdAt', '<', until)
-            .select('createdAt', 'reason', 'pulseMomentId', 'channel')
+            .select('createdAt', 'reason', 'pulseMomentId', 'channel', 'reminderReceiptId')
             .limit(limit),
         );
         const rows = receipts.docs.map((doc) => ({
           ...decodeRecord<
-            Pick<Records['proactivePings'], 'createdAt' | 'reason' | 'pulseMomentId' | 'channel'>
+            Pick<
+              FirestoreProactivePing,
+              'createdAt' | 'reason' | 'pulseMomentId' | 'channel' | 'reminderReceiptId'
+            >
           >(doc.data()),
           id: doc.id,
         }));
@@ -306,17 +311,47 @@ export function firestorePulsePhoneHoldClaims(store: InstallationStore): ReadPul
             { momentKey, kind },
           ]),
         );
-        return rows.map(({ id, createdAt, reason, pulseMomentId, channel }) => ({
-          id,
-          createdAt,
-          reason,
-          moment:
-            (pulseMomentId && moments.get(pulseMomentId)) ||
-            (channel?.startsWith('curiosity-nudge:') &&
-            documentKey(curiosityNudgePingId(agentId, channel)) === id
-              ? (byPolicy.get(id) ?? null)
-              : null),
-        }));
+        const reminderIds = [
+          ...new Set(
+            rows.flatMap(({ reminderReceiptId }) =>
+              typeof reminderReceiptId === 'string' && /^[a-f0-9]{64}$/.test(reminderReceiptId)
+                ? [reminderReceiptId]
+                : [],
+            ),
+          ),
+        ];
+        const reminders = new Map<string, { momentKey: string; kind: string }>();
+        if (!overflow && reminderIds.length) {
+          const saved = await tx.getAll(
+            ...reminderIds.map((id) => store.doc('reminderDeliveries', id)),
+          );
+          await Promise.all(
+            saved.map(async (receipt) => {
+              const saved = await savedReminderPublication(tx, store, agentId, receipt);
+              if (saved) {
+                const { publicationKey: momentKey, kind } = saved.publication;
+                reminders.set(receipt.id, { momentKey, kind });
+              }
+            }),
+          );
+        }
+        return rows.flatMap(
+          ({ id, createdAt, reason, pulseMomentId, channel, reminderReceiptId }) => {
+            const reminder =
+              typeof reminderReceiptId === 'string' && /^[a-f0-9]{64}$/.test(reminderReceiptId)
+                ? reminders.get(documentKey(reminderReceiptId))
+                : undefined;
+            if (reminderReceiptId != null && !overflow && !reminder) return [];
+            const moment =
+              reminder ||
+              (pulseMomentId && moments.get(pulseMomentId)) ||
+              (channel?.startsWith('curiosity-nudge:') &&
+              documentKey(curiosityNudgePingId(agentId, channel)) === id
+                ? (byPolicy.get(id) ?? null)
+                : null);
+            return [{ id, createdAt, reason, moment }];
+          },
+        );
       },
       { readOnly: true },
     );
