@@ -160,11 +160,7 @@ import {
   householdCalendarAuthority,
   householdCalendarProtectionEnabled,
 } from '@assistant/config/google-calendar';
-import {
-  encodeMessageCursor,
-  getAgent,
-  getOrCreatePrimaryConversation,
-} from '@assistant/core/chat';
+import { encodeMessageCursor, getAgent } from '@assistant/core/chat';
 import {
   getGoogleCalendarAccessToken,
   googleCalendarOAuthConfig,
@@ -176,7 +172,6 @@ import {
   encryptMcpBearerToken,
   encryptStoredCredential,
 } from '@assistant/core/mcp-secrets';
-import { documentStats } from '@assistant/core/memory/document-catalog';
 import { createConnectedModelProviders, ModelRouter } from '@assistant/core/model-router';
 import {
   readInvitationRsvp,
@@ -188,7 +183,6 @@ import {
   nextRun,
 } from '@assistant/core/workflow/schedules';
 import {
-  anomalies,
   assertPostgresInstallationOwner,
   assertPostgresRestoreRehearsalReadOnly,
   createDb,
@@ -217,13 +211,8 @@ import {
   createPostgresWeeklyCarePlanRepository,
   createPostgresWeeklySignalAudit,
   type Db,
-  documents,
-  files,
-  improvementProposals,
   mcpConnections,
   type PostgresAgentResolutionStageObserver,
-  skills,
-  withPostgresPrivacyObservationFence,
 } from '@assistant/db';
 import {
   assertFirestoreInstallationOwner,
@@ -334,7 +323,7 @@ import {
   LocalWorkspaceStore,
   type WorkspaceStore,
 } from '@assistant/tools/workspace';
-import { and, asc, desc, eq, gt, lt, or, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { unstable_cache } from 'next/cache';
 import { cache } from 'react';
 import { isValidFormSessionScope } from '../app/auth-form-session-scope';
@@ -1252,7 +1241,6 @@ function createApplication(options: { profileMemory?: ProfileMemoryCommandPersis
     getProactiveHealth: () => getProactiveHealth(db),
     deleteReminder: (id: string) => deleteReminder(db, id),
     getDocuments: () => getDocumentsOverview(db),
-    getWorkspacePage: (input: WorkspacePageRequest) => queryPostgresWorkspacePage(db, input),
     getDocument: (id: string, options?: Parameters<typeof getDocument>[2]) =>
       getDocument(db, id, options),
     deleteDocument: (id: string) => deleteDocument(db, workspace, id),
@@ -1407,67 +1395,6 @@ export function getApplication(): ReturnType<typeof createApplication> {
   return globalCache.__assistantApplication;
 }
 
-async function queryPostgresMobileDocumentPage(
-  db: Db,
-  input: { ownerId: string; limit: number; after?: MobileDocumentCursor },
-) {
-  const agent = await getAgent(db);
-  if (agent.id !== input.ownerId) throw new Error('Document read is outside the configured owner');
-  const afterDate = input.after ? new Date(input.after.createdAt) : undefined;
-  const rows = await db
-    .select({
-      id: documents.id,
-      title: documents.title,
-      mime: documents.mime,
-      source: documents.source,
-      trust: documents.trust,
-      status: documents.status,
-      extractor: documents.extractor,
-      extractionMetadata: documents.extractionMetadata,
-      chunkCount: documents.chunkCount,
-      charCount: documents.charCount,
-      bytes: files.bytes,
-      error: documents.error,
-      createdAt: documents.createdAt,
-    })
-    .from(documents)
-    .innerJoin(files, eq(files.id, documents.fileId))
-    .where(
-      and(
-        eq(documents.agentId, input.ownerId),
-        eq(files.agentId, input.ownerId),
-        input.after && afterDate
-          ? or(
-              lt(documents.createdAt, afterDate),
-              and(eq(documents.createdAt, afterDate), lt(documents.id, input.after.id)),
-            )
-          : undefined,
-      ),
-    )
-    .orderBy(desc(documents.createdAt), desc(documents.id))
-    .limit(input.limit + 1);
-  const primary = await getOrCreatePrimaryConversation(db, input.ownerId);
-  const stats = await documentStats(db, input.ownerId);
-  const selected = rows.slice(0, input.limit).map((row) => ({ ...row, bytes: row.bytes ?? 0 }));
-  const tail = selected.at(-1);
-  const hasMore = rows.length > input.limit;
-  return {
-    documents: selected,
-    stats,
-    primaryConversationId: primary.id,
-    hasMore,
-    nextCursor:
-      hasMore && tail
-        ? encodeMobileDocumentCursor({
-            version: 1,
-            ownerId: input.ownerId,
-            id: tail.id,
-            createdAt: tail.createdAt.toISOString(),
-          })
-        : null,
-  };
-}
-
 async function queryFirestoreMobileDocumentPage(
   ownerId: string,
   limit: number,
@@ -1499,25 +1426,11 @@ async function queryFirestoreMobileDocumentPage(
 /** Server composition for the bounded mobile document read, including its privacy fence. */
 export async function getMobileDocumentsPage(input: { limit: number; cursor: string | null }) {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    const ownerId = config.FIRESTORE_AGENT_ID;
-    const after = input.cursor ? decodeMobileDocumentCursor(input.cursor, ownerId) : undefined;
-    const page = await queryFirestoreMobileDocumentPage(ownerId, input.limit, after);
-    return page;
-  }
-  const db = getDb();
-  const ownerId = (await getAgent(db)).id;
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  const ownerId = config.FIRESTORE_AGENT_ID;
   const after = input.cursor ? decodeMobileDocumentCursor(input.cursor, ownerId) : undefined;
-  const page = await withPostgresPrivacyObservationFence(db, ownerId, () =>
-    queryPostgresMobileDocumentPage(db, {
-      ownerId,
-      limit: input.limit,
-      ...(after ? { after } : {}),
-    }),
-  );
-  return page;
+  return queryFirestoreMobileDocumentPage(ownerId, input.limit, after);
 }
 
 /** Server composition for the bounded mobile people read. */
@@ -1555,197 +1468,6 @@ type WorkspacePageRequest = {
 
 function workspaceConversationCursor(after: MobileWorkspaceCursor | undefined) {
   return after?.updatedAt ? { id: after.afterId, updatedAt: new Date(after.updatedAt) } : undefined;
-}
-
-async function queryPostgresWorkspacePage(db: Db, input: WorkspacePageRequest) {
-  if (input.section === 'import-sources' || input.section === 'import-files') {
-    const overview = await getImportOverview(db, getWorkspace(), {
-      ...(input.section === 'import-sources' ? { sourceCursor: input.after?.afterId ?? null } : {}),
-      ...(input.section === 'import-files' ? { filesCursor: input.after?.afterId ?? null } : {}),
-      limit: input.limit,
-    });
-    const isSources = input.section === 'import-sources';
-    const availability = isSources ? overview.sourceAvailability : overview.filesAvailability;
-    if (availability.status !== 'available')
-      throw new Error(availability.message ?? 'Import section unavailable');
-    const next = isSources
-      ? overview.sourcePagination.nextCursor
-      : overview.filesPagination.nextCursor;
-    return {
-      consistency: isSources
-        ? overview.sourcePagination.consistency
-        : overview.filesPagination.consistency,
-      items: isSources
-        ? overview.sources.map((source) => ({
-            id: source.id,
-            source: source.source,
-            workspacePath: source.workspacePath,
-            kind: source.kind,
-            status: source.status,
-            itemsTotal: source.itemsTotal,
-            itemsProcessed: source.itemsProcessed,
-            memoriesSaved: source.memoriesSaved,
-            quarantinedNow: overview.quarantineBySource[source.source] ?? 0,
-            taskId: source.taskId,
-            error: source.error,
-            updatedAt: source.updatedAt.toISOString(),
-          }))
-        : overview.unstartedFiles,
-      hasMore: isSources ? overview.sourcePagination.hasMore : overview.filesPagination.hasMore,
-      nextCursor:
-        next !== null
-          ? encodeMobileWorkspaceCursor({
-              version: 1,
-              section: input.section,
-              ownerId: input.ownerId,
-              afterId: next,
-            })
-          : null,
-    };
-  }
-  if (input.section === 'chats') {
-    const chat = createPostgresApplicationChatPersistence(db);
-    const page = await chat.listConversations(input.ownerId, {
-      archived: input.archived,
-      limit: input.limit,
-      ...(workspaceConversationCursor(input.after)
-        ? { after: workspaceConversationCursor(input.after) }
-        : {}),
-    });
-    const active = new Set(await chat.listActiveConversationIds(input.ownerId));
-    const tail = page.nextCursor;
-    return {
-      items: page.conversations.map((conversation) => ({
-        id: conversation.id,
-        title: conversation.title,
-        isPrimary: conversation.isPrimary,
-        updatedAt: conversation.updatedAt,
-        active: active.has(conversation.id),
-      })),
-      hasMore: page.hasMore,
-      nextCursor: tail
-        ? encodeMobileWorkspaceCursor({
-            version: 1,
-            section: 'chats',
-            ownerId: input.ownerId,
-            archived: input.archived,
-            afterId: tail.id,
-            updatedAt: tail.updatedAt.toISOString(),
-          })
-        : null,
-    };
-  }
-  if (input.section === 'skills') {
-    const rows = await db
-      .select()
-      .from(skills)
-      .where(
-        and(
-          eq(skills.agentId, input.ownerId),
-          input.after ? gt(skills.id, input.after.afterId) : undefined,
-        ),
-      )
-      .orderBy(asc(skills.id))
-      .limit(input.limit + 1);
-    const items = rows
-      .slice(0, input.limit)
-      .map((row) => ({ ...row, updatedAt: row.updatedAt.toISOString() }));
-    const hasMore = rows.length > input.limit;
-    const tail = items.at(-1);
-    return {
-      items,
-      hasMore,
-      nextCursor:
-        hasMore && tail
-          ? encodeMobileWorkspaceCursor({
-              version: 1,
-              section: 'skills',
-              ownerId: input.ownerId,
-              afterId: tail.id,
-            })
-          : null,
-    };
-  }
-  if (input.section === 'anomalies') {
-    const rows = await db
-      .select()
-      .from(anomalies)
-      .where(
-        and(
-          eq(anomalies.agentId, input.ownerId),
-          eq(anomalies.status, 'open'),
-          input.after ? gt(anomalies.id, input.after.afterId) : undefined,
-        ),
-      )
-      .orderBy(asc(anomalies.id))
-      .limit(input.limit + 1);
-    const items = rows.slice(0, input.limit).map((row) => ({
-      id: row.id,
-      kind: row.kind,
-      toolName: row.toolName,
-      detail: row.detail,
-      observed: row.observed,
-      expected: row.expected,
-      citationCount: row.toolCallIds.length,
-      hasPolicy: row.policyId !== null,
-      createdAt: row.createdAt.toISOString(),
-    }));
-    const hasMore = rows.length > input.limit;
-    const tail = items.at(-1);
-    return {
-      items,
-      hasMore,
-      nextCursor:
-        hasMore && tail
-          ? encodeMobileWorkspaceCursor({
-              version: 1,
-              section: 'anomalies',
-              ownerId: input.ownerId,
-              afterId: tail.id,
-            })
-          : null,
-    };
-  }
-  const rows = await db
-    .select()
-    .from(improvementProposals)
-    .where(
-      and(
-        eq(improvementProposals.agentId, input.ownerId),
-        eq(improvementProposals.status, 'open'),
-        input.after ? gt(improvementProposals.id, input.after.afterId) : undefined,
-      ),
-    )
-    .orderBy(asc(improvementProposals.id))
-    .limit(input.limit + 1);
-  const items = rows.slice(0, input.limit).map((row) => ({
-    id: row.id,
-    kind: row.kind,
-    title: row.title,
-    rationale: row.rationale,
-    suggestion:
-      typeof (row.change as { suggestion?: unknown } | null)?.suggestion === 'string'
-        ? (row.change as { suggestion: string }).suggestion
-        : '',
-    evidenceCount: row.evidenceIds.length,
-    applyable: row.kind === 'model_role',
-    createdAt: row.createdAt.toISOString(),
-  }));
-  const hasMore = rows.length > input.limit;
-  const tail = items.at(-1);
-  return {
-    items,
-    hasMore,
-    nextCursor:
-      hasMore && tail
-        ? encodeMobileWorkspaceCursor({
-            version: 1,
-            section: 'improvements',
-            ownerId: input.ownerId,
-            afterId: tail.id,
-          })
-        : null,
-  };
 }
 
 async function queryFirestoreWorkspacePage(
@@ -1916,29 +1638,9 @@ export async function getMobileWorkspaceSectionPage(input: {
   cursor: string | null;
 }) {
   const config = loadConfig();
-  if (config.PERSISTENCE_DRIVER === 'firestore') {
-    const problems = validateAgentPersistenceConfig(config);
-    if (problems.length) throw new Error(problems.join('; '));
-    const ownerId = config.FIRESTORE_AGENT_ID;
-    const after = input.cursor
-      ? decodeMobileWorkspaceCursor(input.cursor, {
-          section: input.section,
-          ownerId,
-          ...(input.section === 'chats' ? { archived: input.archived } : {}),
-        })
-      : undefined;
-    const store = getFirestoreInstallationStore();
-    const fence = await readPrivacyErasureFence(store, ownerId);
-    const page = await queryFirestoreWorkspacePage(store, {
-      ...input,
-      ownerId,
-      ...(after ? { after } : {}),
-    });
-    await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
-    return page;
-  }
-  const db = getDb();
-  const ownerId = (await getAgent(db)).id;
+  const problems = validateAgentPersistenceConfig(config);
+  if (problems.length) throw new Error(problems.join('; '));
+  const ownerId = config.FIRESTORE_AGENT_ID;
   const after = input.cursor
     ? decodeMobileWorkspaceCursor(input.cursor, {
         section: input.section,
@@ -1946,28 +1648,15 @@ export async function getMobileWorkspaceSectionPage(input: {
         ...(input.section === 'chats' ? { archived: input.archived } : {}),
       })
     : undefined;
-  if (input.section === 'import-sources' || input.section === 'import-files') {
-    // getImportOverview owns one bounded owner/privacy-fenced transaction for
-    // both independently paged streams. Wrapping the same read here would open
-    // a second transaction that waits on its own owner-row lock.
-    return queryPostgresWorkspacePage(db, { ...input, ownerId, ...(after ? { after } : {}) });
-  }
-  return withPostgresPrivacyObservationFence(db, ownerId, () =>
-    queryPostgresWorkspacePage(db, { ...input, ownerId, ...(after ? { after } : {}) }),
-  );
-}
-
-export async function withPostgresMobileWorkspaceRead<T>(
-  read: (context: {
-    ownerId: string;
-    application: ReturnType<typeof createApplication>;
-  }) => Promise<T>,
-): Promise<T> {
-  const db = getDb();
-  const ownerId = (await getAgent(db)).id;
-  return withPostgresPrivacyObservationFence(db, ownerId, () =>
-    read({ ownerId, application: getApplication() }),
-  );
+  const store = getFirestoreInstallationStore();
+  const fence = await readPrivacyErasureFence(store, ownerId);
+  const page = await queryFirestoreWorkspacePage(store, {
+    ...input,
+    ownerId,
+    ...(after ? { after } : {}),
+  });
+  await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
+  return page;
 }
 
 /** Portable chat operations exposed to web and mobile transports in Firestore mode. */
