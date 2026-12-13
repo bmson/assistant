@@ -23,6 +23,15 @@ let persistence: ReturnType<typeof createFirestoreExecutionPersistence>;
 const tasks = new Set<string>();
 const agentId = randomUUID();
 const conversationId = randomUUID();
+/** Any path still reaching for PostgreSQL fails the test immediately. */
+const unavailableDb = new Proxy(
+  {},
+  {
+    get: (_target, property) => {
+      throw new Error(`Unexpected PostgreSQL access: ${String(property)}`);
+    },
+  },
+) as Db;
 
 function scriptedRouter(calls: MatrixCall[]) {
   let stepCalls = 0;
@@ -162,17 +171,9 @@ function makeDispatcher(
   completedJobs: Set<string>,
   executionPersistence: ExecutionPersistence = persistence,
 ) {
-  const unavailable = new Proxy(
-    {},
-    {
-      get: (_target, property) => {
-        throw new Error(`Unexpected PostgreSQL access: ${String(property)}`);
-      },
-    },
-  ) as Db;
   const registry = makeRegistry(effects, jobTokens, completedJobs);
   const actual = new ToolDispatcher(
-    unavailable,
+    unavailableDb,
     registry,
     executionPersistence.toolExecution,
     executionPersistence.costs,
@@ -226,15 +227,7 @@ function baseDeps(
   router: ExecutorDeps['router'],
   dispatcher: ExecutorDeps['dispatcher'],
 ): ExecutorDeps {
-  const unavailable = new Proxy(
-    {},
-    {
-      get: (_target, property) => {
-        throw new Error(`Unexpected PostgreSQL access: ${String(property)}`);
-      },
-    },
-  ) as Db;
-  return { db: unavailable, router, dispatcher, persistence } as ExecutorDeps;
+  return { db: unavailableDb, router, dispatcher, persistence } as ExecutorDeps;
 }
 
 async function createTask(): Promise<TestTask> {
@@ -445,6 +438,228 @@ describe.skipIf(!enabled)(
         await expectExecution(task.id, calls, effects, scripted);
       },
     );
+
+    it('keeps an undecided approval behind a later resolved approval across a budget reset', async () => {
+      const task = await createTask();
+      const prefix = `fs-r1-unresolved-${randomUUID().slice(0, 8)}`;
+      const calls: MatrixCall[] = [
+        {
+          toolCallId: `${prefix}-approval-a`,
+          toolName: 'r1.approval',
+          input: { effectId: `${prefix}-a` },
+        },
+        {
+          toolCallId: `${prefix}-approval-b`,
+          toolName: 'r1.approval',
+          input: { effectId: `${prefix}-b` },
+        },
+        {
+          toolCallId: `${prefix}-budget`,
+          toolName: 'r1.budget',
+          input: { effectId: `${prefix}-budget` },
+        },
+      ];
+      const effects = new Map<string, number>();
+      const budgetCallId = calls[2]?.toolCallId;
+      if (!budgetCallId) throw new Error('missing budget call');
+      const dispatcher = makeDispatcher(effects, [budgetCallId], new Map(), new Set());
+      const scripted = scriptedRouter(calls);
+      const deps = baseDeps(scripted.router, dispatcher);
+      expect((await executeTask(deps, task.id)).outcome).toBe('parked');
+      const approvalsFor = async () =>
+        (await store.collection('approvals').where('taskId', '==', task.id).get()).docs.map((doc) =>
+          decodeRecord<{ id: string; toolCallId: string; status: string }>(doc.data()),
+        );
+      const approvalRows = await approvalsFor();
+      expect(approvalRows).toHaveLength(2);
+      // Name each approval by the model call it gates, not by query order.
+      const modelCallOf = new Map(
+        (await store.collection('toolCalls').where('taskId', '==', task.id).get()).docs.map(
+          (doc) => {
+            const row = decodeRecord<{ id: string; decision: { modelToolCallId?: string } }>(
+              doc.data(),
+            );
+            return [row.id, row.decision?.modelToolCallId] as const;
+          },
+        ),
+      );
+      const first = approvalRows.find(
+        (row) => modelCallOf.get(row.toolCallId) === calls[0]?.toolCallId,
+      );
+      const second = approvalRows.find(
+        (row) => modelCallOf.get(row.toolCallId) === calls[1]?.toolCallId,
+      );
+      if (!first || !second) throw new Error('expected both approval rows');
+
+      await persistence.approvals.resolve({
+        approvalId: second.id,
+        decision: 'approved',
+        via: 'web',
+        deferNotification: true,
+      });
+      const beforeBudgetReset = decodeRecord<TestTask>(
+        (await store.doc('tasks', task.id).get()).data(),
+      );
+      expect(
+        (beforeBudgetReset.state as { pendingApprovals?: unknown[] }).pendingApprovals,
+      ).toHaveLength(2);
+
+      await store.doc('tasks', task.id).update({ runAfter: new Date(Date.now() - 1000) });
+      expect((await executeTask(deps, task.id)).outcome).toBe('parked');
+      const stillPending = await approvalsFor();
+      expect(stillPending.find((row) => row.id === first.id)?.status).toBe('pending');
+      expect(stillPending.find((row) => row.id === second.id)?.status).toBe('approved');
+      const secondCallId = calls[1]?.toolCallId;
+      if (!secondCallId) throw new Error('missing second approval call');
+      expect(effects.has(secondCallId)).toBe(false);
+
+      await persistence.approvals.resolve({
+        approvalId: first.id,
+        decision: 'approved',
+        via: 'web',
+        deferNotification: true,
+      });
+      await store.doc('tasks', task.id).update({ runAfter: new Date(Date.now() - 1000) });
+      expect((await executeTask(deps, task.id)).outcome).toBe('done');
+      expect([...effects.entries()].sort()).toEqual(
+        calls.map((call) => [call.toolCallId, 1]).sort(),
+      );
+      expect(scripted.terminalRequests[0]?.sort()).toEqual(
+        calls.map((call) => call.toolCallId).sort(),
+      );
+    });
+
+    it('settles a job result and prior approval before requesting the model again', async () => {
+      const task = await createTask();
+      const prefix = `fs-r1-job-${randomUUID().slice(0, 8)}`;
+      const calls: MatrixCall[] = [
+        {
+          toolCallId: `${prefix}-effect`,
+          toolName: 'r1.effect',
+          input: { effectId: `${prefix}-effect` },
+        },
+        {
+          toolCallId: `${prefix}-approval`,
+          toolName: 'r1.approval',
+          input: { effectId: `${prefix}-approval` },
+        },
+        {
+          toolCallId: `${prefix}-job`,
+          toolName: 'r1.job',
+          input: { goal: 'read the public status page' },
+        },
+      ];
+      const effects = new Map<string, number>();
+      const registry = new ToolRegistry();
+      registry.register({
+        name: 'r1.effect',
+        description: 'A deterministic local effect receipt for the R1 job regression.',
+        inputSchema: z.object({ effectId: z.string() }),
+        risk: 'autonomous',
+        acceptsUntrustedInput: true,
+        execute: async (_args, context) => {
+          const id = context.execution?.modelToolCallId ?? 'missing';
+          effects.set(id, (effects.get(id) ?? 0) + 1);
+          return { effectId: id, completed: true };
+        },
+      });
+      registry.register(
+        {
+          name: 'r1.approval',
+          description: 'An approval-gated local effect before the async job.',
+          inputSchema: z.object({ effectId: z.string() }),
+          risk: 'approval',
+          acceptsUntrustedInput: true,
+          approvalSummary: () => 'approve the local action',
+          execute: async (_args, context) => {
+            const id = context.execution?.modelToolCallId ?? 'missing';
+            effects.set(id, (effects.get(id) ?? 0) + 1);
+            return { effectId: id, completed: true };
+          },
+        },
+        { outwardFacing: true },
+      );
+      let callbackToken = '';
+      registry.register({
+        name: 'r1.job',
+        description: 'A fake staged async job used to exercise the durable executor path.',
+        inputSchema: z.object({ goal: z.string() }),
+        risk: 'autonomous',
+        acceptsUntrustedInput: true,
+        execute: async (_args, context) => {
+          callbackToken = randomUUID();
+          const pending = {
+            pending: 'browser_job_pending',
+            callbackToken,
+            timeoutAt: new Date(Date.now() + 60_000).toISOString(),
+          };
+          if (!context.execution || !context.stageBrowserJob)
+            throw new Error('Firestore job tool lacks durable staging context');
+          await context.stageBrowserJob({ ...context.execution, pending });
+          return pending;
+        },
+      });
+      const dispatcher = new ToolDispatcher(
+        unavailableDb,
+        registry,
+        persistence.toolExecution,
+        persistence.costs,
+        persistence.approvals,
+        persistence.approvalPolicies,
+      );
+      const scripted = scriptedRouter(calls);
+      const deps = baseDeps(scripted.router, dispatcher);
+
+      expect((await executeTask(deps, task.id)).outcome).toBe('parked');
+      const effectCallId = calls[0]?.toolCallId;
+      if (!effectCallId) throw new Error('missing effect call');
+      expect(effects.get(effectCallId)).toBe(1);
+      const approvalsFor = async () =>
+        (await store.collection('approvals').where('taskId', '==', task.id).get()).docs.map((doc) =>
+          decodeRecord<{ id: string; status: string }>(doc.data()),
+        );
+      const pendingApprovals = await approvalsFor();
+      expect(pendingApprovals).toHaveLength(1);
+      expect(pendingApprovals[0]?.status).toBe('pending');
+      expect(scripted.getStepCalls()).toBe(1);
+
+      const callback = await recordBrowserJobResult(persistence.executionJobs, {
+        taskId: task.id,
+        token: callbackToken,
+        result: { ok: true, goal: 'read the public status page', outputs: [], screenshots: [] },
+      });
+      expect(callback.ok).toBe(true);
+      expect((await executeTask(deps, task.id)).outcome).toBe('parked');
+      const [approval] = await approvalsFor();
+      if (!approval) throw new Error('missing staged approval');
+      await persistence.approvals.resolve({
+        approvalId: approval.id,
+        decision: 'approved',
+        via: 'web',
+        deferNotification: true,
+      });
+      expect((await executeTask(deps, task.id)).outcome).toBe('done');
+
+      const rows = (
+        await store.collection('toolCalls').where('taskId', '==', task.id).get()
+      ).docs.map((doc) =>
+        decodeRecord<{ result: unknown; decision: { modelToolCallId?: string } | null }>(
+          doc.data(),
+        ),
+      );
+      const byModelId = new Map(rows.map((row) => [row.decision?.modelToolCallId ?? '', row]));
+      expect([...byModelId.keys()].sort()).toEqual(calls.map((call) => call.toolCallId).sort());
+      const jobCallId = calls[2]?.toolCallId;
+      const approvalCallId = calls[1]?.toolCallId;
+      if (!jobCallId || !approvalCallId) throw new Error('missing mixed job call');
+      expect(byModelId.get(jobCallId)?.result).toMatchObject({ ok: true });
+      expect(effects.get(effectCallId)).toBe(1);
+      expect(effects.get(approvalCallId)).toBe(1);
+      expect(scripted.getStepCalls()).toBe(2);
+      expect(scripted.terminalRequests[0]?.sort()).toEqual(
+        calls.map((call) => call.toolCallId).sort(),
+      );
+    });
 
     it('keeps later calls queued through an early wake, then resumes after job timeout', async () => {
       const task = await createTask();
