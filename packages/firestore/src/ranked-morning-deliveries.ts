@@ -1,14 +1,14 @@
 import {
-  birthdayStackLeadMomentKey,
   briefingMessageKey,
   commitmentDigestMomentKey,
   commitmentDueMomentKey,
   INVITATION_REMINDER_LIMIT,
-  MAX_MORNING_STACK_CARDS,
   momentReceiptId,
+  morningBirthdayKey,
   ownerLocalDay,
   type PulseDeliveryClaim,
   type Records,
+  savedMorningStackParts,
   scheduledBriefingIdentity,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
@@ -46,19 +46,7 @@ export function matchesEncodedBriefingMomentId(
   );
 }
 
-type Child = {
-  id?: unknown;
-  kind?: unknown;
-  category?: unknown;
-  startsAt?: unknown;
-  weatherImpact?: { phase?: unknown; occurrence?: unknown };
-  occasionReminder?: { stage?: unknown; occasionId?: unknown; occurrence?: unknown };
-};
-
-type BriefingPart = {
-  type?: unknown;
-  data?: Child & { morningStackCount?: unknown; timeZone?: unknown; sections?: unknown };
-};
+type Child = NonNullable<ReturnType<typeof savedMorningStackParts>>['cards'][number];
 
 function attentionOccurrenceKeys(sections: unknown, title: string): string[] {
   if (!Array.isArray(sections)) return [];
@@ -72,50 +60,14 @@ function attentionOccurrenceKeys(sections: unknown, title: string): string[] {
 }
 
 export function rankedMorningStack(message: RankedMorningMessage) {
-  if (
-    !message.taskId ||
-    message.id !== briefingMessageKey(message.taskId) ||
-    !Array.isArray(message.parts)
-  )
-    return null;
-  const parts = message.parts as (BriefingPart | null)[];
-  // Firestore omits the text part when there is no plain-text body.
-  const offset = parts[0]?.type === 'text' ? 1 : 0;
-  const envelope = parts[offset];
-  const storedCount = envelope?.data?.morningStackCount;
-  const count = storedCount === undefined ? 0 : storedCount;
-  const timeZone = envelope?.data?.timeZone;
-  if (
-    envelope?.type !== 'data-card' ||
-    envelope.data?.kind !== 'briefing' ||
-    envelope.data.id !== `briefing-${message.taskId}` ||
-    typeof count !== 'number' ||
-    !Number.isInteger(count) ||
-    count < 0 ||
-    count > MAX_MORNING_STACK_CARDS ||
-    typeof timeZone !== 'string' ||
-    !timeZone ||
-    parts.some(
-      (part, index) =>
-        index !== offset && part?.type === 'data-card' && part.data?.kind === 'briefing',
-    )
-  )
-    return null;
-
-  const cards = parts.slice(offset + 1, offset + 1 + count).flatMap((part) => {
-    const card = part?.data;
-    return part?.type === 'data-card' &&
-      card?.kind === 'proactive-alert' &&
-      typeof card.id === 'string' &&
-      card.id
-      ? [{ ...card, id: card.id }]
-      : [];
-  });
-  if (cards.length !== count) return null;
+  if (!message.taskId || message.id !== briefingMessageKey(message.taskId)) return null;
+  const stack = savedMorningStackParts(message.parts, message.taskId);
+  if (!stack) return null;
+  const { cards, timeZone, sections } = stack;
   const invitationKeys = [
     ...new Set([
       ...cards.filter(({ category }) => category === 'invitation').map(({ id }) => id),
-      ...attentionOccurrenceKeys(envelope.data.sections, 'RSVP reminders'),
+      ...attentionOccurrenceKeys(sections, 'RSVP reminders'),
     ]),
   ].filter((key) =>
     /^rsvp-pending:(?:first:[a-f0-9]{64}|deadline:[a-f0-9]{64}:\d{4}-\d{2}-\d{2})$/.test(key),
@@ -124,7 +76,7 @@ export function rankedMorningStack(message: RankedMorningMessage) {
     cards,
     timeZone,
     invitationKeys: invitationKeys.length <= INVITATION_REMINDER_LIMIT ? invitationKeys : [],
-    schoolKeys: attentionOccurrenceKeys(envelope.data.sections, 'School deadlines'),
+    schoolKeys: attentionOccurrenceKeys(sections, 'School deadlines'),
   };
 }
 
@@ -184,19 +136,23 @@ function weatherClaim(card: Child, key: string, at: Date, timeZone: string) {
   return { kind: 'weather-impact', momentKey: key, hasSavedNotice };
 }
 
-function birthdayLeadKind(card: Child, key: string) {
+function birthdayReminderKind(card: Child, key: string) {
   if (card.category !== 'occasion') return null;
   const { stage, occasionId, occurrence } = card.occasionReminder ?? {};
   if (
-    (stage !== 'order' && stage !== 'ship-ahead') ||
+    (stage !== 'order' &&
+      stage !== 'ship-ahead' &&
+      stage !== 'ship' &&
+      stage !== 'prepare' &&
+      stage !== 'wish') ||
     typeof occasionId !== 'string' ||
     !occasionId ||
     typeof occurrence !== 'string' ||
     !/^\d{4}-\d{2}-\d{2}$/.test(occurrence) ||
-    key !== birthdayStackLeadMomentKey({ stage, occasionId, occurrence })
+    key !== morningBirthdayKey({ stage, occasionId, occurrence })
   )
     return null;
-  return stage === 'order' ? 'occasion-lead' : 'gift-ship-by';
+  return stage === 'ship' || stage === 'ship-ahead' ? 'gift-ship-by' : 'occasion-lead';
 }
 
 export async function readRankedMorningDeliveryClaims(
@@ -245,7 +201,7 @@ export async function readRankedMorningDeliveryClaims(
       if (key.startsWith('weather-impact:morning:'))
         return weatherClaim(card, key, at, stack.timeZone);
 
-      const birthdayKind = birthdayLeadKind(card, key);
+      const birthdayKind = birthdayReminderKind(card, key);
       if (birthdayKind)
         return {
           kind: birthdayKind,
@@ -257,8 +213,7 @@ export async function readRankedMorningDeliveryClaims(
         const kind = key.startsWith('morning-school-pickup:')
           ? 'morning-school-pickup'
           : 'morning-school-care';
-        // The child key is opaque. The saved source fields cannot rederive it.
-        return { kind, momentKey: key, hasSavedNotice: false };
+        return { kind, momentKey: key, hasSavedNotice: await matchesSavedReceipt(key) };
       }
 
       const commitment =

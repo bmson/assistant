@@ -62,6 +62,58 @@ export interface OwnerNoticeRepository {
 
 export const MAX_MORNING_STACK_CARDS = 7;
 
+type MorningStackPart = {
+  type?: unknown;
+  data?: {
+    id?: unknown;
+    kind?: unknown;
+    category?: unknown;
+    startsAt?: unknown;
+    weatherImpact?: { phase?: unknown; occurrence?: unknown };
+    occasionReminder?: { stage?: unknown; occasionId?: unknown; occurrence?: unknown };
+    morningStackCount?: unknown;
+    timeZone?: unknown;
+    sections?: unknown;
+  };
+};
+
+/** Read only the selected children, before any supporting cards outside the ranked stack. */
+export function savedMorningStackParts(parts: unknown, taskId: string) {
+  if (!Array.isArray(parts)) return null;
+  const input = parts as (MorningStackPart | null)[];
+  const offset = input[0]?.type === 'text' ? 1 : 0;
+  const envelope = input[offset];
+  const storedCount = envelope?.data?.morningStackCount;
+  const count = storedCount === undefined ? 0 : storedCount;
+  const timeZone = envelope?.data?.timeZone;
+  if (
+    envelope?.type !== 'data-card' ||
+    envelope.data?.kind !== 'briefing' ||
+    envelope.data.id !== `briefing-${taskId}` ||
+    typeof count !== 'number' ||
+    !Number.isInteger(count) ||
+    count < 0 ||
+    count > MAX_MORNING_STACK_CARDS ||
+    typeof timeZone !== 'string' ||
+    !timeZone ||
+    input.some(
+      (part, index) =>
+        index !== offset && part?.type === 'data-card' && part.data?.kind === 'briefing',
+    )
+  )
+    return null;
+  const cards = input.slice(offset + 1, offset + 1 + count).flatMap((part) => {
+    const card = part?.data;
+    return part?.type === 'data-card' &&
+      card?.kind === 'proactive-alert' &&
+      typeof card.id === 'string' &&
+      card.id
+      ? [{ ...card, id: card.id }]
+      : [];
+  });
+  return cards.length === count ? { cards, timeZone, sections: envelope.data.sections } : null;
+}
+
 export function validateMorningCalendarLeadKeys(input: OwnerNoticeDecisionFenceInput): string[] {
   const keys = [...new Set(input.morningCalendarLeadKeys)];
   if (
@@ -109,8 +161,8 @@ export interface OwnerNoticeDecisionFenceInput {
   giftThankYou?: GiftThankYouReference;
   groundedBill?: { bill: GroundedBill; window: GroundedBillWindow };
   invitationReminders?: { slot: InvitationReminderSlot; items: readonly InvitationReminder[] };
-  schoolPickups?: readonly BriefingSchoolPickupPublication[];
-  schoolCare?: readonly BriefingSchoolCarePublication[];
+  schoolPickups?: readonly (BriefingSchoolPickupPublication & { rankedMomentKey?: string })[];
+  schoolCare?: readonly (BriefingSchoolCarePublication & { rankedMomentKey?: string })[];
   householdHandoff?: HouseholdHandoffPublication;
 }
 
