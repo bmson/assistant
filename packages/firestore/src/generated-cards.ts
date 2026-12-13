@@ -213,9 +213,6 @@ export class FirestoreGeneratedCardRepository implements GeneratedCardRepository
           version: 1,
           cardId: card.id,
           spec: input.spec,
-          ...(emailPublication && input.emailCompositionCost
-            ? { emailCompositionCost: input.emailCompositionCost }
-            : {}),
         };
         tx.set(keyRef, {
           agentId: input.agentId,
@@ -224,7 +221,15 @@ export class FirestoreGeneratedCardRepository implements GeneratedCardRepository
           createdAt: now,
         });
         tx.create(cardRef, encodeRecord(card));
-        tx.create(revisionRef, encodeRecord(revision));
+        tx.create(
+          revisionRef,
+          encodeRecord({
+            ...revision,
+            ...(emailPublication && input.emailCompositionCost
+              ? { emailCompositionCost: input.emailCompositionCost }
+              : {}),
+          }),
+        );
         return { card, revision };
       }
 
