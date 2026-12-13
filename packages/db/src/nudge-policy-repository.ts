@@ -210,7 +210,9 @@ export function postgresPulsePhoneHoldClaims(db: Db): ReadPulsePhoneHoldClaims {
           rows.length < limit && rows.some(({ channel }) => channel.startsWith('curiosity-nudge:'))
             ? await postgresCuriosityPublications(tx, agentId, since, until)
             : [];
-        const byPolicy = new Map(curiosity.map(({ policyId, ...moment }) => [policyId, moment]));
+        const byPolicy = new Map(
+          curiosity.map(({ policyId, momentKey, kind }) => [policyId, { momentKey, kind }]),
+        );
         return rows.map(({ channel, ...row }) => ({
           ...row,
           moment:
