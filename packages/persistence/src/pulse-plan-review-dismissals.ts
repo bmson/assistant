@@ -1,3 +1,10 @@
+import {
+  birthdayGiftPlanOrigin,
+  birthdayGiftReceipt,
+  storedBirthdayGiftReference,
+} from './birthday-gift-idea.js';
+import { briefingMessageKey, isScheduledMorningStackActivityTask } from './briefing.js';
+import { savedMorningStackParts } from './notifications.js';
 import type { Records } from './records.js';
 
 export const planReviewMomentKind = 'situation-change';
@@ -112,4 +119,143 @@ export function countPlanReviewDismissals(
     if (notices.values().next().value === 'dismissed') dismissed++;
   }
   return { eligible, dismissed };
+}
+
+export const scheduledSuggestionKinds = {
+  'household-handoff': 'Household driving handoffs',
+  'birthday-gift-plan': 'Birthday gift plans',
+} as const;
+
+type ScheduledSuggestionKind = keyof typeof scheduledSuggestionKinds;
+export type ReadScheduledSuggestionDismissals = (
+  agentId: string,
+  asOf: Date,
+) => Promise<(PlanReviewDismissals & { kind: ScheduledSuggestionKind })[]>;
+
+interface ScheduledSuggestionTarget {
+  kind: ScheduledSuggestionKind;
+  suggestionId: string;
+  sourceRef: string;
+}
+
+const suggestionIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** The publisher attaches freshly created proposals alongside the saved briefing. */
+export function scheduledSuggestionTargets(parts: unknown, taskId: string, agentId: string) {
+  if (!Array.isArray(parts) || !savedMorningStackParts(parts, taskId)) return [];
+  const gift = storedBirthdayGiftReference(parts);
+  const proposals = parts.flatMap((part): ScheduledSuggestionTarget[] => {
+    const id = part?.suggestionId;
+    if (part?.type !== 'suggestion' || typeof id !== 'string' || !suggestionIdPattern.test(id))
+      return [];
+    if (part.birthdayGiftPlan === true)
+      return gift
+        ? [
+            {
+              kind: 'birthday-gift-plan',
+              suggestionId: id,
+              sourceRef: birthdayGiftReceipt(agentId, gift),
+            },
+          ]
+        : [];
+    const card = part.contextCard;
+    return card?.kind === 'proactive-alert' &&
+      typeof card.id === 'string' &&
+      /^household-handoff:[a-f0-9]{64}$/.test(card.id)
+      ? [{ kind: 'household-handoff', suggestionId: id, sourceRef: card.id }]
+      : [];
+  });
+  return proposals.filter(
+    (target) =>
+      proposals.filter(
+        (other) => other.kind === target.kind || other.suggestionId === target.suggestionId,
+      ).length === 1,
+  );
+}
+
+type ScheduledSuggestionMessage = Pick<
+  Records['messages'],
+  | 'id'
+  | 'taskId'
+  | 'channelMessageId'
+  | 'conversationId'
+  | 'role'
+  | 'origin'
+  | 'hiddenAt'
+  | 'createdAt'
+>;
+
+export function isScheduledSuggestionMessage(
+  message: ScheduledSuggestionMessage,
+  task: Parameters<typeof isScheduledMorningStackActivityTask>[0],
+  agentId: string,
+) {
+  const key = briefingMessageKey(task.id);
+  return (
+    message.taskId === task.id &&
+    task.agentId === agentId &&
+    isScheduledMorningStackActivityTask(task) &&
+    (message.id === key || message.channelMessageId === key) &&
+    message.role === 'assistant' &&
+    message.origin === 'assistant' &&
+    message.hiddenAt == null &&
+    message.createdAt instanceof Date
+  );
+}
+
+export function scheduledSuggestionDisposition(
+  target: ScheduledSuggestionTarget,
+  message: ScheduledSuggestionMessage,
+  agentId: string,
+  suggestion: Pick<
+    Records['suggestions'],
+    | 'id'
+    | 'agentId'
+    | 'conversationId'
+    | 'status'
+    | 'origin'
+    | 'sourceRef'
+    | 'createdAt'
+    | 'updatedAt'
+  >,
+  asOf: Date,
+  giftReceipt?: Pick<Records['maintenanceCursors'], 'name' | 'cursor'>,
+) {
+  const gift = target.kind === 'birthday-gift-plan';
+  if (
+    suggestion.id !== target.suggestionId ||
+    suggestion.agentId !== agentId ||
+    suggestion.conversationId !== message.conversationId ||
+    suggestion.origin !== (gift ? birthdayGiftPlanOrigin : 'household_handoff') ||
+    suggestion.sourceRef !== target.sourceRef ||
+    !(suggestion.createdAt instanceof Date) ||
+    +suggestion.createdAt > +message.createdAt ||
+    (message.taskId &&
+      message.id === briefingMessageKey(message.taskId) &&
+      +suggestion.createdAt !== +message.createdAt) ||
+    (gift && (giftReceipt?.name !== target.sourceRef || giftReceipt.cursor !== message.id))
+  )
+    return [];
+  const dismissed =
+    suggestion.status === 'dismissed' &&
+    suggestion.updatedAt instanceof Date &&
+    suggestion.updatedAt >= message.createdAt &&
+    suggestion.updatedAt < asOf;
+  return [
+    {
+      kind: target.kind,
+      momentKey: target.sourceRef,
+      messageId: message.id,
+      status: dismissed ? 'dismissed' : 'other',
+    },
+  ];
+}
+
+export function countScheduledSuggestionDismissals(
+  links: ReturnType<typeof scheduledSuggestionDisposition>,
+) {
+  return (Object.keys(scheduledSuggestionKinds) as ScheduledSuggestionKind[]).map((kind) => ({
+    kind,
+    ...countPlanReviewDismissals(links.filter((link) => link.kind === kind)),
+  }));
 }
