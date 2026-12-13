@@ -1,5 +1,7 @@
 import {
   countPlanReviewDismissals,
+  countScheduledSuggestionDismissals,
+  isScheduledSuggestionMessage,
   mailActionKeyPrefix,
   matchesPlanReviewSuggestion,
   planningSuggestionCategory,
@@ -8,10 +10,20 @@ import {
   planReviewMomentKind,
   planReviewReadLimit,
   type ReadPlanReviewDismissals,
+  type ReadScheduledSuggestionDismissals,
+  scheduledSuggestionDisposition,
+  scheduledSuggestionTargets,
 } from '@assistant/persistence';
-import { and, eq, gte, isNull, lt, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
-import { conversations, messages, proactiveMoments, suggestions } from './schema.js';
+import {
+  conversations,
+  maintenanceCursors,
+  messages,
+  proactiveMoments,
+  suggestions,
+  tasks,
+} from './schema.js';
 
 export function postgresPlanReviewDismissals(db: Db): ReadPlanReviewDismissals {
   return async (agentId, asOf, kind = planReviewMomentKind) => {
@@ -102,4 +114,82 @@ export function postgresPlanReviewDismissals(db: Db): ReadPlanReviewDismissals {
       ),
     );
   };
+}
+
+export function postgresScheduledSuggestionDismissals(db: Db): ReadScheduledSuggestionDismissals {
+  return (agentId, asOf) =>
+    db.transaction(
+      async (tx) => {
+        const candidates = await tx
+          .select({ message: messages, task: tasks })
+          .from(messages)
+          .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+          .innerJoin(tasks, eq(tasks.id, messages.taskId))
+          .where(
+            and(
+              eq(conversations.agentId, agentId),
+              eq(conversations.channel, 'chat'),
+              eq(tasks.agentId, agentId),
+              eq(tasks.type, 'scheduled'),
+              eq(messages.role, 'assistant'),
+              eq(messages.origin, 'assistant'),
+              isNull(messages.hiddenAt),
+              gte(messages.createdAt, planReviewDeliveryStart(asOf)),
+              lt(messages.createdAt, asOf),
+              sql`${messages.channelMessageId} = 'briefing:' || ${tasks.id}::text`,
+              sql`${messages.parts} @> '[{"type":"suggestion"}]'::jsonb`,
+            ),
+          )
+          .limit(planReviewReadLimit + 1);
+        if (candidates.length > planReviewReadLimit)
+          throw new Error('Scheduled suggestion read exceeded its bound');
+        const targets = candidates.flatMap(({ message, task }) =>
+          isScheduledSuggestionMessage(message, task, agentId)
+            ? scheduledSuggestionTargets(message.parts, task.id, agentId).map((target) => ({
+                target,
+                message,
+              }))
+            : [],
+        );
+        if (!targets.length) return countScheduledSuggestionDismissals([]);
+        const gifts = targets.flatMap(({ target }) =>
+          target.kind === 'birthday-gift-plan' ? [target.sourceRef] : [],
+        );
+        const [rows, receipts] = await Promise.all([
+          tx
+            .select()
+            .from(suggestions)
+            .where(
+              and(
+                eq(suggestions.agentId, agentId),
+                inArray(
+                  suggestions.id,
+                  targets.map(({ target }) => target.suggestionId),
+                ),
+              ),
+            ),
+          gifts.length
+            ? tx.select().from(maintenanceCursors).where(inArray(maintenanceCursors.name, gifts))
+            : [],
+        ]);
+        const byId = new Map(rows.map((row) => [row.id, row]));
+        const bySource = new Map(receipts.map((row) => [row.name, row]));
+        return countScheduledSuggestionDismissals(
+          targets.flatMap(({ message, target }) => {
+            const suggestion = byId.get(target.suggestionId);
+            return suggestion
+              ? scheduledSuggestionDisposition(
+                  target,
+                  message,
+                  agentId,
+                  suggestion,
+                  asOf,
+                  bySource.get(target.sourceRef),
+                )
+              : [];
+          }),
+        );
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' },
+    );
 }

@@ -8,6 +8,7 @@ import {
   profileMemoryCommands,
   reviewFamilyOccasions,
 } from '@assistant/application/profile';
+import { decideSuggestion, snoozeSuggestionUntil } from '@assistant/application/suggestions';
 import { resetConfigForTest } from '@assistant/config';
 import { runBriefing } from '@assistant/core';
 import { listSituationPacks } from '@assistant/core/situations';
@@ -20,12 +21,15 @@ import {
   createPostgresApplicationChatPersistence,
   createPostgresExecutionPersistence,
   createPostgresFamilyOccasionWriter,
+  createPostgresHouseholdHandoffRepository,
   createPostgresProfilePeopleReadRepository,
   createPostgresScheduleRepository,
   type Db,
   maintenanceCursors,
   memories,
+  messages,
   occasions,
+  postgresScheduledSuggestionDismissals,
   readPostgresSavedBriefing,
   schedules,
   setPostgresSchoolDeadlinePreference,
@@ -34,6 +38,7 @@ import {
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
+  createFirestoreHouseholdHandoffRepository,
   createFirestoreProfileMemoryCommandPersistence,
   embeddingSpaceKey,
   FirestoreApplicationChatPersistence,
@@ -46,6 +51,7 @@ import {
   FirestoreSuggestionDecisionRepository,
   firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
+  firestoreScheduledSuggestionDismissals,
   readFirestoreSavedBriefing,
   setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
@@ -62,6 +68,7 @@ import {
   parseGiftThankYouReference,
   type Records,
   savedMorningStackParts,
+  scheduledSuggestionTargets,
 } from '@assistant/persistence';
 import { registerSituationTools, ToolDispatcher, ToolRegistry } from '@assistant/tools';
 import { and, eq } from 'drizzle-orm';
@@ -281,6 +288,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const run = (
           task: Pick<Records['tasks'], 'id' | 'trigger'>,
           beforePublication?: () => Promise<void>,
+          overrides?: Pick<
+            Parameters<typeof runBriefing>[0],
+            'householdAgendaReader' | 'householdHandoffReader'
+          >,
         ) =>
           runBriefing(
             {
@@ -288,6 +299,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
               persistence: makeRuntime(),
               notifyOwner: phone,
               router: { object: draft } as unknown as Parameters<typeof runBriefing>[0]['router'],
+              ...overrides,
               ...(beforePublication
                 ? {
                     heartbeat: beforePublication,
@@ -529,6 +541,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(await runScheduleBatch(repo, zone, { now })).toEqual([]);
         expect(phone).not.toHaveBeenCalled();
         expect(draft).not.toHaveBeenCalled();
+        const readDismissals = store
+          ? firestoreScheduledSuggestionDismissals(store)
+          : postgresScheduledSuggestionDismissals(db);
+        const dismissals = () => readDismissals(ownerId, new Date(+now + 1));
         const artPlan = await parkPack(artSaved.proposal);
         expect(await packs()).toEqual([]);
         const approved = await artPlan.approve();
@@ -779,6 +795,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
             ),
           );
         const birdPlan = await parkPack(birds.proposal);
+        expect(await dismissals()).toContainEqual({
+          kind: 'birthday-gift-plan',
+          eligible: 1,
+          dismissed: 0,
+        });
         expect(await packs()).toHaveLength(1);
         const lateOptOut = await note(bird.contactId, 'For 2032, no gifts.');
         const reopenMixed = async () => {
@@ -958,7 +979,99 @@ for (const driver of ['postgres', 'firestore'] as const) {
           sourceText: evidenceQuote,
           observedAt: now,
         });
-        expect((await run(nextYear)).outcome?.kind).toBe('delivered');
+        const handoffs = store
+          ? createFirestoreHouseholdHandoffRepository(store)
+          : createPostgresHouseholdHandoffRepository(db);
+        const agenda = (day: string) => {
+          const first = {
+            calendarId: 'fixture-household',
+            eventId: 'library',
+            subjectId: 'child-a',
+            start: `${day}T20:00:00Z`,
+            end: `${day}T21:00:00Z`,
+            destination: 'Fixture library',
+          };
+          const second = {
+            calendarId: 'fixture-household',
+            eventId: 'practice',
+            subjectId: 'child-b',
+            start: `${day}T20:30:00Z`,
+            end: `${day}T21:30:00Z`,
+            destination: 'Fixture sports hall',
+          };
+          return {
+            first,
+            second,
+            events: [first, second].map((event) => ({
+              ...event,
+              calendar: 'Household fixture',
+              summary: event.eventId,
+              location: event.destination,
+              status: 'confirmed',
+              allDay: false,
+              blocksTime: true,
+              subjectAttribution: {
+                state: 'attributed',
+                people: [{ id: event.subjectId, label: event.subjectId }],
+                basis: ['calendar'],
+              },
+            })),
+          };
+        };
+        const plan = async (day: string, previous: string | null) => {
+          const { first, second, events } = agenda(day);
+          const revision = randomUUID();
+          const deadline = new Date(first.start);
+          const revisionKey = createHash('sha256').update(revision).digest('hex');
+          expect(
+            await handoffs.change(previous, {
+              agentId: ownerId,
+              revision,
+              plan: {
+                id: randomUUID(),
+                connectionId: randomUUID(),
+                ownerContactId: 'fixture-owner',
+                recipientId: 'fixture-driver',
+                recipientEmail: 'driver@example.test',
+                recipientPhone: '+12025550101',
+                ownerCalendarIds: [first.calendarId],
+                ownerOrigin: 'Fixture owner origin',
+                keeps: first,
+                currentlyCovers: second,
+                availabilityStart: `${day}T19:00:00Z`,
+                availabilityEnd: `${day}T22:00:00Z`,
+                sharing: { googleSubject: 'fixture-driver', tripOrigin: 'Fixture driver origin' },
+              },
+            }),
+          ).toBe(true);
+          const evidence = {
+            kind: 'proposal' as const,
+            revision: revisionKey,
+            planRevision: revision,
+            deadline,
+            summary: 'Can the other driver cover practice?',
+            actionLabel: 'Review text',
+            draft: { to: '+12025550101', body: 'Can you cover practice?' },
+            details: [{ label: 'Practice', value: 'Fixture sports hall' }],
+          };
+          return { revision, evidence, events };
+        };
+        const household = await plan('2032-12-20', null);
+        expect(
+          (
+            await run(nextYear, undefined, {
+              householdAgendaReader: async () => ({
+                householdCalendarSelection: true,
+                complete: true,
+                events: household.events,
+              }),
+              householdHandoffReader: async () => ({
+                ...household.evidence,
+                isPublicationCurrent: async () => true,
+              }),
+            })
+          ).outcome?.kind,
+        ).toBe('delivered');
         const again = await readback(nextYear.id, {
           idea: 'A pocket bird guide',
           person: 'Robin Fixture',
@@ -966,6 +1079,50 @@ for (const driver of ['postgres', 'firestore'] as const) {
           birthday: '2033-01-10',
         });
         expect(again.key).not.toBe(birds.key);
+        const target = scheduledSuggestionTargets(again.savedParts, nextYear.id, ownerId);
+        const handoff = target.find(({ kind }) => kind === 'household-handoff');
+        const giftPlan = target.find(({ kind }) => kind === 'birthday-gift-plan');
+        if (!handoff || !giftPlan) throw new Error('Both saved briefing decisions are required');
+        const initial = [
+          { kind: 'household-handoff', eligible: 1, dismissed: 0 },
+          { kind: 'birthday-gift-plan', eligible: 1, dismissed: 0 },
+        ];
+        expect(await dismissals()).toEqual(initial);
+        const suggest = store ? new FirestoreSuggestionDecisionRepository(store, ownerId) : null;
+        const dismiss = (id: string) =>
+          suggest ? suggest.decide(id, 'dismissed', now) : decideSuggestion(db, id, 'dismissed');
+        setClock(new Date(+now + 60_000).toISOString());
+        expect(
+          await (suggest
+            ? suggest.decide(giftPlan.suggestionId, 'snoozed', now)
+            : snoozeSuggestionUntil(db, giftPlan.suggestionId)),
+        ).toMatchObject({ ok: true });
+        expect(await dismissals()).toEqual(initial);
+        for (const id of [handoff.suggestionId, giftPlan.suggestionId]) {
+          expect(await dismiss(id)).toMatchObject({ ok: true });
+          expect(await dismiss(id)).toMatchObject({ ok: true });
+        }
+        const approvedDismissals = initial.map((row) => ({ ...row, dismissed: 1 }));
+        expect(await dismissals()).toEqual(approvedDismissals);
+        expect(
+          (await readDismissals(randomUUID(), new Date(+now + 1))).map(({ eligible }) => eligible),
+        ).toEqual([0, 0]);
+        const savedMessageId = again.publication.messageId;
+        const hide = (hiddenAt: Date | null) =>
+          store
+            ? store.doc('messages', savedMessageId).update({ hiddenAt })
+            : db.update(messages).set({ hiddenAt }).where(eq(messages.id, savedMessageId));
+        await hide(now);
+        expect((await dismissals()).map(({ eligible }) => eligible)).toEqual([0, 0]);
+        await hide(null);
+        expect(await dismissals()).toEqual(approvedDismissals);
+        console.log(
+          'H3_SCHEDULED_SUGGESTION_DISMISSALS',
+          driver,
+          savedMessageId,
+          handoff.suggestionId,
+          giftPlan.suggestionId,
+        );
         expect(phone).toHaveBeenCalledTimes(1);
         expect(JSON.stringify(phone.mock.calls)).toContain('1 security notice');
         expect(JSON.stringify(phone.mock.calls)).not.toMatch(/gift|bird guide|Robin Fixture/u);
@@ -977,6 +1134,46 @@ for (const driver of ['postgres', 'firestore'] as const) {
           now,
         });
         expect(JSON.stringify(afterForget?.messages)).not.toContain('A pocket bird guide');
+        expect(
+          (await dismissals()).find(({ kind }) => kind === 'household-handoff')?.dismissed,
+        ).toBe(1);
+        const withdrawn = await fire('2032-12-21');
+        const changed = await plan('2032-12-21', household.revision);
+        let revoked = false;
+        await run(withdrawn, undefined, {
+          householdAgendaReader: async () => ({
+            householdCalendarSelection: true,
+            complete: true,
+            events: changed.events,
+          }),
+          householdHandoffReader: async () => ({
+            ...changed.evidence,
+            isPublicationCurrent: async () => {
+              revoked = await handoffs.change(changed.revision, {
+                agentId: ownerId,
+                revision: randomUUID(),
+                plan: null,
+              });
+              return true;
+            },
+          }),
+        });
+        expect(revoked).toBe(true);
+        const afterWithdrawal = store
+          ? await readFirestoreSavedBriefing(store, ownerId, withdrawn.id)
+          : await readPostgresSavedBriefing(db, ownerId, withdrawn.id);
+        if (afterWithdrawal) {
+          const [row] =
+            (await chat.listMessagesByIds(ownerId, afterWithdrawal.conversationId, [
+              afterWithdrawal.messageId,
+            ])) ?? [];
+          expect(scheduledSuggestionTargets(row?.parts, withdrawn.id, ownerId)).toEqual([]);
+        }
+        const afterWindow = await readDismissals(ownerId, new Date(+now + 120_000));
+        expect(afterWindow.map(({ eligible, dismissed }) => [eligible, dismissed])).toEqual([
+          [0, 0],
+          [0, 0],
+        ]);
         console.log(
           'D6_GIFT_READBACK',
           JSON.stringify({

@@ -404,13 +404,20 @@ export default async function TasksPage({
                 ? 'No linked suggestions in the last 24 hours.'
                 : `${planReview.dismissed} of ${planReview.eligible} dismissed among linked suggestions on cards delivered in the last 24 hours.`}
           </p>
-          {planReview?.otherKinds?.map(({ label, eligible, dismissed }) => (
-            <p key={label} className="mt-1 text-sm text-muted">
-              {eligible
-                ? `${label} · ${dismissed} of ${eligible} dismissed`
-                : `${label} · No linked suggestions in the last 24 hours.`}
+          {[...(planReview?.otherKinds ?? []), ...(planReview?.scheduledKinds ?? [])].map(
+            ({ label, eligible, dismissed }) => (
+              <p key={label} className="mt-1 text-sm text-muted">
+                {eligible
+                  ? `${label} · ${dismissed} of ${eligible} dismissed`
+                  : `${label} · No linked suggestions in the last 24 hours.`}
+              </p>
+            ),
+          )}
+          {planReview?.scheduledKinds === null ? (
+            <p className="mt-1 text-sm text-muted">
+              Morning Briefing suggestion counts are unavailable.
             </p>
-          ))}
+          ) : null}
         </section>
       ) : null}
 

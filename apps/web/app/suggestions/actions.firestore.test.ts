@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { resetConfigForTest } from '@assistant/config';
 import { createInstallationStore } from '@assistant/firestore';
+import {
+  birthdayGiftPartType,
+  birthdayGiftReceipt,
+  briefingMessageKey,
+  DAILY_BRIEFING,
+} from '@assistant/persistence';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ requireOwner: vi.fn(), sqlCalls: vi.fn() }));
@@ -78,6 +84,119 @@ describe.skipIf(!localEmulator)('Firestore web suggestion actions with PostgreSQ
     await store.db.terminate();
     vi.unstubAllEnvs();
     resetConfigForTest();
+  });
+
+  it('counts only exact dismissed suggestions from the saved Morning Briefing in Activity', async () => {
+    const { getActivityPlanReviewDismissals } = await import('@/lib/task-activity');
+    const now = new Date(Date.now() - 60_000);
+    const taskId = randomUUID();
+    const messageId = briefingMessageKey(taskId);
+    const id = randomUUID();
+    const giftId = randomUUID();
+    const occurrenceId = `schedule:morning-fixture:${now.toISOString()}`;
+    const handoffSource = `household-handoff:${'a'.repeat(64)}`;
+    const reference = {
+      contactId: randomUUID(),
+      occasionId: randomUUID(),
+      memoryId: randomUUID(),
+      contentHash: 'b'.repeat(64),
+      birthday: '2031-02-22',
+      due: '2031-02-01',
+    };
+    const giftSource = birthdayGiftReceipt(agentId, reference);
+    const linked = {
+      type: 'suggestion',
+      suggestionId: id,
+      contextCard: { kind: 'proactive-alert', id: handoffSource },
+    };
+    const parts = [
+      { type: 'data-card', data: { kind: 'briefing', id: `briefing-${taskId}`, timeZone: 'UTC' } },
+      linked,
+      { type: birthdayGiftPartType, data: reference },
+      { type: 'suggestion', suggestionId: giftId, birthdayGiftPlan: true },
+    ];
+    const suggestion = (suggestionId: string, origin: string, sourceRef: string) => ({
+      id: suggestionId,
+      agentId,
+      conversationId,
+      origin,
+      sourceRef,
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+      expiresAt: new Date(+now + 86_400_000),
+      acceptedTaskId: null,
+      snoozedUntil: null,
+    });
+    await Promise.all([
+      store.doc('tasks', taskId).set({
+        id: taskId,
+        agentId,
+        type: 'scheduled',
+        trust: 'assistant',
+        parentTaskId: null,
+        externalEventId: occurrenceId,
+        trigger: {
+          source: 'schedule',
+          externalEventId: occurrenceId,
+          payload: {
+            job: 'briefing.compose',
+            schedule: DAILY_BRIEFING,
+            scheduleId: 'morning-fixture',
+            occurrenceId,
+          },
+        },
+      }),
+      store.doc('messages', messageId).set({
+        id: messageId,
+        taskId,
+        conversationId,
+        role: 'assistant',
+        origin: 'assistant',
+        createdAt: now,
+        parts,
+      }),
+      store.doc('suggestions', id).set(suggestion(id, 'household_handoff', handoffSource)),
+      store.doc('suggestions', giftId).set(suggestion(giftId, 'birthday_gift_plan', giftSource)),
+      store
+        .doc('maintenanceCursors', giftSource)
+        .set({ name: giftSource, cursor: messageId, updatedAt: now }),
+    ]);
+    const counts = (handoff: number, gift: number) => [
+      { label: 'Household driving handoffs', eligible: 1, dismissed: handoff },
+      { label: 'Birthday gift plans', eligible: 1, dismissed: gift },
+    ];
+    const read = async () =>
+      (await getActivityPlanReviewDismissals(new Date(Date.now() + 1)))?.scheduledKinds;
+    try {
+      expect(await read()).toEqual(counts(0, 0));
+      expect(await actions.decideSuggestionInline(id, 'dismissed')).toEqual({ ok: true });
+      expect(await actions.decideSuggestionInline(id, 'dismissed')).toEqual({ ok: true });
+      expect(await read()).toEqual(counts(1, 0));
+      expect(await actions.decideSuggestionInline(giftId, 'dismissed')).toEqual({ ok: true });
+      expect(await read()).toEqual(counts(1, 1));
+      await store.doc('messages', messageId).update({ parts: [...parts, linked] });
+      expect(await read()).toEqual([
+        { label: 'Household driving handoffs', eligible: 0, dismissed: 0 },
+        counts(1, 1)[1],
+      ]);
+      await store.doc('messages', messageId).update({ parts });
+      await store.doc('maintenanceCursors', giftSource).update({ cursor: randomUUID() });
+      expect(await read()).toEqual([
+        counts(1, 1)[0],
+        { label: 'Birthday gift plans', eligible: 0, dismissed: 0 },
+      ]);
+      expect(mocks.requireOwner).toHaveBeenCalled();
+      expect(mocks.sqlCalls).not.toHaveBeenCalled();
+    } finally {
+      await Promise.all([
+        store.doc('tasks', taskId).delete(),
+        store.doc('messages', messageId).delete(),
+        store.doc('suggestions', id).delete(),
+        store.doc('suggestions', giftId).delete(),
+        store.doc('maintenanceCursors', giftSource).delete(),
+      ]);
+    }
   });
 
   it('answers both web controls without touching PostgreSQL', async () => {

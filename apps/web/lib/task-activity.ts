@@ -31,6 +31,7 @@ import {
   firestorePulseCardRatings,
   firestorePulsePhoneHoldClaims,
   firestoreSavedPulseDeliveryClaims,
+  firestoreScheduledSuggestionDismissals,
   readFirestoreMorningStackActivity,
   readFirestorePulseActivity,
 } from '@assistant/firestore';
@@ -44,7 +45,11 @@ import type {
   TaskActivityCommandOutcome,
   TaskDiscoveryInput,
 } from '@assistant/persistence';
-import { planningSuggestions, savedScheduledPublicationClaims } from '@assistant/persistence';
+import {
+  planningSuggestions,
+  savedScheduledPublicationClaims,
+  scheduledSuggestionKinds,
+} from '@assistant/persistence';
 import { readFirestoreProactivePublicationEvidence } from '@/lib/proactive-publication-evidence';
 import {
   getAgentIdentity,
@@ -162,16 +167,23 @@ export async function discoverTaskActivity(input: TaskDiscoveryInput) {
 export async function getActivityPlanReviewDismissals(asOf: Date) {
   try {
     const { id } = await getAgentIdentity();
-    const read = firestorePlanReviewDismissals(getFirestoreInstallationStore());
-    const [base, otherKinds] = await Promise.all([
+    const store = getFirestoreInstallationStore();
+    const read = firestorePlanReviewDismissals(store);
+    const [base, otherKinds, scheduled] = await Promise.all([
       read(id, asOf),
       Promise.all(
         (Object.keys(planningSuggestions) as (keyof typeof planningSuggestions)[]).map(
           async (kind) => ({ label: planningSuggestions[kind], ...(await read(id, asOf, kind)) }),
         ),
       ),
+      firestoreScheduledSuggestionDismissals(store)(id, asOf).catch(() => null),
     ]);
-    return { ...base, otherKinds };
+    const scheduledKinds =
+      scheduled?.map(({ kind, ...counts }) => ({
+        label: scheduledSuggestionKinds[kind],
+        ...counts,
+      })) ?? null;
+    return { ...base, otherKinds, scheduledKinds };
   } catch {
     return null;
   }
