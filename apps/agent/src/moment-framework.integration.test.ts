@@ -247,14 +247,14 @@ describe('D1 moment framework', () => {
             if (!occurrence) throw new Error('Missing ordinary scheduled Pulse occurrence');
             const task = await persistence.tasks.getTask(occurrence.taskId);
             if (!task) throw new Error('Missing scheduled Pulse task');
-            const runtime = {
+            const runtime: ExecutorDeps = {
               db,
               persistence,
-              router: {},
-              dispatcher: { toolDefs: () => [] },
+              router: {} as ExecutorDeps['router'],
+              dispatcher: { toolDefs: () => [] } as ExecutorDeps['dispatcher'],
               pulseConflictCalendarReader,
               notifyOwner,
-            } as ExecutorDeps;
+            };
             const result = await executeTask(runtime, task.id);
             expect(result.outcome, result.detail).toBe('done');
             return { task, summary: result.detail };
