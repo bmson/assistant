@@ -2,12 +2,16 @@ import {
   briefingCostMessageReadLimit,
   briefingCostPublication,
   briefingCostReadLimit,
+  briefingMessageKey,
   eveningNoModelDispatchEvidence,
   eveningWeatherMomentKey,
+  nextCivilDay,
+  ownerLocalDay,
   type ProactiveCostPublication,
   pulseDeliveryWindowStart,
   type ReadBriefingCostPublications,
   type Records,
+  sameEveningWeatherTask,
   savedEveningWeatherOccurrences,
   savedWeeklyReviewEvidence,
   weeklyRenewalReceiptName,
@@ -30,17 +34,15 @@ import {
   proactiveMomentDocumentId,
 } from './store.js';
 
-async function savedCombinedEveningWeatherKeys(
+async function savedEveningWeatherKeys(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
   message: Records['messages'],
   taskId: string,
-  publicationKey: string,
+  day: string,
 ) {
-  // Only the installed combined publisher stores the canonical key as the message ID.
-  if (message.id !== publicationKey || !(message.createdAt instanceof Date)) return [];
-  const day = publicationKey.slice(`evening-look-ahead:combined:${agentId}:`.length);
+  if (!(message.createdAt instanceof Date)) return [];
   const keys = savedEveningWeatherOccurrences(taskId, message)
     .filter((occurrence) => /^[a-f0-9]{64}$/.test(occurrence))
     .map((occurrence) => eveningWeatherMomentKey(day, occurrence));
@@ -63,10 +65,52 @@ async function savedCombinedEveningWeatherKeys(
       receipt.agentId === agentId &&
       receipt.kind === 'weather-impact' &&
       receipt.momentKey === key &&
+      (receipt.messageId == null || receipt.messageId === message.id) &&
       receipt.deliveredAt instanceof Date &&
       +receipt.deliveredAt === +message.createdAt
     );
   });
+}
+
+function standaloneWeatherDay(
+  message: Records['messages'],
+  task: Records['tasks'],
+  agentId: string,
+): string | null {
+  if (message.id !== briefingMessageKey(task.id) || !(message.createdAt instanceof Date))
+    return null;
+  const scheduleId = (task.trigger as { payload?: { scheduleId?: unknown } } | null)?.payload
+    ?.scheduleId;
+  if (typeof scheduleId !== 'string' || !scheduleId) return null;
+
+  // The dedicated writer appends just the weather envelope after optional plain text.
+  const parts = message.parts;
+  if (!Array.isArray(parts)) return null;
+  const offset = parts[0]?.type === 'text' ? 1 : 0;
+  const envelope = parts[offset];
+  if (
+    parts.length !== offset + 1 ||
+    envelope?.type !== 'data-card' ||
+    envelope.data?.kind !== 'briefing' ||
+    envelope.data.id !== `briefing-${task.id}` ||
+    typeof envelope.data.timeZone !== 'string' ||
+    envelope.data.sections?.length !== 1
+  )
+    return null;
+  const timeZone = envelope.data.timeZone;
+  try {
+    const tomorrow = nextCivilDay(ownerLocalDay(timeZone, message.createdAt));
+    return sameEveningWeatherTask(
+      task,
+      agentId,
+      { weatherScheduleId: scheduleId, timeZone, tomorrow },
+      message.createdAt,
+    )
+      ? tomorrow
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 export function firestoreBriefingCostPublications(
@@ -180,6 +224,28 @@ export function firestoreBriefingPublicationEvidence(
                 taskDone: task.status === 'done',
               });
             }
+            const standaloneDay = standaloneWeatherDay(message, task, agentId);
+            if (standaloneDay) {
+              const cardKeys = await savedEveningWeatherKeys(
+                tx,
+                store,
+                agentId,
+                message,
+                task.id,
+                standaloneDay,
+              );
+              if (!cardKeys.length) return null;
+              return readFirestorePublicationCosts(tx, store, {
+                kind: 'evening-weather' as const,
+                publicationKey: message.id,
+                messageId: message.id,
+                taskId: task.id,
+                cardKeys,
+                canonicalPublication: true,
+                noModelDispatch: false,
+                taskDone: task.status === 'done',
+              });
+            }
             const publication = briefingCostPublication(message, task, agentId);
             if (!publication) return null;
             if (
@@ -193,14 +259,16 @@ export function firestoreBriefingPublicationEvidence(
                 morningMessages.has(publication.publicationKey) ? null : message,
               );
             const eveningWeatherKeys =
-              publication.kind === 'evening-look-ahead'
-                ? await savedCombinedEveningWeatherKeys(
+              publication.kind === 'evening-look-ahead' && message.id === publication.publicationKey
+                ? await savedEveningWeatherKeys(
                     tx,
                     store,
                     agentId,
                     message,
                     task.id,
-                    publication.publicationKey,
+                    publication.publicationKey.slice(
+                      `evening-look-ahead:combined:${agentId}:`.length,
+                    ),
                   )
                 : [];
             const conferenceKeys =

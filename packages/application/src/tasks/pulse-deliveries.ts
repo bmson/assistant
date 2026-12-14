@@ -16,6 +16,7 @@ const labels = {
   'morning-briefing': 'Morning Briefing',
   'scheduled-reminder': 'Scheduled reminders',
   'evening-look-ahead': 'Evening look-ahead',
+  'evening-weather': 'Evening weather briefing',
   'morning-calendar': 'Morning calendar cards',
   'news-digest': 'Personal news',
   'conflict-proposal': 'Calendar conflicts to review',

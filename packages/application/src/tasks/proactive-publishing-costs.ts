@@ -124,6 +124,7 @@ export function proactivePublishingCostsView(
   });
   const briefing = empty();
   const evening = empty();
+  const eveningWeather = empty();
   const reminders = empty();
   const pulseExecutions = empty();
   const renewals = empty();
@@ -137,6 +138,7 @@ export function proactivePublishingCostsView(
   const totalsByKind = {
     'morning-briefing': briefing,
     'evening-look-ahead': evening,
+    'evening-weather': eveningWeather,
     'scheduled-reminder': reminders,
     'pulse-execution': pulseExecutions,
     renewal: renewals,
@@ -196,6 +198,7 @@ export function proactivePublishingCostsView(
 
   const byKind = new Map<string, { saved: number; shared: number; unknown: number }>();
   const distinctPublicationKinds = new Set([
+    'evening-weather',
     'application-confirmation-result',
     'renewal',
     'curiosity',
@@ -224,6 +227,7 @@ export function proactivePublishingCostsView(
   return {
     briefing,
     evening,
+    eveningWeather,
     reminders,
     pulseExecutions,
     renewals,

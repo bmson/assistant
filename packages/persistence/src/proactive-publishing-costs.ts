@@ -74,6 +74,7 @@ export interface ProactiveCostPublication {
   kind:
     | 'morning-briefing'
     | 'evening-look-ahead'
+    | 'evening-weather'
     | 'scheduled-reminder'
     | 'pulse-execution'
     | 'weekly-review'
@@ -178,7 +179,12 @@ export function recoveryCostPublication(
 }
 
 export type BriefingCostPublication = ProactiveCostPublication & {
-  kind: 'morning-briefing' | 'evening-look-ahead' | 'weekly-review' | 'weekly-renewal-lead';
+  kind:
+    | 'morning-briefing'
+    | 'evening-look-ahead'
+    | 'evening-weather'
+    | 'weekly-review'
+    | 'weekly-renewal-lead';
 };
 
 export type ReadBriefingCostPublications = (
@@ -325,6 +331,12 @@ export function savedScheduledCardClaims(
           : kind === 'weekly-review' && isWeeklyVehicleServiceKey(momentKey)
             ? [{ kind: vehicleServiceKind, momentKey, hasSavedNotice: true }]
             : [],
+      );
+    if (kind === 'evening-weather')
+      return cardKeys.flatMap<PulseDeliveryClaim>((momentKey) =>
+        isEveningWeatherPublicationKey(momentKey)
+          ? [{ kind: 'weather-impact', momentKey, hasSavedNotice: true }]
+          : [],
       );
     if (kind !== 'morning-briefing' && kind !== 'evening-look-ahead') return [];
     return cardKeys.flatMap((momentKey) => {

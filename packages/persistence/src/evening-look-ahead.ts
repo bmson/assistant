@@ -212,7 +212,7 @@ export function eveningWeatherTaskRange(fence: EveningWeatherFence, now: Date) {
 export function sameEveningWeatherTask(
   task: Pick<Records['tasks'], 'agentId' | 'type' | 'trust' | 'externalEventId' | 'trigger'>,
   agentId: string,
-  fence: EveningWeatherFence,
+  fence: Pick<EveningWeatherFence, 'weatherScheduleId' | 'timeZone' | 'tomorrow'>,
   now: Date,
 ): boolean {
   const externalId = task.externalEventId;
