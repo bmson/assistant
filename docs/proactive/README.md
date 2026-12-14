@@ -184,7 +184,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | iPhone quiet hours and daily alert limit, with routine Pulse kinds in review |
 | E6  | Internal notices out of the owner's chats                              | 3     | S    | A4         | in progress (Activity diagnostics and Calendar owner notices)                |
 | E7  | Per-person and per-day views                                           | 4     | M    | C6         | Person agenda, confirmed occasions and iPhone Today view                     |
-| E8  | Actionable push notifications                                          | 4     | M    | E4         | Saved follow-up Open and Done. Physical notification testing remains open.    |
+| E8  | Actionable push notifications                                          | 4     | M    | E4         | Saved follow-up Open and Done. Physical notification testing remains open.   |
 | E9  | More shows only meaningful automations                                 | 3     | S    | A10        | in review (native Automations list)                                          |
 | F1  | Tools: `memory.forget`, `contacts.update`, `occasions.update`/`delete` | 2     | M    | —          | in review (owner-confirmed People and saved-note corrections)                |
 | F2  | Routing: topic watches, digests, cancel and delete paths               | 2     | M    | —          | in review (includes saved Calendar changes in ordinary chat)                 |
@@ -223,6 +223,10 @@ H3 Activity verifies ranked Morning Briefing weather, commitment and invoice del
 Activity reports Apple Push acknowledgments, terminal skips or failures, and unknown outcomes by kind for saved scheduled Pulse cards with exact push targets. A settled outbox leg must match the owner, task, conversation and saved message. Multiple devices count once. Initial alert holds, in-app delivery and model spend have their own evidence. Device display remains unverified.
 
 Activity also counts one push outcome per saved Morning Briefing, including briefings whose alert opens a shipment card. Older, absent or ambiguous outbox receipts remain unknown. The combined Evening Look-ahead stays in Chat.
+
+On Firestore, Activity verifies birthday shipping, holiday shipping and on-call rows against receipts saved with the Weekly Review. Each row shares the cost of the whole review. Edited, hidden, copied and older unbound rows cannot establish a verified delivery.
+
+The signed-in Firestore owner can also see counts of verified paycheck and unusual-charge notices saved in the last 24 hours for the current grant. The counts exclude prior grants and disappear when permission is withdrawn. Activity displays incomplete or unavailable evidence separately and omits amounts and transaction details.
 
 Activity counts a saved Weekly Review vehicle-maintenance card and a saved Evening travel conflict under their own kinds when the exact publication receipts match. Costs links each card to its parent review or look-ahead and shows shared publishing cost evidence.
 
