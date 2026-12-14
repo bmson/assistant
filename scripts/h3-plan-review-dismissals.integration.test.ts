@@ -2507,6 +2507,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(await firestorePulseCostPublications(store, foreign, reportAt())).toEqual({
           claims: [],
           publications: [],
+          phoneOutcomes: null,
+        });
+        expect(await firestorePulseCostPublications(store, foreign, reportAt(), true)).toEqual({
+          claims: [],
+          publications: [],
+          phoneOutcomes: [],
         });
         await setMailHidden(true);
         try {
