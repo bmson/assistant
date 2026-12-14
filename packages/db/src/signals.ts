@@ -282,9 +282,7 @@ export async function readPostgresInvitationReminder(
           )
           .for('share');
   if (!canonical) return null;
-  const keys = [
-    ...new Set([candidate.firstKey, ...candidate.eligible.map(({ momentKey }) => momentKey)]),
-  ];
+  const keys = candidate.receiptKeys;
   const receipts = await tx
     .select({
       momentKey: commitmentDigestMentions.momentKey,

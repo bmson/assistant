@@ -618,6 +618,54 @@ describe('first invitation reminder', () => {
           expect((await briefing(deadlineTask)).outcome).toEqual(deadlineNotice.outcome);
           expect((await briefing(await makeTask(now))).outcome).toEqual({ kind: 'quiet' });
           expect(await newReceipts()).toHaveLength(2);
+
+          const pushesBeforeShortNotice = notifyOwner.mock.calls.length;
+          const shortNoticeDay = new Date(+DUE + 10 * DAY);
+          now = new Date(+shortNoticeDay - DAY);
+          vi.setSystemTime(now);
+          const shortNotice = await seed('SHORT-NOTICE', {
+            received: now,
+            deadline: '2030-12-02',
+            providerMessageId: 'fixture-short-notice',
+          });
+          const shortDeadlineKey = `rsvp-pending:deadline:${shortNotice.invitationIdentity}:2030-12-02`;
+          const shortFirstKey = `rsvp-pending:first:${shortNotice.invitationIdentity}`;
+          const shortReceipts = async () =>
+            (await receipts()).filter(({ momentKey }) =>
+              [shortDeadlineKey, shortFirstKey].includes(momentKey),
+            );
+          await briefing(await makeTask(now));
+          expect(await shortReceipts()).toEqual([]);
+
+          now = shortNoticeDay;
+          vi.setSystemTime(now);
+          const shortTask = await makeTask(now);
+          const shortPublication = await briefing(shortTask);
+          const [shortReceipt] = await shortReceipts();
+          expect(shortReceipt).toMatchObject({ momentKey: shortDeadlineKey, deliveredAt: now });
+          if (!shortReceipt) throw new Error('Missing short-notice deadline receipt');
+          expect(shortPublication.outcome).toEqual({
+            kind: 'delivered',
+            messageId: shortReceipt.messageId,
+          });
+          const reopenedShortNotice = await readMessage(shortReceipt.messageId);
+          expect(JSON.stringify(reopenedShortNotice?.parts)).toContain('fixture-short-notice');
+          expect((await briefing(shortTask)).outcome).toEqual(shortPublication.outcome);
+
+          now = new Date(+shortNoticeDay + DAY);
+          vi.setSystemTime(now);
+          expect((await briefing(await makeTask(now))).outcome).toEqual({ kind: 'quiet' });
+          expect(await shortReceipts()).toEqual([shortReceipt]);
+          expect(await readMessage(shortReceipt.messageId)).toEqual(reopenedShortNotice);
+          expect(notifyOwner).toHaveBeenCalledTimes(pushesBeforeShortNotice);
+          console.info(
+            'D1_RSVP_SHORT_NOTICE',
+            JSON.stringify({
+              driver,
+              taskId: shortTask.taskId,
+              receipt: shortReceipt,
+            }),
+          );
         } finally {
           vi.useRealTimers();
           if (store) await disposeStore(store);

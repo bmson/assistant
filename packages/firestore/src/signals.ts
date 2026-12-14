@@ -315,9 +315,7 @@ export async function readFirestoreInvitationReminder(
   );
   if (!evidence) return null;
   const { candidate, signal, source, text } = evidence;
-  const keys = [
-    ...new Set([candidate.firstKey, ...candidate.eligible.map(({ momentKey }) => momentKey)]),
-  ];
+  const keys = candidate.receiptKeys;
   const prior = await tx.getAll(
     ...keys.map((momentKey) =>
       store.doc('commitmentDigestMentions', invitationReminderReceiptId(owner.id, momentKey)),

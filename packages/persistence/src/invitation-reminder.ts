@@ -117,9 +117,15 @@ export function invitationReminderFromSource(
   owner: { id: string; email: string; timezone: string },
   slot: InvitationReminderSlot,
   now: Date,
-): { firstKey: string; eligible: InvitationReminder[] } | null {
+): {
+  firstKey: string;
+  deadlineKey: string | null;
+  receiptKeys: string[];
+  eligible: InvitationReminder[];
+} | null {
   if (slot.timeZone !== owner.timezone) return null;
-  const due = Date.parse(root.sourceReceivedAt) + 48 * 3_600_000;
+  const receivedAt = Date.parse(root.sourceReceivedAt);
+  const firstDue = receivedAt + 48 * 3_600_000;
   const providerMessageId = invitationProviderSource(signal, mail);
   if (
     !invitationReminderWindowOpen(
@@ -127,8 +133,8 @@ export function invitationReminderFromSource(
       { eventDate: signal.eventDate, deadline: signal.rsvpDeadline },
       now,
     ) ||
-    !Number.isFinite(due) ||
-    due > +slot.due ||
+    !Number.isFinite(receivedAt) ||
+    receivedAt > +slot.due ||
     signal.agentId !== owner.id ||
     root.id !== invitationReminderRootId(signal) ||
     root.agentId !== owner.id ||
@@ -163,16 +169,19 @@ export function invitationReminderFromSource(
     .toISOString()
     .slice(0, 10);
   const eligible: InvitationReminder[] = [];
-  if (due > +slot.previous) eligible.push({ ...fields, momentKey: firstKey });
-  if (signal.rsvpDeadline === leadDate)
-    eligible.push({
-      ...fields,
-      momentKey: `rsvp-pending:deadline:${signal.invitationIdentity}:${leadDate}`,
-    });
-  return eligible.length ? { firstKey, eligible } : null;
+  const deadlineKey = signal.rsvpDeadline
+    ? `rsvp-pending:deadline:${signal.invitationIdentity}:${signal.rsvpDeadline}`
+    : null;
+  if (firstDue > +slot.previous && firstDue <= +slot.due)
+    eligible.push({ ...fields, momentKey: firstKey });
+  if (deadlineKey && signal.rsvpDeadline === leadDate)
+    eligible.push({ ...fields, momentKey: deadlineKey });
+  const receiptKeys = deadlineKey ? [firstKey, deadlineKey] : [firstKey];
+  return eligible.length ? { firstKey, deadlineKey, receiptKeys, eligible } : null;
 }
 
-/** A first mention on the deadline reminder day satisfies both stages. */
+/** A first mention on the deadline day covers both stages. A deadline reminder
+ * that fires first also covers the later first mention for that same deadline. */
 export function selectInvitationReminder(
   candidate: NonNullable<ReturnType<typeof invitationReminderFromSource>>,
   receipts: readonly Pick<Records['commitmentDigestMentions'], 'momentKey' | 'deliveredAt'>[],
@@ -182,8 +191,9 @@ export function selectInvitationReminder(
   if (
     receipts.some(
       (receipt) =>
-        receipt.momentKey === candidate.firstKey &&
-        ownerLocalDay(slot.timeZone, receipt.deliveredAt) === today,
+        receipt.momentKey === candidate.deadlineKey ||
+        (receipt.momentKey === candidate.firstKey &&
+          ownerLocalDay(slot.timeZone, receipt.deliveredAt) === today),
     )
   )
     return null;
