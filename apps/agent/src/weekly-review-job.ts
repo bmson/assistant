@@ -60,6 +60,7 @@ import {
   WEEKLY_REVIEW_SCHEDULE,
   weeklyRenewalGrantKey,
   weeklyRenewalReceiptName,
+  weeklyRenewalSectionLimit,
   weeklyRenewalSectionTitle,
   weeklyReviewPublicationWitness,
 } from '@assistant/persistence';
@@ -733,18 +734,15 @@ async function runWeeklyReview(
     if (!lead) items.splice(weeklyReviewItemLimit);
     const today = ownerLocalDay(timeZone, at);
     const dueRenewals = renewals.filter(({ day, key }) => day === today && !seen.has(key));
-    let renewalCapacity = Math.max(0, weeklyReviewItemLimit - items.length);
-    // Sunday is the only scheduled opportunity for this T−3 date. If no
-    // logistics row can yield its slot, keep all seven care rows and use one
-    // separate renewal row in the same review.
-    if (
-      today === scheduledReviewDay &&
-      dueRenewals.length &&
-      items.length === weeklyReviewItemLimit
-    ) {
+    // Sunday has no second T−3 slot. Give the renewal section the same
+    // bound as a weekday reminder, without displacing additional logistics.
+    const sunday = today === scheduledReviewDay;
+    const renewalCapacity = sunday
+      ? weeklyRenewalSectionLimit
+      : Math.max(0, weeklyReviewItemLimit - items.length);
+    if (sunday && dueRenewals.length && items.length === weeklyReviewItemLimit) {
       const deferrable = items.findLastIndex(({ timeSensitiveCare }) => !timeSensitiveCare);
       if (deferrable >= 0) items.splice(deferrable, 1);
-      renewalCapacity = 1;
     }
     const covered = complete && bindings.calendar && !expiredSources && !stalePickup;
     const birthdays =

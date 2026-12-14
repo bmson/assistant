@@ -100,6 +100,7 @@ export function weeklyRenewalMomentKey(
 }
 
 export const weeklyRenewalRatingKind = 'weekly-renewal-reminder';
+export const weeklyRenewalSectionLimit = 7;
 export const weeklyRenewalSectionTitle = 'Renewing in three days';
 export const vehicleServiceKind = 'vehicle-service';
 
@@ -161,7 +162,7 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
     witness?.taskId !== task.id ||
     witness.occurrenceId !== occurrenceId ||
     !Array.isArray(keys) ||
-    keys.length > 7 ||
+    keys.length > weeklyRenewalSectionLimit ||
     !keys.every(isWeeklyRenewalMomentKey) ||
     new Set(keys).size !== keys.length ||
     cards.length !== 1 ||
