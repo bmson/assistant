@@ -21,6 +21,11 @@ export function ProactivePublishingCosts({
         { label: 'Morning Briefing', summary: 'Briefing', ...publishingCosts.briefing },
         { label: 'Evening look-ahead', summary: 'Evening look-ahead', ...publishingCosts.evening },
         {
+          label: 'Evening weather briefing',
+          summary: 'Evening weather briefing',
+          ...publishingCosts.eveningWeather,
+        },
+        {
           label: 'Scheduled reminders',
           summary: 'scheduled reminder',
           ...publishingCosts.reminders,

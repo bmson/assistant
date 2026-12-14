@@ -208,6 +208,8 @@ When ranked Pulse saves a card, Activity shows why the other ranked candidates w
 
 Activity shows candidate counts for scheduled Morning Stack briefings separately from Pulse. It records which kinds were considered, which hit the briefing limit and which fell below the ranking threshold. Saved briefings retain these counts for retries.
 
+For a standalone Evening weather briefing, Firestore Activity counts each exact saved weather occurrence once. Costs shows one amount for the briefing and marks its weather items as shared. Without metering, the briefing cost is unknown.
+
 For combined Evening Look-ahead on Firestore, Activity counts verified candidates by kind and explains section limits and sources that changed before saving. It shows one verified evaluation per evening, including a hold that left no briefing to save.
 
 In Firestore Activity, email watch suggestions have their own counts for saved proposals, verified Chat deliveries, and explicit dismissals. Model costs use the original composing task when its ledger supports the amount.

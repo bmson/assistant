@@ -56,10 +56,12 @@ import {
 import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
 import { firestoreReminderCostPublications } from '@assistant/firestore/reminder-cost-publications';
 import {
+  briefingMessageKey,
   briefingModelNotDispatched,
   curiosityMessageId,
   eveningNoModelDispatchEvidence,
   eveningNoModelDispatchWitness,
+  eveningWeatherMomentKey,
   momentReceiptId,
   nextCivilDay,
   notificationLeg,
@@ -72,6 +74,7 @@ import {
   shipmentNoticeKeys,
   TOMORROW_CHECK_SCHEDULE,
   WATCHDOG_OUTAGE_TEXT,
+  WEATHER_IMPACT_EVENING_SCHEDULE,
   watchdogOutageNudgeChannel,
 } from '@assistant/persistence';
 import type { ApnsClient } from '@assistant/tools/modules/push';
@@ -172,6 +175,7 @@ async function dismissInChat(input: {
     | undefined;
   commitment: { momentId: string; messageId: string; cardId: string };
   extraDeliveries: {
+    standaloneWeather?: { taskId: string; messageId: string; momentKey: string };
     curiosity: { messageId: string; holdId: string };
     mail: { messageId: string; suggestionId: string };
     evening: {
@@ -191,7 +195,10 @@ async function dismissInChat(input: {
   };
 }) {
   const savedDeliveryCount =
-    baselineSavedDeliveryCount + (input.storeId ? 1 : 0) + (input.reminderCosts ? 2 : 0);
+    baselineSavedDeliveryCount +
+    (input.storeId ? 1 : 0) +
+    (input.reminderCosts ? 2 : 0) +
+    (input.extraDeliveries.standaloneWeather ? 2 : 0);
   const port = await new Promise<number>((resolvePort, reject) => {
     const server = createServer().once('error', reject);
     server.listen(0, '127.0.0.1', () => {
@@ -347,6 +354,39 @@ async function dismissInChat(input: {
     await deliveries.getByText('Morning calendar cards · 1 delivered').waitFor();
     await deliveries.getByText('School closures · 1 delivered').waitFor();
     await deliveries.getByText('Evening look-ahead · 1 delivered').waitFor();
+    if (input.extraDeliveries.standaloneWeather) {
+      await deliveries
+        .getByText('Evening weather briefing · 1 delivered', { exact: true })
+        .waitFor();
+      await deliveries.getByText('Weather impact · 1 delivered', { exact: true }).waitFor();
+      const cells = (name: string) =>
+        page
+          .getByRole('region', { name: 'Proactive publishing model cost' })
+          .getByRole('rowheader', { name, exact: true })
+          .locator('..')
+          .getByRole('cell')
+          .allTextContents();
+      await expect.poll(() => cells('Evening weather briefing')).toEqual(['1', '0', '0', '1', '—']);
+      await expect.poll(() => cells('Weather impact')).toEqual(['1', '0', '1', '0', '—']);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await deliveries.getByText('Weather impact · 1 delivered', { exact: true }).waitFor();
+      await expect.poll(() => cells('Weather impact')).toEqual(['1', '0', '1', '0', '—']);
+      const evidence = process.env.H3_PLAN_REVIEW_EVIDENCE;
+      if (evidence)
+        await writeFile(
+          resolve(evidence, 'firestore-signed-in-standalone-weather.json'),
+          JSON.stringify(
+            {
+              publication: input.extraDeliveries.standaloneWeather,
+              deliveries: await deliveries.textContent(),
+              parent: await cells('Evening weather briefing'),
+              child: await cells('Weather impact'),
+            },
+            null,
+            2,
+          ),
+        );
+    }
     if (input.reminderCosts)
       await deliveries.getByText('Scheduled reminders · 2 delivered', { exact: true }).waitFor();
     const publicationLabels = ['Monthly renewals', 'Tracked email work closed'];
@@ -372,7 +412,7 @@ async function dismissInChat(input: {
     await holds.getByText('Sleep window', { exact: true }).waitFor();
     await holds.getByRole('heading', { name: 'Curiosity questions' }).waitFor();
     await holds.getByText('Quiet hours', { exact: true }).waitFor();
-    const usefulness = page.getByRole('region', { name: 'Pulse card usefulness' });
+    const usefulness = page.getByRole('region', { name: 'Proactive card usefulness' });
     // A saved ranked Calendar card has no Pulse rating of its own.
     await expect
       .poll(() =>
@@ -389,7 +429,15 @@ async function dismissInChat(input: {
           .getByRole('cell')
           .allTextContents(),
       )
-      .toEqual(activityOnly ? ['1', '1', '1', '0', '100%'] : ['1', '0', '0', '0', '0%']);
+      .toEqual(
+        input.storeId
+          ? activityOnly
+            ? ['2', '1', '1', '0', '50%']
+            : ['2', '0', '0', '0', '0%']
+          : activityOnly
+            ? ['1', '1', '1', '0', '100%']
+            : ['1', '0', '0', '0', '0%'],
+      );
     const mailCells = () =>
       usefulness.getByRole('row', { name: 'Mail actions' }).getByRole('cell').allTextContents();
     await expect.poll(mailCells).toEqual(['1', '1', '0', '1', '0%']);
@@ -2704,6 +2752,86 @@ for (const driver of ['postgres', 'firestore'] as const) {
             receipt: { verdict: 'useful', revision: 1 },
           });
         }
+        let standaloneWeather: Parameters<
+          typeof dismissInChat
+        >[0]['extraDeliveries']['standaloneWeather'];
+        if (store) {
+          const at = new Date();
+          const scheduleId = randomUUID();
+          const taskId = randomUUID();
+          const messageId = briefingMessageKey(taskId);
+          const occurrenceId = `schedule:${scheduleId}:${at.toISOString()}`;
+          const occurrence = 'd'.repeat(64);
+          const momentKey = eveningWeatherMomentKey(
+            nextCivilDay(ownerLocalDay('UTC', at)),
+            occurrence,
+          );
+          const id = proactiveMomentDocumentId(owner, momentKey);
+          const { name, taskTemplate } = WEATHER_IMPACT_EVENING_SCHEDULE;
+          await store.doc('tasks', taskId).create(
+            encodeRecord({
+              id: taskId,
+              agentId: owner,
+              type: 'scheduled',
+              trust: 'assistant',
+              status: 'done',
+              createdAt: at,
+              externalEventId: occurrenceId,
+              trigger: {
+                source: 'schedule',
+                externalEventId: occurrenceId,
+                payload: { schedule: name, job: taskTemplate.job, scheduleId, occurrenceId },
+              },
+            }),
+          );
+          await store.doc('messages', messageId).create(
+            encodeRecord({
+              id: messageId,
+              taskId,
+              conversationId: notice.conversationId,
+              role: 'assistant',
+              origin: 'assistant',
+              hiddenAt: null,
+              createdAt: at,
+              text: 'Synthetic weather briefing',
+              parts: [
+                { type: 'text', text: 'Synthetic weather briefing' },
+                {
+                  type: 'data-card',
+                  data: {
+                    kind: 'briefing',
+                    id: `briefing-${taskId}`,
+                    timeZone: 'UTC',
+                    sections: [
+                      {
+                        type: 'attention',
+                        title: 'Weather impact tomorrow',
+                        items: [
+                          {
+                            title: 'Synthetic outdoor practice',
+                            weatherImpact: { phase: 'evening', occurrence },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          );
+          await store.doc('proactiveMoments', id).create(
+            encodeRecord({
+              id,
+              agentId: owner,
+              kind: 'weather-impact',
+              momentKey,
+              summary: 'Synthetic practice',
+              deliveredAt: at,
+              pinged: false,
+            }),
+          );
+          standaloneWeather = { taskId, messageId, momentKey };
+        }
         await dismissInChat({
           owner,
           storeId,
@@ -2723,6 +2851,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
               : decideSuggestion(required(db), selected, 'dismissed'),
           extraDeliveries: {
             ...extraDeliveries,
+            standaloneWeather,
             curiosity: { messageId: curiosity.messageId, holdId: required(hold).id },
             mail: { messageId: mailNotice.messageId, suggestionId: mailSuggestion },
             renewal: { messageId: renewal.messageId, momentId: renewal.momentId, key: renewalKey },

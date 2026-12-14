@@ -2027,6 +2027,117 @@ for (const driver of ['postgres', 'firestore'] as const) {
         }
         expect(eveningSaved?.text).not.toContain(INVOICE_ID);
 
+        if (scenario === 'ordinary' && state.store && eveningSaved) {
+          const store = state.store;
+          const message = store.doc('messages', eveningSaved.messageId);
+          const at = decodeRecord<Records['messages']>((await message.get()).data()).createdAt;
+          const asOf = new Date(+at + 1);
+          const read = firestoreBriefingCostPublications(store);
+          const claims = firestoreSavedPulseDeliveryClaims(store);
+          const rows = await read(agentId, asOf);
+          const publication = rows.find(({ kind }) => kind === 'evening-weather');
+          expect(publication).toMatchObject({
+            messageId: eveningSaved.messageId,
+            taskId: eveningTask,
+            taskDone: true,
+            canonicalPublication: true,
+            noModelDispatch: false,
+          });
+          if (!publication?.cardKeys[0]) throw new Error('Missing weather occurrence');
+          expect(publication.cardKeys).toHaveLength(2);
+          for (const cardKey of publication.cardKeys)
+            expect(cardKey).toMatch(/^weather-impact:evening:2026-11-20:[a-f0-9]{64}$/);
+          const key = publication.cardKeys[0];
+          const receipt = store.doc('proactiveMoments', proactiveMomentDocumentId(agentId, key));
+          const original = (await receipt.get()).data();
+          expect(original?.agentId).toBe(agentId);
+          const report = async () => {
+            const publications = await read(agentId, asOf);
+            const moments = await claims(agentId, asOf);
+            return {
+              activity: await savedPulseDeliveriesView(
+                async () => [...moments, ...savedScheduledPublicationClaims(publications)],
+                agentId,
+                asOf,
+              ),
+              costs: proactivePublishingCostsView(moments, publications),
+            };
+          };
+          const verified = await report();
+          expect(verified.activity.byKind).toEqual(
+            expect.arrayContaining([
+              { label: 'Weather impact', delivered: 2, recordOnly: 0 },
+              { label: 'Evening weather briefing', delivered: 1, recordOnly: 0 },
+            ]),
+          );
+          expect(verified.costs.eveningWeather).toMatchObject({ saved: 1, known: 0, unknown: 1 });
+          expect(verified.costs.byKind).toContainEqual({
+            label: 'Weather impact',
+            saved: 2,
+            shared: 2,
+            unknown: 0,
+          });
+          expect(await executeTask(synthetic, eveningTask)).toMatchObject({
+            outcome: 'not_claimable',
+          });
+          expect(await report()).toEqual(verified);
+          expect(await read(randomUUID(), asOf)).toEqual([]);
+          expect(await read(agentId, new Date(+at + 86_400_001))).toEqual([]);
+
+          const cloneId = randomUUID();
+          const clone = store.doc('messages', cloneId);
+          await clone.create({ ...(await message.get()).data(), id: cloneId });
+          const expectWeather = async (delivered: number, recordOnly: number) => {
+            const result = await report();
+            expect(result.costs.eveningWeather.saved).toBe(delivered ? 1 : 0);
+            expect(result.activity.byKind.find(({ label }) => label === 'Weather impact')).toEqual({
+              label: 'Weather impact',
+              delivered,
+              recordOnly,
+            });
+          };
+          try {
+            await message.update({ hiddenAt: at });
+            await expectWeather(0, 2);
+            await message.update({ hiddenAt: null });
+            await receipt.update({ deliveredAt: new Date(+at - 1) });
+            await expectWeather(1, 1);
+            await receipt.update({ deliveredAt: at, messageId: cloneId });
+            await expectWeather(1, 1);
+            await receipt.delete();
+            await expectWeather(1, 0);
+          } finally {
+            if (original) await receipt.set(original);
+            await message.update({ hiddenAt: null });
+            await clone.delete();
+          }
+          expect(await report()).toEqual(verified);
+          await state.persistence.costs.record({
+            source: 'model',
+            taskId: eveningTask,
+            usd: 0.001,
+            evidence: { basis: 'provider_reported' },
+            idempotencyKey: `synthetic-evening-weather:${eveningTask}`,
+          });
+          const metered = await report();
+          expect(metered.costs.eveningWeather).toMatchObject({
+            saved: 1,
+            known: 1,
+            reportedMicros: 1000,
+          });
+          expect(metered.costs.byKind).toEqual(verified.costs.byKind);
+          const output = process.env.ASSISTANT_D5_EVIDENCE_DIR;
+          if (output)
+            await writeFile(
+              join(output, 'firestore-standalone-weather-activity.json'),
+              JSON.stringify(
+                { publication, activity: verified.activity, cost: metered.costs.eveningWeather },
+                null,
+                2,
+              ),
+            );
+        }
+
         if (scenario === 'built-in replacement' && state.store && eveningSaved) {
           const savedParts = eveningSaved.parts as {
             data?: { id: string; pulseRatingAvailable?: boolean };
