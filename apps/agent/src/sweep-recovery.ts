@@ -25,6 +25,7 @@ import {
   parseCalendarRecovery,
   type Records,
   recoveryNoModelDispatchWitness,
+  scoreEligibleMoment,
   WATCHDOG_OUTAGE_TEXT,
 } from '@assistant/persistence';
 import { publicCardText } from '@assistant/persistence/card-privacy';
@@ -40,13 +41,13 @@ type Mail = Records['emailIngest'];
 type Booking = Records['emailBookingOccurrences'];
 type Admission = ReturnType<typeof createPostgresPulseAdmissionRepository>;
 
-function inGap(at: Date | null, recovery: SweepRecovery) {
+function inGap(at: Date | null, recovery: SweepRecovery): at is Date {
   return at instanceof Date && at.getTime() > recovery.fromMs && at.getTime() <= recovery.toMs;
 }
 
 function eligibleMail(mail: Mail[], recovery: SweepRecovery) {
   return mail.filter(
-    (row) =>
+    (row): row is Mail & { providerReceivedAt: Date } =>
       row.authenticated === true &&
       emailIngestReadable(row) &&
       inGap(row.providerReceivedAt, recovery),
@@ -108,35 +109,40 @@ function composeSweepRecovery(
         (calendarFactCounts.get(change.matchingFact) ?? 0) + 1,
       );
   }
-  const calendarLines = calendar.changes
+  // Recovery has no future deadline. Evidence nearer the end of the fixed
+  // outage window takes precedence, even if publication itself is retried later.
+  const score = (observedAt: number, confidence: number, importance = 1) =>
+    scoreEligibleMoment('catch-up', {
+      urgency:
+        importance *
+        (0.5 + 0.5 * ((observedAt - recovery.fromMs) / (recovery.toMs - recovery.fromMs))),
+      confidence,
+      novelty: 1, // Previously delivered evidence is filtered before ranking.
+      preference: 1, // Recovery has no separate item preference.
+    });
+  type Candidate = { key: string; score: number; line: string } & (
+    | { source: 'calendar' }
+    | { source: 'mail'; thread: string; receipt?: string }
+  );
+  const candidates: Candidate[] = calendar.changes
     .filter((change) => !change.alreadyDelivered)
-    .slice(0, DIGEST_LIMIT)
-    .map(
-      (change) =>
-        `- ${change.kind === 'cancelled' ? 'Calendar cancellation' : 'Calendar move'} · ${safeLabel(change.title ?? '') || 'Calendar event'}`,
-    );
-  const items = eligibleMail(mail, recovery)
-    .filter((row) => {
-      const booking = changed.get(row.channelMessageId);
-      const facts = booking ? [...new Set(bookingFacts(booking))] : [];
-      if (facts.length === 1 && facts[0] && calendarFactCounts.get(facts[0]) === 1) return false;
-      return (
-        Boolean(booking) ||
-        (Number(row.importance) >= MIN_IMPORTANCE &&
-          (row.securityIncidentId || !reportedMailKeys.has(`mail-action:${row.channelMessageId}`)))
-      );
-    })
-    .sort(
-      (a, b) =>
-        Number(changed.has(b.channelMessageId)) - Number(changed.has(a.channelMessageId)) ||
-        Number(b.importance) - Number(a.importance) ||
-        a.channelMessageId.localeCompare(b.channelMessageId),
-    );
-  const seenThreads = new Set<string>();
-  const recoveryMailKeys: string[] = [];
-  const lines: string[] = [];
-  for (const row of items) {
-    if (lines.length + calendarLines.length >= DIGEST_LIMIT) break;
+    .map((change) => ({
+      source: 'calendar',
+      key: change.moment,
+      score: score(change.observedAt, 1),
+      line: `- ${change.kind === 'cancelled' ? 'Calendar cancellation' : 'Calendar move'} · ${safeLabel(change.title ?? '') || 'Calendar event'}`,
+    }));
+  for (const row of eligibleMail(mail, recovery)) {
+    const booking = changed.get(row.channelMessageId);
+    const importance = Number(row.importance);
+    const receipt = `mail-action:${row.channelMessageId}`;
+    const facts = booking ? [...new Set(bookingFacts(booking))] : [];
+    if (facts.length === 1 && facts[0] && calendarFactCounts.get(facts[0]) === 1) continue;
+    if (
+      !booking &&
+      !(importance >= MIN_IMPORTANCE && (row.securityIncidentId || !reportedMailKeys.has(receipt)))
+    )
+      continue;
     const dates = (Array.isArray(row.dates) ? row.dates : []) as Array<{
       bookingIdentity?: unknown;
     } | null>;
@@ -154,20 +160,41 @@ function composeSweepRecovery(
     });
     const subject = safeLabel(raw, subjectCodes);
     if (!subject) continue;
-    const thread = row.providerThreadId ?? row.channelMessageId;
-    if (seenThreads.has(thread)) continue;
-    seenThreads.add(thread);
-    const lifecycle = changed.get(row.channelMessageId)?.lifecycle;
+    const lifecycle = booking?.lifecycle;
     const label =
       lifecycle === 'cancelled'
         ? 'Booking cancellation'
         : lifecycle === 'rescheduled'
           ? 'Booking rescheduled'
           : 'Important mail';
-    lines.push(`- ${label} · ${subject}`);
-    if (!lifecycle && !row.securityIncidentId)
-      recoveryMailKeys.push(`mail-action:${row.channelMessageId}`);
-    if (lines.length === DIGEST_LIMIT) break;
+    candidates.push({
+      source: 'mail',
+      key: row.channelMessageId,
+      thread: row.providerThreadId ?? row.channelMessageId,
+      ...(!booking && !row.securityIncidentId ? { receipt } : {}),
+      // An authenticated booking confirms a change. Mail importance alone is
+      // weaker evidence of impact, even when the sender is authenticated.
+      score: booking
+        ? score(row.providerReceivedAt.getTime(), 1)
+        : score(row.providerReceivedAt.getTime(), 0.75, Math.min(importance / 5, 1)),
+      line: `- ${label} · ${subject}`,
+    });
+  }
+
+  const seenThreads = new Set<string>();
+  const recoveryMailKeys: string[] = [];
+  const calendarLines: string[] = [];
+  const lines: string[] = [];
+  candidates.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
+  for (const candidate of candidates) {
+    if (calendarLines.length + lines.length >= DIGEST_LIMIT) break;
+    if (candidate.source === 'calendar') {
+      calendarLines.push(candidate.line);
+    } else if (!seenThreads.has(candidate.thread)) {
+      seenThreads.add(candidate.thread);
+      lines.push(candidate.line);
+      if (candidate.receipt) recoveryMailKeys.push(candidate.receipt);
+    }
   }
   const text = [
     'While I was away',
