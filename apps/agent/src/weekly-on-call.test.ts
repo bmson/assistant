@@ -3,6 +3,10 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createGoogleHouseholdCalendarService } from '@assistant/application/google-household-calendar';
 import { createSchoolRhythmService } from '@assistant/application/school-rhythm';
+import {
+  proactivePublishingCostsView,
+  savedPulseDeliveriesView,
+} from '@assistant/application/tasks';
 import { createWeeklyCarePlanService } from '@assistant/application/weekly-care-plan';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { executeTask, runDueSchedules } from '@assistant/core';
@@ -25,10 +29,13 @@ import {
   createFirestoreWeeklyCarePlanRepository,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
+  firestoreBriefingCostPublications,
+  firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
   CARE_LEAD_SCHEDULE,
   GOOGLE_CALENDAR_READ_SCOPE,
+  savedScheduledPublicationClaims,
   WEEKLY_REVIEW_SCHEDULE,
   type WeeklyCarePlanInput,
 } from '@assistant/persistence';
@@ -594,6 +601,8 @@ async function fixtureFor(time: { now: Date }, store?: Store, sql?: Sql) {
   };
   const executor = executorDeps(runtime, clock);
   return {
+    store,
+    ownerId,
     admit,
     arm,
     clearRota,
@@ -821,6 +830,30 @@ for (const driver of ['postgres', 'firestore'] as const) {
             messageId: secondary.messages[0]?.id,
           });
 
+          if (f.store) {
+            const asOf = new Date(+f.clock() + 1);
+            const publications = await firestoreBriefingCostPublications(f.store)(f.ownerId, asOf);
+            const claims = await firestoreSavedPulseDeliveryClaims(f.store)(f.ownerId, asOf);
+            const activity = await savedPulseDeliveriesView(
+              async () => [...claims, ...savedScheduledPublicationClaims(publications)],
+              f.ownerId,
+              asOf,
+            );
+            const costs = proactivePublishingCostsView(claims, publications);
+            expect(activity.byKind).toContainEqual({
+              label: 'On-call duty',
+              delivered: 1,
+              recordOnly: 0,
+            });
+            expect(costs.byKind).toContainEqual({
+              label: 'On-call duty',
+              saved: 1,
+              shared: 1,
+              unknown: 0,
+            });
+            await recordProof(driver, 'on-call-activity', { taskId: first.id, activity, costs });
+          }
+
           const secondaryPushes = f.pushCalls();
           if (blocks) {
             ticks.push(
@@ -1015,7 +1048,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
           const outcome = await f.execute(task.id);
           const saved = await f.readback(task.id);
           expect(f.hookConsumed()).toBe(true);
-          expect(saved.ledger).toEqual([]);
+          expect(saved.ledger).toEqual(
+            driver === 'firestore' && scenario === 'plan-changed-in-transaction'
+              ? [{ kind: 'weekly-on-call' }]
+              : [],
+          );
           expect(saved.outbox).toEqual([]);
           expect(f.pushCalls()).toBe(0);
           if (scenario === 'plan-changed-in-transaction') {

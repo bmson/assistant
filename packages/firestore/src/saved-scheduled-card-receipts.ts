@@ -4,6 +4,7 @@ import {
   type Records,
   scheduledRatingCards,
   vehicleServiceKind,
+  weeklyLogisticsRows,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
 import { decodeRecord, type InstallationStore, proactiveMomentDocumentId } from './store.js';
@@ -68,6 +69,33 @@ export async function savedWeeklyVehicleServiceKeys(
       +receipt.deliveredAt === +message.createdAt &&
       (receipt.messageId === message.id || (receipt.messageId === undefined && legacyCursorMatches))
     );
+  });
+}
+
+/** Each published logistics row has a separate, opaque receipt tied to this message. */
+export async function savedWeeklyLogisticsKeys(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: Records['messages'],
+  taskId: string,
+) {
+  if (!(message.createdAt instanceof Date)) return [];
+  const rows = weeklyLogisticsRows(message.parts, taskId);
+  if (!rows.length) return [];
+  const ids = rows.map(({ momentKey }) => proactiveMomentDocumentId(agentId, momentKey));
+  const receipts = await tx.getAll(...ids.map((id) => store.doc('proactiveMoments', id)));
+  return rows.flatMap(({ kind, momentKey }, index) => {
+    const receipt = decodeRecord<Records['proactiveMoments'] | undefined>(receipts[index]?.data());
+    return receipt?.id === ids[index] &&
+      receipt?.agentId === agentId &&
+      receipt.kind === kind &&
+      receipt.momentKey === momentKey &&
+      receipt.messageId === message.id &&
+      receipt.deliveredAt instanceof Date &&
+      +receipt.deliveredAt === +message.createdAt
+      ? [momentKey]
+      : [];
   });
 }
 

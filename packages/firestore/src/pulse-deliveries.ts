@@ -6,6 +6,7 @@ import {
   hasRenewalDigestNotice,
   isCommitmentClosedGroup,
   isTextOnlyProactiveNotice,
+  isWeeklyLogisticsKind,
   matchesCommitmentClosedReceipt,
   type PulseDeliveryClaim,
   publishedPulseNoticeId,
@@ -300,8 +301,9 @@ export function firestoreSavedPulseDeliveryClaims(
             }
 
             const { momentKey, kind } = moment;
-            // Weekly status cards require their exact publication and vehicle receipt.
-            if (kind === vehicleServiceKind) return { momentKey, kind, hasSavedNotice: false };
+            // Weekly rows require exact bindings from the saved publication reader.
+            if (kind === vehicleServiceKind || isWeeklyLogisticsKind(kind))
+              return { momentKey, kind, hasSavedNotice: false };
             if (kind === shipmentDeliveryKind) {
               shipmentClaims.add(momentKey);
               return { momentKey, kind, hasSavedNotice: shipments.has(momentKey) };

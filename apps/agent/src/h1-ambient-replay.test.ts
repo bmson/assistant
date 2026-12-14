@@ -3,6 +3,10 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { updateSavedPlace } from '@assistant/application/saved-places';
+import {
+  proactivePublishingCostsView,
+  savedPulseDeliveriesView,
+} from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import type { BriefingCalendarEvent, BriefingCalendarReader, ExecutorDeps } from '@assistant/core';
 import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
@@ -17,7 +21,9 @@ import {
   createFirestoreSavedPlacesRepository,
   FirestoreOwnerContextRepository,
   FirestoreSettingsRepository,
+  firestoreBriefingCostPublications,
   firestoreDerivedHealth,
+  firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
   changeDerivedHealthConsent,
@@ -25,6 +31,7 @@ import {
   earlyBriefingGrant,
   GOOGLE_CALENDAR_READ_SCOPE,
   isWeeklyReviewSchedule,
+  savedScheduledPublicationClaims,
   TOMORROW_CHECK_SCHEDULE,
   timelySleepSummary,
   WEEKLY_REVIEW_SCHEDULE,
@@ -455,6 +462,42 @@ async function runHoliday(f: AmbientFixture) {
   const due = await f.observe(task, extra);
   const cursor = await f.readCursor('weekly-review-v1:' + f.ownerId);
   const repeat = await f.repeat(task, extra);
+  if (f.store) {
+    const asOf = new Date(Date.parse(due.at) + 1);
+    const publications = await firestoreBriefingCostPublications(f.store)(f.ownerId, asOf);
+    const claims = await firestoreSavedPulseDeliveryClaims(f.store)(f.ownerId, asOf);
+    const activity = await savedPulseDeliveriesView(
+      async () => [...claims, ...savedScheduledPublicationClaims(publications)],
+      f.ownerId,
+      asOf,
+    );
+    const costs = proactivePublishingCostsView(claims, publications);
+    expect(activity.byKind).toContainEqual({
+      label: 'Holiday shipping leads',
+      delivered: 1,
+      recordOnly: 0,
+    });
+    expect(costs.byKind).toContainEqual({
+      label: 'Holiday shipping leads',
+      saved: 1,
+      shared: 1,
+      unknown: 0,
+    });
+    const output = process.env.H3_WEEKLY_LOGISTICS_EVIDENCE;
+    if (output)
+      writeFileSync(
+        join(output, 'holiday-shipping.json'),
+        JSON.stringify(
+          {
+            taskId: task.id,
+            activity,
+            costs,
+          },
+          null,
+          2,
+        ),
+      );
+  }
   const lead = at(leadDay, 0);
   expect(+at(dayZero + 13, 0) - +lead).toBe(21 * DAY);
   return scoreReplayCase(

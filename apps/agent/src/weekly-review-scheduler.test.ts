@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import {
+  proactivePublishingCostsView,
+  savedPulseDeliveriesView,
+} from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { type BriefingCalendarReader, executeTask, getAgent } from '@assistant/core';
 import type { CareWeekRequest } from '@assistant/core/proactive/care-coverage';
@@ -20,12 +24,19 @@ import {
   createFirestoreExecutionPersistence,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
+  firestoreBriefingCostPublications,
+  firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import { installModules } from '@assistant/modules';
-import { embeddingModelId, WEEKLY_REVIEW_SCHEDULE } from '@assistant/persistence';
+import {
+  embeddingModelId,
+  savedScheduledPublicationClaims,
+  WEEKLY_REVIEW_SCHEDULE,
+} from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
+import type { BriefingCard } from '../../../packages/core/src/workflow/briefing-card.js';
 import {
   disposeStore,
   emulatorStore,
@@ -352,6 +363,122 @@ describe('E3 scheduled weekly review', () => {
           await reopen(initialMessage);
           expect((await saved()).map(({ id }) => id)).toEqual(initial.map(({ id }) => id));
           expect(await birthdayReceipt(birthdayId)).toBe(initialMessage.id);
+          if (store) {
+            const read = async () => {
+              const asOf = new Date(+now + 1);
+              const publications = await firestoreBriefingCostPublications(store)(agentId, asOf);
+              const claims = await firestoreSavedPulseDeliveryClaims(store)(agentId, asOf);
+              return {
+                deliveries: (
+                  await savedPulseDeliveriesView(
+                    async () => [...claims, ...savedScheduledPublicationClaims(publications)],
+                    agentId,
+                    asOf,
+                  )
+                ).byKind,
+                costs: proactivePublishingCostsView(claims, publications),
+              };
+            };
+            const verified = await read();
+            expect(verified.deliveries).toContainEqual({
+              label: 'Birthday shipping leads',
+              delivered: 1,
+              recordOnly: 0,
+            });
+            expect(verified.costs.byKind).toContainEqual({
+              label: 'Birthday shipping leads',
+              saved: 1,
+              shared: 1,
+              unknown: 0,
+            });
+            expect(verified.costs.weeklyReviews).toMatchObject({
+              saved: 1,
+              known: 1,
+              provenZero: 1,
+            });
+            const canonical = store.doc('messages', initialMessage.id);
+            const original = (await canonical.get()).data();
+            const copyId = randomUUID();
+            const copy = store.doc('messages', copyId);
+            await copy.create({ ...original, id: copyId });
+            try {
+              const originalParts = original?.parts;
+              const changedParts = (
+                initialMessage.parts as { type: string; data?: BriefingCard }[]
+              ).map((part) => {
+                if (part.type !== 'data-card' || part.data?.kind !== 'briefing') return part;
+                return {
+                  ...part,
+                  data: {
+                    ...part.data,
+                    sections: part.data.sections.map((section) =>
+                      section.title === 'Birthday shipping' && 'items' in section
+                        ? {
+                            ...section,
+                            items: section.items.map((row) => ({
+                              ...row,
+                              title: 'Changed synthetic row',
+                            })),
+                          }
+                        : section,
+                    ),
+                  },
+                };
+              });
+              await canonical.update({ parts: changedParts });
+              expect((await read()).deliveries).toContainEqual({
+                label: 'Birthday shipping leads',
+                delivered: 0,
+                recordOnly: 1,
+              });
+              await canonical.update({ parts: originalParts, hiddenAt: now });
+              expect((await read()).deliveries).toContainEqual({
+                label: 'Birthday shipping leads',
+                delivered: 0,
+                recordOnly: 1,
+              });
+            } finally {
+              await canonical.update({ parts: original?.parts, hiddenAt: null });
+              await copy.delete();
+            }
+            expect(await read()).toEqual(verified);
+            const receipts = (
+              await store.collection('proactiveMoments').where('agentId', '==', agentId).get()
+            ).docs.filter((row) => row.get('kind') === 'weekly-birthday-shipping');
+            expect(receipts).toHaveLength(1);
+            const witness = receipts[0];
+            if (!witness) throw new Error('Missing birthday shipping receipt');
+            await witness.ref.delete();
+            try {
+              const legacy = await read();
+              expect(
+                legacy.deliveries.some(({ label }) => label === 'Birthday shipping leads'),
+              ).toBe(false);
+              expect(
+                legacy.costs.byKind.some(({ label }) => label === 'Birthday shipping leads'),
+              ).toBe(false);
+            } finally {
+              await witness.ref.set(witness.data());
+            }
+
+            expect(
+              await firestoreBriefingCostPublications(store)(randomUUID(), new Date(+now + 1)),
+            ).toEqual([]);
+            const output = process.env.H3_WEEKLY_LOGISTICS_EVIDENCE;
+            if (output)
+              await writeFile(
+                join(output, 'birthday-shipping.json'),
+                JSON.stringify(
+                  {
+                    messageId: initialMessage.id,
+                    metrics: verified,
+                  },
+                  null,
+                  2,
+                ),
+              );
+          }
+
           expect(await birthdayReceipt(unconfirmedId)).toBeUndefined();
 
           // Sunday 18:00 moves an hour in UTC as daylight saving starts.

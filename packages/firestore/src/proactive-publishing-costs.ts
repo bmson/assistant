@@ -25,6 +25,7 @@ import { savedMorningSuggestionKeys } from './morning-suggestion-publications.js
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import {
   savedEveningConferenceKeys,
+  savedWeeklyLogisticsKeys,
   savedWeeklyVehicleServiceKeys,
 } from './saved-scheduled-card-receipts.js';
 import {
@@ -213,12 +214,16 @@ export function firestoreBriefingPublicationEvidence(
                       weekly.publicationKey,
                     )
                   : [];
+              const logisticsKeys =
+                weekly.kind === 'weekly-review' && !task.parentTaskId && !task.conversationId
+                  ? await savedWeeklyLogisticsKeys(tx, store, agentId, message, task.id)
+                  : [];
               return readFirestorePublicationCosts(tx, store, {
                 kind: weekly.kind,
                 publicationKey: weekly.publicationKey,
                 messageId: message.id,
                 taskId: task.id,
-                cardKeys: [...renewalKeys, ...vehicleKeys],
+                cardKeys: [...renewalKeys, ...vehicleKeys, ...logisticsKeys],
                 canonicalPublication: true,
                 noModelDispatch: true,
                 taskDone: task.status === 'done',
