@@ -439,6 +439,7 @@ export async function qualifyScheduledNews(input: {
     for (const url of firstUrls) expect(first.html).toContain(`href="${url}"`);
     expect(first.html).not.toContain(`href="${new URL('sixth', endpoint).href}"`);
     expect(first.html).toContain('https://harbor-vale.invalid/library');
+    expect(first.text).toContain('Here’s your personal news.');
     expect(first.text).not.toContain('Harbor Vale Library');
     expect(fixture.get).toHaveBeenCalledTimes(1);
     expect(transport).toHaveBeenCalledTimes(1);
@@ -617,7 +618,7 @@ export async function qualifyScheduledNews(input: {
         rss(
           article('Harbor Vale Library', 'library', fresh(7)),
           article('Robotics in Harbor Vale', 'mixed-topic', fresh(7)),
-          ...Array.from({ length: 5 }, (_, i) =>
+          ...[4, 2, 0, 3, 1].map((i) =>
             article(`Harbor Vale Roundup ${i}`, `roundup-${i}`, fresh(7, i + 2)),
           ),
           article('North Reach Ferry Extension', 'prefer-new', fresh(7, 20)),

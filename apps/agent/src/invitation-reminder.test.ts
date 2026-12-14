@@ -16,6 +16,7 @@ import {
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
 import {
+  emailTextHash,
   type InvitationSignal,
   invitationReminderReceiptId,
   parseSignal,
@@ -130,6 +131,7 @@ describe('first invitation reminder', () => {
               prior?: InvitationSignal;
               cancelled?: boolean;
               quoted?: boolean;
+              explicitEmailReply?: boolean;
             } = {},
           ) => {
             const sourceId = randomUUID();
@@ -139,6 +141,10 @@ describe('first invitation reminder', () => {
             const prior = options.prior;
             const threadId = prior?.threadId ?? `thread-${reference}`;
             const channelMessageId = `gmail:${providerMessageId}`;
+            const text = options.explicitEmailReply
+              ? 'Please RSVP by replying to this email.'
+              : 'Synthetic fixture';
+            const hash = emailTextHash(text);
             const mail = {
               id: randomUUID(),
               agentId,
@@ -158,6 +164,24 @@ describe('first invitation reminder', () => {
               admittedSourceId: sourceId,
               pipelineStage: 'complete',
               messagePersisted: true,
+              ...(options.explicitEmailReply
+                ? {
+                    emailContentProvenance: {
+                      version: 1 as const,
+                      mode: 'direct' as const,
+                      authenticated: true,
+                      hasExternalOrUnknown: false,
+                      sourceLength: text.length,
+                      storedLength: text.length,
+                      prefixLength: 0,
+                      sourceHash: hash,
+                      bodyHash: hash,
+                      messageHash: hash,
+                      spans: [{ author: 'sender' as const, start: 0, end: text.length }],
+                      parts: [],
+                    },
+                  }
+                : {}),
               importance: 1,
               dates: [],
               createdAt: received,
@@ -170,7 +194,7 @@ describe('first invitation reminder', () => {
               origin: 'known_contact',
               channelMessageId,
               parts: [],
-              text: 'Synthetic fixture',
+              text,
               createdAt: received,
             };
             if (store) {
@@ -618,6 +642,115 @@ describe('first invitation reminder', () => {
           expect((await briefing(deadlineTask)).outcome).toEqual(deadlineNotice.outcome);
           expect((await briefing(await makeTask(now))).outcome).toEqual({ kind: 'quiet' });
           expect(await newReceipts()).toHaveLength(2);
+
+          const pushesBeforeShortNotice = notifyOwner.mock.calls.length;
+          const shortNoticeDay = new Date(+DUE + 10 * DAY);
+          now = new Date(+shortNoticeDay - DAY);
+          vi.setSystemTime(now);
+          const shortNotice = await seed('SHORT-NOTICE', {
+            received: now,
+            deadline: '2030-12-02',
+            providerMessageId: 'fixture-short-notice',
+          });
+          const shortDeadlineKey = `rsvp-pending:deadline:${shortNotice.invitationIdentity}:2030-12-02`;
+          const shortFirstKey = `rsvp-pending:first:${shortNotice.invitationIdentity}`;
+          const shortReceipts = async () =>
+            (await receipts()).filter(({ momentKey }) =>
+              [shortDeadlineKey, shortFirstKey].includes(momentKey),
+            );
+          const explicit = await seed('EXPLICIT-SHORT-NOTICE', {
+            received: now,
+            deadline: '2030-12-02',
+            providerMessageId: 'fixture-explicit-short-notice',
+            explicitEmailReply: true,
+          });
+          const explicitKey = `rsvp-pending:first:${explicit.invitationIdentity}`;
+          await briefing(await makeTask(now));
+          expect(await shortReceipts()).toEqual([]);
+
+          now = shortNoticeDay;
+          vi.setSystemTime(now);
+          const shortTask = await makeTask(now);
+          const shortPublication = await briefing(shortTask);
+          const [shortReceipt] = await shortReceipts();
+          expect(shortReceipt).toMatchObject({ momentKey: shortDeadlineKey, deliveredAt: now });
+          if (!shortReceipt) throw new Error('Missing short-notice deadline receipt');
+          expect(shortPublication.outcome).toEqual({
+            kind: 'delivered',
+            messageId: shortReceipt.messageId,
+          });
+          const reopenedShortNotice = await readMessage(shortReceipt.messageId);
+          expect(JSON.stringify(reopenedShortNotice?.parts)).toContain('fixture-short-notice');
+          const explicitReceipt = (await receipts()).find(
+            ({ momentKey }) => momentKey === explicitKey,
+          );
+          expect(explicitReceipt).toMatchObject({
+            messageId: shortReceipt.messageId,
+            deliveredAt: now,
+          });
+          const savedParts = reopenedShortNotice?.parts as
+            | Array<{ data?: { sections?: Array<{ items?: unknown[] }> } }>
+            | undefined;
+          const items = savedParts?.flatMap(
+            ({ data }) => data?.sections?.flatMap(({ items }) => items ?? []) ?? [],
+          );
+          expect(items).toContainEqual(
+            expect.objectContaining({
+              publishedMomentKey: explicitKey,
+              invitationEmailReply: {
+                signalId: explicit.id,
+                momentKey: explicitKey,
+                providerMessageId: 'fixture-explicit-short-notice',
+                threadId: explicit.threadId,
+              },
+            }),
+          );
+          expect((await briefing(shortTask)).outcome).toEqual(shortPublication.outcome);
+          expect((await briefing(await makeTask(now))).outcome).toEqual({ kind: 'quiet' });
+
+          now = new Date(+shortNoticeDay + DAY);
+          vi.setSystemTime(now);
+          expect((await briefing(await makeTask(now))).outcome).toEqual({ kind: 'quiet' });
+          expect(await shortReceipts()).toEqual([shortReceipt]);
+          expect(await readMessage(shortReceipt.messageId)).toEqual(reopenedShortNotice);
+          const revised = await seed('SHORT-NOTICE', {
+            received: now,
+            prior: shortNotice,
+            deadline: '2030-12-05',
+            providerMessageId: 'fixture-revised-short-notice',
+          });
+          // The ordinary slot overlaps the prior civil day for wake catch-up.
+          // Choose a T−3 date outside that lookback for a distinct deadline receipt.
+          now = new Date(+shortNoticeDay + 3 * DAY);
+          vi.setSystemTime(now);
+          const revisedKey = `rsvp-pending:deadline:${revised.invitationIdentity}:2030-12-05`;
+          const revisedTask = await makeTask(now);
+          const revisedNotice = await briefing(revisedTask);
+          const revisedReceipt = (await receipts()).find(
+            ({ momentKey }) => momentKey === revisedKey,
+          );
+          expect(revisedReceipt).toMatchObject({ momentKey: revisedKey, deliveredAt: now });
+          if (!revisedReceipt) throw new Error('Missing revised deadline receipt');
+          expect(revisedNotice.outcome).toEqual({
+            kind: 'delivered',
+            messageId: revisedReceipt.messageId,
+          });
+          expect(JSON.stringify((await readMessage(revisedReceipt.messageId))?.parts)).toContain(
+            'fixture-revised-short-notice',
+          );
+          expect((await briefing(revisedTask)).outcome).toEqual(revisedNotice.outcome);
+          expect(await shortReceipts()).toEqual([shortReceipt]);
+          expect(notifyOwner).toHaveBeenCalledTimes(pushesBeforeShortNotice);
+          console.info(
+            'D1_RSVP_SHORT_NOTICE',
+            JSON.stringify({
+              driver,
+              taskId: shortTask.taskId,
+              receipt: shortReceipt,
+              explicitReceipt,
+              revisedReceipt,
+            }),
+          );
         } finally {
           vi.useRealTimers();
           if (store) await disposeStore(store);

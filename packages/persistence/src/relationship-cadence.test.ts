@@ -6,6 +6,8 @@ import {
   selectWeeklyReconnects,
 } from './relationship-cadence.js';
 
+import { buildReconnectBatch, readWeeklyReconnectState } from './weekly-reconnect.js';
+
 const mailbox = 'assistant@example.test';
 const person: CadenceContact = {
   id: 'fictional-person',
@@ -154,4 +156,46 @@ it('uses a newer confirmed text, keeps prior source tie order, and falls back on
       }),
     ).map(({ personId }) => personId),
   ).toEqual(roster.slice(0, 3).map(({ id }) => id));
+});
+
+it('ranks current evidence and discounts a repeated source without dropping an eligible person', () => {
+  const read = readRelationshipCadence({ ...input, mail: [mail] });
+  const original = read.people[0];
+  if (!original?.lastObservedContact) throw new Error('Missing fictional contact evidence');
+  const observation = original.lastObservedContact;
+  const email = { ...original, personId: 'a-email' };
+  const encounter = {
+    ...original,
+    personId: 'b-encounter',
+    lastObservedContact: { ...observation, sourceKind: 'calendar' as const },
+  };
+  const candidates = { ...read, people: [email, encounter] };
+  const state = readWeeklyReconnectState(null);
+  const first = buildReconnectBatch(state, { ...read, people: [encounter] }, 'first');
+  const order = (batch: typeof first) => batch.suggestions.map(({ personId }) => personId);
+
+  // Both candidates reach the selected civil-day interval at the inclusive boundary.
+  expect(order(buildReconnectBatch(state, candidates, 'next'))).toEqual(['b-encounter', 'a-email']);
+  expect(order(buildReconnectBatch({ ...state, batch: first }, candidates, 'next'))).toEqual([
+    'a-email',
+    'b-encounter',
+  ]);
+
+  const newEncounter = {
+    ...encounter,
+    lastObservedContact: { ...encounter.lastObservedContact, sourceRef: 'new-confirmed-encounter' },
+  };
+  expect(
+    order(
+      buildReconnectBatch(
+        { ...state, batch: first },
+        { ...read, people: [email, newEncounter] },
+        'next',
+      ),
+    ),
+  ).toEqual(['b-encounter', 'a-email']);
+
+  expect(
+    selectWeeklyReconnects({ ...read, people: [{ ...email, reconnectEveryDays: 3 }] }),
+  ).toEqual([]);
 });

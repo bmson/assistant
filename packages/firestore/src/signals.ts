@@ -21,7 +21,6 @@ import {
   selectInvitationReminder,
   signalQueryTimes,
   signalsValidAt,
-  withInvitationResponseChannel,
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import {
@@ -315,9 +314,7 @@ export async function readFirestoreInvitationReminder(
   );
   if (!evidence) return null;
   const { candidate, signal, source, text } = evidence;
-  const keys = [
-    ...new Set([candidate.firstKey, ...candidate.eligible.map(({ momentKey }) => momentKey)]),
-  ];
+  const keys = candidate.receiptKeys;
   const prior = await tx.getAll(
     ...keys.map((momentKey) =>
       store.doc('commitmentDigestMentions', invitationReminderReceiptId(owner.id, momentKey)),
@@ -326,8 +323,7 @@ export async function readFirestoreInvitationReminder(
   const receipts = prior.flatMap((snapshot) =>
     snapshot.exists ? [decodeRecord<Records['commitmentDigestMentions']>(snapshot.data())] : [],
   );
-  const selected = selectInvitationReminder(candidate, receipts, slot);
-  return selected ? withInvitationResponseChannel(selected, signal, source, text) : null;
+  return selectInvitationReminder(candidate, receipts, slot, { signal, source, text });
 }
 
 export async function readFirestoreInvitationReminders(

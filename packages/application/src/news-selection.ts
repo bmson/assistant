@@ -1,11 +1,13 @@
 import {
   type NewsFeedbackRule,
   type NewsFeedItem,
+  type NewsFeedRead,
   type NewsBriefingStory as NewsPreviewStory,
   newsRuleKey,
   newsStoryIdentity,
   newsStoryLink,
   normalizeNewsTerm,
+  scoreEligibleMoment,
 } from '@assistant/persistence';
 
 export type { NewsPreviewStory };
@@ -43,11 +45,37 @@ export function selectObservedNewsStory(
     : [];
 }
 
+/** Use only after the scheduled reader has rechecked the source grant and read repeat history. */
+export function selectScheduledFeedNewsStories(
+  feed: Extract<NewsFeedRead, { kind: 'read' }>,
+  profile: {
+    feedUrl: string | null;
+    topics: string[];
+    places: string[];
+    feedback?: NewsFeedbackRule[];
+  },
+  now: Date,
+  previouslyPublished: ReadonlyArray<Pick<NewsPreviewStory, 'title' | 'url'>>,
+): NewsPreviewStory[] {
+  if (feed.source !== profile.feedUrl) return [];
+  return selectStories(feed.items, profile, now, previouslyPublished, true);
+}
+
 export function selectNewsStories(
   items: NewsFeedItem[],
   profile: { topics: string[]; places: string[]; feedback?: NewsFeedbackRule[] },
   now: Date,
   previouslyPublished: ReadonlyArray<Pick<NewsPreviewStory, 'title' | 'url'>> = [],
+): NewsPreviewStory[] {
+  return selectStories(items, profile, now, previouslyPublished, false);
+}
+
+function selectStories(
+  items: NewsFeedItem[],
+  profile: { topics: string[]; places: string[]; feedback?: NewsFeedbackRule[] },
+  now: Date,
+  previouslyPublished: ReadonlyArray<Pick<NewsPreviewStory, 'title' | 'url'>>,
+  verifiedFeed: boolean,
 ): NewsPreviewStory[] {
   const choices = new Map<string, NewsPreviewStory['reason']>();
   for (const [kind, values] of [
@@ -90,7 +118,17 @@ export function selectNewsStories(
             item,
             headline,
             published,
-            score: matches.length,
+            matchCount: matches.length,
+            // Source confidence is provenance only: the story arrived on the exact authorized
+            // feed. Novelty is relative to the checked repeat window and story mutes above.
+            momentScore: verifiedFeed
+              ? scoreEligibleMoment('news-digest', {
+                  urgency: 1 - (+now - published) / (2 * RECENT_WINDOW_MS),
+                  confidence: 1,
+                  novelty: 1,
+                  preference: preferred ? 1 : matches.length / rules.length,
+                })
+              : null,
             preferred: Number(!!preferred),
             reason: first.reason,
           },
@@ -98,7 +136,13 @@ export function selectNewsStories(
       : [];
   });
   candidates.sort(
-    (a, b) => b.score - a.score || b.preferred - a.preferred || b.published - a.published,
+    // Keep explicit match and preference tiers. Within a tier the moment score
+    // ranks by freshness, with the original timestamp as an exact tie-breaker.
+    (a, b) =>
+      b.matchCount - a.matchCount ||
+      b.preferred - a.preferred ||
+      (a.momentScore !== null && b.momentScore !== null ? b.momentScore - a.momentScore : 0) ||
+      b.published - a.published,
   );
 
   const headlines = new Set<string>();

@@ -118,17 +118,28 @@ export function buildReconnectBatch(
   occurrenceId: string,
 ): NonNullable<WeeklyReconnectState['batch']> {
   const excluded = new Set(state.never);
+  const evidence = new Map(
+    read.people.map((person) => [person.personId, person.lastObservedContact]),
+  );
+  const repeatedEvidence = new Set<string>();
   for (const previous of state.batch?.suggestions ?? []) {
     if (previous.snoozedUntil && previous.snoozedUntil > read.asOf) excluded.add(previous.personId);
+    const current = evidence.get(previous.personId);
+    if (
+      current?.sourceKind === (previous.sourceKind ?? 'email') &&
+      current.sourceRef === previous.sourceRef &&
+      current.occurredAt === previous.occurredAt &&
+      current.ownerReported === previous.ownerReported
+    )
+      repeatedEvidence.add(previous.personId);
   }
   const people = read.people.filter((person) => !excluded.has(person.personId));
-  const evidence = new Map(people.map((person) => [person.personId, person.lastObservedContact]));
   return {
     week: reconnectWeek(read.timeZone, new Date(read.asOf)),
     asOf: read.asOf,
     occurrenceId,
     coverage: read.coverage,
-    suggestions: selectWeeklyReconnects({ ...read, people }).flatMap((person) => {
+    suggestions: selectWeeklyReconnects({ ...read, people }, repeatedEvidence).flatMap((person) => {
       const observed = evidence.get(person.personId);
       return observed
         ? [

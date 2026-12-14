@@ -123,7 +123,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             {
               mailbox: cadenceFixtureMailbox,
               sender: person.emails[0] as string,
-              closenessTier: 'close',
+              closenessTier: person === first ? 'familiar' : 'close',
               reconnectEveryDays: 30,
             },
             null,
@@ -175,6 +175,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(await run(beforeConsent, new Date(+previous + 60_000))).toMatchObject({
           summary: 'Weekly reconnect skipped',
         });
+        expect(
+          await runDueSchedules(scheduleRepository, zone, { now: new Date(+due - 1) }),
+        ).toEqual([]);
         const task = await taskFor(due);
         expect(await run({ ...task, externalEventId: 'wrong' }, due)).toMatchObject({
           summary: 'Weekly reconnect skipped',
@@ -194,6 +197,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
             message: 'outside_permission',
           },
           suggestions: [
+            { personId: second.id, status: 'pending' },
+            { personId: third.id, status: 'pending' },
             {
               personId: first.id,
               elapsedDays: 69,
@@ -201,8 +206,6 @@ for (const driver of ['postgres', 'firestore'] as const) {
               reconnectEveryDays: 30,
               status: 'pending',
             },
-            { personId: second.id, status: 'pending' },
-            { personId: third.id, status: 'pending' },
           ],
         });
         await fixture.admitMail(first, new Date(+due + 1));
