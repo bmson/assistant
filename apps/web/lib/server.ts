@@ -4,7 +4,10 @@ import {
   createNewsProfileService,
   type NewsProfileEdit,
 } from '@assistant/application/news-profile';
-import { selectNewsStories, selectObservedNewsStory } from '@assistant/application/news-selection';
+import {
+  selectObservedNewsStory,
+  selectScheduledFeedNewsStories,
+} from '@assistant/application/news-selection';
 import { leaveTripsEnabled } from '@assistant/config';
 import { isModuleEnabled } from '@assistant/config/modules';
 import { getTaskQueue } from '@assistant/core/queue';
@@ -938,7 +941,7 @@ export async function readScheduledNews(
     !installedFeedReader(read.read)
   )
     return null;
-  const stories = selectNewsStories(result.items, profile, new Date(), previous);
+  const stories = selectScheduledFeedNewsStories(result, profile, new Date(), previous);
   return stories.length ? { fence: after.fence, stories } : null;
 }
 
