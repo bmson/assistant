@@ -1,5 +1,5 @@
 import { loadConfig } from '@assistant/config';
-import { hasG2DeviceEnrollment, readyG2Activation } from '@assistant/config/g2-activation';
+import { hasG2DeviceEnrollment, readyG2FirestoreActivation } from '@assistant/config/g2-activation';
 import { OwnerAuthRejectedError } from '@assistant/firestore';
 import {
   changeDerivedHealthConsent,
@@ -28,7 +28,7 @@ class G2ActivationChanged extends Error {}
 export async function handleDerivedHealth(request: Request) {
   try {
     const config = loadConfig();
-    const activation = readyG2Activation(config);
+    const activation = readyG2FirestoreActivation(config);
     if (!activation) return response(404, { error: 'Unavailable' });
 
     let publisher: string;
@@ -61,7 +61,7 @@ export async function handleDerivedHealth(request: Request) {
       authenticatedDeviceId,
     );
     const context = (generation: string | null) => {
-      if (readyG2Activation(config) !== activation) throw new G2ActivationChanged();
+      if (readyG2FirestoreActivation(config) !== activation) throw new G2ActivationChanged();
       return {
         ownerId: owner.ownerId,
         scope: ownerDerivedHealthScope(
