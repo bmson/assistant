@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { ownerLocalDay } from './nudge-policy.js';
 import { type PulseRenewalFence, renewalMomentKey } from './pulse.js';
 import type { Records } from './records.js';
@@ -202,4 +203,77 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
     scheduleId: payload.scheduleId,
     renewalKeys: keys,
   };
+}
+
+const weeklyLogisticsSections = {
+  'weekly-birthday-shipping': { title: 'Birthday shipping', type: 'upcoming', limit: 6 },
+  'weekly-holiday-shipping': { title: 'Holiday shipping', type: 'upcoming', limit: 1 },
+  'weekly-on-call': { title: 'Week-ahead logistics', type: 'attention', limit: 7 },
+} as const;
+
+export type WeeklyLogisticsKind = keyof typeof weeklyLogisticsSections;
+
+export function isWeeklyLogisticsKind(kind: string): kind is WeeklyLogisticsKind {
+  return Object.hasOwn(weeklyLogisticsSections, kind);
+}
+
+export function weeklyLogisticsKindForKey(key: string): WeeklyLogisticsKind | undefined {
+  const match = /^(weekly-(?:birthday-shipping|holiday-shipping|on-call)):[a-f0-9]{64}$/.exec(key);
+  return match?.[1] && isWeeklyLogisticsKind(match[1]) ? match[1] : undefined;
+}
+
+/** Derive opaque keys from exact saved rows. Only the publisher can designate an on-call row. */
+type ShippingEvent = { calendarId?: unknown; eventId?: unknown; start?: unknown };
+type LogisticsRow = {
+  title?: unknown;
+  detail?: unknown;
+  source?: {
+    kind?: unknown;
+    occasionId?: unknown;
+    occurrence?: unknown;
+    due?: unknown;
+    key?: unknown;
+    holiday?: ShippingEvent;
+    cutoff?: ShippingEvent;
+  };
+};
+
+export function weeklyLogisticsRows(parts: unknown, taskId: string) {
+  if (!Array.isArray(parts)) return [];
+  const envelopes = parts.filter(
+    (part) => part?.type === 'data-card' && part.data?.kind === 'briefing',
+  );
+  const envelope = envelopes[0]?.data;
+  if (envelopes.length !== 1 || envelope?.review !== 'weekly' || !Array.isArray(envelope.sections))
+    return [];
+  return (Object.keys(weeklyLogisticsSections) as WeeklyLogisticsKind[]).flatMap((kind) => {
+    const metadata = weeklyLogisticsSections[kind];
+    const matches = envelope.sections.filter(
+      (section: { title?: string } | null) => section?.title === metadata.title,
+    );
+    const section = matches[0];
+    if (
+      matches.length !== 1 ||
+      section?.type !== metadata.type ||
+      !Array.isArray(section.items) ||
+      section.items.length > metadata.limit
+    )
+      return [];
+    return section.items.flatMap((row: LogisticsRow | null, index: number) => {
+      if (typeof row?.title !== 'string' || !row.title.trim() || typeof row.detail !== 'string')
+        return [];
+      const source = row.source;
+      const event = (value?: ShippingEvent) => [value?.calendarId, value?.eventId, value?.start];
+      const sourceIdentity =
+        kind === 'weekly-birthday-shipping'
+          ? [source?.kind, source?.occasionId, source?.occurrence, source?.due, source?.key]
+          : kind === 'weekly-holiday-shipping'
+            ? [source?.kind, event(source?.holiday), event(source?.cutoff)]
+            : [];
+      const digest = createHash('sha256')
+        .update(JSON.stringify([taskId, kind, index, row.title, row.detail, sourceIdentity]))
+        .digest('hex');
+      return [{ kind, index, momentKey: `${kind}:${digest}` }];
+    });
+  });
 }

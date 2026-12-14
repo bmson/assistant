@@ -43,6 +43,7 @@ import {
   firestoreSchoolPickupCurrent,
   firestoreWeeklyCareCurrent,
   type InstallationStore,
+  proactiveMomentDocumentId,
   readFirestoreHouseholdCalendarInTransaction,
   readPrivacyErasureFence,
 } from '@assistant/firestore';
@@ -58,6 +59,7 @@ import {
   schoolCareDeliveryReceiptName,
   WEEKLY_RENEWAL_LEAD_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
+  weeklyLogisticsRows,
   weeklyRenewalGrantKey,
   weeklyRenewalReceiptName,
   weeklyRenewalSectionLimit,
@@ -136,6 +138,7 @@ type Finding = {
   closure?: true;
   coveredClosure?: true;
   rotaBound?: true;
+  onCall?: true;
   timeSensitiveCare?: true;
 };
 type Decision = { week: string; messageId: string | null; delivered: string[] };
@@ -686,6 +689,7 @@ async function runWeeklyReview(
         ).map(({ identity, hasCareImpact, ...finding }) => ({
           ...finding,
           key: findingKey(identity),
+          onCall: true,
           ...(hasCareImpact && { timeSensitiveCare: true as const }),
         }))
       : [];
@@ -860,6 +864,12 @@ async function runWeeklyReview(
         : [];
     return {
       birthdays,
+      logistics:
+        fullReview && store
+          ? weeklyLogisticsRows(parts, task.id).filter(
+              ({ kind, index }) => kind !== 'weekly-on-call' || items[index]?.onCall,
+            )
+          : [],
       renewals: currentRenewals,
       holidayItem,
       schoolExpiresAt: currentSchool.map(({ expiresAt }) => expiresAt),
@@ -1160,6 +1170,19 @@ async function runWeeklyReview(
           });
         }
         if (next.messageId) {
+          for (const { kind, momentKey } of draft.logistics) {
+            const id = proactiveMomentDocumentId(agentId, momentKey);
+            tx.create(store.doc('proactiveMoments', id), {
+              id,
+              agentId,
+              kind,
+              momentKey,
+              messageId: next.messageId,
+              deliveredAt: at,
+              summary: 'Weekly Review logistics',
+              pinged: false,
+            } satisfies Records['proactiveMoments']);
+          }
           for (const { key } of draft.renewals) {
             const name = renewalReceipt(key);
             tx.create(store.doc('maintenanceCursors', name), {

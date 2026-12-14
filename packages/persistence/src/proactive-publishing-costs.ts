@@ -21,6 +21,7 @@ import {
   isWeeklyRenewalMomentKey,
   isWeeklyVehicleServiceKey,
   vehicleServiceKind,
+  weeklyLogisticsKindForKey,
 } from './weekly-review.js';
 
 export const briefingCostReadLimit = 100;
@@ -325,13 +326,16 @@ export function savedScheduledCardClaims(
   return publications.flatMap(({ kind, taskId, cardKeys, canonicalPublication }) => {
     if (!canonicalPublication) return [];
     if (kind === 'weekly-review' || kind === 'weekly-renewal-lead')
-      return cardKeys.flatMap<PulseDeliveryClaim>((momentKey) =>
-        isWeeklyRenewalMomentKey(momentKey)
-          ? [{ kind: 'weekly-renewal-reminder', momentKey, hasSavedNotice: true }]
-          : kind === 'weekly-review' && isWeeklyVehicleServiceKey(momentKey)
-            ? [{ kind: vehicleServiceKind, momentKey, hasSavedNotice: true }]
-            : [],
-      );
+      return cardKeys.flatMap<PulseDeliveryClaim>((momentKey) => {
+        const childKind = isWeeklyRenewalMomentKey(momentKey)
+          ? 'weekly-renewal-reminder'
+          : kind === 'weekly-review'
+            ? isWeeklyVehicleServiceKey(momentKey)
+              ? vehicleServiceKind
+              : weeklyLogisticsKindForKey(momentKey)
+            : undefined;
+        return childKind ? [{ kind: childKind, momentKey, hasSavedNotice: true }] : [];
+      });
     if (kind === 'evening-weather')
       return cardKeys.flatMap<PulseDeliveryClaim>((momentKey) =>
         isEveningWeatherPublicationKey(momentKey)

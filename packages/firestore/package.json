@@ -7,6 +7,7 @@
     ".": "./src/index.ts",
     "./application-notice-cost-publications": "./src/application-notice-cost-publications.ts",
     "./curiosity-cost-publications": "./src/curiosity-cost-publications.ts",
+    "./private-financial-activity": "./src/private-financial-activity.ts",
     "./pulse-cost-publications": "./src/pulse-cost-publications.ts",
     "./reminder-cost-publications": "./src/reminder-cost-publications.ts",
     "./skill-library": "./src/skill-library.ts",

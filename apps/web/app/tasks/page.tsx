@@ -41,6 +41,7 @@ import {
 import { SubmitButton } from '@/lib/ui-client';
 import { displayTaskStatus, StatusChip, taskTypeLabel, trustLabel } from '@/lib/views';
 import { archiveTask, restoreTask } from './actions';
+import { PrivateFinancialActivity } from './private-financial-activity';
 import { ProactivePublishingCosts } from './proactive-publications';
 import { SecurityNoticeReview } from './security-notice-review';
 import { SpendingActivityReview } from './spending-activity-review';
@@ -139,7 +140,8 @@ export default async function TasksPage({
     : 'all';
   const now = new Date();
   const showPulseActivity = !archived && filter === 'all';
-  const showWatchActivity = showPulseActivity && loadConfig().PERSISTENCE_DRIVER === 'firestore';
+  const showFirestoreActivity =
+    showPulseActivity && loadConfig().PERSISTENCE_DRIVER === 'firestore';
   const [
     { items: rows, archivedCount },
     planReview,
@@ -161,7 +163,7 @@ export default async function TasksPage({
     showPulseActivity ? getActivityPulsePhoneHolds(now) : null,
     showPulseActivity ? getActivityReminderPhoneOutcomes(now) : null,
     showPulseActivity ? getActivityPulseCardRatings(now) : null,
-    showWatchActivity ? getActivityWatchTelemetry(now) : null,
+    showFirestoreActivity ? getActivityWatchTelemetry(now) : null,
   ]);
   const pulseDeliveries = proactivePublications?.deliveries ?? null;
   const pulsePhoneOutcomes = proactivePublications?.pulsePhoneOutcomes ?? null;
@@ -222,6 +224,8 @@ export default async function TasksPage({
       ) : null}
 
       {reviewOwnerId ? <SecurityNoticeReview key={reviewOwnerId} ownerId={reviewOwnerId} /> : null}
+
+      {showFirestoreActivity ? <PrivateFinancialActivity asOf={now} /> : null}
 
       {showPulseActivity ? (
         <section aria-labelledby="pulse-deliveries" className={`${cardShellClass} mt-6 p-4`}>
@@ -498,7 +502,7 @@ export default async function TasksPage({
           ) : null}
         </section>
       ) : null}
-      {showWatchActivity ? <WatchActivity totals={watchActivity} /> : null}
+      {showFirestoreActivity ? <WatchActivity totals={watchActivity} /> : null}
 
       {showPulseActivity ? (
         <section
