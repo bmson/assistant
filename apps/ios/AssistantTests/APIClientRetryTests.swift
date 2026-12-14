@@ -9877,62 +9877,176 @@ extension APIClientRetryTests {
         XCTAssertNil(NotificationManager.responseDestination(snooze, category: reminderCategory, userInfo: malformed))
     }
 
+    /// Captured from the disposable Firestore scheduler's fired Snooze follow-up
+    /// via the production reminder job and fake APNs session.
+    private var firedReminderFollowUpFixture: (json: String, cardID: String, parentID: String, parentOperation: String) {
+        ("""
+        {
+          "aps": {
+            "alert": {
+              "title": "Fictional owner",
+              "body": "Check the fictional rehearsal booking."
+            },
+            "sound": "default",
+            "thread-id": "assistant-work",
+            "category": "ASSISTANT_REMINDER_FOLLOW_UP"
+          },
+          "route": "chat",
+          "agentId": "3ecc6504-9130-4287-989a-d74dc0c0d588",
+          "reminderDoneOperationId": "reminder-occurrence:96ca310d34ac4e6e055edbd870f90ffe3198cb84ac56352f545bb8b4c2cc0613",
+          "conversationId": "8282f5b7-831a-45e1-b03e-1be698ad41ed",
+          "messageId": "b21c0381-6937-4247-80a1-01f035b5c972",
+          "messageKind": "reminder",
+          "taskId": "291f575f-ff06-464b-9a3c-aaec1291b530"
+        }
+        """, "reminder-fired:291f575f-ff06-464b-9a3c-aaec1291b530", "acc92818-0286-4ddb-b48f-2b5bd385ade1", "reminder-occurrence:169e4db9146c3e55766e0ae5dc11b33ccd48bebdd418167bd7ac8a7a3a218c33")
+    }
+
     @MainActor
     func testFiredReminderFollowUpOpensExactlyAndRecoversOnlyItsDoneReceipt() async throws {
-        let owner = "00000000-0000-4000-8000-000000000040"
-        let category = NotificationManager.reminderFollowUpCategory
+        let fixture = firedReminderFollowUpFixture
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(fixture.json.utf8)) as? [String: Any])
+        let aps = try XCTUnwrap(payload["aps"] as? [String: Any])
+        let category = try XCTUnwrap(aps["category"] as? String)
+        XCTAssertEqual(category, NotificationManager.reminderFollowUpCategory)
+        let owner = try XCTUnwrap(payload["agentId"] as? String)
+        let chat = try XCTUnwrap(payload["conversationId"] as? String)
+        let messageID = try XCTUnwrap(payload["messageId"] as? String)
+        let operation = try XCTUnwrap(payload["reminderDoneOperationId"] as? String)
+        let title = try XCTUnwrap((aps["alert"] as? [String: String])?["body"])
+        XCTAssertNotEqual(messageID, fixture.parentID)
+        XCTAssertNotEqual(operation, fixture.parentOperation)
+        XCTAssertNil(payload["reminderSnoozeOperationId"])
+
         let action = NotificationManager.doneReminderOccurrenceAction
-        let messageId = notificationOtherID
-        let operation = "reminder-occurrence:" + String(repeating: "d", count: 64)
-        let payload: [AnyHashable: Any] = [
-            "route": "chat", "agentId": owner, "conversationId": notificationSideID,
-            "messageId": messageId, "messageKind": "reminder", "reminderDoneOperationId": operation,
-        ]
-        let open = try XCTUnwrap(NotificationManager.responseDestination(
-            UNNotificationDefaultActionIdentifier, category: category, userInfo: payload
-        ))
-        XCTAssertEqual(open.messageKind, .reminder)
-        XCTAssertEqual(open.messageID, messageId)
+        let center = UNUserNotificationCenter.current()
+        let previousDelegate = center.delegate
+        let manager = NotificationManager(center: center)
+        defer { center.delegate = previousDelegate }
+        func destination(_ action: String, _ info: [String: Any]) async throws -> AssistantNotificationDestination {
+            await manager.handleResponse(actionIdentifier: action, userInfo: info, category: category)
+            let selected = try XCTUnwrap(manager.pendingDestination)
+            manager.consumePendingDestination(selected)
+            return selected
+        }
+        let open = try await destination(UNNotificationDefaultActionIdentifier, payload)
+        let done = try await destination(action, payload)
         XCTAssertNil(open.reminderChoice)
+        XCTAssertEqual(done.reminderChoice?.messageID, messageID)
+        XCTAssertEqual(done.reminderChoice?.operationID, operation)
         XCTAssertNil(NotificationManager.responseDestination(
             NotificationManager.snoozeReminderOccurrenceAction, category: category, userInfo: payload
         ))
         for key in ["reminderSnoozeOperationId", "approvalId", "invoiceSnoozeCardId"] {
             var mixed = payload
             mixed[key] = operation
-            XCTAssertNil(NotificationManager.responseDestination(action, category: category, userInfo: mixed))
+            await manager.handleResponse(actionIdentifier: action, userInfo: mixed, category: category)
+            XCTAssertNil(manager.pendingDestination)
         }
 
-        let destination = try XCTUnwrap(NotificationManager.responseDestination(
-            action, category: category, userInfo: payload
-        ))
-        XCTAssertEqual(destination.reminderChoice?.operationID, operation)
         let model = AppModel(apiClient: makeClient())
         model.scenePhaseDidChange(.background)
-        StubURLProtocol.primeBootstrap(try notificationBootstrap(owner: owner))
-        await model.refreshAll(reportFailure: false)
-        _ = try XCTUnwrap(model.bootstrap)
-        let saved = Data("""
-            {"decision":"done","operationId":"\(operation)","wakeAt":null}
-            """.utf8)
-        StubURLProtocol.prime([.failure(URLError(.networkConnectionLost)), .success(status: 200, body: saved)])
-        await model.openNotificationDestination(destination)
-        XCTAssertEqual(model.notificationReminderFeedback, "Reminder marked done.")
-        XCTAssertEqual(StubURLProtocol.attempts, ["POST", "GET"])
+        StubURLProtocol.prime([])
+        await model.openNotificationDestination(open)
+        XCTAssertTrue(StubURLProtocol.attempts.isEmpty)
 
-        let requests = StubURLProtocol.requests
-        XCTAssertEqual(requests.map { $0.1.path }, Array(repeating: "/api/mobile/v1/chat/reminder-occurrence", count: 2))
-        let first = try XCTUnwrap(requests.first)
-        let last = try XCTUnwrap(requests.last)
-        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: first.3),
-                       ["decision": "done", "operationId": operation])
-        let base = [
-            URLQueryItem(name: "conversationId", value: notificationSideID),
-            URLQueryItem(name: "messageId", value: messageId),
-        ]
-        XCTAssertEqual(URLComponents(url: first.1, resolvingAgainstBaseURL: false)?.queryItems, base)
-        XCTAssertEqual(URLComponents(url: last.1, resolvingAgainstBaseURL: false)?.queryItems,
-                       base + [.init(name: "operationId", value: operation)])
+        let child = ChatMessage(id: messageID, role: .assistant, parts: [
+            .init(type: "text", text: title),
+            .init(type: "data-card", data: .object([
+                "kind": .string("proactive-alert"), "category": .string("commitment"),
+                "id": .string(fixture.cardID), "title": .string(title),
+            ])),
+        ])
+        // Snoozing can leave two messages with identical text. Identity must win.
+        let parent = ChatMessage(id: fixture.parentID, role: .assistant, parts: [.init(type: "text", text: title)])
+        var conversation = notificationConversation(chat, messages: [parent, child])
+        conversation.notificationMessageId = messageID
+        let savedChat = try JSONEncoder().encode(conversation)
+        let chatPath = "/api/mobile/v1/chats/\(chat)"
+        StubURLProtocol.prime([], paths: [
+            "/api/mobile/v1/bootstrap": [.success(status: 200, body: try notificationBootstrap(owner: owner))],
+            "/api/mobile/v1/overview": [.success(status: 401, body: Data())],
+            chatPath: [.success(status: 200, body: savedChat)],
+        ])
+        await model.refreshAll(reportFailure: false)
+        XCTAssertEqual(model.conversationId, chat)
+        let firstFocus = try XCTUnwrap(model.notificationMessageFocus)
+        XCTAssertEqual(firstFocus.messageID, messageID)
+
+        func assertTransport(path: String, query: [URLQueryItem], methods: [String]) throws {
+            XCTAssertEqual(StubURLProtocol.attempts, methods)
+            for (method, url, headers, body) in StubURLProtocol.requests {
+                XCTAssertEqual(url.path, path)
+                let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                let recovery = method == "GET" && path == "/api/mobile/v1/chat/reminder-occurrence" &&
+                    !query.contains { $0.name == "cardId" }
+                XCTAssertEqual(params, query + (recovery ? [.init(name: "operationId", value: operation)] : []))
+                XCTAssertEqual(headers.first { $0.key.caseInsensitiveCompare("Authorization") == .orderedSame }?.value,
+                               "Bearer t")
+                if method == "POST" {
+                    XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: body),
+                                   ["decision": "done", "operationId": operation])
+                }
+            }
+        }
+        let decisionPath = "/api/mobile/v1/chat/reminder-occurrence"
+        let target = [URLQueryItem(name: "conversationId", value: chat), .init(name: "messageId", value: messageID)]
+        let absent = StubURLProtocol.Outcome.success(status: 404, body: Data(#"{"error":"not_found"}"#.utf8))
+        func receipt(_ id: String) -> StubURLProtocol.Outcome {
+            .success(status: 200, body: Data("""
+            {"decision":"done","operationId":"\(id)","wakeAt":null}
+            """.utf8))
+        }
+        StubURLProtocol.prime([.failure(URLError(.networkConnectionLost)), receipt(operation)])
+        await model.openNotificationDestination(done)
+        XCTAssertEqual(model.notificationReminderFeedback, "Reminder marked done.")
+        try assertTransport(path: decisionPath, query: target, methods: ["POST", "GET"])
+
+        StubURLProtocol.prime([receipt(operation)])
+        await model.openNotificationDestination(done)
+        XCTAssertEqual(model.notificationReminderFeedback, "Reminder marked done.")
+        try assertTransport(path: decisionPath, query: target, methods: ["POST"])
+
+        StubURLProtocol.prime([.success(status: 200, body: savedChat)])
+        await model.openNotificationDestination(open)
+        XCTAssertEqual(model.notificationMessageFocus?.messageID, messageID)
+        XCTAssertNotEqual(model.notificationMessageFocus, firstFocus)
+        try assertTransport(path: chatPath, query: [
+            .init(name: "messageId", value: messageID), .init(name: "messageKind", value: "reminder"),
+            .init(name: "agentId", value: owner),
+        ], methods: ["GET"])
+
+        let doneCard = Data(#"{"state":{"status":"done"},"writesPaused":false,"confirmed":false}"#.utf8)
+        StubURLProtocol.prime([.success(status: 200, body: doneCard)])
+        let reopened = try await model.savedReminderOccurrence(messageId: messageID, cardId: fixture.cardID, decision: nil)
+        XCTAssertEqual(reopened?.state.status, .done)
+        try assertTransport(path: decisionPath, query: target + [.init(name: "cardId", value: fixture.cardID)], methods: ["GET"])
+
+        var foreign = payload
+        foreign["agentId"] = "00000000-0000-4000-8000-000000000040"
+        model.notificationReminderFeedback = nil
+        StubURLProtocol.prime([])
+        await model.openNotificationDestination(try await destination(action, foreign))
+        XCTAssertTrue(StubURLProtocol.attempts.isEmpty)
+        XCTAssertNil(model.notificationReminderFeedback)
+
+        StubURLProtocol.prime([absent])
+        await model.openNotificationDestination(done)
+        XCTAssertEqual(model.notificationReminderFeedback,
+                       "This reminder change is unavailable. Open the saved reminder to review it.")
+        try assertTransport(path: decisionPath, query: target, methods: ["POST"])
+
+        StubURLProtocol.prime([.failure(URLError(.networkConnectionLost)), receipt(fixture.parentOperation)])
+        await model.openNotificationDestination(done)
+        XCTAssertEqual(model.notificationReminderFeedback, "The reminder change couldn’t be confirmed.")
+        try assertTransport(path: decisionPath, query: target, methods: ["POST", "GET"])
+
+        model.present(.settings)
+        StubURLProtocol.prime([absent])
+        await model.openNotificationDestination(open)
+        XCTAssertEqual(model.presentedRoute, .settings)
+        XCTAssertNil(model.notificationMessageFocus)
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET"])
     }
 
     @MainActor
