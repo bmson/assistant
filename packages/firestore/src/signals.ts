@@ -21,7 +21,6 @@ import {
   selectInvitationReminder,
   signalQueryTimes,
   signalsValidAt,
-  withInvitationResponseChannel,
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import {
@@ -324,8 +323,7 @@ export async function readFirestoreInvitationReminder(
   const receipts = prior.flatMap((snapshot) =>
     snapshot.exists ? [decodeRecord<Records['commitmentDigestMentions']>(snapshot.data())] : [],
   );
-  const selected = selectInvitationReminder(candidate, receipts, slot);
-  return selected ? withInvitationResponseChannel(selected, signal, source, text) : null;
+  return selectInvitationReminder(candidate, receipts, slot, { signal, source, text: text });
 }
 
 export async function readFirestoreInvitationReminders(

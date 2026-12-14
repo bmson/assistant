@@ -19,7 +19,6 @@ import {
   selectInvitationReminder,
   signalQueryTimes,
   signalsValidAt,
-  withInvitationResponseChannel,
 } from '@assistant/persistence';
 import { and, arrayContains, asc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
@@ -295,8 +294,11 @@ export async function readPostgresInvitationReminder(
         inArray(commitmentDigestMentions.momentKey, keys),
       ),
     );
-  const selected = selectInvitationReminder(candidate, receipts, slot);
-  return selected ? withInvitationResponseChannel(selected, signal, source, canonical.text) : null;
+  return selectInvitationReminder(candidate, receipts, slot, {
+    signal,
+    source,
+    text: canonical.text,
+  });
 }
 
 export async function readPostgresInvitationReminders(

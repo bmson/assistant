@@ -62,11 +62,12 @@ export function invitationProviderRsvpURL(
   return links.size === 1 ? [...links][0] : undefined;
 }
 
-export function withInvitationResponseChannel(
+function withInvitationResponseChannel(
   reminder: InvitationReminder,
   signal: InvitationSignal,
   source: Records['emailIngest'],
   text: string,
+  earlyFirstKey?: string,
 ): InvitationReminder {
   if (source.admittedSourceKind !== 'message') return reminder;
   const anchor = {
@@ -75,10 +76,12 @@ export function withInvitationResponseChannel(
     providerMessageId: reminder.providerMessageId,
     threadId: signal.threadId,
   };
-  if (invitationExplicitlyRequestsEmailReply(text, source.emailContentProvenance))
-    return reminder.momentKey.startsWith('rsvp-pending:first:')
-      ? { ...reminder, emailReply: anchor }
+  if (invitationExplicitlyRequestsEmailReply(text, source.emailContentProvenance)) {
+    const momentKey = earlyFirstKey ?? reminder.momentKey;
+    return momentKey.startsWith('rsvp-pending:first:')
+      ? { ...reminder, momentKey, emailReply: { ...anchor, momentKey } }
       : reminder;
+  }
   const providerRsvpURL = invitationProviderRsvpURL(text, source.emailContentProvenance);
   if (providerRsvpURL) return { ...reminder, providerRsvp: { ...anchor, providerRsvpURL } };
   return reminder;
@@ -119,6 +122,7 @@ export function invitationReminderFromSource(
   now: Date,
 ): {
   firstKey: string;
+  firstPending: boolean;
   deadlineKey: string | null;
   receiptKeys: string[];
   eligible: InvitationReminder[];
@@ -177,7 +181,9 @@ export function invitationReminderFromSource(
   if (deadlineKey && signal.rsvpDeadline === leadDate)
     eligible.push({ ...fields, momentKey: deadlineKey });
   const receiptKeys = deadlineKey ? [firstKey, deadlineKey] : [firstKey];
-  return eligible.length ? { firstKey, deadlineKey, receiptKeys, eligible } : null;
+  return eligible.length
+    ? { firstKey, firstPending: firstDue > +slot.due, deadlineKey, receiptKeys, eligible }
+    : null;
 }
 
 /** A first mention on the deadline day covers both stages. A deadline reminder
@@ -186,6 +192,7 @@ export function selectInvitationReminder(
   candidate: NonNullable<ReturnType<typeof invitationReminderFromSource>>,
   receipts: readonly Pick<Records['commitmentDigestMentions'], 'momentKey' | 'deliveredAt'>[],
   slot: InvitationReminderSlot,
+  evidence: { signal: InvitationSignal; source: Records['emailIngest']; text: string },
 ): InvitationReminder | null {
   const today = ownerLocalDay(slot.timeZone, slot.due);
   if (
@@ -197,10 +204,24 @@ export function selectInvitationReminder(
     )
   )
     return null;
-  return (
-    candidate.eligible.find(
-      (item) => !receipts.some((receipt) => receipt.momentKey === item.momentKey),
-    ) ?? null
+  const selected = candidate.eligible.find(
+    (item) => !receipts.some((receipt) => receipt.momentKey === item.momentKey),
+  );
+  if (!selected) return null;
+  // Keep the existing first-key reply contract when an authorized deadline
+  // reminder is also the owner's first opportunity to respond.
+  const earlyFirstKey =
+    candidate.firstPending &&
+    selected.momentKey === candidate.deadlineKey &&
+    !receipts.some(({ momentKey }) => momentKey === candidate.firstKey)
+      ? candidate.firstKey
+      : undefined;
+  return withInvitationResponseChannel(
+    selected,
+    evidence.signal,
+    evidence.source,
+    evidence.text,
+    earlyFirstKey,
   );
 }
 
