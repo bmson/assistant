@@ -11,6 +11,7 @@ import {
   renewalFactRevision,
   type SignalRepository,
   type SubscriptionPriceChange,
+  scoreEligibleMoment,
   weeklyRenewalMomentKey,
 } from '@assistant/persistence';
 
@@ -199,7 +200,19 @@ export async function readWeeklyRenewals(reads: RenewalDigestReads, owner: Owner
     if (group.size !== 1 || !fact || fact.renewalDate !== renewalDate) continue;
     const fence = await resolveFence(reads, fact);
     if (!fence || fence.renewalDate === null) continue;
+    // Every candidate is on the same T−3 day and has a current source.
+    // Prioritize only a comparable, explicit increase taking effect that day.
+    // The publishing transaction removes already delivered cycles before its cap.
+    const increase = fact.effectiveDate === renewalDate && (fact.amountChangeMinor ?? 0) > 0;
+    const score = scoreEligibleMoment('renewal', {
+      ...(increase && { consequence: 3 as const }),
+      urgency: 1,
+      confidence: 1,
+      novelty: 1,
+      preference: 1,
+    });
     items.push({
+      score,
       key: weeklyRenewalMomentKey(owner.agentId, fence),
       title: `${fact.issuer} · ${fact.subscriptionReference}`,
       detail: `Renews on ${renewalDate}, in three days.`,
@@ -208,7 +221,9 @@ export async function readWeeklyRenewals(reads: RenewalDigestReads, owner: Owner
       fence,
     });
   }
-  return items.sort((a, b) => a.key.localeCompare(b.key));
+  return items
+    .sort((a, b) => b.score - a.score || a.key.localeCompare(b.key))
+    .map(({ score: _score, ...item }) => item);
 }
 
 function inline(text: string): string {

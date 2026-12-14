@@ -1270,8 +1270,18 @@ describe('monthly and weekly renewals through the scheduler', () => {
             'SEVEN',
             'EIGHT',
             'NINE',
-          ])
-            overflowMail.push(await admit(`SYN-WEEKLY-CARE-ONLY-${suffix}`, '2026-02-04'));
+          ]) {
+            const renewal = 'Renewal date: 2026-02-04.';
+            const terms =
+              suffix === 'EIGHT' || suffix === 'NINE'
+                ? `${renewal}\n${priceTerms}\nEffective date: 2026-02-04.`
+                : suffix === 'SEVEN'
+                  ? `${renewal}\n${priceTerms}`
+                  : suffix === 'SIX'
+                    ? `${renewal}\n${priceTerms}\nEffective date: 2026-02-03.`
+                    : renewal;
+            overflowMail.push(await admit(`SYN-WEEKLY-CARE-ONLY-${suffix}`, terms));
+          }
           expect(await scheduleRepo.setOwnerEnabled(agentId, weekly.id, true)).toBe(true);
           await runScheduleBatch(scheduleRepo, timeZone, { now });
           const careOnly = await weeklyTask('2026-02-02T02:00:00Z');
@@ -1285,6 +1295,14 @@ describe('monthly and weekly renewals through the scheduler', () => {
           // One source is withdrawn during publication. Seven still fit in
           // the renewal section and the eighth must have no delivery receipt.
           expect(overflowCandidates).toHaveLength(9);
+          expect(
+            overflowCandidates
+              .slice(0, 2)
+              .map(({ fence }) => fence.providerMessageId)
+              .sort(),
+          ).toEqual(overflowMail.slice(-2).sort());
+          const ordinaryKeys = overflowCandidates.slice(2).map(({ key }) => key);
+          expect(ordinaryKeys).toEqual([...ordinaryKeys].sort((a, b) => a.localeCompare(b)));
           const withdrawnOverflow = overflowCandidates[0];
           const selectedOverflow = overflowCandidates.slice(1, 8);
           const heldOverflow = overflowCandidates[8];
