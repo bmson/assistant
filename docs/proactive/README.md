@@ -202,6 +202,8 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Exact Pulse push outcomes, ratings and saved publication costs.        |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
 
+Morning can surface a short-notice RSVP three days before its deadline, even within the first 48 hours. Weekly reconnects rank due contacts using saved closeness, overdue days and the evidence for each contact. Scheduled RSS uses verified feed freshness within the existing interest and preference order. Saved searches keep their separate rules.
+
 When Morning verifies two accepted Calendar commitments overlap, it can save an advance card up to 14 days out and a separate card on the day. Both ask the owner to review the invitations. The agenda still covers 36 hours. Private entries stay labeled Busy.
 
 When ranked Pulse saves a card, Activity shows why the other ranked candidates waited. A Calendar move uses the closer known upcoming time from its previous and replacement slots when ranking competing updates.

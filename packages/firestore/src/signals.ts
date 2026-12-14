@@ -323,7 +323,7 @@ export async function readFirestoreInvitationReminder(
   const receipts = prior.flatMap((snapshot) =>
     snapshot.exists ? [decodeRecord<Records['commitmentDigestMentions']>(snapshot.data())] : [],
   );
-  return selectInvitationReminder(candidate, receipts, slot, { signal, source, text: text });
+  return selectInvitationReminder(candidate, receipts, slot, { signal, source, text });
 }
 
 export async function readFirestoreInvitationReminders(
