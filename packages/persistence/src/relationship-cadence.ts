@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { ContactFieldImportReceipt } from './contact-field-import.js';
 import { emailIngestReadable } from './email-ingest-readiness.js';
+import { scoreEligibleMoment } from './moment-framework.js';
 import type { Records } from './records.js';
 import type { SavedEncounterView } from './relationship-encounter.js';
 import type { TextReceiptView } from './relationship-text-receipt.js';
@@ -309,8 +310,10 @@ function localDay(value: string, format: Intl.DateTimeFormat): number {
   return Date.UTC(part('year'), part('month') - 1, part('day')) / 86_400_000;
 }
 
-/** Shared by the People preview and the future D10 weekly producer. */
-export function selectWeeklyReconnects(read: CadenceRead) {
+const reconnectPreference = { close: 1, familiar: 0.85, acquaintance: 0.7 } as const;
+
+/** Shared by the People preview and the weekly producer. Only admitted observations rank. */
+export function selectWeeklyReconnects(read: CadenceRead, repeatedEvidence?: ReadonlySet<string>) {
   const format = new Intl.DateTimeFormat('en-US', {
     timeZone: read.timeZone,
     year: 'numeric',
@@ -320,12 +323,22 @@ export function selectWeeklyReconnects(read: CadenceRead) {
   const today = localDay(read.asOf, format);
   return read.people
     .flatMap((person) => {
-      if (person.evidence !== 'observed' || !person.lastObservedContact) return [];
-      const elapsedDays = today - localDay(person.lastObservedContact.occurredAt, format);
+      const observed = person.lastObservedContact;
+      if (person.evidence !== 'observed' || !observed || observed.occurredAt > read.asOf) return [];
+      const elapsedDays = today - localDay(observed.occurredAt, format);
       const overdueDays = elapsedDays - person.reconnectEveryDays;
       if (overdueDays < 0) return [];
+      const score = scoreEligibleMoment('reconnect', {
+        // Due today starts at half urgency; extra civil days raise it with diminishing returns.
+        urgency: (7 + overdueDays) / (14 + overdueDays),
+        // Inbound mail establishes contact but does not attest to an exchange.
+        confidence: observed.sourceKind === 'email' ? 0.9 : 1,
+        novelty: repeatedEvidence?.has(person.personId) ? 0.75 : 1,
+        preference: reconnectPreference[person.closenessTier],
+      });
       return [
         {
+          score,
           personId: person.personId,
           name: person.name,
           elapsedDays,
@@ -334,6 +347,10 @@ export function selectWeeklyReconnects(read: CadenceRead) {
         },
       ];
     })
-    .sort((a, b) => b.overdueDays - a.overdueDays || a.personId.localeCompare(b.personId))
-    .slice(0, 3);
+    .sort(
+      (a, b) =>
+        b.score - a.score || b.overdueDays - a.overdueDays || a.personId.localeCompare(b.personId),
+    )
+    .slice(0, 3)
+    .map(({ score: _score, ...person }) => person);
 }
