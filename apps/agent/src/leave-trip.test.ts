@@ -203,7 +203,7 @@ async function connect(repo: GoogleCalendarConnectionRepository, agentId: string
         refreshTokenEncrypted: encryptStoredCredential('fictional-refresh'),
         accessTokenEncrypted: encryptStoredCredential('fictional-access'),
         connectedAt: now.toISOString(),
-        accessTokenExpiresAt: new Date(+now + 21_600_000).toISOString(),
+        accessTokenExpiresAt: new Date(+now + 8 * 60 * 60_000).toISOString(),
       },
       now,
     ),
@@ -1068,7 +1068,8 @@ describe.each([
           const eventStart = new Date(+leaveAt + (durationSeconds + 10 * 60) * 1000);
           raw.start.dateTime = eventStart.toISOString();
           raw.end.dateTime = new Date(+eventStart + 60 * 60_000).toISOString();
-          vi.setSystemTime(leaveAt);
+          // The final millisecond is still eligible for the dedicated notice.
+          vi.setSystemTime(new Date(+leaveAt + (ambiguous ? 0 : 59_999)));
           expect(
             await state.settings.updateSleepWindow(
               agentId,
@@ -1143,6 +1144,31 @@ describe.each([
             outcome: ambiguous ? 'push-unconfirmed' : 'push-held',
           });
         }
+
+        // One more fictional occurrence is already outside its exact delivery window.
+        // Earlier receipts are outside the minimum gap, so pacing cannot mask a bad score.
+        raw.start.dateTime = '2026-12-03T03:55:00.000Z';
+        raw.end.dateTime = '2026-12-03T04:55:00.000Z';
+        vi.setSystemTime(new Date('2026-12-03T03:24:00.000Z'));
+        const prior = await trip(trips, agentId);
+        const lateTrip = await saveLeaveTrip(ports, {
+          ...setup,
+          expectedGrantId: prior.plan.grantId,
+          expectedStart: raw.start.dateTime,
+        });
+        expect(lateTrip.record).toBeDefined();
+        const priorNotices = await state.readNotices();
+        const priorOutboxCount = (await state.readOutbox()).length;
+        const notifyCount = notify.mock.calls.length;
+        expect(await wake()).toBe('deadline-missed');
+        expect(await trip(state.bundle().trips, agentId)).toMatchObject({
+          status: 'missed',
+          outcome: 'deadline-missed',
+          nextWakeAt: null,
+        });
+        expect(await state.readNotices()).toEqual(priorNotices);
+        expect(await state.readOutbox()).toHaveLength(priorOutboxCount);
+        expect(notify).toHaveBeenCalledTimes(notifyCount);
       } finally {
         await state.close();
       }
