@@ -25,6 +25,11 @@ import { firestoreWeeklyRenewals, type WeeklyRenewal } from './weekly-renewal-re
 type Task = Records['tasks'];
 type Result = Extract<WeeklySignalEvidence, { kind: 'renewal-lead-result' }>;
 
+function isRenewalAuditDay(day: string): boolean {
+  const weekday = new Date(`${day}T00:00:00Z`).getUTCDay();
+  return weekday >= 2 && weekday <= 6;
+}
+
 export function renewalAuditFact(agentId: string, item: WeeklyRenewal): WeeklyRenewalAuditFact {
   return {
     key: weeklyAuditHash(agentId, item.key),
@@ -126,7 +131,7 @@ export async function collectWeeklyRenewalAudit(store: InstallationStore, task: 
       +ctx.now - at >= WEEKLY_SIGNAL_SLOT_MS ||
       at < Date.parse(grant.enrolledAt) ||
       Number(hour) >= 18 ||
-      new Date(`${day}T00:00:00Z`).getUTCDay() < 2 ||
+      !isRenewalAuditDay(day) ||
       !grant.renewalReviewScheduleId
     )
       return false;
@@ -188,7 +193,7 @@ export function renewalPublicationContext(
     g.renewalLeadScheduleId !== scheduleId ||
     !g.renewalReviewScheduleId ||
     grantKey !== weeklyRenewalGrantKey(ctx.lease.agentId, g.renewalReviewScheduleId) ||
-    new Date(`${day}T00:00:00Z`).getUTCDay() < 2 ||
+    !isRenewalAuditDay(day) ||
     ownerLocalDay(g.timeZone, ctx.now) !== day ||
     Date.parse(g.enrolledAt) > +ctx.now
   )
@@ -246,6 +251,9 @@ export async function startRenewalAudit(
   grantKey: string,
   day: string,
 ) {
+  // Enrollment only covers Tuesday through Saturday. In particular, the
+  // Monday publisher has a broader reminder grant than the optional audit.
+  if (!isRenewalAuditDay(day)) return null;
   return store.db.runTransaction(async (tx) => {
     await assertPrivacyErasureInactiveInTransaction(tx, store, task.agentId);
     const ctx = renewalPublicationContext(
