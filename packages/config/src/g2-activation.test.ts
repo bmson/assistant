@@ -2,7 +2,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { initializeG2Activation, readyG2Activation, recoverG2Activation } from './g2-activation.js';
+import {
+  initializeG2Activation,
+  readyG2Activation,
+  readyG2FirestoreActivation,
+  recoverG2Activation,
+} from './g2-activation.js';
 import { loadConfig } from './index.js';
 
 it('requires explicit self-hosted admission and rotates authority outside the database', async () => {
@@ -26,6 +31,23 @@ it('requires explicit self-hosted admission and rotates authority outside the da
     initializeG2Activation(optedIn, env);
     const original = readyG2Activation(optedIn, env);
     expect(original).not.toBeNull();
+    expect(readyG2FirestoreActivation(optedIn, env)).toBeNull();
+    const synthetic = {
+      ...optedIn,
+      PERSISTENCE_DRIVER: 'firestore' as const,
+      G2_SELF_HOSTED_ENABLED: false,
+      GCP_PROJECT: 'demo-g2-preview',
+      G2_SYNTHETIC_SANDBOX: '2e485ca7-b4cb-4d27-a3ff-988090aabaa1',
+    };
+    const emulator = { NODE_ENV: 'test', FIRESTORE_EMULATOR_HOST: '127.0.0.1:8789' };
+    expect(readyG2FirestoreActivation(synthetic, emulator)).toBeNull();
+    const firestore = { ...synthetic, G2_ACTIVATION_DIRECTORY: join(root, 'firestore') };
+    initializeG2Activation(firestore, emulator);
+    expect(readyG2FirestoreActivation(firestore, emulator)).not.toBeNull();
+    expect(
+      readyG2FirestoreActivation(firestore, { ...emulator, NODE_ENV: 'production' }),
+    ).toBeNull();
+    expect(readyG2FirestoreActivation(firestore, { NODE_ENV: 'test' })).toBeNull();
     expect(readyG2Activation({ ...optedIn }, { ...env })).toBe(original);
     expect(readyG2Activation(config, env)).toBeNull();
     expect(readyG2Activation(optedIn, { ...env, K_SERVICE: 'synthetic-hosted' })).toBeNull();

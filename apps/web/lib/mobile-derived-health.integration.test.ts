@@ -120,6 +120,36 @@ function pauseMutation(init: RequestInit, body: unknown, method: 'POST' | 'PUT' 
   return { reading: reading.promise, release: release.resolve, response };
 }
 
+it('rejects ready legacy PostgreSQL authority on the Firestore-only route', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'g2-legacy-route-'));
+  try {
+    vi.stubEnv('PERSISTENCE_DRIVER', 'postgres');
+    vi.stubEnv('DATABASE_URL', 'postgres://fixture@127.0.0.1:5432/synthetic');
+    vi.stubEnv('G2_SELF_HOSTED_ENABLED', 'true');
+    vi.stubEnv('G2_SYNTHETIC_SANDBOX', undefined);
+    vi.stubEnv('G2_ACTIVATION_DIRECTORY', join(root, 'legacy'));
+    vi.stubEnv('K_SERVICE', undefined);
+    resetConfigForTest();
+    initializeG2Activation(loadConfig());
+    fixture.session = true;
+    fixture.sessionEpoch = readyG2Activation(loadConfig());
+    expect(fixture.sessionEpoch).not.toBeNull();
+    for (const [handler, method] of [
+      [GET, 'GET'],
+      [POST, 'POST'],
+      [PUT, 'PUT'],
+    ] as const) {
+      expect((await handler(new Request(url, { method, headers: { origin } }))).status).toBe(404);
+    }
+  } finally {
+    fixture.session = false;
+    fixture.sessionEpoch = null;
+    vi.unstubAllEnvs();
+    resetConfigForTest();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 // The web's derived health ports reads Firestore only (PostgreSQL retirement 2b).
 // The PostgreSQL branches left in this file go in stage 4.
 const drivers: readonly ('postgres' | 'firestore')[] = ['firestore'];

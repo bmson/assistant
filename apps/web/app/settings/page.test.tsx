@@ -1,13 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { resetConfigForTest } from '@assistant/config';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadConfig, resetConfigForTest } from '@assistant/config';
+import { initializeG2Activation } from '@assistant/config/g2-activation';
 import { createInstallationStore, FirestoreScheduleRepository } from '@assistant/firestore';
 import { NextRequest } from 'next/server';
 import { renderToReadableStream } from 'react-dom/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-const auth = vi.hoisted(() => ({ owner: vi.fn() }));
+const auth = vi.hoisted(() => ({ owner: vi.fn(), mode: 'google' }));
 const mcpDiscovery = vi.hoisted(() => ({ inspect: vi.fn() }));
-vi.mock('@/auth', () => ({ requireOwner: auth.owner, authMode: 'google' }));
+vi.mock('@/auth', () => ({
+  requireOwner: auth.owner,
+  get authMode() {
+    return auth.mode;
+  },
+}));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('next/headers', () => ({
   headers: async () => new Headers({ host: 'assistant.test', 'x-forwarded-proto': 'https' }),
@@ -150,6 +159,32 @@ describe.skipIf(!localEmulator)('Firestore owner settings page with PostgreSQL o
     expect(html).toContain('Connect Streamable HTTP MCP servers here.');
     expect(html).toContain('https://assistant.test');
     expect(html).not.toContain('Recurring jobs');
+  });
+
+  it('shows G2 Settings only with ready synthetic Firestore authority and verified sign-in', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'g2-settings-test-'));
+    const render = async () =>
+      new Response(await renderToReadableStream(await page.default())).text();
+    auth.mode = 'passkey';
+    try {
+      expect(await render()).not.toContain('Health summary sharing');
+      vi.stubEnv('G2_SELF_HOSTED_ENABLED', 'false');
+      vi.stubEnv('G2_SYNTHETIC_SANDBOX', randomUUID());
+      vi.stubEnv('G2_ACTIVATION_DIRECTORY', join(root, 'activation'));
+      resetConfigForTest();
+      expect(await render()).not.toContain('Health summary sharing');
+      initializeG2Activation(loadConfig());
+      expect(await render()).toContain('Health summary sharing');
+      auth.mode = 'dev-bypass';
+      expect(await render()).not.toContain('Health summary sharing');
+    } finally {
+      auth.mode = 'google';
+      vi.stubEnv('G2_SELF_HOSTED_ENABLED', undefined);
+      vi.stubEnv('G2_SYNTHETIC_SANDBOX', undefined);
+      vi.stubEnv('G2_ACTIVATION_DIRECTORY', undefined);
+      resetConfigForTest();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('saves, toggles, and deletes MCP connections from Firestore Settings with encrypted credentials', async () => {

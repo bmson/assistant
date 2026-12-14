@@ -134,6 +134,11 @@ export function readyG2Activation(config: Config, env = process.env): string | n
   }
 }
 
+/** The web preview only has a Firestore repository. Keep legacy authority separate. */
+export function readyG2FirestoreActivation(config: Config, env = process.env): string | null {
+  return config.PERSISTENCE_DRIVER === 'firestore' ? readyG2Activation(config, env) : null;
+}
+
 export function enrollG2Device(config: Config, sessionEpoch: string | undefined, deviceId: string) {
   try {
     const scope = g2Scope(config, process.env);

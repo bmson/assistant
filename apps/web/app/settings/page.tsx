@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { leaveTripSettingsView } from '@assistant/application/leave-trip';
 import { envFile, leaveTripsEnabled, loadConfig } from '@assistant/config';
-import { readyG2Activation } from '@assistant/config/g2-activation';
+import { readyG2FirestoreActivation } from '@assistant/config/g2-activation';
 import { householdCalendarProtectionEnabled } from '@assistant/config/google-calendar';
 import { headers } from 'next/headers';
 import Link from 'next/link';
@@ -243,7 +243,7 @@ export default async function SettingsPage() {
         shortNight={settings.notificationPrefs.shortNightEnabled}
         timezone={settings.agent.timezone}
       />
-      {config.G2_SELF_HOSTED_ENABLED && authMode === 'google' && readyG2Activation(config) ? (
+      {(authMode === 'passkey' || authMode === 'google') && readyG2FirestoreActivation(config) ? (
         <DerivedHealthPanel />
       ) : null}
       <StandingApprovals policies={standingPolicies} />

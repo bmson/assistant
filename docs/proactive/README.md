@@ -194,7 +194,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | F6  | Model evaluation for proactive jobs                                    | 4     | M    | H1         | Offline role evaluations verified, live model comparison pending             |
 | F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | done (holiday dates and school searches on both stores)                      |
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | in review · cross-topic owner answers and scheduled briefings                |
-| G2  | Health data minimization                                               | 4     | M    | —          | in review ([synthetic privacy checks](g2-derived-health.md))                 |
+| G2  | Health data minimization                                               | 4     | M    | —          | [Local Firestore preview and recovery](g2-derived-health.md)                 |
 | G3  | Permissions live in policy, not memory                                 | 5     | S    | —          | open · owner-only note review and reviewed removal in review                 |
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar](g4-household-consent.md) and [Mail](g4-household-mail.md) consent |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
