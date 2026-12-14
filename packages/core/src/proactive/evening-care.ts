@@ -76,27 +76,30 @@ export async function eveningCareCards(
       if (!hasPickup && !uncovered.length) return [];
       return [
         {
-          type: 'data-card',
-          data: {
-            kind: 'proactive-alert',
-            id: `evening-care:${tomorrow}:${childId}:${date}`,
-            category: 'event',
-            urgencyLabel: 'Tomorrow',
-            title: uncovered.length
-              ? 'Care coverage gap tomorrow'
-              : 'Earlier school pickup tomorrow',
-            summary: uncovered.length
-              ? 'Review the times without confirmed care.'
-              : 'Check the pickup plan.',
-            details: [
-              ...(hasPickup && pickupAt
-                ? [{ label: 'Pickup', value: ownerDateTime(pickupAt, timeZone) }]
-                : []),
-              ...uncovered.map(({ start, end }) => ({
-                label: 'Uncovered',
-                value: `${ownerDateTime(start, timeZone)} to ${ownerDateTime(end, timeZone)}`,
-              })),
-            ],
+          pickup: uncovered.length ? undefined : pickup,
+          part: {
+            type: 'data-card',
+            data: {
+              kind: 'proactive-alert',
+              id: `evening-care:${tomorrow}:${childId}:${date}`,
+              category: 'event',
+              urgencyLabel: 'Tomorrow',
+              title: uncovered.length
+                ? 'Care coverage gap tomorrow'
+                : 'Earlier school pickup tomorrow',
+              summary: uncovered.length
+                ? 'Review the times without confirmed care.'
+                : 'Check the pickup plan.',
+              details: [
+                ...(hasPickup && pickupAt
+                  ? [{ label: 'Pickup', value: ownerDateTime(pickupAt, timeZone) }]
+                  : []),
+                ...uncovered.map(({ start, end }) => ({
+                  label: 'Uncovered',
+                  value: `${ownerDateTime(start, timeZone)} to ${ownerDateTime(end, timeZone)}`,
+                })),
+              ],
+            },
           },
         },
       ];
