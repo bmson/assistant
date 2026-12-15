@@ -96,6 +96,24 @@ it('replays unique candidate counts across the seven-card limit without exposing
   expect(restored.activity).toStrictEqual(stack.activity);
   expect(restored.publicationHolds.size).toBe(0);
 
+  const history = selectMorningStack({
+    ...input,
+    priorReceiptHolds: new Map([
+      ['delivery-today:seen', 'delivery-today'],
+      ['change-digest:seen', 'change-digest'],
+      ['bill-due:rechecked', 'bill-due'],
+    ]),
+    rejectedCandidates: new Map([['bill-due:rechecked', 'bill-due']]),
+  });
+  expect(history.cards).toEqual(stack.cards);
+  expect(history.publicationCandidates.has('delivery-today:seen')).toBe(false);
+  expect(history.activity).toStrictEqual([
+    ...stack.activity,
+    { kind: 'bill-due', produced: 1, capacityHeld: 0, scoreHeld: 0, publicationHeld: 1 },
+    { kind: 'delivery-today', produced: 1, capacityHeld: 0, scoreHeld: 0, priorReceiptHeld: 1 },
+    { kind: 'change-digest', produced: 1, capacityHeld: 0, scoreHeld: 0, priorReceiptHeld: 1 },
+  ]);
+
   for (const weight of [0, -1, 1.1, Number.NaN, Number.POSITIVE_INFINITY]) {
     const held = selectMorningStack({
       ...input,

@@ -642,6 +642,14 @@ vi.mock('@/lib/task-activity', () => ({
         },
   })),
   getActivityMorningStackCandidates: async () => [
+    {
+      label: 'Delivery expected today',
+      produced: 5,
+      capacityHeld: 0,
+      scoreHeld: 0,
+      priorReceiptHeld: 2,
+      publicationHeld: 2,
+    },
     { label: 'Morning calendar cards', produced: 8, capacityHeld: 1, scoreHeld: 0 },
     {
       label: 'Gift shipping reminders',
@@ -1698,6 +1706,9 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   );
   expect(html).not.toContain('Another check may have delivered the card');
   expect(html).toContain('Morning Stack candidates');
+  expect(html).toContain(
+    'Delivery expected today · 5 produced · 2 held (prior receipt) · 2 no longer eligible at publication',
+  );
   expect(html.replaceAll('<!-- -->', '')).toContain(
     'Morning calendar cards · 8 produced · 1 held (briefing limit)',
   );

@@ -100,6 +100,8 @@ export function morningStackCandidateActivityView(
       total.produced += row.produced;
       total.capacityHeld += row.capacityHeld;
       total.scoreHeld += row.scoreHeld;
+      if (row.priorReceiptHeld)
+        total.priorReceiptHeld = (total.priorReceiptHeld ?? 0) + row.priorReceiptHeld;
       if (row.birthdayLimitHeld)
         total.birthdayLimitHeld = (total.birthdayLimitHeld ?? 0) + row.birthdayLimitHeld;
       if (row.publicationHeld)

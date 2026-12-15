@@ -17,7 +17,13 @@ const upcoming = { momentKey: 'event-lead:test', kind: 'event-lead', hasSavedNot
 
 it('keeps birthday limits and eligibility changes separate from ranking holds', () => {
   const legacy = { kind: 'gift-ship-by', produced: 1, capacityHeld: 0, scoreHeld: 0 } as const;
-  const shipping = { ...legacy, produced: 8, birthdayLimitHeld: 2, publicationHeld: 1 };
+  const shipping = {
+    ...legacy,
+    produced: 8,
+    birthdayLimitHeld: 2,
+    publicationHeld: 1,
+    priorReceiptHeld: 1,
+  };
   const occasion = { ...legacy, kind: 'occasion-lead', publicationHeld: 1 } as const;
   expect(morningStackCandidateActivityView([[legacy]])).toStrictEqual([
     {
@@ -41,6 +47,7 @@ it('keeps birthday limits and eligibility changes separate from ranking holds', 
       capacityHeld: 1,
       scoreHeld: 1,
       birthdayLimitHeld: 4,
+      priorReceiptHeld: 2,
       publicationHeld: 2,
       authorityHeld: 0,
     },
@@ -89,7 +96,17 @@ it('reopens only Morning counts whose remaining candidates match the saved ranke
   expect(saved([{ ...counts[0], produced: 5 }, counts[1]])).toBeUndefined();
   const legacy = { kind: 'morning-calendar', produced: 1, capacityHeld: 0, scoreHeld: 0 };
   expect(saved([legacy])).toStrictEqual([legacy]);
-  for (const key of ['birthdayLimitHeld', 'publicationHeld']) {
+  const held = {
+    ...legacy,
+    kind: 'delivery-today',
+    produced: 5,
+    priorReceiptHeld: 2,
+    publicationHeld: 2,
+  };
+  expect(saved([held])).toStrictEqual([held]);
+  expect(saved([{ ...held, priorReceiptHeld: 1 }])).toBeUndefined();
+  expect(saved([{ ...held, priorReceiptHeld: 3 }])).toBeUndefined();
+  for (const key of ['birthdayLimitHeld', 'publicationHeld', 'priorReceiptHeld']) {
     expect(morningStackCandidateCounts.safeParse([{ ...legacy, [key]: 1 }]).success).toBe(false);
     for (const value of [-1, 0, 0.5, 2, '1']) {
       const invalid = { ...legacy, kind: 'gift-ship-by', [key]: value };

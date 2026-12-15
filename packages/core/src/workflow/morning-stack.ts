@@ -294,6 +294,7 @@ export function selectMorningStack(input: {
   deliveries: readonly BriefingDelivery[];
   rankingV2?: boolean;
   rejectedCandidates?: ReadonlyMap<string, MorningStackActivityKind>;
+  priorReceiptHolds?: ReadonlyMap<string, MorningStackActivityKind>;
   preferenceWeights?: ReadonlyMap<string, number>;
   groundedBill: GroundedBill | null;
   promiseNomination?: string | null;
@@ -841,6 +842,20 @@ export function selectMorningStack(input: {
     };
     row.produced++;
     row.publicationHeld = (row.publicationHeld ?? 0) + 1;
+    counts.set(kind, row);
+  }
+  // Rebuild these totals on every selection. They do not occupy a slot
+  // or become new publication candidates during a refresh.
+  for (const [id, kind] of input.priorReceiptHolds ?? []) {
+    if (candidates.has(id) || publicationHolds.has(id)) continue;
+    const row: RankedMorningCandidateCount = counts.get(kind) ?? {
+      kind,
+      produced: 0,
+      capacityHeld: 0,
+      scoreHeld: 0,
+    };
+    row.produced++;
+    row.priorReceiptHeld = (row.priorReceiptHeld ?? 0) + 1;
     counts.set(kind, row);
   }
   return {

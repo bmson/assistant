@@ -1698,6 +1698,9 @@ async function composeBriefing(
       row.dueAt instanceof Date &&
       Number.isFinite(row.dueAt.getTime()) &&
       zonedParts(agent.timezone, row.dueAt).date > zonedParts(agent.timezone, now).date;
+    // Record only the eligible occurrences suppressed by the initial history
+    // read. Keep identifiers in this composition, never in the saved counts.
+    const priorReceiptHolds = new Map<string, MorningStackActivityKind>();
     const morningPulse = morningStack
       ? (deps.persistence?.pulse ?? (portable ? undefined : postgresPulseRepository(db)))
       : undefined;
@@ -1730,18 +1733,34 @@ async function composeBriefing(
             return null;
           });
         const said = new Set(history?.saidKeys);
-        stackCommitments = stackCommitments.filter(
-          ({ id }) => !said.has(currentOccurrences.get(id) ?? futureOccurrences.get(id) ?? ''),
-        );
-        if (groundedBill && said.has(groundedBill.momentKey)) groundedBill = null;
+        const held = (key: string, kind: MorningStackActivityKind) => {
+          if (!said.has(key)) return false;
+          priorReceiptHolds.set(key, kind);
+          return true;
+        };
+        stackCommitments = stackCommitments.filter((row) => {
+          const key = currentOccurrences.get(row.id) ?? futureOccurrences.get(row.id);
+          if (!key || !said.has(key)) return true;
+          // Overdue promises from an earlier local day are not ranked.
+          if (
+            row.dueAt &&
+            (row.dueAt >= now ||
+              zonedParts(agent.timezone, row.dueAt).date === zonedParts(agent.timezone, now).date)
+          )
+            priorReceiptHolds.set(morningCommitmentKey(row), 'commitment-due');
+          return false;
+        });
+        if (groundedBill && held(groundedBill.momentKey, 'bill-due')) groundedBill = null;
         if (rankingV2) {
           schoolDeadlines = schoolDeadlines.filter(
-            (item) => !said.has(schoolDeadlineMomentKey(item)),
+            (item) => !held(schoolDeadlineMomentKey(item), 'school-form-deadline'),
           );
-          if (giftIdea && said.has(morningGiftIdeaKey(giftIdea))) giftIdea = null;
-          if (giftThanks && said.has(morningGiftThanksKey(giftThanks))) giftThanks = null;
+          if (giftIdea && held(morningGiftIdeaKey(giftIdea), 'occasion-lead')) giftIdea = null;
+          if (giftThanks && held(morningGiftThanksKey(giftThanks), 'thank-you')) giftThanks = null;
         }
-        const priorDeliveries = deliveries.filter(({ momentKey }) => said.has(momentKey));
+        const priorDeliveries = deliveries.filter(({ momentKey }) =>
+          held(momentKey, 'delivery-today'),
+        );
         if (priorDeliveries.length) {
           deliveries = deliveries.filter(({ momentKey }) => !said.has(momentKey));
           await opts
@@ -1786,7 +1805,12 @@ async function composeBriefing(
     const priorBirthdayLeads = new Set(birthdayHistory?.saidKeys);
     const unsaidReminders = dueReminders.filter((source) => {
       const key = birthdayStackLeadMomentKey(source);
-      if (key) return !priorBirthdayLeads.has(key);
+      if (key) {
+        if (!priorBirthdayLeads.has(key)) return true;
+        // Gift orders still require separate preference checks below.
+        if (source.stage === 'ship-ahead') priorReceiptHolds.set(key, 'gift-ship-by');
+        return false;
+      }
       if (!rankingV2 || source.stage === 'ship-ahead' || source.stage === 'order') return true;
       const row = birthdayRows.get(source.contactId)?.find(({ id }) => id === source.occasionId);
       return row?.[birthdayReminderReceiptField(source.stage)] !== source.occurrence;
@@ -2145,7 +2169,11 @@ async function composeBriefing(
         )
         .catch(() => null);
       const prior = new Set(history?.saidKeys);
-      calendarChanges = calendarChanges.filter(({ key }) => !prior.has(key));
+      calendarChanges = calendarChanges.filter(({ key }) => {
+        if (!prior.has(key)) return true;
+        priorReceiptHolds.set(key, 'change-digest');
+        return false;
+      });
     }
     const morningPreferences =
       morningStack && rankingV2
@@ -2160,6 +2188,7 @@ async function composeBriefing(
       const selection = morningStack
         ? selectMorningStack({
             rejectedCandidates,
+            priorReceiptHolds,
             rankingV2,
             preferenceWeights: morningPreferences,
             now,
@@ -2463,8 +2492,10 @@ async function composeBriefing(
         .catch(() => null);
       const prior = new Set(history?.saidKeys);
       for (const { source } of calendarFindings)
-        if (morningCalendarFindingHistoryKeys(source).some((key) => prior.has(key)))
+        if (morningCalendarFindingHistoryKeys(source).some((key) => prior.has(key))) {
+          priorReceiptHolds.set(source.key, 'conflict-proposal');
           inactiveCalendarFindings.add(source.key);
+        }
       calendarFindings = currentCalendarFindings();
     }
     [schoolPickups, schoolCare] = await Promise.all([readSchoolPickups(), readSchoolCare()]);
