@@ -12,8 +12,10 @@ import {
   morningGiftThanksKey,
   ownerLocalDay,
   type PulseDeliveryClaim,
+  pulseDeliveryReadLimit,
   type Records,
   readDeliveryNoticeCard,
+  SCHOOL_DEADLINE_DAY_LIMIT,
   savedCommitmentCardBinding,
   savedMorningStackParts,
   scheduledBriefingIdentity,
@@ -113,8 +115,27 @@ export function rankedMorningStack(message: RankedMorningMessage) {
       ? [id]
       : [];
   });
-  for (const { cardId, kind, standalone } of envelope?.rows ?? [])
-    if (kind === 'delivery-today' && !standalone && unique(cardId)) shipmentKeys.push(cardId);
+  // The seven-card display and rating limits do not cap the saved
+  // publication. Check section occurrences against the same exact receipt.
+  const shipmentSections = Array.isArray(sections)
+    ? sections.filter(
+        (section) => section?.type === 'upcoming' && section.title === 'Other deliveries today',
+      )
+    : [];
+  const items = shipmentSections.length === 1 ? shipmentSections[0]?.items : null;
+  if (Array.isArray(items)) {
+    for (const item of items) {
+      const key = item?.publishedMomentKey;
+      if (
+        typeof key === 'string' &&
+        /^delivery-today:gmail:[^\s/]{1,180}$/.test(key) &&
+        unique(key) &&
+        typeof item.title === 'string' &&
+        item.title.trim()
+      )
+        shipmentKeys.push(key);
+    }
+  }
   const schoolKeys = [
     ...attentionOccurrenceKeys(sections, 'School deadlines'),
     ...cards.filter(({ category }) => category === 'school').map(({ id }) => id),
@@ -131,10 +152,10 @@ export function rankedMorningStack(message: RankedMorningMessage) {
     cards,
     timeZone,
     unique,
-    shipmentKeys: shipmentKeys.length <= 7 ? shipmentKeys : [],
+    shipmentKeys: shipmentKeys.length <= pulseDeliveryReadLimit ? shipmentKeys : [],
     birthdays,
     invitationKeys: invitationKeys.length <= INVITATION_REMINDER_LIMIT ? invitationKeys : [],
-    schoolKeys: schoolKeys.length <= 7 ? schoolKeys : [],
+    schoolKeys: schoolKeys.length <= SCHOOL_DEADLINE_DAY_LIMIT ? schoolKeys : [],
   };
 }
 
