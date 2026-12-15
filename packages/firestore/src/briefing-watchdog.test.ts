@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { briefingMessageKey } from '@assistant/persistence';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFirestoreSavedBriefing } from './briefing-watchdog.js';
 import type { InstallationStore } from './store.js';
 import { disposeStore, emulatorStore } from './test-store.js';
@@ -19,7 +19,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore briefing receip
     await store.doc('conversations', conversationId).set({ id: conversationId, agentId });
   });
 
-  afterEach(() => disposeStore(store));
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await disposeStore(store);
+  });
 
   async function save(id: string, role = 'assistant') {
     await store.doc('messages', id).set({
@@ -61,6 +64,41 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore briefing receip
         readFirestoreSavedBriefing(store, agentId, taskId, undefined, tx),
       ),
     ).resolves.toMatchObject({ messageId: legacyId });
+  });
+
+  it('does not credit a stale canonical read after the only receipt becomes legacy', async () => {
+    await save(canonicalId);
+    const canonical = store.doc('messages', canonicalId);
+    const stale = await canonical.get();
+    await canonical.delete();
+    await save(legacyId);
+    const doc = store.doc.bind(store);
+    vi.spyOn(store, 'doc').mockImplementation((collection, id) =>
+      collection === 'messages' && id === canonicalId ? canonical : doc(collection, id),
+    );
+    vi.spyOn(canonical, 'get').mockResolvedValue(stale);
+
+    await expect(
+      readFirestoreSavedBriefing(store, agentId, taskId, canonicalId),
+    ).resolves.toBeNull();
+    await expect(readFirestoreSavedBriefing(store, agentId, taskId)).resolves.toMatchObject({
+      messageId: legacyId,
+    });
+  });
+
+  it('does not report a missing receipt from a stale absent point read', async () => {
+    const canonical = store.doc('messages', canonicalId);
+    const absent = await canonical.get();
+    await save(canonicalId);
+    const doc = store.doc.bind(store);
+    vi.spyOn(store, 'doc').mockImplementation((collection, id) =>
+      collection === 'messages' && id === canonicalId ? canonical : doc(collection, id),
+    );
+    vi.spyOn(canonical, 'get').mockResolvedValue(absent);
+
+    await expect(
+      readFirestoreSavedBriefing(store, agentId, taskId, canonicalId),
+    ).resolves.toMatchObject({ messageId: canonicalId });
   });
 
   it('rejects a canonical receipt with a legacy duplicate, including on a publication retry', async () => {
