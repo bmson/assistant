@@ -155,6 +155,14 @@ const CHOICES = [
   { id: 'assistant-calendar', purpose: 'household' },
 ] as const;
 
+function signal() {
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { ready, release };
+}
+
 async function connectCalendar(state: Fixture, scenario: string, tokenLifetime = HOUR) {
   const { agentId, persistence } = state;
   const repository = persistence.googleCalendarConnection;
@@ -569,6 +577,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       'partial',
       'removed',
       'selection-before-detail',
+      'selection-during-agenda',
       'permission-in-page',
       'selection-in-geocode',
       'permission-in-forecast',
@@ -596,6 +605,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const extraPages = Array.from({ length: 19 }, (_, i) => `extra-${i + 1}`);
       let agendaInput: { timeMin: string; timeMax: string } | undefined;
       const agendaWindows: Array<{ from: string | null; until: string | null }> = [];
+      // The agenda and outdoor reader run concurrently. The ordinary reader checks
+      // the household revision again after fetching events, so order the withdrawal
+      // relative to that check, independently of database speed.
+      const duringAgenda = scenario === 'selection-during-agenda';
+      const beforeDetail = scenario === 'selection-before-detail' || duringAgenda;
+      const agendaStarted = signal();
+      const agendaFinished = signal();
+      const selectionChanged = signal();
       let withdrawSelection: (() => Promise<void>) | undefined;
       const geocodeQueries: string[] = [];
       const forecasts: Array<{ point: string; format: string | null; timezone: string | null }> =
@@ -661,6 +678,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
           }
           expect(until).toBe('2026-11-21T03:00:00.000Z');
           expect(url.searchParams.get('pageToken')).toBeNull();
+          if (duringAgenda) {
+            agendaStarted.release();
+            await selectionChanged.ready;
+          }
           ordinaryDetails.push(url.pathname.split('/').at(-2) ?? '');
           if (url.pathname.endsWith('/mirror/events'))
             return { items: [{ ...early, id: 'early-mirror' }] };
@@ -683,8 +704,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
           if (url.pathname.includes('/calendarList/')) {
             const id = decodeURIComponent(url.pathname.split('/').at(-1) ?? '');
             sourceChecks.push(id);
-            if (id === OWNER_SOURCE && scenario === 'selection-before-detail')
-              await withdrawSelection?.();
+            if (id === OWNER_SOURCE && beforeDetail) {
+              await (duringAgenda ? agendaStarted : agendaFinished).ready;
+              try {
+                await withdrawSelection?.();
+              } finally {
+                selectionChanged.release();
+              }
+            }
             expect([OWNER_SOURCE, 'adult-titles-and-times', 'assistant-calendar']).toContain(id);
             return Response.json({
               id,
@@ -819,7 +846,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
             return Response.json({ accessToken: 'synthetic-token' });
           const address = url.searchParams.get('q') ?? '';
           geocodeQueries.push(address);
-          if (scenario === 'selection-in-geocode') await withdrawSelection?.();
+          if (scenario === 'selection-in-geocode') {
+            await agendaFinished.ready;
+            await withdrawSelection?.();
+          }
           const found = {
             [ADDRESS]: { latitude: 52.5, longitude: 13.4 },
             [HARBOR_ADDRESS]: { latitude: 21.3, longitude: -157.8 },
@@ -1021,7 +1051,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
           },
           dispatcher: { toolDefs: () => [] },
         } as unknown as AgentDeps);
-        const syntheticDeps = { ...deps, notifyOwner: undefined };
+        const readAgenda = deps.calendarReader;
+        if (!readAgenda) throw new Error('Missing synthetic agenda reader');
+        const syntheticDeps = {
+          ...deps,
+          notifyOwner: undefined,
+          calendarReader: (...args: Parameters<typeof readAgenda>) =>
+            readAgenda(...args).finally(agendaFinished.release),
+        };
         const { task: ambient } = await state.persistence.tasks.createTask({
           agentId,
           type: 'scheduled',
@@ -1111,7 +1148,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 ...(scenario === 'deep-pages' ? extraPages : []),
                 ...(scenario === 'repeated-token' ? [] : ['third']),
               ]
-            : denied || scenario === 'selection-before-detail'
+            : denied || beforeDetail
               ? []
               : ['first']
           ).map((page) => `${OWNER_SOURCE}:${page}`),
@@ -1162,18 +1199,26 @@ for (const driver of ['postgres', 'firestore'] as const) {
           location: expect.stringContaining(HOME.city),
           temperature: '34°C',
         });
-        expect(agenda?.complete).toBe(true);
-        expect(agenda?.items.filter((item) => item.title === EARLY)).toHaveLength(1);
-        expect(agenda?.items.find((item) => item.title === EARLY)).toMatchObject({
-          time: '11:00 AM – 11:15 AM',
-        });
-        expect(agenda?.items.some((item) => item.title === LATE)).toBe(false);
-        const overlap = card?.sections.find((section) =>
-          /commitments overlap|calendar overlaps/i.test(section.title),
-        );
-        expect(overlap).toBeDefined();
-        expect(JSON.stringify(overlap)).toContain('Regular overlap A');
-        expect(JSON.stringify(overlap)).toContain('Regular overlap B');
+        if (beforeDetail) expect(sourceChecks).toContain(OWNER_SOURCE);
+        if (duringAgenda) {
+          expect(agenda).toBeUndefined();
+          for (const title of [EARLY, 'Regular overlap A', 'Regular overlap B']) {
+            expect(JSON.stringify(saved)).not.toContain(title);
+          }
+        } else {
+          expect(agenda?.complete).toBe(true);
+          expect(agenda?.items.filter((item) => item.title === EARLY)).toHaveLength(1);
+          expect(agenda?.items.find((item) => item.title === EARLY)).toMatchObject({
+            time: '11:00 AM – 11:15 AM',
+          });
+          expect(agenda?.items.some((item) => item.title === LATE)).toBe(false);
+          const overlap = card?.sections.find((section) =>
+            /commitments overlap|calendar overlaps/i.test(section.title),
+          );
+          expect(overlap).toBeDefined();
+          expect(JSON.stringify(overlap)).toContain('Regular overlap A');
+          expect(JSON.stringify(overlap)).toContain('Regular overlap B');
+        }
         expect(saved?.text).not.toContain('Late indoor overlap');
         expect(saved?.text).not.toContain('Late routine');
         expect(saved?.text).not.toContain('Outdoor equipment inventory');
