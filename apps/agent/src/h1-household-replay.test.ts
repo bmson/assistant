@@ -591,6 +591,7 @@ async function exercise(
       return { ...records, pushes: pushes.slice() };
     }
 
+    const taskReader = persistence.tasks;
     async function focusedTick(at: Date, foreground = false) {
       await scheduler.setOwnerEnabled(ownerId, schedule.id, false);
       clock(new Date(+at - 60_000));
@@ -611,7 +612,7 @@ async function exercise(
           now,
         );
         expect(opened.wakeBriefFired).toBe(true);
-        const matches = (await persistence.tasks.findDueTasks()).filter(
+        const matches = (await taskReader.findDueTasks()).filter(
           (row) => row.externalEventId === occurrenceId,
         );
         expect(matches).toHaveLength(1);
@@ -622,7 +623,7 @@ async function exercise(
         taskId = due[0]?.taskId;
       }
       if (!taskId) throw new Error('No real scheduler task at this window');
-      const task = await persistence.tasks.getTask(taskId);
+      const task = await taskReader.getTask(taskId);
       expect(task?.externalEventId).toBe(occurrenceId);
       const evening = schedule.name === TOMORROW_CHECK_SCHEDULE.name;
       if (evening) expect(task && hasEveningCommitmentCheck(task)).toBe(true);
@@ -633,7 +634,7 @@ async function exercise(
         scheduledCalendarReads.some(({ path }) => path.includes('/events')),
         'Ordinary worker must read the Calendar provider',
       ).toBe(true);
-      const completed = await persistence?.tasks.getTask(taskId);
+      const completed = await taskReader.getTask(taskId);
       expect(['done', 'needs_attention']).toContain(completed?.status);
       const cursor = briefingCursorName(ownerId, schedule.id);
       const raw = db
