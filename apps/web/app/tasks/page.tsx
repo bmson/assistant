@@ -184,6 +184,9 @@ export default async function TasksPage({
   const weeklySchoolCandidates = proactivePublications?.weeklySchoolCandidates;
   const weeklyReconnectCandidates = proactivePublications?.weeklyReconnectCandidates;
   const pulsePhoneOutcomes = proactivePublications?.pulsePhoneOutcomes ?? null;
+  const morningSuggestionFeedback = proactivePublications?.morningSuggestionFeedback?.filter(
+    ({ saved }) => saved > 0,
+  );
   const morningPhoneOutcomes = proactivePublications?.morningPhoneOutcomes ?? null;
   const reviewOwnerId =
     !archived && (filter === 'all' || filter === 'needs-you')
@@ -371,6 +374,30 @@ export default async function TasksPage({
               <p className="mt-1 text-sm text-muted">No Morning Stack candidates observed.</p>
             )}
           </section>
+          {showFirestoreActivity && morningSuggestionFeedback?.length ? (
+            <section
+              aria-labelledby="morning-suggestion-dismissals"
+              className="mt-4 border-t border-edge pt-4"
+            >
+              <h3 id="morning-suggestion-dismissals" className="font-semibold text-strong">
+                Morning Briefing suggestion dismissals
+              </h3>
+              <p className="mt-1 text-sm text-muted">
+                Suggestions saved in Morning Briefings in the last 24 hours.
+                {morningSuggestionFeedback.some(({ unknown }) => unknown > 0)
+                  ? ' Unknown means the dismissal status could not be verified.'
+                  : null}
+              </p>
+              <ul className="mt-3 grid gap-1 text-sm text-strong sm:grid-cols-2">
+                {morningSuggestionFeedback.map(({ label, saved, dismissed, unknown }) => (
+                  <li key={label}>
+                    {label} · {saved} saved · {dismissed} dismissed
+                    {unknown > 0 ? ` · ${unknown} unknown` : null}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
           <section aria-labelledby="evening-candidates" className="mt-4 border-t border-edge pt-4">
             <h3 id="evening-candidates" className="font-semibold text-strong">
               Evening Look-ahead candidates

@@ -64,6 +64,8 @@ export async function readFirestoreProactivePublicationEvidence(
       briefings.status === 'fulfilled' ? briefings.value.weeklySchoolCandidates : null,
     weeklyBirthdayShippingCandidates:
       briefings.status === 'fulfilled' ? briefings.value.weeklyBirthdayShippingCandidates : null,
+    morningSuggestionFeedback:
+      briefings.status === 'fulfilled' ? briefings.value.morningSuggestionFeedback : null,
     morningPhoneOutcomes:
       briefings.status === 'fulfilled' ? briefings.value.morningPhoneOutcomes : null,
     pulsePhoneOutcomes: pulse.status === 'fulfilled' ? pulse.value.phoneOutcomes : null,
