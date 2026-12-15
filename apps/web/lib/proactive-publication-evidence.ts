@@ -2,7 +2,7 @@ import {
   firestoreBriefingPublicationEvidence,
   firestoreCommitmentClosurePublicationEvidence,
   firestoreGeneratedMailCardCostPublications,
-  firestoreSavedRankedMorningClaims,
+  firestoreSavedCostCardClaims,
   type InstallationStore,
 } from '@assistant/firestore';
 import { firestoreApplicationNoticeCostPublications } from '@assistant/firestore/application-notice-cost-publications';
@@ -19,7 +19,7 @@ export async function readFirestoreProactivePublicationEvidence(
   surface: 'activity' | 'costs',
 ) {
   const includeEmailCardCosts = surface === 'costs';
-  const [briefings, reminders, pulse, curiosity, applicationResults, emailCards, closure, morning] =
+  const [briefings, reminders, pulse, curiosity, applicationResults, emailCards, closure, cards] =
     await Promise.allSettled([
       firestoreBriefingPublicationEvidence(store, surface === 'activity')(agentId, asOf),
       firestoreReminderCostPublications(store, agentId, asOf),
@@ -28,7 +28,7 @@ export async function readFirestoreProactivePublicationEvidence(
       firestoreApplicationNoticeCostPublications(store, agentId, asOf),
       includeEmailCardCosts ? firestoreGeneratedMailCardCostPublications(store, agentId, asOf) : [],
       firestoreCommitmentClosurePublicationEvidence(store, surface === 'activity')(agentId, asOf),
-      surface === 'costs' ? firestoreSavedRankedMorningClaims(store)(agentId, asOf) : [],
+      surface === 'costs' ? firestoreSavedCostCardClaims(store)(agentId, asOf) : null,
     ]);
   const missingKinds: string[] = [];
   if (briefings.status === 'rejected') missingKinds.push('Briefings');
@@ -52,21 +52,31 @@ export async function readFirestoreProactivePublicationEvidence(
           ...(closure.status === 'fulfilled' ? closure.value.publications : []),
           ...(emailCards.status === 'fulfilled' ? emailCards.value : []),
         ];
-  const pulseClaims = pulse.status === 'fulfilled' ? pulse.value.claims : [];
-  // The cost view bounds the whole cohort before deduplication. Omit a failed
-  // or oversized supplement in full so it cannot hide standalone publications.
-  const missingMorning =
-    morning.status === 'rejected' ||
-    (morning.value.length > 0 &&
-      pulseClaims.length +
-        morning.value.length +
-        savedScheduledCardClaims(publications ?? []).length >
-        pulseDeliveryReadLimit);
-  if (missingMorning) missingKinds.push('Morning cards');
+  const pulseClaims = pulse.status === 'fulfilled' ? [...pulse.value.claims] : [];
+  if (surface === 'costs') {
+    const supplement = cards.status === 'fulfilled' ? cards.value : null;
+    const scheduled = savedScheduledCardClaims(publications ?? []);
+    // The view bounds the cohort before deduplication. Preserve the existing
+    // Morning allocation and omit a failed or oversized group in full.
+    for (const [label, claims] of [
+      ['Morning cards', supplement?.morning],
+      ['School care cards', supplement?.school],
+    ] as const) {
+      if (
+        !claims ||
+        (claims.length &&
+          pulseClaims.length + claims.length + scheduled.length > pulseDeliveryReadLimit)
+      ) {
+        missingKinds.push(label);
+      } else {
+        pulseClaims.push(...claims);
+      }
+    }
+  }
   return {
     missingKinds,
     publications,
-    pulseClaims: missingMorning ? pulseClaims : [...pulseClaims, ...morning.value],
+    pulseClaims,
     commitmentClosureCandidates: closure.status === 'fulfilled' ? closure.value.candidates : null,
     weeklyRenewalCandidates:
       briefings.status === 'fulfilled' ? briefings.value.weeklyRenewalCandidates : null,

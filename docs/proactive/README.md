@@ -262,6 +262,8 @@ On Firestore, Activity and Costs verify Morning shipment and school form cards a
 
 For ranked Morning shipments, school form deadlines and invitations on Firestore, votes and dismissals require the matching saved delivery receipt. A missing or mismatched receipt disables feedback for that card and excludes its feedback from Activity and ranking preferences. Restoring the matching receipt makes its existing feedback visible again. Other cards retain their independent controls.
 
+New ranked Morning reminders to order a gift or ship it in three days can also be rated and dismissed. Firestore checks the saved delivery, displayed text and current birthday source before using the feedback. Gift orders also require the original gift preference to remain valid. Removing a confirmation or changing the source excludes its feedback from Activity and ranking preferences.
+
 On Firestore, the seven-card Morning Stack limit applies to ranked cards. Newly saved briefings can offer feedback on rows in longer sections. The web and iPhone clients accept up to 28 embedded feedback targets across the briefing. Sections with seven or fewer rows keep their existing controls first. Longer sections use the remaining slots in publication order. Duplicate row IDs and rows without matching evidence use no slots. Separate shipment cards retain their own controls.
 
 H3 Activity verifies ranked Morning Briefing weather, commitment and invoice deliveries from the saved card and its occurrence evidence. On Firestore, ranked birthday reminders, school pickup changes and care plans count as delivered when their receipts name the exact saved briefing. RSVP reminders and new school-form notices use the exact saved occurrence, including RSVP and school forms in briefing sections and next-day school forms in Evening Look-ahead. Activity counts a weather occurrence when its receipt matches the exact saved Evening Look-ahead section. Those weather occurrences share the whole briefing’s model cost. A card without the required receipt remains record-only. The briefing retains its publication cost. Costs also verifies saved curiosity questions against their scheduled task and records a no-model run only when the saved witness and usage ledger agree.
@@ -290,7 +292,7 @@ Costs reads the model ledger for the original generated email card even when its
 
 On Firestore, Activity counts a saved application confirmation result when its Chat message, originating task and authenticated confirmation source still match. Costs uses the originating task’s recorded model ledger and reports unknown when evidence is missing. The result status describes the tracked update attempt.
 
-Activity counts school-break care gap cards when their owner-scoped receipts match the saved briefing and delivery time.
+Activity and Costs count standalone school-break care leads and day-before reminders when their owner-scoped receipts match the visible saved briefing and delivery time. Weekly Review entries count through the review itself. Costs shows unknown when there is no verified publishing cost. A missing or oversized group is reported separately so the other groups can still be shown.
 
 Ranked Calendar birthdays count from the exact scheduled briefing when their saved Calendar source matches the card ID. Their model cost is shared with the briefing.
 
