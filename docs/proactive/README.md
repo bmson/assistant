@@ -285,3 +285,5 @@ A10 verifies the message, matching task receipts and conversation ownership in a
 E8 keeps restored reply-unavailable detail private on the lock screen and expanded Dynamic Island. The extension chooses fixed copy even if an older payload contains free text.
 
 H2 counts a repeated renewal audit observation once. Equally recent conflicting revisions, orphan rollbacks and receipts from other attempts stay unresolved.
+
+H3 includes Weekly Review school changes and care gaps with saved, visible rows and source-bound delivery receipts. Hidden rows and copies cannot increase Activity counts.
