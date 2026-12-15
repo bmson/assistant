@@ -172,41 +172,59 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
     expect((await activity.getActivityProactivePublications(asOf)).catchUpCandidates).toEqual(
       counts,
     );
-    // Costs needs both the standalone notice and the independently saved Morning
-    // card. Activity already reads all deliveries, so it must not do this twice.
+    // Costs needs independent Morning and school cards alongside Pulse.
+    // Activity already reads all deliveries, so it must not do this twice.
     const { readFirestoreProactivePublicationEvidence: read } = await import(
       './proactive-publication-evidence.js'
     );
     const saved = { kind: 'gift-ship-by', momentKey: 'ship-day', hasSavedNotice: true };
-    const morning = vi
+    const gap = { kind: 'break-coverage', momentKey: 'break-coverage:gap', hasSavedNotice: true };
+    const cards = vi
       .fn()
-      .mockResolvedValueOnce([saved])
-      .mockRejectedValueOnce(new Error('offline'));
-    const reader = vi
-      .spyOn(firestore, 'firestoreSavedRankedMorningClaims')
-      .mockReturnValue(morning);
+      .mockResolvedValueOnce({ morning: [saved], school: [gap] })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ morning: [saved], school: null })
+      .mockResolvedValueOnce({ morning: null, school: [gap] });
+    const reader = vi.spyOn(firestore, 'firestoreSavedCostCardClaims').mockReturnValue(cards);
     try {
       const pulse = { kind: 'sweep-recovery', momentKey: key, hasSavedNotice: true };
       expect((await read(store, agentId, asOf, 'activity')).pulseClaims).toEqual([pulse]);
       expect(reader).not.toHaveBeenCalled();
       const costs = await read(store, agentId, asOf, 'costs');
-      expect(morning).toHaveBeenCalledWith(agentId, asOf);
-      expect(costs.pulseClaims).toEqual([pulse, saved]);
+      expect(cards).toHaveBeenCalledWith(agentId, asOf);
+      expect(costs.pulseClaims).toEqual([pulse, saved, gap]);
       const partial = await read(store, agentId, asOf, 'costs');
       expect(partial.pulseClaims).toEqual([pulse]);
       expect(partial.missingKinds).toContain('Morning cards');
+      expect(partial.missingKinds).toContain('School care cards');
       expect(partial.publications).not.toBeNull();
+      const noSchool = await read(store, agentId, asOf, 'costs');
+      expect(noSchool.pulseClaims).toEqual([pulse, saved]);
+      expect(noSchool.missingKinds).toContain('School care cards');
+      expect(noSchool.missingKinds).not.toContain('Morning cards');
+      const noMorning = await read(store, agentId, asOf, 'costs');
+      expect(noMorning.pulseClaims).toEqual([pulse, gap]);
+      expect(noMorning.missingKinds).toContain('Morning cards');
+      expect(noMorning.missingKinds).not.toContain('School care cards');
       const full = Array.from({ length: pulseDeliveryReadLimit }, (_, index) => ({
         ...saved,
         momentKey: `ship-day-${index}`,
       }));
-      morning.mockResolvedValueOnce(full.slice(1)).mockResolvedValueOnce(full);
+      cards
+        .mockResolvedValueOnce({ morning: full.slice(2), school: [gap] })
+        .mockResolvedValueOnce({ morning: full, school: [] })
+        .mockResolvedValueOnce({ morning: full.slice(1), school: [gap] });
       const atLimit = await read(store, agentId, asOf, 'costs');
       expect(atLimit.pulseClaims).toHaveLength(pulseDeliveryReadLimit);
+      expect(atLimit.pulseClaims).toContainEqual(gap);
       const overflow = await read(store, agentId, asOf, 'costs');
       expect(overflow.pulseClaims).toEqual([pulse]);
       expect(overflow.missingKinds).toContain('Morning cards');
       expect(overflow.publications).toEqual(costs.publications);
+      const schoolOverflow = await read(store, agentId, asOf, 'costs');
+      expect(schoolOverflow.pulseClaims).toEqual([pulse, ...full.slice(1)]);
+      expect(schoolOverflow.missingKinds).toContain('School care cards');
+      expect(schoolOverflow.missingKinds).not.toContain('Morning cards');
     } finally {
       reader.mockRestore();
     }

@@ -1,7 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { getChatConversationView, pulseCardRating } from '@assistant/application/chat';
+import {
+  dismissPulseCard,
+  getChatConversationView,
+  pulseCardRating,
+} from '@assistant/application/chat';
 import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import {
   confirmReviewedFamilyOccasion,
@@ -927,6 +931,79 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect((await readClaims(randomUUID(), asOf)).some((row) => row.momentKey === key)).toBe(
             false,
           );
+          expect(
+            conversation?.messages.find(({ id }) => id === orderMessage.messageId)?.parts,
+          ).toContainEqual(
+            expect.objectContaining({
+              type: 'data-card',
+              data: expect.objectContaining({ id: key, pulseRatingAvailable: true }),
+            }),
+          );
+          const target = {
+            conversationId: orderMessage.conversationId,
+            messageId: orderMessage.messageId,
+            cardId: key,
+          };
+          const repository = new FirestorePulseCardRatingRepository(store);
+          const reopen = () =>
+            pulseCardRating(
+              new FirestoreApplicationChatPersistence(store, ownerId),
+              new FirestorePulseCardRatingRepository(store),
+              target,
+            );
+          expect(await reopen()).toMatchObject({ receipt: { revision: 0, verdict: null } });
+          const choice = { ...giftFeedback, operationId: randomUUID() };
+          const vote = await pulseCardRating(chat, repository, target, choice);
+          expect(vote).toMatchObject({
+            receipt: { revision: 1, verdict: 'not_useful' },
+            feedback: { reason: choice.reason, operationId: choice.operationId },
+          });
+          expect(await reopen()).toEqual(vote);
+          const operationId = randomUUID();
+          const dismissal = await dismissPulseCard(chat, repository, target, operationId);
+          expect(dismissal).toMatchObject({ operationId });
+          const ratings = firestorePulseCardRatings(store);
+          const checkFeedback = async (available: boolean) => {
+            expect(await reopen()).toEqual(available ? { ...vote, dismissal } : null);
+            const activity = await pulseCardRatingsView(ratings, ownerId, asOf);
+            if (!activity) throw new Error('Missing gift order Activity');
+            const label = 'Occasion reminders';
+            expect(activity.find((row) => row.label === label)).toEqual(
+              available ? { label, eligible: 1, rated: 1, useful: 0, dismissed: 1 } : undefined,
+            );
+            const preferences = await ratings({
+              agentId: ownerId,
+              since: now,
+              until: asOf,
+              limit: 100,
+              source: 'morning-stack',
+            });
+            expect(preferences).toEqual(
+              available ? [{ kind: 'occasion-lead', verdict: choice.verdict }] : [],
+            );
+            if (!available) {
+              expect(await pulseCardRating(chat, repository, target, choice)).toBeNull();
+              expect(await dismissPulseCard(chat, repository, target, operationId)).toBeNull();
+            }
+          };
+          await checkFeedback(true);
+          const receipt = store.doc('commitmentDigestMentions', momentReceiptId(ownerId, key));
+          try {
+            await receipt.update({ messageId: `briefing:${ideaTask.id}` });
+            await checkFeedback(false);
+          } finally {
+            await receipt.update({ messageId: orderMessage.messageId });
+          }
+          await checkFeedback(true);
+          // The gift order also needs its own confirmed preference, even with a valid receipt.
+          const orderPreference = store.doc('memories', orderNote);
+          try {
+            await orderPreference.update({ ownerConfirmed: false });
+            await checkFeedback(false);
+          } finally {
+            await orderPreference.update({ ownerConfirmed: true });
+          }
+          await checkFeedback(true);
         }
         expect((await run(orderTask)).outcome).toEqual(orderOutcome);
         const competingOrder = (

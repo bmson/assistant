@@ -115,7 +115,10 @@ type MorningSourceRow = {
   cardId: string;
   kind: MorningSourceRatingProof['kind'];
   row: Row;
-  standalone?: { index: number; available: boolean; date: string };
+  standalone?: { index: number; available: boolean } & (
+    | { date: string; rankedBirthday?: never }
+    | { rankedBirthday: { due: string; shipBy?: string }; date?: never }
+  );
 };
 
 export function morningSourceRatingEnvelope(parts: readonly unknown[], taskId: string) {
@@ -166,6 +169,37 @@ export function morningSourceRatingEnvelope(parts: readonly unknown[], taskId: s
         : [];
     });
   });
+  // Ranked gift orders and advance shipping reminders use the same source
+  // receipts as section items, but put their controls on the card itself.
+  for (const [offset, card] of stack.cards.entries()) {
+    const { stage, occasionId, occurrence, due, shipBy } = card.occasionReminder ?? {};
+    if (
+      card.category !== 'occasion' ||
+      (stage !== 'order' && stage !== 'ship-ahead') ||
+      typeof occasionId !== 'string' ||
+      !occasionId ||
+      typeof occurrence !== 'string' ||
+      typeof due !== 'string' ||
+      (shipBy !== undefined && typeof shipBy !== 'string') ||
+      card.id !== birthdayStackLeadMomentKey({ stage, occasionId, occurrence }) ||
+      counts.get(card.id) !== 1 ||
+      typeof card.title !== 'string' ||
+      !card.title.trim() ||
+      typeof card.summary !== 'string' ||
+      !card.summary.trim()
+    )
+      continue;
+    rows.push({
+      cardId: card.id,
+      kind: stage === 'order' ? 'occasion-lead' : 'gift-ship-by',
+      row: { title: card.title, detail: card.summary },
+      standalone: {
+        index: stack.firstCardIndex + offset,
+        available: card.pulseRatingAvailable === true,
+        rankedBirthday: { due, shipBy },
+      },
+    });
+  }
   const supportingCards = parts.slice(stack.firstCardIndex + stack.cards.length);
   for (const [offset, part] of supportingCards.entries()) {
     const data = (part as { data?: { id?: unknown; pulseRatingAvailable?: unknown } } | null)?.data;
@@ -480,6 +514,12 @@ export async function liveMorningSourceRatingKeys(
           : null;
       }
       const { reminder, timeZone } = proof;
+      const ranked = row.standalone?.rankedBirthday;
+      if (
+        ranked &&
+        (!proof.rowRevision || ranked.due !== reminder?.due || ranked.shipBy !== reminder?.shipBy)
+      )
+        return null;
       if (
         !reminder ||
         (proof.rowRevision !== undefined && proof.rowRevision !== birthdayRowRevision(row.row)) ||
