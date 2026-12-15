@@ -137,6 +137,7 @@ struct DerivedHealthRead: Decodable {
     let revision: String?
     let kinds: [Kind]
     let suggestLighterDay: Bool?
+    let suggestionExpiresAt: String?
 
     func command(kind: DerivedHealthKind, enabled: Bool, operation: String,
                  cancelling: String?, briefingEnabled: Bool? = nil) -> DerivedHealthConsent {
@@ -154,6 +155,36 @@ struct DerivedHealthRead: Decodable {
         guard let summary = DerivedHealthSummary.example(kind.kind, day: ownerDay, asOf: now) else { return nil }
         return DerivedHealthUpload(ownerId: ownerId, scope: scope, revision: revision, date: date,
                                    summary: summary)
+    }
+}
+
+enum DerivedHealthSuggestion: Equatable {
+    case lighterDay(until: Date)
+    case unavailable
+
+    static func verified(in fresh: DerivedHealthRead, matching previous: DerivedHealthRead,
+                         now: Date) -> Self? {
+        guard fresh.ownerId == previous.ownerId, fresh.scope == previous.scope,
+              fresh.timeZone == previous.timeZone, fresh.revision == previous.revision,
+              let sleep = fresh.kinds.first(where: { $0.kind == .sleepWake }),
+              sleep.enabled, sleep.briefingEnabled == true else { return nil }
+        guard fresh.suggestLighterDay == true else { return .unavailable }
+        guard let value = fresh.suggestionExpiresAt,
+              let deadline = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value),
+              now < deadline else { return nil }
+        return .lighterDay(until: deadline)
+    }
+
+    var message: String {
+        switch self {
+        case .lighterDay: "Consider moving one flexible item to another day."
+        case .unavailable: "No suggestion available today."
+        }
+    }
+
+    func isCurrent(at now: Date) -> Bool {
+        guard case let .lighterDay(deadline) = self else { return true }
+        return now < deadline
     }
 }
 
@@ -211,7 +242,7 @@ struct DerivedHealthView: View {
     @State private var error: String?
     @State private var requestVersion = 0
     @State private var checkingAdvice = false
-    @State private var advice: String?
+    @State private var advice: DerivedHealthSuggestion?
 
     private let withdrawals = DerivedHealthWithdrawals()
 
@@ -260,7 +291,16 @@ struct DerivedHealthView: View {
                                         .frame(minHeight: 44)
                                         .disabled(checkingAdvice || changing)
                                     if let advice, scenePhase == .active {
-                                        Text(advice)
+                                        switch advice {
+                                        case let .lighterDay(deadline):
+                                            TimelineView(.explicit([deadline])) { _ in
+                                                if advice.isCurrent(at: .now) {
+                                                    Text(advice.message)
+                                                }
+                                            }
+                                        case .unavailable:
+                                            Text(advice.message)
+                                        }
                                     }
                                 }
                             }
@@ -407,7 +447,8 @@ struct DerivedHealthView: View {
     }
 
     private func checkAdvice() async {
-        guard !checkingAdvice, !changing, !hasPendingChange(.sleepWake) else { return }
+        guard let previous = currentReadback, scenePhase == .active,
+              !checkingAdvice, !changing, !hasPendingChange(.sleepWake) else { return }
         checkingAdvice = true
         advice = nil
         defer { checkingAdvice = false }
@@ -417,9 +458,7 @@ struct DerivedHealthView: View {
             guard requestVersion == version, scenePhase == .active else { return }
             try apply(fresh)
             guard !hasPendingChange(.sleepWake) else { return }
-            advice = fresh.suggestLighterDay == true
-                ? "Consider moving one flexible item to another day."
-                : "No suggestion available today."
+            advice = DerivedHealthSuggestion.verified(in: fresh, matching: previous, now: .now)
         } catch {
             guard requestVersion == version, scenePhase == .active else { return }
             readback = nil
