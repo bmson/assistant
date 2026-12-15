@@ -5,6 +5,7 @@ import {
   listClosedCommitmentOverview,
   listCommitmentOverview,
 } from '@assistant/application/commitments';
+import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig } from '@assistant/config';
 import { getAgent } from '@assistant/core/chat';
 import {
@@ -26,6 +27,7 @@ import {
   createFirestoreExecutionPersistence,
   createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
+  firestoreCommitmentClosureCosts,
   firestoreSavedPulseDeliveryClaims,
   getFirestoreClosedCommitmentOverview,
   getFirestoreCommitmentOverview,
@@ -336,6 +338,55 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
         ),
       open: () =>
         db ? listCommitmentOverview(db) : getFirestoreCommitmentOverview(store!, owner.id, now()),
+      async verifyClosureCosts(messageId: string, asOf: Date) {
+        if (!store) throw new Error('Requires a Firestore installation');
+        const read = firestoreCommitmentClosureCosts(store);
+        const view = async () =>
+          proactivePublishingCostsView(
+            await firestoreSavedPulseDeliveryClaims(store)(owner.id, asOf),
+            await read(owner.id, asOf),
+          );
+        expect(await read(randomUUID(), asOf)).toEqual([]);
+        expect(await read(owner.id, new Date(+asOf - 1))).toEqual([]);
+        const original = await view();
+        expect(original.commitmentClosed).toMatchObject({
+          saved: 1,
+          known: 1,
+          provenZero: 1,
+          unknown: 0,
+        });
+        expect(original.byKind).not.toContainEqual(
+          expect.objectContaining({ label: 'Tracked email work closed' }),
+        );
+        const ref = store.doc('messages', messageId);
+        const parts = (await ref.get()).get('parts') as {
+          type: string;
+          data?: { momentKey: string };
+        }[];
+        const plain = parts.filter((p) => p.type !== 'data-closure-no-model-dispatch');
+        const witness = parts.find((p) => p.type === 'data-closure-no-model-dispatch');
+        if (!witness) throw new Error('No cost witness');
+        try {
+          for (const altered of [
+            plain,
+            [...parts, witness],
+            [...plain, { ...witness, data: { ...witness.data, momentKey: 'wrong' } }],
+          ]) {
+            await ref.update({ parts: altered });
+            expect((await view()).commitmentClosed).toMatchObject({
+              saved: 1,
+              known: 0,
+              provenZero: 0,
+              unknown: 1,
+            });
+          }
+          await ref.update({ parts, hiddenAt: asOf });
+          expect(await read(owner.id, asOf)).toEqual([]);
+        } finally {
+          await ref.update({ parts, hiddenAt: null });
+        }
+        expect((await view()).commitmentClosed).toEqual(original.commitmentClosed);
+      },
       async closureActivity(asOf: Date) {
         const read = db
           ? postgresSavedPulseDeliveryClaims(db)
@@ -521,6 +572,12 @@ describe('C3 through the scheduled Gmail intake handler', () => {
           expect(await worker.closureActivity(new Date(+group.deliveredAt + 1))).toEqual([
             { kind: 'commitment-closed', momentKey: group.momentKey, hasSavedNotice: true },
           ]);
+          expect(notices.saved[0]?.parts).toContainEqual({
+            type: 'data-closure-no-model-dispatch',
+            data: { momentKey: group.momentKey, publishedAtMs: +group.deliveredAt },
+          });
+          if (driver === 'firestore')
+            await worker.verifyClosureCosts(group.messageId, new Date(+group.deliveredAt + 1));
           expect(notices.receipts.map((row) => row.momentKey).sort()).toEqual(
             [
               group.momentKey,

@@ -512,7 +512,7 @@ export function createPostgresEmailSyncRepository(
                 role: 'assistant',
                 origin: 'assistant',
                 text: notice.text,
-                parts: [{ type: 'text', text: notice.text }, notice.card],
+                parts: [{ type: 'text', text: notice.text }, notice.card, notice.costWitness],
                 createdAt: now,
               });
               await tx

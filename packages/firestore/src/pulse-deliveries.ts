@@ -1,4 +1,5 @@
 import {
+  type CommitmentClosureCostPublication,
   commitmentClosedKind,
   curiosityMessageId,
   curiosityPublication,
@@ -25,6 +26,7 @@ import {
   vehicleServiceKind,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
+import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import {
   hasMorningBriefingMessageKey,
   matchesEncodedBriefingMomentId,
@@ -212,13 +214,13 @@ export async function savedOwnedChatNotice(
     : null;
 }
 
-async function readCommitmentClosureClaims(
+async function readCommitmentClosureEvidence(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
   start: Date,
   asOf: Date,
-): Promise<PulseDeliveryClaim[]> {
+) {
   // An installation-scoped timestamp query uses the existing single-field index.
   const receipts = await tx.get(
     store
@@ -245,13 +247,48 @@ async function readCommitmentClosureClaims(
         row.deliveredAt instanceof Date
           ? await savedOwnedChatNotice(tx, store, row.messageId, agentId)
           : null;
-      return {
-        momentKey: row.momentKey,
+      const hasSavedNotice = !!notice && matchesCommitmentClosedReceipt(row, notice);
+      const claim = { momentKey: row.momentKey, kind: commitmentClosedKind, hasSavedNotice };
+      if (!notice || !hasSavedNotice || notice.taskId != null) return { claim };
+      const witnesses = Array.isArray(notice.parts)
+        ? notice.parts.filter((part) => part?.type === 'data-closure-no-model-dispatch')
+        : [];
+      const publication: CommitmentClosureCostPublication = {
         kind: commitmentClosedKind,
-        hasSavedNotice: !!notice && matchesCommitmentClosedReceipt(row, notice),
+        publicationKey: row.momentKey,
+        messageId: notice.id,
+        taskId: null,
+        cardKeys: [],
+        taskDone: true,
+        canonicalPublication: true,
+        noModelDispatch:
+          witnesses.length === 1 &&
+          witnesses[0]?.data?.momentKey === row.momentKey &&
+          witnesses[0]?.data?.publishedAtMs === +row.deliveredAt,
+        events: [],
+        attempts: [],
       };
+      return { claim, publication };
     }),
   );
+}
+
+export function firestoreCommitmentClosureCosts(store: InstallationStore) {
+  return (agentId: string, asOf: Date) =>
+    store.db.runTransaction(
+      async (tx) => {
+        await assertPrivacyErasureInactiveInTransaction(tx, store, agentId);
+        const records = await readCommitmentClosureEvidence(
+          tx,
+          store,
+          agentId,
+          pulseDeliveryWindowStart(asOf),
+          asOf,
+        );
+        return records.flatMap(({ publication }) => (publication ? [publication] : []));
+      },
+      { readOnly: true },
+    );
 }
 
 /** The Firestore publisher saves the asked-gap marker and Chat message atomically. */
@@ -462,12 +499,12 @@ export function firestoreSavedPulseDeliveryClaims(
             claims.push({ momentKey, kind: shipmentDeliveryKind, hasSavedNotice: true });
         }
         const [closure, curiosity] = await Promise.all([
-          readCommitmentClosureClaims(tx, store, agentId, start, asOf),
+          readCommitmentClosureEvidence(tx, store, agentId, start, asOf),
           firestoreCuriosityPublications(tx, store, agentId, start, asOf),
         ]);
         return [
           ...claims,
-          ...closure,
+          ...closure.map(({ claim }) => claim),
           ...rankedClaims,
           ...schoolClaims,
           ...curiosity.map(({ momentKey, kind }) => ({ momentKey, kind, hasSavedNotice: true })),

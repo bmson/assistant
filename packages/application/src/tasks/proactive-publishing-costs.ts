@@ -136,6 +136,7 @@ export function proactivePublishingCostsView(
   const catchUp = empty();
   const watchdog = empty();
   const leaveBy = empty();
+  const commitmentClosed = empty();
   const totalsByKind = {
     'morning-briefing': briefing,
     'evening-look-ahead': evening,
@@ -151,6 +152,7 @@ export function proactivePublishingCostsView(
     'sweep-recovery': catchUp,
     'watchdog-outage': watchdog,
     'leave-by': leaveBy,
+    'commitment-closed': commitmentClosed,
   };
   const sharedKeys = new Set<string>();
   for (const candidates of byOccurrence.values()) {
@@ -207,6 +209,7 @@ export function proactivePublishingCostsView(
     'sweep-recovery',
     'watchdog-outage',
     'leave-by',
+    'commitment-closed',
   ]);
   const distinctPublications = new Map<string, Set<string>>();
   for (const { kind, canonicalPublication, publicationKey } of publications) {
@@ -242,6 +245,7 @@ export function proactivePublishingCostsView(
     catchUp,
     watchdog,
     leaveBy,
+    commitmentClosed,
     byKind: [...byKind.entries()]
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([label, count]) => ({ label, ...count })),
