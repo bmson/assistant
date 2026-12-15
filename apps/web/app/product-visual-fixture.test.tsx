@@ -1562,6 +1562,9 @@ it('shows the school care task once and leaves older cards unpriced in Activity'
   );
   vi.mocked(getActivityProactivePublications).mockResolvedValueOnce({
     ...unavailablePublications,
+    deliveries: { delivered: 3, recordOnly: 0, byKind: [] },
+    scheduledCoverageUnavailable: false,
+    missingPublicationKinds: [],
     publishingCosts,
   });
   const html = (await renderActivityPage()).replaceAll('<!-- -->', '');

@@ -2229,21 +2229,16 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 expect(proactivePublishingCostsView(reminderClaims ?? [], []).byKind).toEqual([
                   { label: 'School break coverage', saved: 1, shared: 0, unknown: 1 },
                 ]);
-                const { leads, costs } = await schoolCareCosts(actualStore, ownerId, afterReminder);
-                expect(leads).toMatchObject([
-                  {
-                    taskId: reminderRun.task.id,
-                    messageId: followUp.id,
-                    cardKeys: [`break-coverage:${fridayReminderKey}`],
-                    taskDone: true,
-                    noModelDispatch: true,
-                  },
+                // The same schedule is still waiting for coverage in the other week.
+                // A delivery receipt alone cannot establish a finished task's costs.
+                expect(
+                  (await actualStore.doc('tasks', reminderRun.task.id).get()).get('status'),
+                ).toBe('sleeping');
+                const pending = await schoolCareCosts(actualStore, ownerId, afterReminder);
+                expect(pending.leads).toEqual([]);
+                expect(pending.costs.byKind).toEqual([
+                  { label: 'School break coverage', saved: 1, shared: 0, unknown: 1 },
                 ]);
-                expect(costs).toMatchObject({
-                  schoolCareLeads: { saved: 1, known: 1, provenZero: 1, unknown: 0 },
-                  byKind: [{ label: 'School break coverage', saved: 1, shared: 1, unknown: 0 }],
-                  sharedWithoutDispatch: [{ label: 'School break coverage', saved: 1, covered: 1 }],
-                });
               }
               expect(
                 (await savedPulseDeliveriesView(deliveries, ownerId, afterReminder)).byKind,
@@ -2304,12 +2299,40 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             await reminderRun.executor.weeklyReviewJob?.(reminderRun.task);
             expect(await readReminder()).toEqual(reminder);
             if (actualStore) {
-              const expected = leadCase === 'timely-covered' ? 0 : 1;
-              const replayed = await schoolCareCosts(actualStore, ownerId, afterReminder);
-              expect(replayed.costs.schoolCareLeads).toMatchObject({
-                saved: expected,
-                provenZero: expected,
-              });
+              if (leadCase === 'timely-covered') {
+                expect((await schoolCareCosts(actualStore, ownerId, afterReminder)).leads).toEqual(
+                  [],
+                );
+              } else {
+                // The last retry of the local day can no longer defer to another slot.
+                const lastSlot = new Date('2026-11-21T07:45:00Z');
+                clockAt(lastSlot);
+                const lastExecutor = executorDeps(weeklyRuntime, () => lastSlot);
+                expect(await executeTask(lastExecutor, reminderRun.task.id)).toMatchObject({
+                  outcome: 'done',
+                });
+                expect(await readReminder()).toEqual(reminder);
+                const afterCompletion = new Date(+lastSlot + 60_000);
+                const { leads, costs } = await schoolCareCosts(
+                  actualStore,
+                  ownerId,
+                  afterCompletion,
+                );
+                expect(leads).toMatchObject([
+                  {
+                    taskId: reminderRun.task.id,
+                    messageId: reminder.summaries[0]?.id,
+                    cardKeys: [`break-coverage:${fridayReminderKey}`],
+                    taskDone: true,
+                    noModelDispatch: true,
+                  },
+                ]);
+                expect(costs).toMatchObject({
+                  schoolCareLeads: { saved: 1, known: 1, provenZero: 1, unknown: 0 },
+                  byKind: [{ label: 'School break coverage', saved: 1, shared: 1, unknown: 0 }],
+                  sharedWithoutDispatch: [{ label: 'School break coverage', saved: 1, covered: 1 }],
+                });
+              }
             }
             await runCareLead(new Date(+reminderAt + day));
             expect((await readReminder()).summaries).toEqual(reminder.summaries);
