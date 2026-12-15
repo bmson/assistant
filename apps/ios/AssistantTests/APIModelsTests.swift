@@ -2558,6 +2558,49 @@ final class APIModelsTests: XCTestCase {
         XCTAssertTrue(try parsed([shipping], [section("attention", "Needs you", shipping)]).morningSourceRatingIDs.isEmpty)
     }
 
+    func testMorningBirthdayFeedbackKeepsMixedSourceRows() throws {
+        let school = "school-form-deadline:" + String(repeating: "e", count: 64)
+        let delivery = "delivery-today:gmail:sample-delivery"
+        let ship = "gift-ship-by:ship:" + String(repeating: "a", count: 64)
+        let prepare = "occasion-lead:prepare:" + String(repeating: "b", count: 64)
+        let wish = "occasion-lead:wish:" + String(repeating: "c", count: 64)
+        let ids = [school, delivery, ship, prepare, wish]
+        func section(_ type: String, _ title: String, _ keys: [String]) -> JSONValue {
+            .object([
+                "type": .string(type), "title": .string(title),
+                "items": .array(keys.map {
+                    .object(["title": .string("Reminder"), "publishedMomentKey": .string($0)])
+                }),
+            ])
+        }
+        let sections = [
+            section("attention", "School deadlines", [school]),
+            section("upcoming", "Other deliveries today", [delivery]),
+            section("upcoming", "People and important dates", [ship, prepare, wish]),
+        ]
+        func parsed(_ markers: [String], _ rows: [JSONValue]) throws -> MessageResponseCard.BriefingCard {
+            try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
+                "id": .string("briefing-40d70cba-a79c-4d4c-ba1b-62fda185a8bd"),
+                "morningSourceRatingIds": .array(markers.map(JSONValue.string)),
+                "sections": .array(rows),
+            ]))
+        }
+        let card = try parsed(ids, sections)
+        XCTAssertEqual(card.morningSourceRatingIDs, Set(ids))
+        let targets = card.sections.flatMap { section -> [String] in
+            guard case let .list(_, _, items, _, _, _, _, _) = section else { return [] }
+            return items.compactMap(\.morningSourceRatingID)
+        }
+        XCTAssertEqual(targets, ids)
+        XCTAssertTrue(try parsed(ids + [ship], sections).morningSourceRatingIDs.isEmpty)
+        let copy = section("attention", "Other reminders", [wish])
+        XCTAssertTrue(try parsed(ids, sections + [copy]).morningSourceRatingIDs.isEmpty)
+        for invalid in [String(prepare.dropLast()), wish + "0", ship.uppercased(), "occasion-lead:ship:" + String(repeating: "a", count: 64)] {
+            let row = section("upcoming", "People and important dates", [invalid])
+            XCTAssertTrue(try parsed([invalid], [row]).morningSourceRatingIDs.isEmpty)
+        }
+    }
+
     func testEveningRainFeedbackBindsOnlyAnExactCombinedMessageRow() throws {
         let taskID = "40d70cba-a79c-4d4c-ba1b-62fda185a8bd"
         let messageID = "evening-look-ahead:combined:owner:2030-04-25"
@@ -2657,6 +2700,66 @@ final class APIModelsTests: XCTestCase {
         XCTAssertTrue(duplicate.weeklySchoolRatingIDs.isEmpty)
         XCTAssertEqual(duplicate.weeklyRenewalRatingIDs, Set([renewal]))
         XCTAssertTrue(try briefing([row], id: "ordinary-briefing").weeklySchoolRatingIDs.isEmpty)
+    }
+
+    func testWeeklyReviewRatingsKeepIndependentRowTargets() throws {
+        let school = "break-coverage:" + String(repeating: "a", count: 64)
+        let duty = "weekly-on-call:" + String(repeating: "b", count: 64)
+        let birthday = "weekly-birthday-shipping:" + String(repeating: "c", count: 64)
+        let holiday = "weekly-holiday-shipping:" + String(repeating: "d", count: 64)
+        let schoolRow: JSONValue = .object(["title": .string("Break"), "weeklySchoolRatingId": .string(school)])
+        let dutyRow: JSONValue = .object([
+            "title": .string("On call"), "detail": .string("Monday"), "weeklyOnCallRatingId": .string(duty),
+        ])
+        let birthdayRow: JSONValue = .object([
+            "title": .string("Birthday parcel"), "weeklyBirthdayShippingRatingId": .string(birthday),
+        ])
+        let holidayRow: JSONValue = .object([
+            "title": .string("Holiday parcel"), "detail": .string("Friday"),
+            "source": .object(["kind": .string("holiday-shipping")]), "weeklyHolidayShippingRatingId": .string(holiday),
+        ])
+        let ordinary: JSONValue = .object(["title": .string("Calendar item")])
+        func section(_ type: String, _ title: String, _ rows: [JSONValue]) -> JSONValue {
+            .object(["type": .string(type), "title": .string(title), "items": .array(rows)])
+        }
+        func targets(_ logistics: [JSONValue], birthdays: [JSONValue], holidays: [JSONValue],
+                     extra: [JSONValue] = [], weekly: Bool = true) throws -> [String?] {
+            let sections = [
+                section("attention", "Week-ahead logistics", logistics),
+                section("upcoming", "Birthday shipping", birthdays),
+                section("upcoming", "Holiday shipping", holidays),
+            ] + extra
+            let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
+                "id": .string("weekly-review-v1:00000000-0000-4000-8000-000000000001:2026-11-23"),
+                "review": .string(weekly ? "weekly" : "morning"),
+                "sections": .array(sections),
+            ]))
+            return card.sections.flatMap { section -> [String?] in
+                guard case let .list(_, _, items, _, _, _, _, _) = section else { return [] }
+                return items.map(\.weeklyReviewRatingID)
+            }
+        }
+        let mixed = [schoolRow, ordinary, dutyRow]
+        XCTAssertEqual(try targets(mixed, birthdays: [birthdayRow], holidays: [holidayRow]),
+                       [school, nil, duty, birthday, holiday])
+        XCTAssertEqual(try targets(mixed + [dutyRow], birthdays: [birthdayRow], holidays: [holidayRow]),
+                       [school, nil, nil, nil, birthday, holiday])
+        XCTAssertEqual(try targets([schoolRow, schoolRow, dutyRow], birthdays: [birthdayRow, birthdayRow], holidays: [holidayRow]),
+                       [nil, nil, duty, nil, nil, holiday])
+        let copy = section("attention", "Other reminders", [holidayRow])
+        XCTAssertEqual(try targets([dutyRow], birthdays: [birthdayRow], holidays: [holidayRow], extra: [copy]),
+                       [duty, birthday, nil, nil])
+        let ambiguous: JSONValue = .object([
+            "title": .string("Mixed"), "detail": .string("Monday"),
+            "weeklySchoolRatingId": .string(school), "weeklyOnCallRatingId": .string(duty),
+        ])
+        let wrongSource: JSONValue = .object([
+            "title": .string("Parcel"), "detail": .string("Friday"),
+            "source": .object(["kind": .string("other")]), "weeklyHolidayShippingRatingId": .string(holiday),
+        ])
+        XCTAssertEqual(try targets([ambiguous], birthdays: [birthdayRow], holidays: [wrongSource]), [nil, birthday, nil])
+        XCTAssertEqual(try targets(mixed, birthdays: [birthdayRow], holidays: [holidayRow], weekly: false),
+                       [nil, nil, nil, nil, nil])
     }
 
     func testExactServerCalendarAgendaFixtureAndLegacyBriefingContract() throws {

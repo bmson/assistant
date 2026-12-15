@@ -84,6 +84,8 @@ E4 invoice Snooze is in review for Firestore web Chat. The [saved-card action](t
 
 New ranked Morning Briefing cards, fired reminders and individual Evening Look-ahead alert cards on Firestore can each be rated. Not useful saves a private reason on the selected card. Eligible shipment and invoice cards keep their feedback control when showing an action receipt. Activity counts eligible and rated cards by kind, including multiple cards in one briefing. Ranked gift ideas and thank-you cards also support feedback while their saved sources remain available.
 
+E4 on iPhone keeps feedback available for mixed Morning Briefing rows, including birthday shipping, preparation and wishes. In Weekly Review, each eligible school, on-call, birthday shipping or holiday shipping row has its own feedback control. A repeated or misplaced marker cannot authorize a rating. Each control still needs a current receipt from the signed-in owner's saved message.
+
 New Firestore school break lead and reminder cards offer private feedback on the exact closure or confirmed coverage gap. Feedback follows the saved occurrence and remains available while the source permissions and any contributing care plan are current.
 
 The Weekly Review also supports private feedback on individual school closures and verified care gaps alongside any renewal ratings. Each control follows its saved row and current source evidence.

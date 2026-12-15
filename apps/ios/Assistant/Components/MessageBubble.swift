@@ -1602,7 +1602,7 @@ enum MessageResponseCard: Identifiable {
             var invitationRsvpSignalId: String? = nil
             var commitmentActionID: String? = nil
             var weeklyRenewalRatingID: String? = nil
-            var weeklySchoolRatingID: String? = nil
+            var weeklyReviewRatingID: String? = nil
             var morningSourceRatingID: String? = nil
             var eveningWeatherOccurrence: String? = nil
         }
@@ -1647,6 +1647,75 @@ enum MessageResponseCard: Identifiable {
             return item.localTimeLabel(timeZone: zone, locale: locale)
         }
 
+        // Validate each family independently. A duplicate in one section cannot
+        // borrow a sibling's target or disable feedback on an unrelated section.
+        private struct WeeklyReviewRatings {
+            typealias Row = [String: JSONValue]
+            var school: Set<String> = []
+            var onCall: Set<String> = []
+            var birthday: Set<String> = []
+            var holiday: Set<String> = []
+
+            init(_ data: Row, id: String) {
+                guard data["review"]?.string == "weekly", (data["presentation"] ?? .null) == .null,
+                      id.range(of: #"^weekly-review-v1:[0-9a-f-]{36}:\d{4}-\d{2}-\d{2}\z"#, options: .regularExpression) != nil,
+                      case let .array(values)? = data["sections"] else { return }
+                let sections = values.compactMap(\.objectValue)
+                func rows(_ section: Row) -> [JSONValue] {
+                    guard case let .array(items)? = section["items"] else { return [] }
+                    return items
+                }
+                let allRows = sections.flatMap(rows).compactMap(\.objectValue)
+                func sectionRows(_ title: String, _ type: String, limit: Int) -> [Row] {
+                    let matches = sections.filter { $0["title"]?.string == title }
+                    guard matches.count == 1, let section = matches.first,
+                          section["type"]?.string == type else { return [] }
+                    let items = rows(section)
+                    guard items.count <= limit, items.allSatisfy({ $0.objectValue != nil }) else { return [] }
+                    return items.compactMap(\.objectValue)
+                }
+                func markers(_ field: String, in rows: [Row], pattern: String,
+                             everyRow: Bool = false, accepts: (Row) -> Bool = { _ in true }) -> Set<String> {
+                    let marked = allRows.filter { ($0[field] ?? .null) != .null }
+                    let ids = rows.compactMap { $0[field]?.string }
+                    guard !ids.isEmpty, ids.count == marked.count, Set(ids).count == ids.count,
+                          !everyRow || ids.count == rows.count,
+                          ids.allSatisfy({ $0.range(of: pattern, options: .regularExpression) != nil }) else { return [] }
+                    return Set(marked.compactMap { row in
+                        guard let title = row["title"]?.string, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                              accepts(row) else { return nil }
+                        return row[field]?.string
+                    })
+                }
+                let logistics = sectionRows("Week-ahead logistics", "attention", limit: 7)
+                school = markers("weeklySchoolRatingId", in: logistics,
+                                 pattern: #"^(school-closure|break-coverage):[a-f0-9]{64}\z"#) {
+                    ($0["weeklyOnCallRatingId"] ?? .null) == .null
+                }
+                onCall = markers("weeklyOnCallRatingId", in: logistics, pattern: #"^weekly-on-call:[a-f0-9]{64}\z"#) {
+                    ($0["weeklySchoolRatingId"] ?? .null) == .null && ($0["source"] ?? .null) == .null &&
+                        $0["detail"]?.string != nil
+                }
+                birthday = markers("weeklyBirthdayShippingRatingId", in: sectionRows("Birthday shipping", "upcoming", limit: 6),
+                                   pattern: #"^weekly-birthday-shipping:[a-f0-9]{64}\z"#, everyRow: true)
+                holiday = markers("weeklyHolidayShippingRatingId", in: sectionRows("Holiday shipping", "upcoming", limit: 1),
+                                  pattern: #"^weekly-holiday-shipping:[a-f0-9]{64}\z"#, everyRow: true) { row in
+                    guard let detail = row["detail"]?.string, !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          row["source"]?.objectValue?["kind"]?.string == "holiday-shipping" else { return false }
+                    return ["weeklyBirthdayShippingRatingId", "weeklyRenewalRatingId", "weeklySchoolRatingId",
+                            "weeklyOnCallRatingId"].allSatisfy { (row[$0] ?? .null) == .null }
+                }
+            }
+
+            func id(for row: Row) -> String? {
+                if let id = row["weeklySchoolRatingId"]?.string, school.contains(id) { return id }
+                if let id = row["weeklyOnCallRatingId"]?.string, onCall.contains(id) { return id }
+                if let id = row["weeklyBirthdayShippingRatingId"]?.string, birthday.contains(id) { return id }
+                if let id = row["weeklyHolidayShippingRatingId"]?.string, holiday.contains(id) { return id }
+                return nil
+            }
+        }
+
         func eveningWeatherRatingID(for item: ListItem, messageID: String) -> String? {
             guard messageID.range(of: #"^evening-look-ahead:combined:[^:]+:\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil,
                   let day = messageID.split(separator: ":").last,
@@ -1662,14 +1731,17 @@ enum MessageResponseCard: Identifiable {
             var newsSectionCount = 0
             var hasNewsStories = false
             func morningSourceKey(_ section: [String: JSONValue], _ item: [String: JSONValue]) -> String? {
+                guard !text(item, "title").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
                 let key = text(item, "publishedMomentKey")
                 switch (text(section, "type"), text(section, "title")) {
                 case ("attention", "School deadlines"):
-                    return key.hasPrefix("school-form-deadline:") ? key : nil
+                    return key.range(of: #"^school-form-deadline:[a-f0-9]{64}\z"#, options: .regularExpression) != nil ? key : nil
                 case ("attention", "RSVP reminders"):
-                    return key.hasPrefix("rsvp-pending:") ? key : nil
+                    return key.hasPrefix("rsvp-pending:first:") || key.hasPrefix("rsvp-pending:deadline:") ? key : nil
                 case ("upcoming", "People and important dates"):
-                    return key.hasPrefix("gift-ship-by:advance:") || key.hasPrefix("occasion-lead:gift-order:") ? key : nil
+                    if key.hasPrefix("gift-ship-by:advance:") || key.hasPrefix("occasion-lead:gift-order:") { return key }
+                    let birthday = #"^(?:gift-ship-by:ship|occasion-lead:(?:prepare|wish)):[a-f0-9]{64}\z"#
+                    return key.range(of: birthday, options: .regularExpression) != nil ? key : nil
                 case ("upcoming", "Other deliveries today"):
                     return key.range(of: #"^delivery-today:gmail:[^\s/]{1,180}$"#, options: .regularExpression) != nil ? key : nil
                 default:
@@ -1686,16 +1758,14 @@ enum MessageResponseCard: Identifiable {
             var eveningWeatherSectionCount = 0
             var eveningWeatherOccurrences: [String] = []
             var morningSourceKeys: [String] = []
+            var publishedKeys: [String] = []
             var commitmentSectionCount = 0
             var commitmentAnchors: [String] = []
             var renewalSectionCount = 0
             var renewalMarkerCount = 0
             var renewalAnchors: [String] = []
             var renewalItemCount = 0
-            var weeklySchoolSectionCount = 0
-            var weeklySchoolMarkerCount = 0
-            var weeklySchoolItemCount = 0
-            var weeklySchoolAnchors: [String] = []
+            let weeklyRatings = WeeklyReviewRatings(data, id: id)
             if case let .array(values)? = data["sections"] {
                 for value in values {
                     guard case let .object(section) = value else { continue }
@@ -1703,6 +1773,7 @@ enum MessageResponseCard: Identifiable {
                         guard case let .array(rows)? = section["items"] else { return [] }
                         return rows.compactMap { if case let .object(row) = $0 { return row } else { return nil } }
                     }()
+                    publishedKeys.append(contentsOf: items.compactMap { $0["publishedMomentKey"]?.string })
                     morningSourceKeys.append(contentsOf: items.compactMap { morningSourceKey(section, $0) })
                     let isEveningWeatherSection = text(section, "type") == "attention" &&
                         text(section, "title") == "Weather impact tomorrow"
@@ -1726,16 +1797,6 @@ enum MessageResponseCard: Identifiable {
                         renewalSectionCount += 1
                         renewalItemCount += items.count
                         renewalAnchors.append(contentsOf: renewalIds)
-                    }
-                    let isWeeklySchoolSection = text(section, "type") == "attention" &&
-                        text(section, "title") == "Week-ahead logistics"
-                    weeklySchoolMarkerCount += items.filter {
-                        $0["weeklySchoolRatingId"] != nil && $0["weeklySchoolRatingId"] != .null
-                    }.count
-                    if isWeeklySchoolSection {
-                        weeklySchoolSectionCount += 1
-                        weeklySchoolItemCount += items.count
-                        weeklySchoolAnchors.append(contentsOf: items.compactMap { $0["weeklySchoolRatingId"]?.string })
                     }
                     switch text(section, "type") {
                     case "agenda":
@@ -1795,7 +1856,7 @@ enum MessageResponseCard: Identifiable {
                                 invitationRsvpSignalId: signalId?.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil ? signalId : nil,
                                 commitmentActionID: isCommitmentSection ? ChatMessage.savedMorningCommitmentActionID(item) : nil,
                                 weeklyRenewalRatingID: isRenewalSection ? item["weeklyRenewalRatingId"]?.string : nil,
-                                weeklySchoolRatingID: isWeeklySchoolSection ? item["weeklySchoolRatingId"]?.string : nil,
+                                weeklyReviewRatingID: weeklyRatings.id(for: item),
                                 morningSourceRatingID: morningSourceKey(section, item),
                                 eveningWeatherOccurrence: isEveningWeatherSection ? eveningWeatherOccurrence(item) : nil
                             )
@@ -1891,24 +1952,13 @@ enum MessageResponseCard: Identifiable {
             } else {
                 self.weeklyRenewalRatingIDs = []
             }
-            let schoolIDs = Set(weeklySchoolAnchors)
-            if self.isWeeklyReview, data["presentation"] == nil,
-               id.range(of: #"^weekly-review-v1:[0-9a-f-]{36}:\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil,
-               weeklySchoolSectionCount == 1, weeklySchoolItemCount <= 7,
-               weeklySchoolMarkerCount == schoolIDs.count,
-               schoolIDs.allSatisfy({
-                   $0.range(of: #"^(school-closure|break-coverage):[a-f0-9]{64}$"#, options: .regularExpression) != nil
-               }) {
-                self.weeklySchoolRatingIDs = schoolIDs
-            } else {
-                self.weeklySchoolRatingIDs = []
-            }
+            self.weeklySchoolRatingIDs = weeklyRatings.school
             if !self.isWeeklyReview, data["presentation"] == nil, id.hasPrefix("briefing-"),
                UUID(uuidString: taskID) != nil,
                case let .array(markers)? = data["morningSourceRatingIds"], (1...28).contains(markers.count) {
                 let ids = Set(markers.compactMap(\.string))
                 self.morningSourceRatingIDs = ids.count == markers.count && ids.allSatisfy { id in
-                    morningSourceKeys.filter { $0 == id }.count == 1
+                    morningSourceKeys.contains(id) && publishedKeys.filter { $0 == id }.count == 1
                 } ? ids : []
             } else {
                 self.morningSourceRatingIDs = []
