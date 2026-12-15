@@ -48,7 +48,11 @@ import { ApnsClient } from '@assistant/tools/modules/push';
 import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { decodeRecord, encodeRecord } from '../../../packages/firestore/src/store.js';
-import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import {
+  disposeStore,
+  emulatorStore,
+  seedBudget,
+} from '../../../packages/firestore/src/test-store.js';
 import { approvedTripFixture } from './approved-trip.fixture.js';
 import { type AgentDeps, composeFirestoreAgent, composePostgresAgent } from './deps.js';
 import { runFirestoreSweep } from './firestore-sweep.js';
@@ -61,6 +65,7 @@ import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js'
 import { configuredLeaveTripWake } from './leave-trip-wake.js';
 import { runPostgresSweep } from './postgres-sweep.js';
 import { type ReplayTick, scoreReplayCase } from './proactive-replay-score.js';
+import { readFirestoreSweepHealth, readPostgresSweepHealth } from './sweep-heartbeat.js';
 import { executeAgentTask } from './task-runner.js';
 
 const zone = 'America/Los_Angeles';
@@ -291,6 +296,7 @@ async function exercise(
       await db.update(schedules).set({ enabled: false, nextRunAt: null });
     } else {
       if (!store) throw new Error('Missing disposable replay store');
+      await seedBudget(store);
       await store.doc('agents', ownerId).set(
         encodeRecord({
           id: ownerId,
@@ -648,6 +654,17 @@ async function exercise(
         ? await runPostgresSweep(worker, { notifyDueTasks: false, clock: () => now })
         : await runFirestoreSweep(worker, { clock: () => now });
       if ('ready' in result) expect(result.ready).toBe(true);
+      // The sweep can return ready after a maintenance step failed. Verify
+      // the heartbeat saved by this tick before scoring any delivery.
+      const health = db
+        ? await readPostgresSweepHealth(db, now)
+        : await readFirestoreSweepHealth(fs(), ownerId, now);
+      expect(health).toMatchObject({
+        state: 'healthy',
+        completedAt: at.toISOString(),
+        failedSteps: [],
+        skippedSteps: [],
+      });
       const after = await snapshot();
       return { at, before, after, result };
     }
