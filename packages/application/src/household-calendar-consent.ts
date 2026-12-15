@@ -18,6 +18,9 @@ import {
   type HouseholdCalendarUse,
   householdCalendarUse,
   householdCalendarVisibility,
+  nextCivilDay,
+  ownerLocalDay,
+  resolveBookingLocalDateTime,
 } from '@assistant/persistence';
 import { OAuth2Client } from 'google-auth-library';
 import { z } from 'zod';
@@ -77,7 +80,10 @@ const readReference = z.object({
   expires: z.number(),
 });
 const workSelection = z.object({ connectionId: z.uuid(), revision: z.uuid() });
-const workReference = readReference.extend({ use: z.literal('briefing'), work: workSelection });
+const workReference = z.discriminatedUnion('use', [
+  readReference.extend({ use: z.literal('briefing'), work: workSelection }),
+  readReference.extend({ use: z.literal('coverage'), work: workSelection, timeZone: z.string() }),
+]);
 type WorkSelection = z.infer<typeof workSelection>;
 type BusyInterval = { start: string; end: string };
 
@@ -320,7 +326,14 @@ export function createHouseholdCalendarConsentService(deps: {
       return null;
     await assertDistinctAccount(participant.subject, participant.email);
     await ensureCurrent(state);
-    return { state, participant, grant, window: ref.window, work };
+    return {
+      state,
+      participant,
+      grant,
+      window: ref.window,
+      work,
+      timeZone: ref.use === 'coverage' ? ref.timeZone : undefined,
+    };
   }
 
   const issueSession = (participant: Participant) =>
@@ -618,6 +631,37 @@ export function createHouseholdCalendarConsentService(deps: {
         timeMax: new Date(+start + 86400_000).toISOString(),
       });
     },
+    // The owner may compare busy intervals on demand even on a quiet evening.
+    // Issuing a link reads only grant metadata. The separate Settings preview
+    // grant never authorizes this comparison, and this link cannot open it.
+    async tomorrowCoverageLink(timeZone: string) {
+      const state = await read();
+      const participant = state?.participant;
+      if (!participant || !grantFor(participant, 'coverage') || !deps.readOwnerWorkBusy)
+        return null;
+      const work = await currentWorkSelection();
+      if (!work) return null;
+      const day = nextCivilDay(ownerLocalDay(timeZone, now()));
+      const timeMin = resolveBookingLocalDateTime(`${day}T00:00`, timeZone);
+      const timeMax = resolveBookingLocalDateTime(`${nextCivilDay(day)}T00:00`, timeZone);
+      const window = calendarWindow.safeParse({ timeMin, timeMax });
+      if (!window.success) return null;
+      const link = new URL(settingsUrl);
+      link.searchParams.set('view', 'coverage');
+      link.searchParams.set(
+        'ref',
+        `coverage.${seal('coverage-review', {
+          use: 'coverage',
+          revision: state.revision,
+          generation: participant.generation,
+          window: window.data,
+          work,
+          timeZone,
+          expires: Date.parse(window.data.timeMax),
+        })}`,
+      );
+      return { href: link.href, day };
+    },
     // Persist only this reference with an agenda or briefing. No calendar data,
     // bearer credentials, or replayable grant travels through a queue or cache.
     async consumerLink(
@@ -671,6 +715,7 @@ export function createHouseholdCalendarConsentService(deps: {
       return {
         visibility: 'busy' as const,
         comparison: 'work' as const,
+        ...(resolved.timeZone && { timeZone: resolved.timeZone }),
         rows: commonBusyTimes(owner, shared, window),
       };
     },

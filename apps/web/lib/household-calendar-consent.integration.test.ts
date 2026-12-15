@@ -41,6 +41,7 @@ vi.mock('@/auth', () => ({ authMode: 'passkey', isAuthed: fixture.owner }));
 vi.mock('./server', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./server')>()),
   householdCalendarConsentRuntime: fixture.service,
+  getAgentTimezone: async () => 'America/Los_Angeles',
 }));
 
 vi.mock('./google-calendar-connection-runtime', () => ({
@@ -357,6 +358,7 @@ describe.each(drivers)('G4 household Calendar on %s', (driver) => {
         });
       };
 
+      const comparisonWindows: Array<{ timeMin: string; timeMax: string }> = [];
       const service = (
         ownerEmail = 'adult-a@example.test',
         authority: string = epoch,
@@ -371,8 +373,10 @@ describe.each(drivers)('G4 household Calendar on %s', (driver) => {
           assistantEmail: 'assistant@example.test',
           ownerCalendarIdentity: async () => anotherConnection ?? pickerIdentity,
           ownerCalendar: pickerRepository,
-          readOwnerWorkBusy: (expected, window, assertSharing) =>
-            fixture.picker().workBusy(ownerId, expected, window, assertSharing),
+          readOwnerWorkBusy: (expected, window, assertSharing) => {
+            comparisonWindows.push(window);
+            return fixture.picker().workBusy(ownerId, expected, window, assertSharing);
+          },
           oauth: { clientId: 'synthetic-client', clientSecret: 'synthetic-secret', callbackUrl },
           sealKey: 'a'.repeat(64),
           fetcher,
@@ -890,6 +894,7 @@ describe.each(drivers)('G4 household Calendar on %s', (driver) => {
       expect(calls).toEqual(['refresh', 'ownership', 'busy']);
       expect((await save(session, 'titles', ownId, 'briefing')).status).toBe(303);
       expect(await settings(session)).toContain('Caregiver coverage · Off');
+      expect(await ownerPanel()).not.toContain('Compare busy times');
       const revokeCoverage = async () =>
         POST(
           postRequest(
@@ -922,6 +927,73 @@ describe.each(drivers)('G4 household Calendar on %s', (driver) => {
       ownerReads.length = 0;
       sharedBusy = { start: '2026-11-26T17:45:00-08:00', end: '2026-11-26T21:15:00-08:00' };
       const workEvening = { start: '2026-11-26T20:05:00-08:00', end: '2026-11-26T20:45:00-08:00' };
+      // Owner-local Wednesday evening is Thursday in UTC. No scheduled finding
+      // or publication is required to compare Thursday from Settings.
+      const panelReview = async () => {
+        fixture.service.mockImplementationOnce(() =>
+          service(undefined, undefined, () => new Date('2026-11-26T03:30:00Z')),
+        );
+        const html = await ownerPanel();
+        const link = html.match(/href="([^"]+view=coverage[^"]+)"/)?.[1]?.replaceAll('&amp;', '&');
+        if (!link) throw new Error('Missing signed-in coverage review');
+        expect(html).toContain('Compare busy times for 2026-11-26');
+        for (const raw of [sharedBusy.start, workEvening.start, marker])
+          expect(html).not.toContain(raw);
+        return link;
+      };
+      const direct = await panelReview();
+      expect((await GET(getRequest(direct))).status).toBe(401);
+      expect(await (await readLink(direct, 'briefing', true)).json()).toEqual({
+        visibility: 'off',
+        rows: [],
+      });
+      expect(ownerReads).toEqual([]);
+      expect(calls).toEqual([]);
+      workSlots = [workEvening];
+      const display = await readLink(direct);
+      expect(display.headers.get('cache-control')).toBe('no-store');
+      const html = await display.text();
+      expect(html).toContain('Confirm whether you need coverage');
+      expect(html).toContain('Nov 26, 8:05 PM PST');
+      expect(html).toContain('Nov 26, 8:45 PM PST');
+      for (const raw of [
+        adult,
+        agendaId,
+        'Weekend plans',
+        marker,
+        sharedBusy.start,
+        sharedBusy.end,
+      ])
+        expect(html).not.toContain(raw);
+      expect(ownerReads).toEqual(['roster', `busy:${work.id}`]);
+      expect(calls).toEqual(['refresh', 'ownership', 'busy', 'ownership']);
+      ownerReads.length = 0;
+      calls.length = 0;
+      expect(comparisonWindows.at(-1)).toEqual({
+        timeMin: '2026-11-26T08:00:00.000Z',
+        timeMax: '2026-11-27T08:00:00.000Z',
+      });
+      const expired = service(undefined, undefined, () => new Date('2026-11-27T08:00:00Z'));
+      expect(
+        await expired.consumerActive('coverage', new URL(direct).searchParams.get('ref') ?? ''),
+      ).toBe(false);
+      // A spring-forward day still covers exactly one owner-local day.
+      const spring = service(undefined, undefined, () => new Date('2027-03-14T03:30:00Z'));
+      const dst = await spring.tomorrowCoverageLink('America/Los_Angeles');
+      if (!dst) throw new Error('Missing March coverage link');
+      workSlots = [];
+      expect(
+        await spring.openConsumer('coverage', new URL(dst.href).searchParams.get('ref') ?? ''),
+      ).toMatchObject({
+        comparison: 'work',
+        rows: [],
+      });
+      expect(comparisonWindows.at(-1)).toEqual({
+        timeMin: '2027-03-14T08:00:00.000Z',
+        timeMax: '2027-03-15T07:00:00.000Z',
+      });
+      expect(calls).toEqual([]);
+      ownerReads.length = 0;
       const review = await savedEveningCoverageReview(
         ownerId,
         eveningBackend,
@@ -1073,6 +1145,7 @@ describe.each(drivers)('G4 household Calendar on %s', (driver) => {
       });
       expect(ownerReads).toEqual([]);
       expect(calls).toEqual([]);
+      const reviewBeforeWithdrawal = await panelReview();
       const changedWork = await service().consumerLink('briefing', upcoming, true);
       expect(changedWork).toBeTruthy();
       blockBusy = true;
@@ -1094,6 +1167,8 @@ describe.each(drivers)('G4 household Calendar on %s', (driver) => {
       calls.length = 0;
       ownerReads.length = 0;
       expect(await (await permission(changedWork)).json()).toEqual({ active: false });
+      expect(await (await readLink(reviewBeforeWithdrawal)).text()).toContain('Sharing is off');
+      expect(await ownerPanel()).not.toContain('Compare busy times');
       expect(await (await readLink(changedWork, 'briefing', true)).json()).toEqual({
         visibility: 'off',
         rows: [],
@@ -1118,6 +1193,7 @@ describe.each(drivers)('G4 household Calendar on %s', (driver) => {
       expect(calls).toEqual([]);
 
       expect((await save(session, 'busy', agendaId, 'coverage')).status).toBe(303);
+      const directBeforeDeselect = await panelReview();
       const beforeWorkDeselect = await service().consumerLink('briefing', upcoming, true);
       expect(beforeWorkDeselect).toBeTruthy();
       calls.length = 0;
@@ -1131,6 +1207,8 @@ describe.each(drivers)('G4 household Calendar on %s', (driver) => {
       expect(deselect.status).toBe(200);
       ownerReads.length = 0;
       expect(await (await permission(beforeWorkDeselect)).json()).toEqual({ active: false });
+      expect(await (await readLink(directBeforeDeselect)).text()).toContain('Sharing is off');
+      expect(await ownerPanel()).toContain('Select a Work free/busy calendar');
       expect(await (await readLink(beforeWorkDeselect, 'briefing', true)).json()).toEqual({
         visibility: 'off',
         rows: [],

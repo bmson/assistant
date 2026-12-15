@@ -1,7 +1,7 @@
 import { revalidatePath } from 'next/cache';
 import { authMode, requireOwner } from '@/auth';
 import { sharingUsage } from '@/lib/household-calendar-sharing-http';
-import { householdCalendarConsentRuntime } from '@/lib/server';
+import { getAgentTimezone, householdCalendarConsentRuntime } from '@/lib/server';
 import { btn, SectionHeading } from '@/lib/ui';
 
 async function createInvitation(form: FormData) {
@@ -19,6 +19,11 @@ export async function HouseholdCalendarSharing() {
   const service = await householdCalendarConsentRuntime();
   if (!service) return null;
   const settings = await service.ownerSettings();
+  const review = settings.coverage
+    ? await getAgentTimezone(true)
+        .then((zone) => service.tomorrowCoverageLink(zone))
+        .catch(() => undefined)
+    : null;
   return (
     <section id="household-calendar-sharing" className="grid gap-4">
       <SectionHeading title="Household Calendar sharing" />
@@ -67,6 +72,23 @@ export async function HouseholdCalendarSharing() {
           )}
         </li>
       </ul>
+      {settings.coverage &&
+        (review ? (
+          <div className="grid justify-items-start gap-2">
+            <a className={btn.outline} href={review.href}>
+              Compare busy times for {review.day}
+            </a>
+            <p>
+              Check where Work overlaps the shared calendar. Busy times don’t confirm who can help.
+            </p>
+          </div>
+        ) : (
+          <p>
+            {review === undefined
+              ? 'Couldn’t check calendar access. Reload Settings to try again.'
+              : 'Select a Work free/busy calendar to compare busy times.'}
+          </p>
+        ))}
       <form action={createInvitation} className="flex flex-wrap items-end gap-2">
         <label className="grid gap-1">
           Other adult’s Google account
