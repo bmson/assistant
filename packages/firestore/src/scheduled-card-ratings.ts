@@ -50,6 +50,7 @@ import {
   savedMorningSourceRatingRows,
 } from './morning-source-ratings.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
+import { unverifiedRankedMorningRatings } from './ranked-morning-deliveries.js';
 import {
   liveSchoolLeadRatingKeys,
   liveSchoolRatingKeys,
@@ -555,6 +556,10 @@ export async function readScheduledCardRatings(
     : null;
 
   const isCanonicalMorning = isScheduledMorningStackActivityTask(task);
+  const invalidRanked =
+    binding.source === 'morning-stack'
+      ? await unverifiedRankedMorningRatings(tx, store, agentId, message, primary, requestedCardId)
+      : null;
   const liveOrdinary =
     includeOrdinary && isCanonicalMorning && ordinary.length
       ? await liveOrdinaryCommitmentRatings(
@@ -604,7 +609,7 @@ export async function readScheduledCardRatings(
     const { cardId, kind } = entry;
     const isOrdinaryCommitment = 'ordinary' in entry;
     const card = binding.cards[index];
-    if (!card || card.cardId !== cardId) return [];
+    if (!card || card.cardId !== cardId || invalidRanked?.has(cardId)) return [];
     if (
       (kind === newsDigestKind && !isCanonicalMorning) ||
       (isOrdinaryCommitment && !liveOrdinary?.has(cardId)) ||

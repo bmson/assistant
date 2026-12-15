@@ -265,20 +265,8 @@ export async function readRankedMorningDeliveryClaims(
   const giftThanks = storedGiftThankYouReference(message.parts);
   const giftIdeaKey = giftIdea && morningGiftIdeaKey(giftIdea);
   const giftThanksKey = giftThanks && morningGiftThanksKey(giftThanks);
-  async function matchesSavedReceipt(momentKey: string) {
-    const id = momentReceiptId(agentId, momentKey);
-    const receipt = decodeRecord<Records['commitmentDigestMentions'] | undefined>(
-      (await tx.get(store.doc('commitmentDigestMentions', id))).data(),
-    );
-    return (
-      receipt?.id === id &&
-      receipt.agentId === agentId &&
-      receipt.momentKey === momentKey &&
-      receipt.messageId === message.id &&
-      receipt.deliveredAt instanceof Date &&
-      +receipt.deliveredAt === +at
-    );
-  }
+  const matchesSavedReceipt = (key: string) =>
+    matchesMorningMention(tx, store, agentId, message, key);
 
   const claims = await Promise.all(
     stack.cards.map(async (card) => {
@@ -381,6 +369,69 @@ export async function readRankedMorningDeliveryClaims(
         )
       : [];
   return [...claims, ...invitations, ...boundCards, ...birthdays].filter((claim) => claim !== null);
+}
+
+async function matchesMorningMention(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: RankedMorningMessage,
+  momentKey: string,
+) {
+  const id = momentReceiptId(agentId, momentKey);
+  const receipt = decodeRecord<Records['commitmentDigestMentions'] | undefined>(
+    (await tx.get(store.doc('commitmentDigestMentions', id))).data(),
+  );
+  return (
+    receipt?.id === id &&
+    receipt.agentId === agentId &&
+    receipt.momentKey === momentKey &&
+    receipt.messageId === message.id &&
+    receipt.deliveredAt instanceof Date &&
+    +receipt.deliveredAt === +message.createdAt
+  );
+}
+
+/** A feedback marker alone cannot establish delivery. Keep an invalid row
+ * out of ratings without discarding any independently verified sibling. */
+export async function unverifiedRankedMorningRatings(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: RankedMorningMessage,
+  cards: readonly { cardId: string; kind: string }[],
+  requestedCardId?: string,
+) {
+  const candidates = cards.filter(
+    ({ cardId, kind }) =>
+      (requestedCardId === undefined || requestedCardId === cardId) &&
+      (kind === 'delivery-today' || kind === 'school-form-deadline' || kind === 'rsvp-pending'),
+  );
+  const invalid = new Set<string>();
+  if (!candidates.length) return invalid;
+  const stack = rankedMorningStack(message);
+  await Promise.all(
+    candidates.map(async ({ cardId, kind }) => {
+      if (stack?.unique(cardId)) {
+        if (kind === 'rsvp-pending') {
+          if (
+            stack.invitationKeys.includes(cardId) &&
+            (await matchesMorningMention(tx, store, agentId, message, cardId))
+          )
+            return;
+        } else if (kind === 'delivery-today' || kind === 'school-form-deadline') {
+          const keys = kind === 'delivery-today' ? stack.shipmentKeys : stack.schoolKeys;
+          if (
+            keys.includes(cardId) &&
+            (await boundMorningMoment(tx, store, agentId, message, cardId, kind))
+          )
+            return;
+        }
+      }
+      invalid.add(cardId);
+    }),
+  );
+  return invalid;
 }
 
 async function boundMorningMoment(
