@@ -96,7 +96,7 @@ interface Fixture {
   seed(): Promise<void>;
   admit: PulseRepository['admitNotice'];
   recoveryCosts(owner: string, asOf: Date): Promise<RecoveryCostPublication[]>;
-  removeCostWitness(messageId: string): Promise<void>;
+  removeCostWitness(messageId: string, type?: string): Promise<void>;
   seedCalendar(complete: boolean, atCapacity?: boolean): Promise<void>;
   saved(): Promise<{ messages: Array<string | null>; parts: unknown[]; keys: string[] }>;
   close(): Promise<void>;
@@ -278,6 +278,7 @@ function calendarRecords(agentId: string, atCapacity = false) {
     id: randomUUID(),
     subject: 'Recent important mail',
     channelMessageId: 'gmail:recent-important',
+    providerThreadId: 'fixture-important-thread',
     importance: 4,
     providerReceivedAt: new Date(end.getTime() - 1),
   };
@@ -285,7 +286,19 @@ function calendarRecords(agentId: string, atCapacity = false) {
     snapshots,
     observations,
     delivered,
-    mail: atCapacity ? [source, lateBookingMail, weakerMail] : [source],
+    mail: atCapacity
+      ? [
+          source,
+          lateBookingMail,
+          weakerMail,
+          {
+            ...weakerMail,
+            id: randomUUID(),
+            channelMessageId: 'gmail:other-important',
+            providerReceivedAt: new Date(end.getTime() - 2),
+          },
+        ]
+      : [source],
     bookings: atCapacity
       ? [
           booking,
@@ -329,7 +342,7 @@ async function postgres(): Promise<Fixture> {
     acknowledge: (recovery) => acknowledgePostgresSweepRecovery(db, recovery),
     admit: createPostgresPulseAdmissionRepository(db).admitNotice,
     recoveryCosts: (owner, asOf) => postgresRecoveryCostPublications(db, owner, asOf),
-    async removeCostWitness(messageId) {
+    async removeCostWitness(messageId, type = 'data-recovery-no-model-dispatch') {
       const [row] = await db
         .select({ parts: messages.parts })
         .from(messages)
@@ -338,7 +351,7 @@ async function postgres(): Promise<Fixture> {
       await db
         .update(messages)
         .set({
-          parts: row.parts.filter((part) => part?.type !== 'data-recovery-no-model-dispatch'),
+          parts: row.parts.filter((part) => part?.type !== type),
         })
         .where(eq(messages.id, messageId));
     },
@@ -403,12 +416,12 @@ async function firestore(): Promise<Fixture> {
           isRecoveryPublicationKind(publication.kind),
       );
     },
-    async removeCostWitness(messageId) {
+    async removeCostWitness(messageId, type = 'data-recovery-no-model-dispatch') {
       const ref = store.doc('messages', messageId);
       const parts: unknown = (await ref.get()).get('parts');
       if (!Array.isArray(parts)) throw new Error('Missing recovery message');
       await ref.update({
-        parts: parts.filter((part) => part?.type !== 'data-recovery-no-model-dispatch'),
+        parts: parts.filter((part) => part?.type !== type),
       });
     },
     async seed() {
@@ -581,6 +594,103 @@ for (const [driver, fixture] of [
               '- Calendar cancellation · Workshop',
             ]),
           );
+        } finally {
+          await f.close();
+        }
+      },
+      90_000,
+    );
+    it.skipIf(driver !== 'Firestore' || !process.env.FIRESTORE_EMULATOR_HOST)(
+      'binds verified candidate holds to one saved digest across replay and missing evidence',
+      async () => {
+        const f = await fixture();
+        try {
+          await f.seedCalendar(true, true);
+          const owner = await f.chat.resolveAgent();
+          const asOf = new Date(+end + 1);
+          const first = await f.publish(elapsed);
+          if (first.status !== 'persisted') throw new Error('Missing saved digest');
+          expect(await f.publish(elapsed)).toEqual({ status: 'already-said' });
+          const [receipt] = await f.recoveryCosts(owner.id, asOf);
+          expect(receipt).toMatchObject({
+            messageId: first.messageId,
+            publicationKey: `sweep-recovery:${elapsed.fromMs}`,
+            catchUpCounts: {
+              candidates: 11,
+              saved: 6,
+              alreadyReported: 1,
+              calendarOverlap: 1,
+              sameMailThread: 1,
+              digestLimit: 2,
+            },
+          });
+          expect(await f.recoveryCosts(owner.id, asOf)).toHaveLength(1);
+          await f.removeCostWitness(first.messageId, 'data-catch-up-candidate-counts');
+          expect((await f.recoveryCosts(owner.id, asOf))[0]).not.toHaveProperty('catchUpCounts');
+        } finally {
+          await f.close();
+        }
+      },
+      90_000,
+    );
+    it.skipIf(driver !== 'Firestore' || !process.env.FIRESTORE_EMULATOR_HOST)(
+      'counts the latest evidence after stale catch-up admission is retried',
+      async () => {
+        const f = await fixture();
+        const admit = FirestorePulseRepository.prototype.admitNotice;
+        const raced = vi.spyOn(FirestorePulseRepository.prototype, 'admitNotice');
+        try {
+          await f.seed();
+          const owner = await f.chat.resolveAgent();
+          const mailKey = 'mail-action:gmail:reported';
+          raced.mockImplementationOnce(async function (this: FirestorePulseRepository, draft) {
+            expect(draft.recoveryMailKeys).toContain(mailKey);
+            expect(
+              await admit.call(this, {
+                agentId: owner.id,
+                now: between,
+                observationFence: null,
+                pacing: { gapSince: between, windowSince: start, dailyCap: 6 },
+                moment: { kind: 'mail-action', key: mailKey, summary: 'Important notice' },
+                notice: { text: 'Important notice', extraParts: [] },
+              }),
+            ).toMatchObject({ status: 'persisted' });
+            const rejected = await admit.call(this, draft);
+            expect(rejected.status).toBe('stale-source');
+            return rejected;
+          });
+          const notify = vi.fn<OwnerNotifier['notifyOwner']>();
+          const result = await f.publish(elapsed, notify);
+          expect(result).toMatchObject({ status: 'persisted' });
+          expect(raced).toHaveBeenCalledTimes(2);
+          expect(notify).toHaveBeenCalledOnce();
+          const receipts = await f.recoveryCosts(owner.id, new Date(+end + 1));
+          expect(receipts).toHaveLength(1);
+          expect(receipts[0]?.catchUpCounts).toEqual({
+            candidates: 6,
+            saved: 5,
+            alreadyReported: 1,
+            calendarOverlap: 0,
+            sameMailThread: 0,
+            digestLimit: 0,
+          });
+        } finally {
+          raced.mockRestore();
+          await f.close();
+        }
+      },
+      90_000,
+    );
+    it.skipIf(driver !== 'Firestore' || !process.env.FIRESTORE_EMULATOR_HOST)(
+      'keeps quiet recovery without candidate counts',
+      async () => {
+        const f = await fixture();
+        try {
+          const owner = await f.chat.resolveAgent();
+          expect(await f.publish(elapsed)).toMatchObject({ status: 'persisted' });
+          const [receipt] = await f.recoveryCosts(owner.id, new Date(+end + 1));
+          expect(receipt?.kind).toBe('sweep-recovery');
+          expect(receipt).not.toHaveProperty('catchUpCounts');
         } finally {
           await f.close();
         }

@@ -1356,6 +1356,14 @@ it('shows verified grouped closure and weekly capacity holds in Activity', async
     morningPhoneOutcomes: null,
     weeklyRenewalCandidates: { produced: 8, capacityHeld: 1 },
     commitmentClosureCandidates: { produced: 2, held: 1, unresolved: 0 },
+    catchUpCandidates: {
+      candidates: 11,
+      saved: 6,
+      alreadyReported: 1,
+      calendarOverlap: 1,
+      sameMailThread: 1,
+      digestLimit: 2,
+    },
     weekdayRenewalCandidates: { produced: 8, capacityHeld: 1 },
     monthlyRenewalCandidates: {
       produced: 3,
@@ -1376,6 +1384,9 @@ it('shows verified grouped closure and weekly capacity holds in Activity', async
     },
   });
   const html = await renderActivityPage();
+  expect(html.replaceAll('<!-- -->', '')).toContain('11 candidates · 6 saved in catch-up digests');
+  expect(html).toContain('2 held (digest limit)');
+  expect(html).toContain('1 held (matching Calendar change)');
   expect(html.replace(/<!-- -->/g, '').replace(/\s+/g, ' ')).toContain(
     '2 reply groups produced · 1 held (kind turned off)',
   );
@@ -1426,6 +1437,7 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
     weeklySchoolCandidates: null,
     weeklyReconnectCandidates: null,
     commitmentClosureCandidates: null,
+    catchUpCandidates: null,
   });
   const html = await renderActivityPage();
   expect(html).not.toContain('Sunday renewal candidates');

@@ -17,9 +17,12 @@ import {
 import type { OwnerNotifier } from '@assistant/modules';
 import {
   type CalendarRecoveryObservation,
+  type CatchUpCandidateCounts,
   calendarRecoveryCursor,
   calendarRecoveryFact,
   calendarRecoveryHash,
+  catchUpCandidateWitness,
+  catchUpDigestLimit,
   emailIngestReadable,
   type PulseRepository,
   parseCalendarRecovery,
@@ -34,7 +37,6 @@ import type { SweepRecovery } from './sweep-heartbeat.js';
 import type { WatchdogEpisode } from './watchdog-episode.js';
 
 const SOURCE_LIMIT = 500;
-const DIGEST_LIMIT = 6;
 const MIN_IMPORTANCE = 4;
 
 type Mail = Records['emailIngest'];
@@ -124,6 +126,14 @@ function composeSweepRecovery(
     | { source: 'calendar' }
     | { source: 'mail'; thread: string; receipt?: string }
   );
+  const counts: CatchUpCandidateCounts = {
+    candidates: 0,
+    saved: 0,
+    alreadyReported: calendar.changes.filter((change) => change.alreadyDelivered).length,
+    calendarOverlap: 0,
+    sameMailThread: 0,
+    digestLimit: 0,
+  };
   const candidates: Candidate[] = calendar.changes
     .filter((change) => !change.alreadyDelivered)
     .map((change) => ({
@@ -137,12 +147,7 @@ function composeSweepRecovery(
     const importance = Number(row.importance);
     const receipt = `mail-action:${row.channelMessageId}`;
     const facts = booking ? [...new Set(bookingFacts(booking))] : [];
-    if (facts.length === 1 && facts[0] && calendarFactCounts.get(facts[0]) === 1) continue;
-    if (
-      !booking &&
-      !(importance >= MIN_IMPORTANCE && (row.securityIncidentId || !reportedMailKeys.has(receipt)))
-    )
-      continue;
+    if ((!booking && !(importance >= MIN_IMPORTANCE)) || typeof row.subject !== 'string') continue;
     const dates = (Array.isArray(row.dates) ? row.dates : []) as Array<{
       bookingIdentity?: unknown;
     } | null>;
@@ -160,6 +165,14 @@ function composeSweepRecovery(
     });
     const subject = safeLabel(raw, subjectCodes);
     if (!subject) continue;
+    if (facts.length === 1 && facts[0] && calendarFactCounts.get(facts[0]) === 1) {
+      counts.calendarOverlap++;
+      continue;
+    }
+    if (!booking && !row.securityIncidentId && reportedMailKeys.has(receipt)) {
+      counts.alreadyReported++;
+      continue;
+    }
     const lifecycle = booking?.lifecycle;
     const label =
       lifecycle === 'cancelled'
@@ -186,12 +199,23 @@ function composeSweepRecovery(
   const calendarLines: string[] = [];
   const lines: string[] = [];
   candidates.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
+  counts.candidates = candidates.length + counts.alreadyReported + counts.calendarOverlap;
   for (const candidate of candidates) {
-    if (calendarLines.length + lines.length >= DIGEST_LIMIT) break;
+    if (candidate.source === 'mail') {
+      if (seenThreads.has(candidate.thread)) {
+        counts.sameMailThread++;
+        continue;
+      }
+      seenThreads.add(candidate.thread);
+    }
+    if (counts.saved === catchUpDigestLimit) {
+      counts.digestLimit++;
+      continue;
+    }
+    counts.saved++;
     if (candidate.source === 'calendar') {
       calendarLines.push(candidate.line);
-    } else if (!seenThreads.has(candidate.thread)) {
-      seenThreads.add(candidate.thread);
+    } else {
       lines.push(candidate.line);
       if (candidate.receipt) recoveryMailKeys.push(candidate.receipt);
     }
@@ -218,7 +242,7 @@ function composeSweepRecovery(
         ? []
         : ['I found no additional booking changes or important mail in the records I checked.']),
   ].join('\n');
-  return { text, recoveryMailKeys };
+  return { text, recoveryMailKeys, counts };
 }
 
 async function readCalendarRecovery(
@@ -272,6 +296,7 @@ async function publishRecovery(
     fence: string | null,
   ) => Promise<{ mail: Mail[]; bookings: Booking[]; calendar: CalendarDigestEvidence }>,
   reportedMail: (keys: string[]) => Promise<string[]>,
+  recordCounts = false,
 ) {
   const observationFence = await admission.observationFence(agentId);
   const { mail, bookings, calendar } = await load(observationFence);
@@ -285,7 +310,7 @@ async function publishRecovery(
   ];
   const attempt = async () => {
     const previous = new Set(candidateKeys.length ? await reportedMail(candidateKeys) : []);
-    const { text, recoveryMailKeys } = composeSweepRecovery(
+    const { text, recoveryMailKeys, counts } = composeSweepRecovery(
       recovery,
       mail,
       bookings,
@@ -318,6 +343,7 @@ async function publishRecovery(
             },
           },
           recoveryNoModelDispatchWitness('sweep-recovery', key),
+          ...(recordCounts && counts.saved ? [catchUpCandidateWitness(key, now, counts)] : []),
         ],
       },
     });
@@ -482,6 +508,7 @@ export function publishFirestoreSweepRecovery(
       return { mail, bookings, calendar: await calendarRead };
     },
     async (keys) => (await pulse.rankingState(agentId, keys)).saidKeys,
+    true,
   );
 }
 

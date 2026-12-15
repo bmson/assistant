@@ -167,6 +167,7 @@ export default async function TasksPage({
   ]);
   const pulseDeliveries = proactivePublications?.deliveries ?? null;
   const closureCandidates = proactivePublications?.commitmentClosureCandidates;
+  const catchUpCandidates = proactivePublications?.catchUpCandidates;
   const weeklyRenewalCandidates = proactivePublications?.weeklyRenewalCandidates;
   const weekdayRenewalCandidates = proactivePublications?.weekdayRenewalCandidates;
   const monthlyRenewalCandidates = proactivePublications?.monthlyRenewalCandidates;
@@ -376,6 +377,32 @@ export default async function TasksPage({
               </p>
             )}
           </section>
+          {showFirestoreActivity && catchUpCandidates ? (
+            <section
+              aria-labelledby="catch-up-candidates"
+              className="mt-4 border-t border-edge pt-4"
+            >
+              <h3 id="catch-up-candidates" className="font-semibold text-strong">
+                Verified catch-up candidates
+              </h3>
+              <p className="mt-1 text-sm text-strong">
+                {catchUpCandidates.candidates} candidates · {catchUpCandidates.saved} saved in
+                catch-up digests in the last 24 hours
+                {catchUpCandidates.alreadyReported
+                  ? ` · ${catchUpCandidates.alreadyReported} held (already reported)`
+                  : null}
+                {catchUpCandidates.calendarOverlap
+                  ? ` · ${catchUpCandidates.calendarOverlap} held (matching Calendar change)`
+                  : null}
+                {catchUpCandidates.sameMailThread
+                  ? ` · ${catchUpCandidates.sameMailThread} held (same mail thread)`
+                  : null}
+                {catchUpCandidates.digestLimit
+                  ? ` · ${catchUpCandidates.digestLimit} held (digest limit)`
+                  : null}
+              </p>
+            </section>
+          ) : null}
           {showFirestoreActivity ? (
             <section
               aria-labelledby="closure-candidates"
