@@ -242,6 +242,7 @@ describe.each(drivers)('G4 household mail on %s', (driver) => {
           labels: [
             { id: 'INBOX', type: 'system', name: 'Inbox' },
             { id: 'Label_123', type: 'user', name: '<Household>' },
+            { id: 'Label_456', type: 'user', name: 'School' },
           ],
         });
       }
@@ -552,6 +553,20 @@ describe.each(drivers)('G4 household mail on %s', (driver) => {
       expect(JSON.stringify(savedSchool)).not.toContain(privateValue);
     expect(calls).toEqual([]);
 
+    // A different label starts empty, even when returning to the original label.
+    await school.approveSchoolSharing(
+      schoolSession,
+      await currentRevision(),
+      'Label_123',
+      schoolUse,
+    );
+    expect(await reopenedSchool?.schoolForms()).toMatchObject({ state: 'active', forms: [] });
+    expect(await submitSchool()).toBe(false);
+    await approveSchool();
+    expect(await reopenedSchool?.schoolForms()).toMatchObject({ state: 'active', forms: [] });
+    expect(await submitSchool()).toBe(true);
+    calls.length = 0;
+
     const permissionRevision = await currentRevision();
     const atSave = Promise.withResolvers<void>();
     const releaseSave = Promise.withResolvers<void>();
@@ -718,6 +733,7 @@ describe.each(drivers)('G4 household mail on %s', (driver) => {
     expect(await (await requestAddon(action)).text()).toContain('was not shared');
     expect(addonReads.splice(0)).toEqual(['identity', 'labels']);
     openedLabels = [schoolLabel];
+    const beforeAdmission = await currentRevision();
     const admitted = await requestAddon(action);
     expect(admitted.headers.get('cache-control')).toBe('no-store');
     expect(await admitted.text()).toContain('Form deadline shared.');
@@ -766,6 +782,28 @@ describe.each(drivers)('G4 household mail on %s', (driver) => {
     expect(addonReads).toEqual([]);
     expect(calls).toEqual([]);
 
+    // Reconfirm the preselected label through the participant's normal Settings action.
+    const activePicker = await (await POST(request({ action: 'labels' }, session))).text();
+    expect(activePicker).toContain('<option value="Label_456" selected>School</option>');
+    calls.length = 0;
+    const approval = { action: 'approve-school', label: schoolLabel, use: schoolUse };
+    expect((await POST(request({ ...approval, revision: beforeAdmission }, session))).status).toBe(
+      409,
+    );
+    expect(calls).toEqual([]);
+    failRefresh = true;
+    expect((await schoolSettingsAction('approve-school')).status).toBe(409);
+    failRefresh = false;
+    expect(calls.splice(0)).toEqual(['refresh_token']);
+    expect(await repository.read(ownerId)).toEqual(savedRecord);
+    expect((await schoolSettingsAction('approve-school')).status).toBe(303);
+    expect(calls.splice(0)).toEqual(['refresh_token', '/profile', '/labels/Label_456']);
+    expect((await (await ownerCall('school-forms')).json()).forms).toEqual(savedView.forms);
+    expect((await repository.read(ownerId))?.participant?.schoolSharing).toEqual(
+      savedRecord?.participant?.schoolSharing,
+    );
+    expect(addonReads).toEqual([]);
+
     const boundaryReached = Promise.withResolvers<void>();
     const allowCommit = Promise.withResolvers<void>();
     changeOnSave = async () => {
@@ -804,6 +842,10 @@ describe.each(drivers)('G4 household mail on %s', (driver) => {
     expect(revokedPanel).toContain('School deadline sharing is off.');
     expect(revokedPanel).toContain('View shared count');
 
+    // Restoring the same grant after revocation cannot restore the old deadlines.
+    await approveSchool();
+    expect(await reopenedSchool?.schoolForms()).toMatchObject({ state: 'active', forms: [] });
+    expect(await submitSchool()).toBe(true);
     await invite(replacement);
     const nextInvitation =
       new URL((await ownerSettings()).invitation ?? '').searchParams.get('invite') ?? '';
@@ -811,8 +853,11 @@ describe.each(drivers)('G4 household mail on %s', (driver) => {
     expect((await (await ownerCall('count')).json()).state).toBe('active');
     user = replacement;
     expect((await finish('begin', nextInvitation)).status).toBe(400);
+    expect((await repository.read(ownerId))?.participant?.schoolSharing).toEqual(savedSchool);
     verifiedMailbox = replacement;
     const newSession = await signIn();
+    expect(await reopenedSchool?.schoolForms()).toEqual({ state: 'off' });
+    expect((await repository.read(ownerId))?.participant?.schoolSharing).toBeUndefined();
     calls.length = 0;
     expect(await (await ownerCall('count')).json()).toEqual({ state: 'off' });
     expect(await (await ownerCall('permission', zero.reference)).json()).toEqual({
