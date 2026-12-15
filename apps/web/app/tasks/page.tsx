@@ -364,10 +364,12 @@ export default async function TasksPage({
                       scoreHeld,
                       authorityHeld,
                       birthdayLimitHeld,
+                      priorReceiptHeld,
                       publicationHeld,
                     }) => (
                       <li key={label}>
                         {label} · {produced} produced
+                        {priorReceiptHeld ? ` · ${priorReceiptHeld} held (prior receipt)` : null}
                         {birthdayLimitHeld
                           ? ` · ${birthdayLimitHeld} held (birthday limit of 6)`
                           : null}

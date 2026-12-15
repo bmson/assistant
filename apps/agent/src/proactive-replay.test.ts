@@ -66,6 +66,7 @@ import {
   prepareRenewalSignal,
   type Records,
   type SavedMessageNotificationTarget,
+  savedMorningStackActivity,
   savedMorningStackParts,
   WEEKLY_REVIEW_SCHEDULE,
   WEEKLY_REVIEW_TEMPLATE_KEY,
@@ -2937,6 +2938,25 @@ describe('frozen proactive replay', () => {
             });
             if (result.outcome?.kind !== 'delivered') throw new Error('Missing mixed briefing');
             const { messageId } = result.outcome;
+            // Only the native and imported receipts existed at selection. The racing
+            // receipt and withdrawn mail both lost eligibility at publication.
+            expect(
+              result.morningStackActivity?.filter(({ kind }) => kind === 'delivery-today'),
+            ).toEqual([
+              {
+                kind: 'delivery-today',
+                produced: 5,
+                priorReceiptHeld: 2,
+                publicationHeld: 2,
+                capacityHeld: 0,
+                scoreHeld: 0,
+              },
+            ]);
+            const savedActivity = savedMorningStackActivity(
+              await readMessageParts(messageId),
+              task.id,
+            );
+            expect(savedActivity).toStrictEqual(result.morningStackActivity);
             const conversationId = store
               ? (await store.doc('messages', messageId).get()).get('conversationId')
               : (await db.select().from(messages).where(eq(messages.id, messageId)))[0]
@@ -2982,15 +3002,46 @@ describe('frozen proactive replay', () => {
                 shipmentTarget: { agentId, messageId, cardId: key(revised) },
               }),
             );
-            expect(await publish()).toMatchObject({
+            const replayed = await publish();
+            expect(replayed).toMatchObject({
               outcome: { kind: 'delivered', messageId },
               morningStackCount: 2,
               pinged: false,
             });
+            expect(replayed.morningStackActivity).toStrictEqual(savedActivity);
             expect(await reopen()).toEqual(saved);
             expect(await countOwnerNotices()).toBe(noticesBefore + 1);
             expect(shipmentPushes).toHaveLength(pushesBefore + 1);
             expect(draft).toHaveBeenCalledOnce();
+
+            // A separate check of the same morning has no new shipments. The
+            // revised delivery and the racing receipt are now prior occurrences.
+            const repeatOnly = (
+              await persistence.tasks.createTask({
+                agentId,
+                type: 'scheduled',
+                trust: 'assistant',
+                trigger: task.trigger,
+              })
+            ).task;
+            const quiet = await deliveryBriefing({
+              taskId: repeatOnly.id,
+              trigger: repeatOnly.trigger,
+            });
+            expect(quiet.outcome).toEqual({ kind: 'quiet' });
+            expect(quiet.morningStackCount).toBe(0);
+            expect(quiet.morningStackActivity).toStrictEqual([
+              {
+                kind: 'delivery-today',
+                produced: 4,
+                priorReceiptHeld: 4,
+                capacityHeld: 0,
+                scoreHeld: 0,
+              },
+            ]);
+            expect(await deliveryMoments()).toEqual(rows);
+            expect(await countOwnerNotices()).toBe(noticesBefore + 1);
+            expect(shipmentPushes).toHaveLength(pushesBefore + 1);
           }
 
           const scored = scores();

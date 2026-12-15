@@ -20,6 +20,17 @@ const kind = z.enum([
 export type MorningStackActivityKind = z.infer<typeof kind>;
 
 const count = z.number().int().nonnegative().max(100_000);
+const priorReceiptKinds = new Set<MorningStackActivityKind>([
+  'delivery-today',
+  'bill-due',
+  'commitment-due',
+  'school-form-deadline',
+  'occasion-lead',
+  'thank-you',
+  'gift-ship-by',
+  'change-digest',
+  'conflict-proposal',
+]);
 const ranked = z.strictObject({
   kind,
   produced: count.positive(),
@@ -27,13 +38,18 @@ const ranked = z.strictObject({
   scoreHeld: count,
   birthdayLimitHeld: count.positive().optional(),
   publicationHeld: count.positive().optional(),
+  priorReceiptHeld: count.positive().optional(),
 });
 
 export type RankedMorningCandidateCount = z.infer<typeof ranked>;
 
 export function rankedMorningHeldCount(row: RankedMorningCandidateCount) {
   return (
-    row.capacityHeld + row.scoreHeld + (row.birthdayLimitHeld ?? 0) + (row.publicationHeld ?? 0)
+    row.capacityHeld +
+    row.scoreHeld +
+    (row.birthdayLimitHeld ?? 0) +
+    (row.publicationHeld ?? 0) +
+    (row.priorReceiptHeld ?? 0)
   );
 }
 
@@ -49,6 +65,7 @@ const byKind = ranked.refine(
     (row.birthdayLimitHeld === undefined ||
       row.kind === 'gift-ship-by' ||
       row.kind === 'occasion-lead') &&
+    (row.priorReceiptHeld === undefined || priorReceiptKinds.has(row.kind)) &&
     (row.publicationHeld === undefined || supportsMorningPublicationHold(row.kind)),
 );
 
