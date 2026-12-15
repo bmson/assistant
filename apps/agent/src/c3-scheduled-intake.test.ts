@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { dismissPulseCard, pulseCardRating } from '@assistant/application/chat';
 import {
   listClosedCommitmentOverview,
   listCommitmentOverview,
 } from '@assistant/application/commitments';
+import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import { createSettingsFacade } from '@assistant/application/settings';
 import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig } from '@assistant/config';
@@ -29,8 +31,10 @@ import {
   createFirestoreSettingsPersistence,
   createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
+  FirestorePulseCardRatingRepository,
   firestoreCommitmentClosureCosts,
   firestoreCommitmentClosurePublicationEvidence,
+  firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
   getFirestoreClosedCommitmentOverview,
   getFirestoreCommitmentOverview,
@@ -38,7 +42,12 @@ import {
 } from '@assistant/firestore';
 import { importWorkspaceBundle } from '@assistant/firestore/workspace-migration';
 import { noopOwnerNotifier, watchesModule } from '@assistant/modules';
-import type { GiftArrivalSignal, Records, WatchCreateInput } from '@assistant/persistence';
+import {
+  type GiftArrivalSignal,
+  momentReceiptId,
+  type Records,
+  type WatchCreateInput,
+} from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { Firestore } from '@google-cloud/firestore';
 import { and, eq, like } from 'drizzle-orm';
@@ -349,6 +358,100 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
         ),
       open: () =>
         db ? listCommitmentOverview(db) : getFirestoreCommitmentOverview(store!, owner.id, now()),
+      async verifyClosureFeedback(message: Records['messages'], cardId: string, memberId: string) {
+        if (!store) throw new Error('Requires Firestore');
+        const chat = new FirestoreApplicationChatPersistence(store, owner.id);
+        const repository = new FirestorePulseCardRatingRepository(store);
+        const target = { conversationId: message.conversationId, messageId: message.id, cardId };
+        const read = () => pulseCardRating(chat, repository, target);
+        const readActivity = async (asOf: Date) =>
+          (await pulseCardRatingsView(firestorePulseCardRatings(store), owner.id, asOf))?.find(
+            ({ label }) => label === 'Tracked email work closed',
+          );
+        const choice = {
+          operationId: randomUUID(),
+          expectedRevision: 0,
+          verdict: 'useful' as const,
+        };
+        const dismissId = randomUUID();
+        expect(await read()).toMatchObject({ receipt: { verdict: null, revision: 0 } });
+        expect(
+          await pulseCardRating(chat, repository, { ...target, cardId: memberId }, choice),
+        ).toBeNull();
+        expect(
+          await repository.dismiss({ ...target, agentId: randomUUID() }, dismissId),
+        ).toBeNull();
+        expect(
+          await pulseCardRating(
+            chat,
+            repository,
+            { ...target, conversationId: randomUUID() },
+            choice,
+          ),
+        ).toBeNull();
+        const rated = await pulseCardRating(chat, repository, target, choice);
+        expect(rated).toMatchObject({ receipt: { verdict: 'useful', revision: 1 } });
+        expect(await pulseCardRating(chat, repository, target, choice)).toEqual(rated);
+        const dismissal = await dismissPulseCard(chat, repository, target, dismissId);
+        expect(dismissal).toEqual({ operationId: dismissId, dismissedAt: now() });
+        expect(await dismissPulseCard(chat, repository, target, dismissId)).toEqual(dismissal);
+        expect(await read()).toEqual({ ...rated, dismissal });
+
+        const cutoff = now();
+        const asOf = new Date(+cutoff + 1);
+        expect(await readActivity(cutoff)).toMatchObject({ eligible: 1, rated: 0, useful: 0 });
+        expect(await readActivity(asOf)).toMatchObject({
+          eligible: 1,
+          rated: 1,
+          useful: 1,
+          dismissed: 1,
+        });
+
+        const binding = store.doc('pulseCardRatings', message.id);
+        const stored = await binding.get();
+        const group = store.doc('commitmentDigestMentions', momentReceiptId(owner.id, cardId));
+        const receipt = await group.get();
+        const savedMessage = store.doc('messages', message.id);
+        const storedBinding = stored.data();
+        const groupReceipt = receipt.data();
+        if (!storedBinding || !groupReceipt) throw new Error('Missing closure binding');
+        const copyId = randomUUID();
+        const copy = store.doc('messages', copyId);
+        const copiedBinding = store.doc('pulseCardRatings', copyId);
+        try {
+          await binding.delete();
+          expect(await read()).toBeNull();
+          expect(await readActivity(asOf)).toBeUndefined();
+          await binding.set(storedBinding);
+
+          await copy.set(encodeRecord({ ...message, id: copyId }));
+          await copiedBinding.set({ ...storedBinding, messageId: copyId });
+          expect(
+            await pulseCardRating(chat, repository, { ...target, messageId: copyId }),
+          ).toBeNull();
+          expect(await readActivity(asOf)).toMatchObject({ eligible: 1, useful: 1, dismissed: 1 });
+
+          await group.update({ deliveredAt: new Date(+message.createdAt - 1) });
+          expect(await read()).toBeNull();
+          expect(await readActivity(asOf)).toBeUndefined();
+          await group.set(groupReceipt);
+
+          await group.update({ closureActivityGeneration: 'revoked-generation' });
+          expect(await read()).toBeNull();
+          expect(await readActivity(asOf)).toBeUndefined();
+          await group.set(groupReceipt);
+
+          await savedMessage.update({ hiddenAt: now() });
+          expect(await dismissPulseCard(chat, repository, target, randomUUID())).toBeNull();
+          expect(await readActivity(asOf)).toBeUndefined();
+        } finally {
+          await copy.delete();
+          await copiedBinding.delete();
+          await group.set(groupReceipt);
+          await savedMessage.update({ hiddenAt: message.hiddenAt ?? null });
+          await binding.set(storedBinding);
+        }
+      },
       async closureCandidates(asOf: Date, agentId = owner.id) {
         if (!store) throw new Error('Requires a Firestore installation');
         return (await firestoreCommitmentClosurePublicationEvidence(store, true)(agentId, asOf))
@@ -647,6 +750,18 @@ describe('C3 through the scheduled Gmail intake handler', () => {
               data: expect.objectContaining({ id: group.momentKey, category: 'commitment' }),
             }),
           );
+          if (driver === 'firestore') {
+            const saved = notices.saved[0];
+            if (!saved) throw new Error('Missing saved grouped closure');
+            observedAt = +group.deliveredAt + 1_000;
+            await worker.verifyClosureFeedback(
+              saved,
+              group.momentKey,
+              `${group.momentKey}:${earlierId}`,
+            );
+          } else {
+            expect(JSON.stringify(notices.saved[0]?.parts)).not.toContain('pulseRatingAvailable');
+          }
           expect(JSON.stringify(notices.saved[0]?.parts)).not.toMatch(
             /SYN-314|Tuesday|receipt number|clinic@example/,
           );

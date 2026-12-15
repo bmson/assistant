@@ -1,4 +1,5 @@
 import {
+  commitmentClosedKind,
   commitmentSnoozeReceiptId,
   isPulseMailFeedbackReason,
   isReasonedCalendarPulseKind,
@@ -14,12 +15,17 @@ import {
   planPulseCardRatingWithReason,
   pulseCardVerdictAt,
   pulseMailSource,
+  pulseNoticeMessageId,
   type ReadPulseCardRatings,
   type Records,
   readPulseRankingFeedback,
   savedPulseDismissal,
   validDismissalOperation,
 } from '@assistant/persistence';
+import {
+  type CommitmentClosureRating,
+  matchesCommitmentClosureRating,
+} from './commitment-closure-rating.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { readScheduledCardRatings, type ScheduledCardRatings } from './scheduled-card-ratings.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
@@ -141,38 +147,48 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
             );
           return previous ? { ...result, dismissal: previous } : result;
         }
-        const rating = decodeRecord<DirectRating>(delivery.data());
+        const rating = decodeRecord<DirectRating | CommitmentClosureRating>(delivery.data());
         if (
           rating.agentId !== agentId ||
           rating.messageId !== messageId ||
           rating.cardId !== cardId
         )
           return null;
-        const moment = await tx.get(this.store.doc('proactiveMoments', rating.momentId));
-        const persisted = moment.exists
-          ? decodeRecord<Records['proactiveMoments']>(moment.data())
-          : null;
         const savedMessage = decodeRecord<Records['messages']>(message.data());
-        if (
-          !persisted ||
-          persisted.id !== rating.momentId ||
-          !matchesPulseRatingDelivery(rating, persisted, savedMessage)
-        )
-          return null;
-        if (
-          isReasonedCalendarPulseKind(persisted.kind) &&
-          (conversation.get('channel') !== 'chat' ||
-            (choice?.verdict === 'not_useful' && !choice.reason))
-        )
-          return null;
-        if (
-          dismissId &&
-          (!(savedMessage.createdAt instanceof Date) ||
-            +savedMessage.createdAt !== +rating.deliveredAt)
-        )
-          return null;
-        if (choice || dismissId)
-          await assertPrivacyErasureInactiveInTransaction(tx, this.store, agentId);
+        if ('source' in rating && rating.source === commitmentClosedKind) {
+          if (
+            conversation.get('channel') !== 'chat' ||
+            !(await matchesCommitmentClosureRating(tx, this.store, agentId, rating, savedMessage))
+          )
+            return null;
+        } else {
+          if (!('momentId' in rating) || typeof rating.momentId !== 'string' || !rating.momentId)
+            return null;
+          const moment = await tx.get(this.store.doc('proactiveMoments', rating.momentId));
+          const persisted = moment.exists
+            ? decodeRecord<Records['proactiveMoments']>(moment.data())
+            : null;
+          if (
+            !persisted ||
+            persisted.id !== rating.momentId ||
+            !matchesPulseRatingDelivery(rating, persisted, savedMessage)
+          )
+            return null;
+          if (
+            isReasonedCalendarPulseKind(persisted.kind) &&
+            (conversation.get('channel') !== 'chat' ||
+              (choice?.verdict === 'not_useful' && !choice.reason))
+          )
+            return null;
+          if (
+            dismissId &&
+            (!(savedMessage.createdAt instanceof Date) ||
+              +savedMessage.createdAt !== +rating.deliveredAt)
+          )
+            return null;
+          if (choice || dismissId)
+            await assertPrivacyErasureInactiveInTransaction(tx, this.store, agentId);
+        }
         const boundMail = pulseMailSource(savedMessage) !== undefined;
         if (boundMail && choice?.reason) return null;
         const feedbackRef = this.store.doc('pulseMailFeedback', messageId);
@@ -233,8 +249,23 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             ? [binding]
             : [];
         });
+        const closures = source
+          ? []
+          : snapshot.docs.flatMap((doc) => {
+              if (doc.get('source') !== commitmentClosedKind) return [];
+              const rating = decodeRecord<CommitmentClosureRating>(doc.data());
+              return typeof rating.cardId === 'string' &&
+                rating.messageId === pulseNoticeMessageId(agentId, rating.cardId) &&
+                doc.id === documentKey(rating.messageId)
+                ? [rating]
+                : [];
+            });
         const ratings = snapshot.docs.flatMap((doc) => {
-          if (source === 'morning-stack' || isScheduledCardRatingSource(doc.get('source')))
+          if (
+            source === 'morning-stack' ||
+            isScheduledCardRatingSource(doc.get('source')) ||
+            doc.get('source') === commitmentClosedKind
+          )
             return [];
           const rating = decodeRecord<DirectRating>(doc.data());
           return rating.agentId === agentId &&
@@ -252,6 +283,7 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
           ...ratings.map(({ momentId }) => store.doc('proactiveMoments', momentId)),
           ...ratings.map(({ messageId }) => store.doc('messages', messageId)),
           ...scheduled.map(({ messageId }) => store.doc('messages', messageId)),
+          ...closures.map(({ messageId }) => store.doc('messages', messageId)),
         ];
         if (!refs.length) return [];
         const docs = await tx.getAll(...refs);
@@ -314,11 +346,33 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             });
           }),
         );
-        const scheduledFeedback = rated.flat();
+        const closureFeedback = await Promise.all(
+          closures.map(async (rating, i) => {
+            const message = decodeRecord<Records['messages'] | undefined>(
+              docs[2 * ratings.length + scheduled.length + i]?.data(),
+            );
+            if (
+              !message ||
+              !(await matchesCommitmentClosureRating(tx, store, agentId, rating, message))
+            )
+              return [];
+            return [
+              {
+                chatId: message.conversationId,
+                feedback: {
+                  kind: commitmentClosedKind,
+                  verdict: pulseCardVerdictAt(rating, rating.deliveredAt, until),
+                  ...dismissalEvidence(rating, message, agentId, until),
+                },
+              },
+            ];
+          }),
+        );
+        const otherFeedback = [...rated.flat(), ...closureFeedback.flat()];
         const chatIds = [
           ...new Set([
             ...deliveries.map(({ message }) => message.conversationId),
-            ...scheduledFeedback.map(({ chatId }) => chatId),
+            ...otherFeedback.map(({ chatId }) => chatId),
           ]),
         ];
         if (!chatIds.length) return [];
@@ -341,7 +395,7 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
               kind,
               verdict: pulseCardVerdictAt(rating, rating.deliveredAt, until),
             })),
-            ...scheduledFeedback.flatMap(({ chatId, feedback }) =>
+            ...otherFeedback.flatMap(({ chatId, feedback }) =>
               owned.has(chatId) ? [feedback] : [],
             ),
           ];
