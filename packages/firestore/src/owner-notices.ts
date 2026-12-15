@@ -138,6 +138,7 @@ import {
   proactiveMomentDocumentId,
 } from './store.js';
 import { newSuggestionRecord, suggestionIdFor } from './suggestions.js';
+import { prepareWeeklyBirthdayShippingRatings } from './weekly-birthday-shipping-ratings.js';
 import {
   firestoreCaregiverCoverageCurrent,
   firestoreSchoolPickupCurrent,
@@ -374,6 +375,10 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       extraParts: readonly unknown[];
       now: Date;
       weeklyRenewalRating?: WeeklyRenewalRatingPublication;
+      weeklyBirthdayShippingRating?: {
+        task: Records['tasks'];
+        sourceRevisions: ReadonlyMap<string, string>;
+      };
       schoolLeadRating?: {
         task: Records['tasks'];
         candidates: readonly WeeklySchoolRatingCandidate[];
@@ -409,7 +414,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             input.schoolLeadRating.candidates,
           )
       : null;
-    const ratings =
+    const weeklyRatings =
       school && renewals && school.binding.source === 'weekly-review'
         ? {
             parts: school.parts,
@@ -420,6 +425,25 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             },
           }
         : (renewals ?? school);
+    const shipping = input.weeklyBirthdayShippingRating
+      ? prepareWeeklyBirthdayShippingRatings(
+          this.agentId,
+          input.id,
+          weeklyRatings?.parts ?? input.extraParts,
+          input.now,
+          input.weeklyBirthdayShippingRating,
+        )
+      : null;
+    const ratings =
+      shipping && weeklyRatings?.binding.source === 'weekly-review'
+        ? {
+            parts: shipping.parts,
+            binding: {
+              ...weeklyRatings.binding,
+              cards: [...weeklyRatings.binding.cards, ...shipping.binding.cards],
+            },
+          }
+        : (weeklyRatings ?? shipping);
     if (ratings)
       tx.create(this.store.doc('pulseCardRatings', input.id), encodeRecord(ratings.binding));
     const textPart = input.textPart ?? input.text;

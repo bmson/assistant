@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { dismissPulseCard, pulseCardRating } from '@assistant/application/chat';
+import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import {
   proactivePublishingCostsView,
   savedPulseDeliveriesView,
@@ -23,9 +25,11 @@ import {
 import {
   createFirestoreExecutionPersistence,
   FirestoreApplicationChatPersistence,
+  FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
   firestoreBriefingCostPublications,
   firestoreBriefingPublicationEvidence,
+  firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import { installModules } from '@assistant/modules';
@@ -33,6 +37,7 @@ import {
   embeddingModelId,
   savedScheduledPublicationClaims,
   WEEKLY_REVIEW_SCHEDULE,
+  weeklyLogisticsRows,
 } from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { eq } from 'drizzle-orm';
@@ -439,6 +444,80 @@ describe('E3 scheduled weekly review', () => {
             const original = (await canonical.get()).data();
             const originalParts = original?.parts;
             if (!Array.isArray(originalParts)) throw new Error('Missing saved publication parts');
+            const shippingKeys = weeklyLogisticsRows(originalParts, first.id).filter(
+              ({ kind }) => kind === 'weekly-birthday-shipping',
+            );
+            const [firstRow, secondRow] = shippingKeys;
+            if (!firstRow || !secondRow) throw new Error('Missing saved birthday shipping rows');
+            const rating = new FirestorePulseCardRatingRepository(store);
+            const chat = new FirestoreApplicationChatPersistence(store, agentId);
+            const target = {
+              conversationId: initialMessage.conversationId,
+              messageId: initialMessage.id,
+              cardId: firstRow.momentKey,
+            };
+            const secondTarget = { ...target, cardId: secondRow.momentKey };
+            const useful = {
+              verdict: 'useful',
+              operationId: randomUUID(),
+              expectedRevision: 0,
+            } as const;
+            const dismissId = randomUUID();
+            const savedVote = await pulseCardRating(chat, rating, target, useful);
+            expect(savedVote).toMatchObject({ receipt: { verdict: 'useful', revision: 1 } });
+            expect(await pulseCardRating(chat, rating, target, useful)).toEqual(savedVote);
+            const dismissed = await dismissPulseCard(chat, rating, secondTarget, dismissId);
+            expect(dismissed).toMatchObject({ operationId: dismissId });
+            expect(await dismissPulseCard(chat, rating, secondTarget, dismissId)).toEqual(
+              dismissed,
+            );
+            expect(await pulseCardRating(chat, rating, secondTarget)).toMatchObject({
+              receipt: { verdict: null, revision: 0 },
+              dismissal: dismissed,
+            });
+            expect(await pulseCardRating(chat, rating, target)).toEqual(savedVote);
+            expect(await rating.rating({ ...target, agentId: randomUUID() }, useful)).toBeNull();
+            expect(
+              await rating.dismiss({ ...secondTarget, agentId: randomUUID() }, dismissId),
+            ).toBeNull();
+            const feedback = await pulseCardRatingsView(
+              firestorePulseCardRatings(store),
+              agentId,
+              new Date(+now + 1),
+            );
+            expect(feedback).toContainEqual({
+              label: 'Birthday shipping leads',
+              eligible: 6,
+              rated: 1,
+              useful: 1,
+              dismissed: 1,
+            });
+            const sourceRef = store.doc('occasions', birthdayId);
+            const priorSource = (await sourceRef.get()).data();
+            if (!priorSource) throw new Error('Missing saved birthday source');
+            try {
+              await sourceRef.update({ ownerConfirmed: false, updatedAt: new Date(+now + 1) });
+              expect(await pulseCardRating(chat, rating, target, useful)).toBeNull();
+              expect(await dismissPulseCard(chat, rating, target, randomUUID())).toBeNull();
+              expect(
+                await pulseCardRatingsView(
+                  firestorePulseCardRatings(store),
+                  agentId,
+                  new Date(+now + 1),
+                ),
+              ).toContainEqual({
+                label: 'Birthday shipping leads',
+                eligible: 5,
+                rated: 0,
+                useful: 0,
+                dismissed: 1,
+              });
+              await sourceRef.update({ ownerConfirmed: true });
+              expect(await pulseCardRating(chat, rating, target)).toBeNull();
+            } finally {
+              await sourceRef.set(priorSource);
+            }
+            expect(await pulseCardRating(chat, rating, target)).toEqual(savedVote);
             await canonical.update({
               parts: originalParts.map((part) =>
                 part.type === 'data-weekly-review-publication'
@@ -462,7 +541,31 @@ describe('E3 scheduled weekly review', () => {
             const copyId = randomUUID();
             const copy = store.doc('messages', copyId);
             await copy.create({ ...original, id: copyId });
+            const bindingRef = store.doc('pulseCardRatings', initialMessage.id);
+            const binding = (await bindingRef.get()).data();
+            if (!binding) throw new Error('Missing saved birthday shipping binding');
+            await bindingRef.delete();
             try {
+              expect(await pulseCardRating(chat, rating, target, useful)).toBeNull();
+              expect(await dismissPulseCard(chat, rating, target, randomUUID())).toBeNull();
+              expect((await bindingRef.get()).exists).toBe(false);
+            } finally {
+              await bindingRef.create(binding);
+            }
+            const copiedBinding = store.doc('pulseCardRatings', copyId);
+            await copiedBinding.create({ ...binding, messageId: copyId });
+            try {
+              expect(
+                await pulseCardRating(chat, rating, { ...target, messageId: copyId }, useful),
+              ).toBeNull();
+              expect(
+                await dismissPulseCard(
+                  chat,
+                  rating,
+                  { ...target, messageId: copyId },
+                  randomUUID(),
+                ),
+              ).toBeNull();
               const changedParts = (
                 initialMessage.parts as { type: string; data?: BriefingCard }[]
               ).map((part) => {
@@ -489,6 +592,7 @@ describe('E3 scheduled weekly review', () => {
               expect(
                 (await read()).costs.sharedWithoutDispatch.map((row) => row.label),
               ).not.toContain('Birthday shipping leads');
+              expect(await pulseCardRating(chat, rating, target, useful)).toBeNull();
               expect((await read()).weeklyBirthdayShippingCandidates).toBeNull();
               expect((await read()).deliveries).toContainEqual({
                 label: 'Birthday shipping leads',
@@ -499,6 +603,8 @@ describe('E3 scheduled weekly review', () => {
               expect(
                 (await read()).costs.sharedWithoutDispatch.map((row) => row.label),
               ).not.toContain('Birthday shipping leads');
+              expect(await pulseCardRating(chat, rating, target, useful)).toBeNull();
+              expect(await dismissPulseCard(chat, rating, target, randomUUID())).toBeNull();
               expect((await read()).weeklyBirthdayShippingCandidates).toBeNull();
               expect((await read()).deliveries).toContainEqual({
                 label: 'Birthday shipping leads',
@@ -508,6 +614,7 @@ describe('E3 scheduled weekly review', () => {
             } finally {
               await canonical.update({ parts: original?.parts, hiddenAt: null });
               await copy.delete();
+              await copiedBinding.delete();
             }
             expect(await read()).toEqual(verified);
             const receipts = (
@@ -540,6 +647,7 @@ describe('E3 scheduled weekly review', () => {
                   {
                     messageId: initialMessage.id,
                     metrics: verified,
+                    feedback,
                   },
                   null,
                   2,

@@ -60,6 +60,7 @@ import {
   schoolCareDeliveryReceiptName,
   schoolCareRatingKind,
   scoreEligibleMoment,
+  shippingLeadRevision,
   WEEKLY_RENEWAL_LEAD_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
   weeklyBirthdayShippingReceipt,
@@ -1241,6 +1242,16 @@ async function runWeeklyReview(
                     task,
                     candidates: draft.schoolLeadCandidates,
                     combined: !lead,
+                  },
+                }
+              : {}),
+            ...(fullReview && draft.birthdays.length
+              ? {
+                  weeklyBirthdayShippingRating: {
+                    task,
+                    sourceRevisions: new Map(
+                      birthdayRows.map((row) => [row.id, shippingLeadRevision(row)]),
+                    ),
                   },
                 }
               : {}),

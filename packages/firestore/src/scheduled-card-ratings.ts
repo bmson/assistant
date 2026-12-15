@@ -56,6 +56,10 @@ import {
 } from './school-lead-ratings.js';
 import { decodeRecord, type InstallationStore } from './store.js';
 import {
+  liveWeeklyBirthdayShippingRatings,
+  savedWeeklyBirthdayShippingRatingRows,
+} from './weekly-birthday-shipping-ratings.js';
+import {
   liveWeeklyRenewalRatingKeys,
   savedWeeklyRenewalRatingCards,
   type WeeklyRenewalRatingSource,
@@ -69,6 +73,7 @@ type ScheduledRating = PulseCardRatingState & {
   monthlyRenewalRevision?: string;
   morningSourceProof?: MorningSourceRatingProof;
   weeklyRenewalSource?: WeeklyRenewalRatingSource;
+  weeklyBirthdayShippingRevision?: string;
   eveningWeatherProof?: EveningWeatherRatingProof;
   eveningTravelGrantId?: string;
   schoolLeadProof?: SchoolLeadRatingProof;
@@ -359,6 +364,10 @@ export async function readScheduledCardRatings(
       : [];
   const weeklySchool =
     binding.source === 'weekly-review' ? savedWeeklySchoolRatingRows(message.parts, task) : null;
+  const weeklyShipping =
+    binding.source === 'weekly-review'
+      ? savedWeeklyBirthdayShippingRatingRows(message.parts, task)
+      : null;
   const weather =
     binding.source === 'evening-look-ahead' ? savedEveningWeatherRatingRows(message, agentId) : [];
   const selected = [
@@ -368,6 +377,7 @@ export async function readScheduledCardRatings(
     ...(weekly?.cards ?? []).map((entry) => ({ ...entry, weeklyRenewal: true as const })),
     ...monthly,
     ...(weeklySchool?.rows ?? []).map((entry) => ({ ...entry, weeklySchool: true as const })),
+    ...(weeklyShipping?.rows ?? []).map((entry) => ({ ...entry, weeklyShipping: true as const })),
     ...weather.map(({ cardId }) => ({
       cardId,
       kind: 'weather-impact',
@@ -393,6 +403,17 @@ export async function readScheduledCardRatings(
         binding,
         weeklySchool.rows,
         weekly?.cards.length ?? 0,
+      )
+    : null;
+  const liveWeeklyShipping = weeklyShipping
+    ? await liveWeeklyBirthdayShippingRatings(
+        tx,
+        store,
+        agentId,
+        message,
+        task,
+        weeklyShipping,
+        binding,
       )
     : null;
 
@@ -541,6 +562,7 @@ export async function readScheduledCardRatings(
       ('weeklyRenewal' in entry && !liveWeekly?.has(cardId)) ||
       ('monthlyRenewal' in entry && liveMonthly[index]?.cardId !== cardId) ||
       ('weeklySchool' in entry && !liveWeeklySchool?.has(cardId)) ||
+      ('weeklyShipping' in entry && !liveWeeklyShipping?.has(cardId)) ||
       (binding.source === 'school-care-lead' && !liveSchoolLeads?.has(cardId)) ||
       (kind === 'change-digest' && !liveChanges.has(cardId)) ||
       (kind === 'conflict-proposal' && !savedConflicts.has(cardId)) ||
