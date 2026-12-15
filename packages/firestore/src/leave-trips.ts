@@ -1,16 +1,20 @@
 import {
   isPulseKindDisabled,
+  type LeaveTripActivityEntry,
   type LeaveTripPlan,
   type LeaveTripRepository,
+  leaveTripActivity,
+  leaveTripActivityLimit,
   leaveTripCalendarCurrent,
   leaveTripPlaces,
   leaveTripRecord,
   matchesLeaveTripPush,
   parseGoogleCalendarConnection,
+  pulseDeliveryWindowStart,
   readHouseholdCalendarSettings,
   savedPlaceRecord,
 } from '@assistant/persistence';
-import type { Transaction } from '@google-cloud/firestore';
+import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import { privacyErasureGeneration, privacyErasureIsActive } from './privacy-erasure.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
@@ -19,11 +23,36 @@ export async function readFirestoreLeaveTrip(
   tx: Transaction,
   agentId: string,
 ) {
-  const row = await tx.get(store.doc('leaveTrips', agentId));
+  return parseFirestoreLeaveTrip(await tx.get(store.doc('leaveTrips', agentId)), agentId);
+}
+
+export function parseFirestoreLeaveTrip(row: DocumentSnapshot, agentId: string) {
   if (!row.exists) return null;
   const record = leaveTripRecord.parse(row.data());
   if (record.agentId !== agentId) throw new Error('Leave trip identity mismatch');
   return record;
+}
+
+export function nextLeaveTripActivity(
+  raw: unknown,
+  generation: string | null,
+  now: Date,
+  entry: LeaveTripActivityEntry,
+) {
+  const parsed = leaveTripActivity.safeParse(raw);
+  if (raw !== undefined && !parsed.success) return null;
+  const history = parsed.success && parsed.data.generation === generation ? parsed.data : null;
+  const start = +pulseDeliveryWindowStart(now);
+  const entries = (history?.entries ?? []).filter((row) => row.recordedAtMs >= start);
+  const prior = entries.find((row) => row.momentKey === entry.momentKey);
+  if (prior?.disposition === 'saved' || prior?.disposition === entry.disposition) return null;
+
+  const next = entries.filter((row) => row.momentKey !== entry.momentKey);
+  next.push(entry);
+  next.sort((left, right) => left.recordedAtMs - right.recordedAtMs);
+  const dropped = next.length > leaveTripActivityLimit ? next.shift() : undefined;
+  const truncated = Math.max(history?.truncatedThroughMs ?? -1, dropped?.recordedAtMs ?? -1);
+  return { generation, entries: next, truncatedThroughMs: truncated >= start ? truncated : null };
 }
 
 export async function firestoreLeaveTripAuthority(
@@ -155,7 +184,10 @@ export function createFirestoreLeaveTripRepository(store: InstallationStore): Le
           !(await firestoreLeaveTripAuthority(store, tx, agentId, record.plan))
         )
           return false;
-        tx.set(store.doc('leaveTrips', agentId), record);
+        const ref = store.doc('leaveTrips', agentId);
+        // Replace whole plan fields while retaining the installation-local Activity history.
+        if (current) tx.update(ref, record);
+        else tx.create(ref, record);
         return true;
       });
     },

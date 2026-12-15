@@ -20,6 +20,7 @@ import {
   isLeaveTripOccurrence,
   isPulseKindDisabled,
   isPulseRatingCard,
+  type LeaveTripActivityEntry,
   leaveByNoModelDispatchWitness,
   leaveTripAdmissionCurrent,
   leaveTripMomentPrefix,
@@ -71,7 +72,11 @@ import {
   readFirestoreCalendarDigest,
   readFirestoreHouseholdCalendarInTransaction,
 } from './google-calendar-connections.js';
-import { firestoreLeaveTripAuthority, readFirestoreLeaveTrip } from './leave-trips.js';
+import {
+  firestoreLeaveTripAuthority,
+  nextLeaveTripActivity,
+  parseFirestoreLeaveTrip,
+} from './leave-trips.js';
 import { monthlyPublicationHash } from './monthly-renewal-activity.js';
 import { prepareMonthlyRenewalRatings } from './monthly-renewal-ratings.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
@@ -746,10 +751,12 @@ export class FirestorePulseRepository implements PulseRepository {
         )
           return { status: 'stale-source' };
       }
-      const leaveTrip =
-        input.leaveTripSource || input.fixedLeaveLead
-          ? await readFirestoreLeaveTrip(this.store, tx, input.agentId)
-          : null;
+      const leaveTripRef = this.store.doc('leaveTrips', input.agentId);
+      const leaveTripSnapshot =
+        input.leaveTripSource || input.fixedLeaveLead ? await tx.get(leaveTripRef) : null;
+      const leaveTrip = leaveTripSnapshot
+        ? parseFirestoreLeaveTrip(leaveTripSnapshot, input.agentId)
+        : null;
       if (input.fixedLeaveLead) {
         if (
           leaveTrip &&
@@ -797,6 +804,26 @@ export class FirestorePulseRepository implements PulseRepository {
         }
         publishedTrip = publishedLeaveTrip(leaveTrip, input.leaveTripSource, randomUUID());
       }
+      const independentLeaveTrip =
+        publishedTrip &&
+        !input.taskId &&
+        input.leaveTripSource?.modelDispatch === 'none' &&
+        isPulseRatingCard(input.notice.extraParts, input.moment.key, 'leave-by');
+      const leaveTripDecision = (disposition: LeaveTripActivityEntry['disposition']) =>
+        independentLeaveTrip
+          ? nextLeaveTripActivity(
+              leaveTripSnapshot?.get('leaveTripActivity'),
+              input.observationFence,
+              input.now,
+              { momentKey: input.moment.key, recordedAtMs: +input.now, disposition },
+            )
+          : null;
+      const recordLeaveTripHold = (
+        disposition: Exclude<LeaveTripActivityEntry['disposition'], 'saved'>,
+      ) => {
+        const activity = leaveTripDecision(disposition);
+        if (activity) tx.update(leaveTripRef, { leaveTripActivity: activity });
+      };
       let renewalWitness: ReturnType<typeof renewalNoModelDispatchWitness> | undefined;
       let monthlyDecision:
         | {
@@ -1068,8 +1095,10 @@ export class FirestorePulseRepository implements PulseRepository {
           Boolean(input.securityIncident),
           prefs.get('disabledPulseKinds'),
         )
-      )
+      ) {
+        recordLeaveTripHold('kind-disabled');
         return { status: 'kind-disabled' };
+      }
       if (input.moment.kind !== 'sweep-recovery' && input.moment.kind !== 'watchdog-outage') {
         const dailyCap = pulseDailyCap(
           input.pacing.dailyCap,
@@ -1077,6 +1106,7 @@ export class FirestorePulseRepository implements PulseRepository {
         );
         if (dailyCap === 0) {
           recordMonthlyDecision('daily-cap');
+          recordLeaveTripHold('daily-cap');
           return { status: 'daily-cap' };
         }
         const used = await tx.get(
@@ -1089,6 +1119,7 @@ export class FirestorePulseRepository implements PulseRepository {
         );
         if (used.data().count >= dailyCap) {
           recordMonthlyDecision('daily-cap');
+          recordLeaveTripHold('daily-cap');
           return { status: 'daily-cap' };
         }
         const recent = await tx.get(
@@ -1100,6 +1131,7 @@ export class FirestorePulseRepository implements PulseRepository {
         );
         if (!recent.empty) {
           recordMonthlyDecision('min-gap');
+          recordLeaveTripHold('min-gap');
           return { status: 'min-gap' };
         }
       }
@@ -1233,7 +1265,13 @@ export class FirestorePulseRepository implements PulseRepository {
             ratedAt: null,
           } satisfies Records['pulseCardRatings']),
         );
-      if (publishedTrip) tx.set(this.store.doc('leaveTrips', input.agentId), publishedTrip);
+      if (publishedTrip) {
+        const activity = leaveTripDecision('saved');
+        tx.update(leaveTripRef, {
+          ...publishedTrip,
+          ...(activity ? { leaveTripActivity: activity } : {}),
+        });
+      }
       if (suggestion)
         tx.create(this.store.doc('suggestions', suggestion.id), encodeRecord(suggestion));
       const extraParts = paymentPage

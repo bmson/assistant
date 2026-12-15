@@ -4,12 +4,13 @@ import { revokeLeaveTrip, saveLeaveTrip } from '@assistant/application/leave-tri
 import { updateSavedPlace } from '@assistant/application/saved-places';
 import {
   proactivePublishingCostsView,
+  pulseCandidateActivityView,
   savedPulseDeliveriesView,
 } from '@assistant/application/tasks';
 import { type Config, loadConfig, resetConfigForTest } from '@assistant/config';
 import { clearMapsTokenCache } from '@assistant/core/maps';
 import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
-import { leaveTripPushDeadline } from '@assistant/core/proactive/leave-trip';
+import { leaveTripPushDeadline, runLeaveTripWake } from '@assistant/core/proactive/leave-trip';
 import {
   agents,
   createPostgresApplicationChatPersistence,
@@ -36,17 +37,20 @@ import {
   FirestorePulseRepository,
   FirestoreSettingsRepository,
   firestoreSavedPulseDeliveryClaims,
+  readFirestorePulseActivity,
 } from '@assistant/firestore';
 import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
 import {
   GOOGLE_CALENDAR_READ_SCOPE,
   type GoogleCalendarConnectionRepository,
   LEAVE_TRIP_PHONE_PUBLICATION_PART,
+  type LeaveTripOccurrence,
   type LeaveTripRepository,
   leaveTripMomentKey,
   leaveTripPushKey,
   type NotificationOutboxRepository,
   notificationOutboxDeliveryKey,
+  pulseNoticeMessageId,
   pushDeviceKey,
   type SavedPlacesRepository,
   savedLeaveTripPhoneDeliveryKey,
@@ -213,12 +217,14 @@ async function connect(repo: GoogleCalendarConnectionRepository, agentId: string
       now,
     ),
   ).toBe(true);
+  const selectionRevision = randomUUID();
   expect(
     await repo.saveHousehold(agentId, id, null, {
-      revision: randomUUID(),
+      revision: selectionRevision,
       choices: [{ id: calendarId, purpose: 'household' }],
     }),
   ).toBe(true);
+  return { connectionId: id, subject: 'fictional-subject', selectionRevision };
 }
 
 async function place(
@@ -1247,3 +1253,201 @@ describe.each([
     90_000,
   );
 });
+
+it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+  'records only verified independent leave-by production and holds in Firestore Activity',
+  async () => {
+    vi.stubEnv('MCP_ENC_KEY', secret);
+    resetConfigForTest();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(startTime));
+    const state = await fixture('firestore');
+    try {
+      const { agentId, store } = state;
+      if (!store) throw new Error('Missing disposable Firestore');
+      const { places, trips, connection, pulse } = state.bundle();
+      const binding = await connect(connection, agentId);
+      const [originRef, destination] = await Promise.all([
+        place(places, agentId, originLabel, origin),
+        place(places, agentId, venueLabel, venue),
+      ]);
+      const event: LeaveTripOccurrence = {
+        calendarId,
+        eventId,
+        start: starts,
+        end: '2026-12-02T22:10:00.000Z',
+        title: 'Lantern Workshop',
+        location: venueLabel,
+        originalStart: null,
+        uid: 'fixture-workshop@example.test',
+        venueZone: 'America/Chicago',
+      };
+      const calendar = async () => ({ ...binding, event });
+      const setup = async () => {
+        const { record } = await trips.read(agentId);
+        expect(
+          await saveLeaveTrip(
+            { agentId, trips, places, calendar },
+            {
+              calendarId,
+              eventId: event.eventId,
+              expectedConnectionId: binding.connectionId,
+              expectedSelectionRevision: binding.selectionRevision,
+              expectedGrantId: record?.plan.grantId ?? null,
+              expectedStart: event.start,
+              expectedLocation: venueLabel,
+              expectedVenueZone: 'America/Chicago',
+              origin: originRef,
+              destination,
+              departureZone: 'America/Denver',
+              destinationZone: 'America/Chicago',
+              approved: true,
+            },
+          ),
+        ).toHaveProperty('record');
+      };
+      let sampleAgeMs = 0;
+      let beforeAdmission = async () => {};
+      const wake = () =>
+        runLeaveTripWake(
+          {
+            trips,
+            places,
+            calendar,
+            pulse: {
+              admitNotice: async (input) => {
+                await beforeAdmission();
+                return pulse.admitNotice(input);
+              },
+            },
+            route: async ({ beforeDisclosure, clock }) => {
+              await beforeDisclosure();
+              return { durationSeconds: 32 * 60, sampledAt: new Date(+clock() - sampleAgeMs) };
+            },
+          },
+          agentId,
+        );
+      const activity = async (ownedBy = agentId) =>
+        pulseCandidateActivityView(
+          await readFirestorePulseActivity(store, ownedBy, new Date(Date.now() + 1)),
+        );
+      const counts = { label: 'Leave-by alerts', invalid: 0, unresolved: 0 };
+      const capHold = { label: 'Daily Pulse limit', count: 1 };
+      const gapHold = { label: 'Minimum time between Pulse cards', count: 1 };
+
+      await setup();
+      expect(await wake()).toBe('scheduled');
+      expect(await activity()).toEqual([]);
+      sampleAgeMs = 120_000;
+      vi.setSystemTime(new Date('2026-12-02T20:27:00Z'));
+      expect(await wake()).toBe('scheduled');
+      expect(await activity()).toEqual([]);
+
+      sampleAgeMs = 0;
+      vi.setSystemTime(new Date(leaveAt));
+      expect(await state.settings.updateDailyAlertCap(agentId, 0)).toBe(true);
+      expect(await wake()).toBe('daily-cap');
+      expect(await wake()).toBe('idle');
+      expect(await activity()).toEqual([{ ...counts, produced: 1, held: [capHold] }]);
+      expect((await state.readNotices()).messages).toEqual([]);
+      const firstHold = await readFirestorePulseActivity(store, agentId, new Date(Date.now() + 1));
+
+      vi.setSystemTime(new Date('2026-12-02T20:28:15Z'));
+      await setup();
+      expect(await wake()).toBe('daily-cap');
+      expect(await readFirestorePulseActivity(store, agentId, new Date(Date.now() + 1))).toEqual(
+        firstHold,
+      );
+
+      vi.setSystemTime(new Date('2026-12-02T20:28:30Z'));
+      expect(await state.settings.updateDailyAlertCap(agentId, 6)).toBe(true);
+      await setup();
+      expect(await wake()).toBe('published');
+      expect(await wake()).toBe('idle');
+      expect(await activity()).toEqual([{ ...counts, produced: 1, held: [] }]);
+      const saved = await trip(trips, agentId);
+      const messageId = pulseNoticeMessageId(agentId, leaveTripMomentKey(agentId, saved.plan));
+
+      vi.setSystemTime(new Date('2026-12-02T20:40:00Z'));
+      event.eventId = 'another-workshop';
+      event.uid = 'another-workshop@example.test';
+      event.start = '2026-12-02T21:22:00.000Z';
+      event.end = '2026-12-02T22:22:00.000Z';
+      await setup();
+      expect(await wake()).toBe('min-gap');
+      expect(await wake()).toBe('idle');
+      expect(await activity()).toEqual([{ ...counts, produced: 2, held: [gapHold] }]);
+      expect(await activity(randomUUID())).toEqual([]);
+
+      const messageRef = store.doc('messages', messageId);
+      const message = (await messageRef.get()).data();
+      if (!message) throw new Error('Missing independently published leave-by card');
+      await messageRef.update({ hiddenAt: new Date() });
+      const copyId = randomUUID();
+      await store.doc('messages', copyId).create({ ...message, id: copyId });
+      expect(await activity()).toEqual([{ ...counts, produced: 1, held: [gapHold] }]);
+      await store.doc('messages', copyId).delete();
+      await messageRef.set(message);
+
+      vi.setSystemTime(new Date('2026-12-02T20:45:00Z'));
+      event.eventId = 'paused-workshop';
+      event.uid = 'paused-workshop@example.test';
+      event.start = '2026-12-02T21:27:00.000Z';
+      event.end = '2026-12-02T22:27:00.000Z';
+      await setup();
+      // Turning off Upcoming during admission still has a verified route to count.
+      beforeAdmission = () => state.setUpcoming(false);
+      expect(await wake()).toBe('scheduled');
+      expect(await activity()).toEqual([
+        { ...counts, produced: 3, held: [gapHold, { label: 'Kind turned off', count: 1 }] },
+      ]);
+      expect(await wake()).toBe('preference-held');
+      await state.setUpcoming(true);
+      beforeAdmission = async () => {};
+      vi.setSystemTime(new Date('2026-12-02T20:45:10Z'));
+      expect(await wake()).toBe('min-gap');
+      const finalCounts = [{ ...counts, produced: 3, held: [{ ...gapHold, count: 2 }] }];
+      expect(await activity()).toEqual(finalCounts);
+
+      vi.setSystemTime(new Date('2026-12-02T20:50:00Z'));
+      event.eventId = 'withdrawn-workshop';
+      event.uid = 'withdrawn-workshop@example.test';
+      event.start = '2026-12-02T21:32:00.000Z';
+      event.end = '2026-12-02T22:32:00.000Z';
+      await setup();
+      beforeAdmission = async () => {
+        const current = await trip(trips, agentId);
+        expect(await revokeLeaveTrip(trips, agentId, current.plan.grantId)).toHaveProperty(
+          'record',
+        );
+      };
+      expect(await wake()).toBe('contended');
+      expect(await trip(trips, agentId)).toMatchObject({ status: 'revoked' });
+      expect(await activity()).toEqual(finalCounts);
+      expect((await state.readNotices()).moments).toEqual(['leave-by']);
+      expect(await state.readOutbox()).toEqual([]);
+
+      const tripRef = store.doc('leaveTrips', agentId);
+      const tripSnapshot = (await tripRef.get()).data();
+      if (!tripSnapshot) throw new Error('Missing saved trip history');
+      const { leaveTripActivity: history, ...legacyTrip } = tripSnapshot;
+      const opaqueHistory = JSON.stringify(history);
+      for (const sensitive of [origin, venue, event.title, eventId, binding.connectionId])
+        expect(opaqueHistory).not.toContain(sensitive);
+      await tripRef.set(legacyTrip);
+      expect(await activity()).toEqual([]);
+      await tripRef.set(tripSnapshot);
+      expect(await activity()).toEqual(finalCounts);
+
+      // A new privacy generation cannot recover the older candidate observations.
+      const erasure = store.doc('privacyErasureJobs', agentId);
+      await erasure.set({ agentId, status: 'running' });
+      await expect(activity()).rejects.toThrow('Privacy erasure is in progress');
+      await erasure.set({ agentId, status: 'complete' });
+      expect(await activity()).toEqual([]);
+    } finally {
+      await state.close();
+    }
+  },
+  60_000,
+);

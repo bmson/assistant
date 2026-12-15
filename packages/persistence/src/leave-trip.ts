@@ -296,6 +296,26 @@ export function matchesLeaveTripPush(
   );
 }
 
+// Installation-local Activity evidence contains only opaque moment keys and decisions.
+export const leaveTripActivityLimit = 256;
+export const leaveTripActivity = z.strictObject({
+  generation: z.string().min(1).nullable(),
+  truncatedThroughMs: z.number().int().nonnegative().nullable(),
+  entries: z
+    .array(
+      z.strictObject({
+        momentKey: z.string().regex(/^leave-by:[a-f0-9]{64}:[a-f0-9]{64}$/u),
+        recordedAtMs: z.number().int().nonnegative(),
+        disposition: z.enum(['saved', 'kind-disabled', 'daily-cap', 'min-gap']),
+      }),
+    )
+    .max(leaveTripActivityLimit)
+    .refine(
+      (entries) => new Set(entries.map(({ momentKey }) => momentKey)).size === entries.length,
+    ),
+});
+export type LeaveTripActivityEntry = z.infer<typeof leaveTripActivity>['entries'][number];
+
 export type LeaveTripAdmission = {
   /** Evidence about composing this alert only, independent of the route provider. */
   modelDispatch?: 'none';
