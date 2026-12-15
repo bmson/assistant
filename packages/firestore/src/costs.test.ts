@@ -770,14 +770,27 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore atomic cost led
     });
   });
 
+  const attemptMetadata = (id: string) => ({
+    provider: 'synthetic',
+    model: 'fixture/model',
+    role: 'chat',
+    requestDigest: createHash('sha256').update(id).digest('hex'),
+    inputTokenEstimate: 100,
+    outputTokenLimit: 200,
+    reasoning: 'disabled' as const,
+  });
+
   it('settles a recorded terminal attempt at the default TTL while protecting a dispatch', async () => {
     const started = now.getTime();
     const terminal = await costs.reserve({ source: 'model', estimatedUsd: 0.4 });
     const inFlight = await costs.reserve({ source: 'model', estimatedUsd: 0.1 });
     if (!terminal.ok || !inFlight.ok) throw new Error('Fixture failed to reserve');
-    const metadata = { provider: 'synthetic', model: 'fixture/model' };
-    expect(await costs.beginAttempt(terminal.reservationId, metadata)).toBe(true);
-    expect(await costs.beginAttempt(inFlight.reservationId, metadata)).toBe(true);
+    expect(
+      await costs.beginAttempt(terminal.reservationId, attemptMetadata(terminal.reservationId)),
+    ).toBe(true);
+    expect(
+      await costs.beginAttempt(inFlight.reservationId, attemptMetadata(inFlight.reservationId)),
+    ).toBe(true);
     await costs.markAttemptUnknown(
       terminal.reservationId,
       'Synthetic terminal response without usage',
@@ -817,9 +830,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore atomic cost led
       const row = store.doc('costReservations', id);
       const taskHolds = store.doc('taskBudgetHolds', taskId);
       const events = () => store.collection('costEvents').where('reservationId', '==', id).get();
-      expect(await costs.beginAttempt(id, { provider: 'synthetic', model: 'fixture/model' })).toBe(
-        true,
-      );
+      expect(await costs.beginAttempt(id, attemptMetadata(id))).toBe(true);
 
       for (const minutes of [60, 120]) {
         now = new Date(started + minutes * 60_000);
