@@ -219,6 +219,49 @@ describe('pulse ranking and duplicate suppression', () => {
     expect(selectPulseMoment([moment({ key: 'z' }), moment({ key: 'a' })])?.key).toBe('a');
   });
 
+  it('cannot select an invalid or zero explicit framework score', () => {
+    const eligible = moment({ key: 'eligible', frameworkScore: 0.25, priority: 1 });
+    for (const frameworkScore of [-1, 0, 4, Number.NaN, Infinity]) {
+      const invalid = moment({ key: 'invalid', frameworkScore });
+      expect(selectPulseMoment([invalid])).toBeNull();
+      expect(selectPulseMoment([invalid, eligible])).toBe(eligible);
+    }
+  });
+
+  it.each([false, true])(
+    'holds invalid and zero lead factors before admission with rankingState=%s',
+    async (hasRankingState) => {
+      const leadFactors = { consequence: 2, urgency: 0.5, confidence: 1 } as const;
+      const candidates = [
+        moment({ key: 'invalid-confidence', leadFactors: { ...leadFactors, confidence: NaN } }),
+        moment({ key: 'out-of-range', leadFactors: { ...leadFactors, urgency: 1.5 } }),
+        moment({ key: 'zero-confidence', leadFactors: { ...leadFactors, confidence: 0 } }),
+        moment({ key: 'eligible', leadFactors, priority: 1 }),
+      ];
+      const admitNotice = vi.fn(async () => ({ status: 'already-said' as const }));
+      const result = await persistNextPulseMoment(
+        {
+          admitNotice,
+          ...(hasRankingState && {
+            rankingState: async () => ({ disabledKinds: [], saidKeys: [] }),
+          }),
+        },
+        {
+          agentId: 'owner',
+          timeZone: 'UTC',
+          now,
+          observationFence: null,
+          dailyCap: 6,
+          candidates,
+        },
+      );
+      expect(result.alreadySaidKeys).toEqual(['eligible']);
+      expect(admitNotice).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ moment: expect.objectContaining({ key: 'eligible' }) }),
+      );
+    },
+  );
+
   it('ranks event leads by time to start and existing salience score', () => {
     const soon = eventLeadMoments(
       [

@@ -65,7 +65,7 @@ import {
   pulseMailCandidatePool,
   type PulseMomentKind as RoutinePulseMomentKind,
   scoreEligibleMoment,
-  scoreMoment,
+  weightMomentScore,
 } from '@assistant/persistence';
 import {
   and,
@@ -319,8 +319,14 @@ function withoutCalendarDetail(card: ResponseCard): ResponseCard {
  * Exact ties break on the key, so concurrent sweeps resolve the same moment.
  */
 export function selectPulseMoment(candidates: readonly PulseMoment[]): PulseMoment | null {
-  if (candidates.length === 0) return null;
-  return [...candidates].sort(comparePulseMoments)[0] as PulseMoment;
+  return (
+    candidates
+      .filter(
+        ({ frameworkScore }) =>
+          frameworkScore === undefined || weightMomentScore(frameworkScore, 1) > 0,
+      )
+      .sort(comparePulseMoments)[0] ?? null
+  );
 }
 
 function comparePulseMoments(a: PulseMoment, b: PulseMoment): number {
@@ -428,38 +434,20 @@ export async function persistNextPulseMoment(
       return !alreadySaid;
     })
     .flatMap((moment): PulseMoment[] => {
-      if (ranking) {
-        const said = saidLeadKeys.has(moment.key);
-        const disabled = isPulseKindDisabled(
-          moment.kind,
-          !!moment.securityIncident,
-          ranking.disabledKinds,
-        );
-        const feedbackWeight = moment.securityIncident ? 1 : (preferences?.get(moment.kind) ?? 1);
-        const frameworkScore = pulseFrameworkScore(
-          moment,
-          said ? 0 : 1,
-          disabled ? 0 : feedbackWeight,
-        );
-        if (said) alreadySaidKeys.push(moment.key);
-        if (disabled) disabledKeys.push(moment.key);
-        if (said) input.onDecision?.(moment, 'already-said');
-        else if (disabled) input.onDecision?.(moment, 'kind-disabled');
-        return frameworkScore > 0 ? [{ ...moment, frameworkScore }] : [];
-      }
-      // Older callers can supply just the event-lead history; final admission still checks each preference and receipt.
-      if (!moment.leadFactors || !input.rankingDedupeV2) return [moment];
-      return [
-        {
-          ...moment,
-          leadScore:
-            scoreMoment({
-              ...moment.leadFactors,
-              novelty: saidLeadKeys.has(moment.key) ? 0 : 1,
-              preference: input.eventLeadPreference === 'off' ? 0 : 1,
-            }) / 3,
-        },
-      ];
+      // Older adapters can score leads with just the event-lead history.
+      if (!ranking && (!input.rankingDedupeV2 || !moment.leadFactors)) return [moment];
+      const said = saidLeadKeys.has(moment.key);
+      const disabled = ranking
+        ? isPulseKindDisabled(moment.kind, !!moment.securityIncident, ranking.disabledKinds)
+        : input.eventLeadPreference === 'off';
+      const feedbackWeight = moment.securityIncident ? 1 : (preferences?.get(moment.kind) ?? 1);
+      const score = pulseFrameworkScore(moment, said ? 0 : 1, disabled ? 0 : feedbackWeight);
+      if (said) alreadySaidKeys.push(moment.key);
+      if (disabled) disabledKeys.push(moment.key);
+      if (said) input.onDecision?.(moment, 'already-said');
+      else if (disabled) input.onDecision?.(moment, 'kind-disabled');
+      if (score <= 0) return [];
+      return [ranking ? { ...moment, frameworkScore: score } : { ...moment, leadScore: score / 3 }];
     })
     .sort(comparePulseMoments)
     .filter((moment) => {

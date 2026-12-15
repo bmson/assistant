@@ -33,6 +33,7 @@ import {
   schoolDeadlineMomentKey,
   scoreEligibleMoment,
   scoreMoment,
+  weightMomentScore,
 } from '@assistant/persistence';
 import { collapseWhitespace, ownerDateTime, truncateAtBoundary } from '../owner-text.js';
 import type { EventSalience } from '../proactive/calendar-salience.js';
@@ -755,13 +756,6 @@ export function selectMorningStack(input: {
     };
   });
 
-  const rankedScore = ({
-    score,
-    activityKind,
-  }: {
-    score: number;
-    activityKind: MorningStackActivityKind;
-  }) => score * (input.preferenceWeights?.get(activityKind) ?? 1);
   const ranked = [
     ...(invoice ? [invoice] : []),
     ...shipments,
@@ -778,17 +772,29 @@ export function selectMorningStack(input: {
     ...giftThanks,
     ...invitations,
     ...schoolDeadlines,
-  ].sort((a, b) => {
-    // A verified invoice due this morning and an explicit current Dream nomination
-    // retain their reserved places. The remaining seven-card capacity uses common scoring.
-    if (a.due < 0 || b.due < 0)
-      return a.due - b.due || a.part.data.id.localeCompare(b.part.data.id);
-    return (
-      (input.rankingV2 ? rankedScore(b) - rankedScore(a) : 0) ||
-      a.due - b.due ||
-      a.part.data.id.localeCompare(b.part.data.id)
-    );
-  });
+  ]
+    .map((candidate) =>
+      input.rankingV2
+        ? {
+            ...candidate,
+            score: weightMomentScore(
+              candidate.score,
+              input.preferenceWeights?.get(candidate.activityKind) ?? 1,
+            ),
+          }
+        : candidate,
+    )
+    .sort((a, b) => {
+      // A verified invoice due this morning and an explicit current Dream nomination
+      // retain their reserved places. The remaining seven-card capacity uses common scoring.
+      if (a.due < 0 || b.due < 0)
+        return a.due - b.due || a.part.data.id.localeCompare(b.part.data.id);
+      return (
+        (input.rankingV2 ? b.score - a.score : 0) ||
+        a.due - b.due ||
+        a.part.data.id.localeCompare(b.part.data.id)
+      );
+    });
   const seen = new Set<string>();
   const selected = ranked
     .filter(({ score, part }) => {

@@ -13,7 +13,7 @@ it('replays unique candidate counts across the seven-card limit without exposing
     eventDate: null,
     deadline: '2026-03-09',
   }));
-  const stack = selectMorningStack({
+  const input: Parameters<typeof selectMorningStack>[0] = {
     now: new Date('2026-03-08T08:00:00Z'),
     timeZone: 'UTC',
     rankingV2: true,
@@ -31,7 +31,8 @@ it('replays unique candidate counts across the seven-card limit without exposing
     calendarBirthdays: [],
     schoolDeadlines: [],
     displayEvent: (event) => event,
-  });
+  };
+  const stack = selectMorningStack(input);
   expect(stack.cards).toHaveLength(7);
   const data = {
     kind: 'briefing',
@@ -49,6 +50,17 @@ it('replays unique candidate counts across the seven-card limit without exposing
   expect(savedMorningStackActivity(parts.slice(0, -1), 'task')).toBeUndefined();
   expect(savedMorningStackActivity([...parts, envelope], 'task')).toBeUndefined();
   expect(savedMorningStackActivity([...parts.slice(0, -1), parts[1]], 'task')).toBeUndefined();
+
+  for (const weight of [0, -1, 1.1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const held = selectMorningStack({
+      ...input,
+      preferenceWeights: new Map([['rsvp-pending', weight]]),
+    });
+    expect(held.cards).toEqual([]);
+    expect(held.activity).toEqual([
+      { kind: 'rsvp-pending', produced: 9, capacityHeld: 0, scoreHeld: 9 },
+    ]);
+  }
 });
 
 it('ranks shared household commitments ahead of work only with a complete Calendar read', () => {
