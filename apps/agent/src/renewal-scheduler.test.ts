@@ -34,6 +34,7 @@ import {
   FirestoreScheduleRepository,
   FirestoreWorkspaceImprovementRepository,
   firestoreBriefingCostPublications,
+  firestoreBriefingPublicationEvidence,
   firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
   firestoreWeeklyRenewalSettings,
@@ -1359,6 +1360,10 @@ describe('monthly and weekly renewals through the scheduler', () => {
                     .where(eq(maintenanceCursors.name, name))
                 )[0];
           };
+          const readWeeklyCandidates = () => {
+            if (!store) throw new Error('Requires the Firestore harness');
+            return firestoreBriefingPublicationEvidence(store, true)(agentId, new Date(+now + 1));
+          };
           const overflowReceipts = await Promise.all(selectedKeys.map(readReceipt));
           for (const receipt of overflowReceipts)
             expect(receipt).toMatchObject({ cursor: careOnlyNotice.id });
@@ -1366,10 +1371,8 @@ describe('monthly and weekly renewals through the scheduler', () => {
             expect(savedWeeklyReviewEvidence(careOnlyNotice.parts, careOnly)?.renewalKeys).toEqual(
               selectedKeys,
             );
-            const publications = await firestoreBriefingCostPublications(store)(
-              agentId,
-              new Date(+now + 1),
-            );
+            const { publications, weeklyRenewalCandidates } = await readWeeklyCandidates();
+            expect(weeklyRenewalCandidates).toEqual({ produced: 8, capacityHeld: 1 });
             expect(publications.filter(({ taskId }) => taskId === careOnly.id)).toMatchObject([
               {
                 kind: 'weekly-review',
@@ -1389,6 +1392,62 @@ describe('monthly and weekly renewals through the scheduler', () => {
           expect(await Promise.all(selectedKeys.map(readReceipt))).toEqual(overflowReceipts);
           expect(await readReceipt(withdrawnOverflow.key)).toBeUndefined();
           expect(await readReceipt(heldOverflow.key)).toBeUndefined();
+          if (store) {
+            const { weeklyRenewalCandidates } = await readWeeklyCandidates();
+            expect(weeklyRenewalCandidates).toEqual({ produced: 8, capacityHeld: 1 });
+            const notice = store.doc('messages', careOnlyNotice.id);
+            const original = (await notice.get()).get('parts') as Array<{
+              type: string;
+              data?: Record<string, unknown>;
+            }>;
+            try {
+              await notice.update({
+                parts: original.map((part) =>
+                  part.type === 'data-weekly-review-publication'
+                    ? {
+                        ...part,
+                        data: {
+                          ...part.data,
+                          renewalCandidates: {
+                            messageId: careOnlyNotice.id,
+                            produced: 6,
+                          },
+                        },
+                      }
+                    : part,
+                ),
+              });
+              const malformed = await readWeeklyCandidates();
+              expect(malformed.weeklyRenewalCandidates).toBeNull();
+              expect(
+                malformed.publications.find(({ messageId }) => messageId === careOnlyNotice.id),
+              ).toMatchObject({ cardKeys: selectedKeys });
+              await notice.update({ parts: original, hiddenAt: now });
+              expect((await readWeeklyCandidates()).weeklyRenewalCandidates).toBeNull();
+            } finally {
+              await notice.update({ parts: original, hiddenAt: null });
+            }
+            expect((await readWeeklyCandidates()).weeklyRenewalCandidates).toEqual(
+              weeklyRenewalCandidates,
+            );
+            const output = process.env.H3_WEEKLY_RENEWAL_HOLDS_EVIDENCE;
+            if (output)
+              writeFileSync(
+                join(output, 'sunday-overflow.json'),
+                JSON.stringify(
+                  {
+                    taskId: careOnly.id,
+                    messageId: careOnlyNotice.id,
+                    ...weeklyRenewalCandidates,
+                    selected: selectedKeys.length,
+                    replayStable: true,
+                  },
+                  null,
+                  2,
+                ),
+              );
+          }
+
           expect(await scheduleRepo.setOwnerEnabled(agentId, weekly.id, false)).toBe(true);
 
           const revokedMail = await admit('SYN-MAR-01', '2026-03-21');

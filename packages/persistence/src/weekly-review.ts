@@ -114,8 +114,12 @@ export function weeklyReviewPublicationWitness(
   taskId: string,
   occurrenceId: string,
   renewalKeys: readonly string[],
+  renewalCandidates?: { messageId: string; produced: number },
 ) {
-  return { type: weeklyReviewPublicationPart, data: { taskId, occurrenceId, renewalKeys } };
+  return {
+    type: weeklyReviewPublicationPart,
+    data: { taskId, occurrenceId, renewalKeys, ...(renewalCandidates && { renewalCandidates }) },
+  };
 }
 
 /** The code-only publisher writes this evidence in the same transaction as the notice. */
@@ -197,11 +201,24 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
   )
     return null;
 
+  const candidate = witness?.renewalCandidates;
+  const produced = candidate?.produced;
+  const renewalCandidates =
+    !lead &&
+    typeof candidate?.messageId === 'string' &&
+    candidate.messageId &&
+    typeof produced === 'number' &&
+    Number.isSafeInteger(produced) &&
+    keys.length > 0 &&
+    keys.length === Math.min(produced, weeklyRenewalSectionLimit)
+      ? { messageId: candidate.messageId as string, produced, capacityHeld: produced - keys.length }
+      : undefined;
   return {
     kind: lead ? ('weekly-renewal-lead' as const) : ('weekly-review' as const),
     publicationKey,
     scheduleId: payload.scheduleId,
     renewalKeys: keys,
+    ...(renewalCandidates && { renewalCandidates }),
   };
 }
 

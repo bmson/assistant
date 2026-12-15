@@ -894,6 +894,7 @@ async function runWeeklyReview(
             )
           : [],
       renewals: currentRenewals,
+      renewalCandidatesProduced: dueRenewals.length,
       holidayItem,
       schoolExpiresAt: currentSchool.map(({ expiresAt }) => expiresAt),
       receiptKeys: items.filter(({ careGap, closure }) => careGap || closure).map(({ key }) => key),
@@ -1160,6 +1161,9 @@ async function runWeeklyReview(
                       task.id,
                       occurrenceId,
                       draft.renewals.map(({ key }) => key),
+                      fullReview && draft.renewals.length > 0
+                        ? { messageId: next.messageId, produced: draft.renewalCandidatesProduced }
+                        : undefined,
                     ),
                   ]
                 : []),

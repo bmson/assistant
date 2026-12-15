@@ -5,7 +5,7 @@ import type { ProviderBilling } from '@assistant/application/provider-billing';
 import type { WeeklyAuditReport } from '@assistant/persistence';
 import type { UIMessage } from 'ai';
 import { type ComponentType, createElement, type ReactNode } from 'react';
-import { renderToString } from 'react-dom/server';
+import { renderToReadableStream, renderToString } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
 import {
   createProductVisualData,
@@ -1322,6 +1322,30 @@ it('accounts for all 37 source routes and asserts the legacy person redirect', a
     );
 }, 30_000);
 
+// Activity can include asynchronous server components for owner-only reads.
+async function renderActivityPage() {
+  const { default: Page } = await import('./tasks/page');
+  const stream = await renderToReadableStream(await Page({ searchParams: Promise.resolve({}) }));
+  await stream.allReady;
+  return new Response(stream).text();
+}
+
+it('shows verified Sunday renewal capacity holds in Activity', async () => {
+  state.firestore = true;
+  state.path = '/tasks';
+  const { getActivityProactivePublications } = await import('@/lib/task-activity');
+  vi.mocked(getActivityProactivePublications).mockResolvedValueOnce({
+    deliveries: null,
+    publishingCosts: null,
+    pulsePhoneOutcomes: null,
+    morningPhoneOutcomes: null,
+    weeklyRenewalCandidates: { produced: 8, capacityHeld: 1 },
+  });
+  const html = await renderActivityPage();
+  expect(html).toContain('Weekly renewal candidates');
+  expect(html.replace(/<!-- -->/g, '')).toContain('8 produced · 1 held (section limit)');
+});
+
 it('keeps unavailable Pulse delivery data separate from zero in Activity', async () => {
   state.path = '/tasks';
   state.empty = true;
@@ -1332,9 +1356,10 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
     publishingCosts: null,
     pulsePhoneOutcomes: null,
     morningPhoneOutcomes: null,
+    weeklyRenewalCandidates: null,
   });
-  const { default: Page } = await import('./tasks/page');
-  const html = renderToString(await Page({ searchParams: Promise.resolve({}) }));
+  const html = await renderActivityPage();
+  expect(html).not.toContain('Weekly renewal candidates');
   expect(html).toContain('Pulse delivery counts are unavailable.');
   expect(html).toContain('Morning Briefing push results are unavailable.');
   expect(html).not.toContain('0 saved Chat deliveries');
@@ -1418,8 +1443,8 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   state.path = '/tasks';
   state.empty = false;
   state.firestore = true;
-  const { default: Page } = await import('./tasks/page');
-  const html = renderToString(await Page({ searchParams: Promise.resolve({}) }));
+  const html = await renderActivityPage();
+  expect(html).toContain('No verified Sunday renewal candidate counts in the last 24 hours.');
   expect(html).toContain('Pulse candidates');
   expect(html).toContain('produced');
   expect(html.replaceAll('<!-- -->', '')).toContain('1 held (Kind turned off)');
