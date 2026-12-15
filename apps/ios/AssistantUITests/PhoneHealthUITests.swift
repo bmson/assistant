@@ -2,18 +2,18 @@ import XCTest
 
 final class PhoneHealthUITests: XCTestCase {
     func testEarlyWakeThroughSignedInSettingsAndWithdrawal() {
-        checkWake(scene: "phone-health", cutoff: "Known by 07:00")
+        checkWake(scene: "phone-health", firstAvailable: "6:55:00", cutoff: "Known by 07:00")
     }
 
     func testLateWakeStillDisplaysThroughSignedInSettings() {
-        checkWake(scene: "phone-health-late", cutoff: "Missed 07:00")
+        checkWake(scene: "phone-health-late", firstAvailable: "7:01:00", cutoff: "Known after 07:00")
     }
 
     func testSleepWindowWithoutWakeEvidence() {
-        checkWake(scene: "phone-health-window-only", cutoff: "Missed 07:00", hasWake: false)
+        checkWake(scene: "phone-health-window-only")
     }
 
-    private func checkWake(scene: String, cutoff: String, hasWake: Bool = true) {
+    private func checkWake(scene: String, firstAvailable: String? = nil, cutoff: String? = nil) {
         continueAfterFailure = false
         let app = XCUIApplication()
         defer { app.terminate() }
@@ -41,20 +41,26 @@ final class PhoneHealthUITests: XCTestCase {
         optIn.tap()
         alert.buttons["Continue"].tap()
         let wake = app.staticTexts["phone-health.estimated-wake"]
-        if hasWake {
+        let wakeCutoff = app.staticTexts["phone-health.cutoff"]
+        let firstRead = app.staticTexts["phone-health.first-available"]
+        if let firstAvailable, let cutoff {
             XCTAssertTrue(wake.waitForExistence(timeout: 5))
             XCTAssertTrue(wake.label.hasPrefix("Estimated wake "))
-            XCTAssertTrue(wake.label.contains("6:42"), wake.label)
+            XCTAssertTrue(wake.label.contains("6:42:00"), wake.label)
+            XCTAssertTrue(wakeCutoff.waitForExistence(timeout: 5))
+            XCTAssertEqual(wakeCutoff.label, cutoff)
+            XCTAssertTrue(firstRead.waitForExistence(timeout: 5))
+            XCTAssertTrue(firstRead.label.contains(firstAvailable), firstRead.label)
+            XCTAssertTrue(firstRead.label.contains("08:00"), firstRead.label)
         } else {
             XCTAssertTrue(app.staticTexts["Wake time unavailable"].waitForExistence(timeout: 5))
             let sleepEnd = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Sleep end ")).firstMatch
             XCTAssertTrue(sleepEnd.exists)
             XCTAssertTrue(sleepEnd.label.contains("7:00"), sleepEnd.label)
             XCTAssertFalse(wake.exists)
+            XCTAssertFalse(firstRead.exists)
+            XCTAssertFalse(wakeCutoff.exists)
         }
-        let wakeCutoff = app.staticTexts["fixture.phone-health.cutoff"]
-        XCTAssertTrue(wakeCutoff.waitForExistence(timeout: 5))
-        XCTAssertEqual(wakeCutoff.label, cutoff)
         capture(app, name: "\(scene)-wake-readback")
 
         let off = app.buttons["Turn off Sleep & wake"]
@@ -63,6 +69,7 @@ final class PhoneHealthUITests: XCTestCase {
         XCTAssertTrue(optIn.waitForExistence(timeout: 5))
         XCTAssertFalse(wake.exists)
         XCTAssertFalse(wakeCutoff.exists)
+        XCTAssertFalse(firstRead.exists)
         XCTAssertEqual(app.staticTexts["fixture.transport.violations"].label, "0")
         capture(app, name: "\(scene)-withdrawn")
     }

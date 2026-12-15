@@ -127,6 +127,8 @@ struct PhoneHealthObservation: Equatable {
         let day: PhoneHealthDay
         let estimate: Date
         let firstAvailableAt: Date
+
+        var knownByCutoff: Bool { firstAvailableAt <= day.cutoff }
     }
 
     let summary: PhoneHealthSummary
@@ -139,11 +141,19 @@ struct PhoneHealthObservation: Equatable {
         self.wakeEvidence = wakeEvidence
     }
 
+    /// A timing result belongs to this estimate, owner-local day and zone.
+    /// An unavailable estimate cannot establish that a deadline was missed.
+    func wakeTiming(on day: PhoneHealthDay) -> WakeEvidence? {
+        guard case .sleep(let sleep) = summary, let wake = sleep.estimatedWake,
+              day.contains(wake), day.contains(availableAt) else { return nil }
+        let evidence = wakeEvidence ?? WakeEvidence(day: day, estimate: wake, firstAvailableAt: availableAt)
+        guard evidence.day == day, evidence.estimate == wake,
+              wake <= evidence.firstAvailableAt, evidence.firstAvailableAt <= availableAt else { return nil }
+        return evidence
+    }
+
     func wakeKnownByCutoff(on day: PhoneHealthDay) -> Bool {
-        guard case .sleep(let sleep) = summary, let wake = sleep.estimatedWake else { return false }
-        if let wakeEvidence, wakeEvidence.day != day || wakeEvidence.estimate != wake { return false }
-        let knownAt = wakeEvidence?.firstAvailableAt ?? availableAt
-        return day.contains(wake) && wake <= knownAt && knownAt <= day.cutoff
+        wakeTiming(on: day)?.knownByCutoff == true
     }
 }
 

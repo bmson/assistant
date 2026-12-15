@@ -6,7 +6,9 @@ The phone keeps samples in memory only while calculating a summary. The app pers
 
 The configured owner time zone is used when available, with the phone's time zone as the offline fallback. Steps use a daily HealthKit aggregate. Workouts show the count and total duration of workouts started and completed that day. Sleep uses the overnight search window from the prior evening at 18:00 through noon. The window shown comes from the longest observed episode by asleep duration. An estimated wake requires an explicit awake interval from the same source beginning at the last asleep boundary and lasting at least ten minutes. The end of a sleep window alone leaves wake unavailable.
 
-While the app is running, refreshing the same evidenced wake estimate on the same owner-local day and in the same time zone keeps when it was first available. The displayed update time reflects the latest successful read. A changed or unavailable estimate, a different day or zone, withdrawal, or relaunch discards the earlier evidence. Superseded reads cannot restore it.
+For an estimated wake, the screen shows when this iPhone first had that estimate during the current session. Both times include the local UTC offset so repeated clock times are distinguishable. “Known by 07:00” includes exactly 07:00 in the displayed time zone. A later first reading shows “Known after 07:00”. When no wake estimate is available, neither label appears.
+
+Refreshing the same estimate on the same owner-local day and in the same time zone preserves its first availability. “Updated” shows the latest successful read. A changed or unavailable estimate, a different day or zone, withdrawal, or relaunch discards the earlier evidence. Superseded reads cannot restore it.
 
 ## Acceptance
 
