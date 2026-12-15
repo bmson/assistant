@@ -7,7 +7,7 @@
 FROM mirror.gcr.io/library/node:26-slim AS build
 WORKDIR /workspace
 RUN npm install --global corepack@0.36.0 && corepack enable
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .pnpmfile.cjs tsconfig.base.json ./
 COPY patches ./patches
 COPY workers/browser-job ./workers/browser-job
 # Legacy deploy resolves root workspace links even for a filtered worker.
