@@ -8,6 +8,8 @@ import {
   createFirestoreExecutionPersistence,
   createFirestoreSettingsPersistence,
   FirestoreScheduleRepository,
+  firestoreSavedPulseDeliveryClaims,
+  proactiveMomentDocumentId,
   readFirestorePulseActivity,
 } from '@assistant/firestore';
 import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
@@ -24,6 +26,7 @@ import {
   PROACTIVE_AWARENESS_SCHEDULE,
   PULSE_SCHEDULE,
   type PulseRepository,
+  pulseNoticeMessageId,
   type Records,
 } from '@assistant/persistence';
 import { expect, it, vi } from 'vitest';
@@ -554,6 +557,117 @@ it
       vi.useRealTimers();
       vi.unstubAllEnvs();
       resetConfigForTest();
+      await f.close();
+    }
+  },
+);
+
+it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+  'verifies the original ordinary Pulse delivery even when a same-time copy survives on Firestore',
+  { timeout: 90_000 },
+  async () => {
+    const f = await fixture();
+    const { store, agentId } = f;
+    const now = new Date('2026-12-18T19:00:00Z');
+    const asOf = new Date(+now + 1);
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    try {
+      const schedule = new FirestoreScheduleRepository(store);
+      await schedule.ensure({
+        agentId,
+        name: PULSE_SCHEDULE,
+        enabled: true,
+        cron: '0 * * * *',
+        nextRunAt: now,
+        taskTemplate: { type: 'scheduled', job: 'pulse.check' },
+      });
+      const momentKey = await f.seedCommitment(now);
+      const [fired] = await runScheduleBatch(schedule, timezone, { now });
+      if (!fired) throw new Error('Missing scheduled Pulse');
+      expect(
+        await executeTask(
+          {
+            db: f.db,
+            persistence: f.execution,
+            router: {} as ExecutorDeps['router'],
+            dispatcher: {} as ExecutorDeps['dispatcher'],
+          },
+          fired.taskId,
+        ),
+      ).toMatchObject({ outcome: 'done', detail: expect.stringContaining('commitment-due') });
+      const messageId = pulseNoticeMessageId(agentId, momentKey);
+      const message = store.doc('messages', messageId);
+      const original = (await message.get()).data();
+      const moment = store.doc('proactiveMoments', proactiveMomentDocumentId(agentId, momentKey));
+      const receipt = (await moment.get()).data();
+      if (!original || !receipt) throw new Error('Missing saved Pulse delivery');
+      const read = firestoreSavedPulseDeliveryClaims(store);
+      const expectDelivery = async (delivered: boolean, pricedClaim = delivered) => {
+        const claim = { kind: 'commitment-due', momentKey, hasSavedNotice: delivered };
+        expect(await read(agentId, asOf)).toEqual([claim]);
+        const costs = await firestorePulseCostPublications(store, agentId, asOf);
+        expect(costs.claims).toEqual(pricedClaim ? [claim] : []);
+        expect(costs.publications).toHaveLength(pricedClaim ? 1 : 0);
+      };
+      await expectDelivery(true);
+      const copyId = randomUUID();
+      const copy = store.doc('messages', copyId);
+      await copy.create({ ...original, id: copyId, channelMessageId: null, taskId: null });
+      await expectDelivery(true);
+      await message.update({ hiddenAt: asOf });
+      await expectDelivery(false);
+      await message.delete();
+      await expectDelivery(false);
+      await message.set(original);
+      await expectDelivery(true);
+      await copy.delete();
+
+      const chat = store.doc('conversations', original.conversationId);
+      await chat.update({ channel: 'email' });
+      await expectDelivery(false);
+      await chat.update({ channel: 'chat', agentId: randomUUID() });
+      await expectDelivery(false);
+      await chat.update({ agentId });
+      await expectDelivery(true);
+
+      // A pre-voting delivery can still be verified without an optional rating binding.
+      await store.doc('pulseCardRatings', messageId).delete();
+      const oldParts = original.parts.map(
+        (part: { type: string; data?: Record<string, unknown> }) => {
+          if (part.data?.id !== momentKey) return part;
+          const { pulseRatingAvailable: _, ...data } = part.data;
+          return { ...part, data };
+        },
+      );
+      await message.update({ parts: oldParts });
+      await expectDelivery(true);
+      await message.update({ parts: [...oldParts, ...oldParts] });
+      await expectDelivery(false);
+      await message.update({ parts: oldParts });
+      await moment.update({ messageId: copyId });
+      await expectDelivery(false);
+      const { messageId: _, ...withoutBinding } = receipt;
+      await moment.set(withoutBinding);
+      await expectDelivery(true);
+
+      // Imported receipts use random identities. Preserve their historical Chat lookup
+      // without inferring a scheduled cost publication from the timestamp.
+      await message.delete();
+      await moment.delete();
+      const importedId = randomUUID();
+      await store.doc('proactiveMoments', importedId).create({ ...withoutBinding, id: importedId });
+      await copy.create({
+        ...original,
+        id: copyId,
+        parts: oldParts,
+        channelMessageId: null,
+        taskId: null,
+      });
+      await expectDelivery(true, false);
+      await chat.update({ channel: 'email' });
+      await expectDelivery(false);
+    } finally {
+      vi.useRealTimers();
       await f.close();
     }
   },
