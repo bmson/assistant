@@ -52,7 +52,7 @@ export async function firestoreWeeklyBirthdays(
   store: InstallationStore,
   tx: Transaction,
   agentId: string,
-): Promise<BirthdayRow[]> {
+): Promise<(Records['occasions'] & { contactName: string })[]> {
   const page = await tx.get(
     store
       .collection('occasions')
