@@ -24,9 +24,19 @@ const byKind = z
   .strictObject({ kind, produced: count.positive(), capacityHeld: count, scoreHeld: count })
   .refine(({ produced, capacityHeld, scoreHeld }) => capacityHeld + scoreHeld <= produced);
 
+export type RankedMorningCandidateCount = z.infer<typeof byKind>;
+
+const newsCandidate = z.strictObject({
+  kind: z.literal('news-digest'),
+  source: z.enum(['feed', 'query']),
+  produced: z.literal(1),
+  authorityHeld: z.union([z.literal(0), z.literal(1)]),
+});
+export type MorningNewsCandidateCount = z.infer<typeof newsCandidate>;
+
 export const morningStackCandidateCounts = z
-  .array(byKind)
-  .max(kind.options.length)
+  .array(z.union([byKind, newsCandidate]))
+  .max(kind.options.length + 1)
   .refine((rows) => new Set(rows.map((row) => row.kind)).size === rows.length);
 export type MorningStackCandidateCounts = z.infer<typeof morningStackCandidateCounts>;
 

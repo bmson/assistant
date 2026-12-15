@@ -362,6 +362,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
         };
 
         const first = await scheduled(0);
+        const newsActivity = async (asOf: Date) =>
+          (
+            await firestore.readFirestoreMorningStackActivity(requireFirestore(), ownerId, asOf)
+          ).flatMap(({ counts }) => counts.filter(({ kind }) => kind === 'news-digest'));
+        const producedNews = { kind: 'news-digest', source: 'feed', produced: 1, authorityHeld: 0 };
+        if (store && source) {
+          expect(await newsActivity(new Date(+first.now + 1))).toEqual([producedNews]);
+          expect(first.newsSections).toBe(1);
+        }
         const beforeRetry = await effects();
         const duplicateSchedule = await runScheduleBatch(scheduler, zone, { now: first.now });
         expect(duplicateSchedule).toEqual([]);
@@ -377,12 +386,41 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const beforeIds = new Set(first.messages.map(({ id }) => id));
         const extraMessages = reopened.messages.filter(({ id }) => !beforeIds.has(id));
         const retryEffects = counters(beforeRetry, await effects());
+        if (store && source) {
+          expect(await newsActivity(new Date(+first.now + 1))).toEqual([producedNews]);
+          expect(extraMessages).toHaveLength(0);
+        }
 
         const disableReceipt = await source?.disable();
         const disabled = await scheduled(1);
         const renewed = await source?.grant();
         source?.withdrawAfterRead();
         const withdrawn = await scheduled(2);
+        if (store && source) {
+          const absent = await newsActivity(new Date(+disabled.now + 1));
+          const held = await newsActivity(new Date(+withdrawn.now + 1));
+          expect(absent).toEqual([]);
+          expect(held).toEqual([{ ...producedNews, authorityHeld: 1 }]);
+          expect(withdrawn.newsSections).toBe(0);
+          const output = process.env.H3_MORNING_NEWS_EVIDENCE;
+          if (output)
+            writeFileSync(
+              join(output, 'morning-news-counts.json'),
+              JSON.stringify(
+                {
+                  firstTask: first.taskId,
+                  firstMessage: first.publication?.messageId,
+                  produced: producedNews,
+                  disabled: absent,
+                  held,
+                  withdrawnTask: withdrawn.taskId,
+                  replayExtraMessages: extraMessages.length,
+                },
+                null,
+                2,
+              ),
+            );
+        }
 
         const eligible = storyFixtures.slice(0, 6);
         const exactSource =

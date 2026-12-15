@@ -330,13 +330,18 @@ export default async function TasksPage({
                   Candidates from briefings checked in the last 24 hours.
                 </p>
                 <ul className="mt-3 grid gap-1 text-sm text-strong sm:grid-cols-2">
-                  {morningStackCandidates.map(({ label, produced, capacityHeld, scoreHeld }) => (
-                    <li key={label}>
-                      {label} · {produced} produced
-                      {capacityHeld ? ` · ${capacityHeld} held (briefing limit)` : null}
-                      {scoreHeld ? ` · ${scoreHeld} held (ranking score)` : null}
-                    </li>
-                  ))}
+                  {morningStackCandidates.map(
+                    ({ label, produced, capacityHeld, scoreHeld, authorityHeld }) => (
+                      <li key={label}>
+                        {label} · {produced} produced
+                        {capacityHeld ? ` · ${capacityHeld} held (briefing limit)` : null}
+                        {scoreHeld ? ` · ${scoreHeld} held (ranking score)` : null}
+                        {authorityHeld
+                          ? ` · ${authorityHeld} held (source authority could not be verified before saving)`
+                          : null}
+                      </li>
+                    ),
+                  )}
                 </ul>
               </>
             ) : (
