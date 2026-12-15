@@ -166,7 +166,7 @@ export function verifiedProactiveCohort(
   rows: readonly PulseDeliveryClaim[],
   scheduled: readonly PulseDeliveryClaim[] = [],
 ) {
-  if (!proactiveCohortWithinLimit(rows, scheduled))
+  if (rows.length > pulseDeliveryReadLimit || scheduled.length > pulseDeliveryReadLimit)
     throw new Error('Pulse delivery read exceeded its bound');
 
   const occurrences = new Map<string, PulseDeliveryClaim>();
@@ -188,6 +188,9 @@ export function verifiedProactiveCohort(
   }
   for (const row of rows) record(row, false);
   for (const row of scheduled) record(row, true);
+  // Validate every receipt before reporting capacity. A malformed key is not an occurrence.
+  if (occurrences.size > pulseDeliveryReadLimit)
+    throw new Error('Pulse delivery read exceeded its bound');
   return occurrences;
 }
 
