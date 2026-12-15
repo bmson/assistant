@@ -421,7 +421,7 @@ async function dismissInChat(input: {
           .getByRole('cell')
           .allTextContents(),
       )
-      .toEqual(activityOnly ? ['1', '1', '1', '0', '100%'] : ['0', '0', '0', '0', '—']);
+      .toEqual(activityOnly ? ['1', '1', '1', '0', '100%', '0'] : ['0', '0', '0', '0', '—', '0']);
     await expect
       .poll(() =>
         usefulness
@@ -432,15 +432,15 @@ async function dismissInChat(input: {
       .toEqual(
         input.storeId
           ? activityOnly
-            ? ['2', '1', '1', '0', '50%']
-            : ['2', '0', '0', '0', '0%']
+            ? ['2', '1', '1', '0', '50%', '0']
+            : ['2', '0', '0', '0', '0%', '0']
           : activityOnly
-            ? ['1', '1', '1', '0', '100%']
-            : ['1', '0', '0', '0', '0%'],
+            ? ['1', '1', '1', '0', '100%', '0']
+            : ['1', '0', '0', '0', '0%', '0'],
       );
     const mailCells = () =>
       usefulness.getByRole('row', { name: 'Mail actions' }).getByRole('cell').allTextContents();
-    await expect.poll(mailCells).toEqual(['1', '1', '0', '1', '0%']);
+    await expect.poll(mailCells).toEqual(['1', '1', '0', '1', '0%', '0']);
     await input.setMailHidden(true);
     try {
       await page.reload({ waitUntil: 'domcontentloaded' });
@@ -449,7 +449,7 @@ async function dismissInChat(input: {
       await input.setMailHidden(false);
     }
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await expect.poll(mailCells).toEqual(['1', '1', '0', '1', '0%']);
+    await expect.poll(mailCells).toEqual(['1', '1', '0', '1', '0%', '0']);
 
     await deliveries.getByText('Scheduled checks resumed · 1 delivered · 1 record-only').waitFor();
     await deliveries.getByText('Watchdog outage · 1 delivered · 1 record-only').waitFor();
@@ -2669,7 +2669,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
         };
       }
       trace('saved shipment, recovery, outage and transport controls verified');
-      if (process.env.H3_PLAN_REVIEW_BROWSER === '1') {
+      // The signed-in Activity and Costs pages require Firestore. PostgreSQL
+      // still exercises the repository, dismissal, retry and claim checks below.
+      if (isFirestore && process.env.H3_PLAN_REVIEW_BROWSER === '1') {
         if (activityOnly) {
           const now = new Date();
           const candidate = required(
