@@ -1934,6 +1934,52 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               const closureKey = createHash('sha256')
                 .update(JSON.stringify(['school-closure', childId, friday]))
                 .digest('hex');
+              const readClosures = async (asOf = afterLead, owner = ownerId) =>
+                (await savedPulseDeliveriesView(deliveries, owner, asOf)).byKind.find(
+                  ({ label }) => label === 'School closure leads',
+                );
+              const closureCount = {
+                label: 'School closure leads',
+                delivered: dates.length,
+                recordOnly: 0,
+              };
+              expect(await readClosures()).toEqual(closureCount);
+              expect(await readClosures(afterLead, randomUUID())).toBeUndefined();
+              expect(await readClosures(leadAt)).toBeUndefined();
+              expect(await readClosures(new Date(+leadAt + 86_400_000))).toEqual(closureCount);
+              expect(await readClosures(new Date(+leadAt + 86_400_001))).toBeUndefined();
+              expect(await earlyExecutor.weeklyReviewJob?.(leadTask)).toMatchObject({ done: true });
+              expect(await readClosures()).toEqual(closureCount);
+
+              const messageRef = actualStore.doc('messages', leadGap.messageId);
+              const original = (await messageRef.get()).data();
+              if (!original) throw new Error('Missing saved school closure publication');
+              const copyId = randomUUID();
+              const copy = actualStore.doc('messages', copyId);
+              await copy.create({ ...original, id: copyId });
+              try {
+                await messageRef.update({ hiddenAt: afterLead });
+                expect(await readClosures()).toBeUndefined();
+              } finally {
+                await messageRef.set(original);
+                await copy.delete();
+              }
+              const closureReceipt = actualStore.doc(
+                'maintenanceCursors',
+                `school-care-delivery:${ownerId}:${closureKey}`,
+              );
+              const witness = (await closureReceipt.get()).data();
+              if (!witness) throw new Error('Missing exact school closure receipt');
+              await closureReceipt.delete();
+              try {
+                expect(await readClosures()).toEqual({
+                  ...closureCount,
+                  delivered: dates.length - 1,
+                });
+              } finally {
+                await closureReceipt.set(witness);
+              }
+              expect(await readClosures()).toEqual(closureCount);
               expect(
                 await ratings.rating({
                   ...leadGap,
