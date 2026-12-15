@@ -605,9 +605,15 @@ final class NotificationManager: NSObject, ObservableObject, UNUserNotificationC
             guard category == commitmentCategory || category == snoozableCommitmentCategory else { return nil }
             return AssistantNotificationDestination(userInfo: userInfo, commitmentAction: .resolve)
         }
-        if category == commitmentCategory || category == snoozableCommitmentCategory {
-            guard actionIdentifier == UNNotificationDefaultActionIdentifier else { return nil }
+        if actionIdentifier == approveAction || actionIdentifier == denyAction {
+            guard category == attentionCategory,
+                  let approvalID = userInfo["approvalId"] as? String, !approvalID.isEmpty,
+                  let destination = AssistantNotificationDestination(userInfo: userInfo),
+                  destination.route == .approvals, destination.agentID != nil else { return nil }
+            return destination
         }
+        // Only the default tap may fall through to ordinary navigation.
+        guard actionIdentifier == UNNotificationDefaultActionIdentifier else { return nil }
         return AssistantNotificationDestination(userInfo: userInfo)
     }
 
