@@ -573,7 +573,7 @@ it('joins only verified ranked commitments to one publisher and never creates a 
   const witness = {
     ...publication,
     cardKeys: [],
-    rankedCommitmentKeys: [key],
+    verifiedMorningKeys: [key],
     noModelDispatch: true,
   };
   expect(proactivePublishingCostsView([], [witness]).byKind).toEqual([]);
@@ -600,7 +600,89 @@ it('joins only verified ranked commitments to one publisher and never creates a 
     [{ ...witness, modelCallObserved: true as const }],
     [{ ...witness, canonicalPublication: false }],
     [{ ...witness, taskDone: false }],
-    [{ ...witness, rankedCommitmentKeys: [key + '-other'] }],
+    [{ ...witness, verifiedMorningKeys: [key + '-other'] }],
   ])
     expect(proactivePublishingCostsView([due], rows).sharedWithoutDispatch).toEqual([]);
+});
+
+it('shares mixed Morning costs only with independently delivered occurrences and a unique publisher', () => {
+  const bill = { kind: 'bill-due', momentKey: `bill-due:${'a'.repeat(64)}`, hasSavedNotice: true };
+  const paidBill = { ...bill, momentKey: `bill-due:${'b'.repeat(64)}` };
+  const invitation = {
+    kind: 'rsvp-pending',
+    momentKey: `rsvp-pending:first:${'c'.repeat(64)}`,
+    hasSavedNotice: true,
+  };
+  const morning = {
+    ...publication,
+    // The invitation is an embedded row. A copied alert ID for another bill has no receipt here.
+    cardKeys: [bill.momentKey, paidBill.momentKey],
+    verifiedMorningKeys: [bill.momentKey, invitation.momentKey],
+    noModelDispatch: true,
+  };
+  const paid = {
+    ...publication,
+    taskId: 'second',
+    messageId: 'briefing:second',
+    publicationKey: 'briefing:second',
+    cardKeys: [paidBill.momentKey],
+    verifiedMorningKeys: [paidBill.momentKey],
+    events: [
+      {
+        id: 'reported',
+        reservationId: null,
+        usd: '0.003500',
+        evidence: { basis: 'provider_reported' as const },
+      },
+    ],
+  };
+  expect(savedScheduledPublicationClaims([morning])).toEqual([
+    { kind: 'morning-briefing', momentKey: morning.publicationKey, hasSavedNotice: true },
+  ]);
+  expect(proactivePublishingCostsView([], [morning, paid])).toMatchObject({
+    byKind: [],
+    sharedWithoutDispatch: [],
+  });
+  expect(
+    proactivePublishingCostsView([{ ...invitation, hasSavedNotice: false }, paidBill], [morning]),
+  ).toMatchObject({
+    byKind: [{ label: 'Bills due', saved: 1, shared: 0, unknown: 1 }],
+    sharedWithoutDispatch: [],
+  });
+  const claims = [bill, invitation, paidBill];
+  expect(proactivePublishingCostsView([...claims, bill], [morning, paid, morning])).toMatchObject({
+    briefing: { saved: 2, known: 2, provenZero: 1, reportedMicros: 3500 },
+    byKind: [
+      { label: 'Bills due', saved: 2, shared: 2, unknown: 0 },
+      { label: 'RSVP reminders', saved: 1, shared: 1, unknown: 0 },
+    ],
+    sharedWithoutDispatch: [
+      { label: 'Bills due', covered: 1, saved: 2 },
+      { label: 'RSVP reminders', covered: 1, saved: 1 },
+    ],
+  });
+
+  // An ambiguous bill does not invalidate its independently verified invitation sibling.
+  const ambiguous = { ...paid, verifiedMorningKeys: [paidBill.momentKey, bill.momentKey] };
+  expect(proactivePublishingCostsView(claims, [morning, ambiguous])).toMatchObject({
+    byKind: [
+      { label: 'Bills due', saved: 2, shared: 1, unknown: 1 },
+      { label: 'RSVP reminders', saved: 1, shared: 1, unknown: 0 },
+    ],
+    sharedWithoutDispatch: [{ label: 'RSVP reminders', covered: 1, saved: 1 }],
+  });
+  const conflict = { ...morning, verifiedMorningKeys: [bill.momentKey] };
+  for (const rows of [
+    [morning, conflict],
+    [conflict, morning],
+  ]) {
+    expect(proactivePublishingCostsView(claims, [...rows, paid])).toMatchObject({
+      briefing: { saved: 2, known: 1, unknown: 1, provenZero: 0, reportedMicros: 3500 },
+      byKind: [
+        { label: 'Bills due', saved: 2, shared: 1, unknown: 1 },
+        { label: 'RSVP reminders', saved: 1, shared: 0, unknown: 1 },
+      ],
+      sharedWithoutDispatch: [],
+    });
+  }
 });

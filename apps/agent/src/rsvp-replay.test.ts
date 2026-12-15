@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { executeTask, resolveApproval, runDueSchedules } from '@assistant/core';
 import {
@@ -31,6 +32,7 @@ import {
   createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
+  firestoreBriefingCostPublications,
   firestoreSavedPulseDeliveryClaims,
   readFirestoreSavedBriefing,
   setFirestoreSchoolDeadlinePreference,
@@ -982,6 +984,25 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 { kind: 'school-form-deadline', momentKey: form.id, hasSavedNotice: true },
               ]),
             );
+            const deliveryClaims = await read();
+            const readCosts = async () => {
+              const publications = (
+                await firestoreBriefingCostPublications(store)(ownerId, asOf)
+              ).filter(({ messageId }) => messageId === delivery.id);
+              return proactivePublishingCostsView(deliveryClaims, publications).byKind;
+            };
+            const labels = [
+              ['RSVP reminders', 2],
+              ['School form deadlines', 1],
+            ] as const;
+            // The review-only invitation retains its independent section receipt.
+            expect(deliveryClaims).toContainEqual({
+              kind: 'rsvp-pending',
+              momentKey: `rsvp-pending:first:${overflow.invitationIdentity}`,
+              hasSavedNotice: true,
+            });
+            for (const [label, saved] of labels)
+              expect(await readCosts()).toContainEqual({ label, saved, shared: saved, unknown: 0 });
             expect(schoolReceipt).toMatchObject({ messageId: delivery.id });
             const invitationRef = store.doc(
               'commitmentDigestMentions',
@@ -1004,6 +1025,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 { kind: 'school-form-deadline', momentKey: form.id, hasSavedNotice: false },
               ]),
             );
+            // A previously read claim cannot lend coverage to a different publication.
+            for (const [label, saved] of labels)
+              expect(await readCosts()).toContainEqual({
+                label,
+                saved,
+                shared: saved - 1,
+                unknown: 1,
+              });
             await Promise.all([
               invitationRef.update({ messageId: delivery.id }),
               schoolRef.update({ messageId: delivery.id }),

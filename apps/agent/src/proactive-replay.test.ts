@@ -4,6 +4,7 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 import type { ClientHttp2Session } from 'node:http2';
 import { join } from 'node:path';
 import { getChatConversationView, pulseCardRating } from '@assistant/application/chat';
+import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { runBriefing, runDueSchedules } from '@assistant/core';
 import { runScheduleBatch } from '@assistant/core/workflow/schedules';
@@ -34,6 +35,7 @@ import {
   firestoreBillNotice,
   firestoreBriefingPublicationEvidence,
   firestoreDeliveryNotice,
+  firestoreSavedPulseDeliveryClaims,
   readFirestoreRenewalSource,
 } from '@assistant/firestore';
 import {
@@ -2474,6 +2476,53 @@ describe('frozen proactive replay', () => {
             messageId: overflow.outcome.messageId,
             messageKind: 'briefing',
           });
+          if (store) {
+            const reportingStore = store;
+            const publicationId = overflow.outcome.messageId;
+            const asOf = new Date(+clock + 1);
+            const report = async () => {
+              const publications = (
+                await firestoreBriefingPublicationEvidence(reportingStore)(agentId, asOf)
+              ).publications.filter(({ messageId }) => messageId === publicationId);
+              const claims = (
+                await firestoreSavedPulseDeliveryClaims(reportingStore)(agentId, asOf)
+              ).filter(({ momentKey }) => momentKey === overflowCardId);
+              return {
+                publications,
+                claims,
+                costs: proactivePublishingCostsView(claims, publications),
+              };
+            };
+            const verified = await report();
+            expect(verified.claims.filter(({ hasSavedNotice }) => hasSavedNotice)).toEqual([
+              { kind: 'delivery-today', momentKey: overflowCardId, hasSavedNotice: true },
+            ]);
+            expect(verified.costs.byKind).toContainEqual({
+              label: 'Delivery expected today',
+              saved: 1,
+              shared: 1,
+              unknown: 0,
+            });
+            const shipmentRef = store.doc(
+              'proactiveMoments',
+              proactiveMomentDocumentId(agentId, overflowCardId),
+            );
+            try {
+              await shipmentRef.update({ messageId: 'briefing:' + randomUUID() });
+              const stale = await report();
+              expect(stale.claims.some(({ hasSavedNotice }) => hasSavedNotice)).toBe(false);
+              expect(
+                proactivePublishingCostsView(verified.claims, stale.publications).byKind,
+              ).toContainEqual({
+                label: 'Delivery expected today',
+                saved: 1,
+                shared: 0,
+                unknown: 1,
+              });
+            } finally {
+              await shipmentRef.update({ messageId: publicationId });
+            }
+          }
           expect(overflowPush.shipmentCardId).toBeUndefined();
           expect(overflowPush.snoozeOperationId).toBeUndefined();
           const overflowOpen = await getChatConversationView(chat, overflowPush.conversationId, {

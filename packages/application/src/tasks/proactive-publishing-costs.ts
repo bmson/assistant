@@ -82,14 +82,17 @@ export function publicationModelCost(publication: PublicationModelCostEvidence) 
 }
 
 function publishingChildKeys(publication: ProactivePublishingCostEvidence) {
-  // Never associate an unrelated direct Pulse notice just because its ID
-  // appears in a briefing. The repository verifies ranked commitments.
-  if (publication.kind !== 'morning-briefing' && publication.kind !== 'evening-look-ahead')
-    return publication.cardKeys;
-  return [
-    ...publication.cardKeys.filter((key) => !key.startsWith('commitment-due:')),
-    ...(publication.kind === 'morning-briefing' ? (publication.rankedCommitmentKeys ?? []) : []),
-  ];
+  // Firestore supplies receipt-backed Morning occurrences separately. Never
+  // join a raw alert ID to another message's delivery or count it as a delivery.
+  if (publication.kind === 'morning-briefing' && publication.verifiedMorningKeys) {
+    return new Set([
+      ...savedScheduledCardClaims([publication]).map(({ momentKey }) => momentKey),
+      ...publication.verifiedMorningKeys,
+    ]);
+  }
+  if (publication.kind === 'morning-briefing' || publication.kind === 'evening-look-ahead')
+    return publication.cardKeys.filter((key) => !key.startsWith('commitment-due:'));
+  return publication.cardKeys;
 }
 
 export function proactivePublishingCostsView(
@@ -210,7 +213,7 @@ export function proactivePublishingCostsView(
         // Only the publisher's no-call evidence carries through to a verified saved
         // child. A priced call (even one billed at zero) cannot establish this.
         if (publication.kind === 'morning-briefing') {
-          for (const key of publication.rankedCommitmentKeys ?? []) {
+          for (const key of publication.verifiedMorningKeys ?? []) {
             if (sharedKeys.has(key)) withoutDispatch.add(key);
           }
         }

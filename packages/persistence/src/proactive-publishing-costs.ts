@@ -88,8 +88,8 @@ export interface ProactiveCostPublication {
   messageId: string;
   taskId: string;
   cardKeys: string[];
-  /** Ranked child occurrences independently matched to the saved Morning receipt. */
-  rankedCommitmentKeys?: string[];
+  /** Occurrence keys verified against this Morning publication. Only an independent delivery claim can add a card to the cost denominator. */
+  verifiedMorningKeys?: string[];
   noModelDispatch: boolean;
   modelCallObserved?: true;
   canonicalPublication: boolean;

@@ -86,7 +86,10 @@ async function savedBriefingDeliveryClaims(
     )
       continue;
     const stack = rankedMorningStack(row);
-    if (stack && (stack.cards.length || stack.invitationKeys.length))
+    if (
+      stack &&
+      (stack.cards.length || stack.invitationKeys.length || stack.overflowShipments.length)
+    )
       ranked.push({ message: row, stack });
     const gapKeys = schoolBreakCoverageKeys(row.parts);
     if (gapKeys.length) schoolBreaks.push({ message: row, gapKeys });

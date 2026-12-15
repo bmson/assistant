@@ -12,6 +12,7 @@ import {
   ownerLocalDay,
   type PulseDeliveryClaim,
   type Records,
+  readDeliveryNoticeCard,
   savedCommitmentCardBinding,
   savedMorningStackParts,
   scheduledBriefingIdentity,
@@ -19,6 +20,7 @@ import {
   storedGiftThankYouReference,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
+import { morningSourceRatingEnvelope } from './morning-source-ratings.js';
 import {
   decodeRecord,
   documentKey,
@@ -71,6 +73,12 @@ export function rankedMorningStack(message: RankedMorningMessage) {
   const stack = savedMorningStackParts(message.parts, message.taskId);
   if (!stack) return null;
   const { cards, timeZone, sections } = stack;
+  const rows = Array.isArray(message.parts)
+    ? (morningSourceRatingEnvelope(message.parts, message.taskId)?.rows ?? [])
+    : [];
+  const overflowShipments = rows.flatMap(({ cardId, kind, standalone }) =>
+    kind === 'delivery-today' && !standalone ? [cardId] : [],
+  );
   const invitationKeys = [
     ...new Set([
       ...cards.filter(({ category }) => category === 'invitation').map(({ id }) => id),
@@ -82,6 +90,7 @@ export function rankedMorningStack(message: RankedMorningMessage) {
   return {
     cards,
     timeZone,
+    overflowShipments,
     invitationKeys: invitationKeys.length <= INVITATION_REMINDER_LIMIT ? invitationKeys : [],
     schoolKeys: attentionOccurrenceKeys(sections, 'School deadlines'),
   };
@@ -172,7 +181,7 @@ export async function readRankedMorningDeliveryClaims(
   if (
     !message.taskId ||
     !(message.createdAt instanceof Date) ||
-    (!stack.cards.length && !stack.invitationKeys.length)
+    (!stack.cards.length && !stack.invitationKeys.length && !stack.overflowShipments.length)
   )
     return [];
   const taskDoc = await tx.get(store.doc('tasks', message.taskId));
@@ -266,6 +275,7 @@ export async function readRankedMorningDeliveryClaims(
         moment.agentId === agentId &&
         moment.kind === kind &&
         moment.momentKey === momentKey &&
+        (moment.messageId == null || moment.messageId === message.id) &&
         moment.deliveredAt instanceof Date &&
         +moment.deliveredAt === +at;
       if (!hasSavedNotice && sourceId && dueAt) {
@@ -281,32 +291,108 @@ export async function readRankedMorningDeliveryClaims(
       hasSavedNotice: await matchesSavedReceipt(momentKey),
     })),
   );
-  return [...claims.filter((claim) => claim !== null), ...invitations];
+  const shipments = await Promise.all(
+    stack.overflowShipments.map(async (momentKey) =>
+      (await boundMorningMoment(tx, store, agentId, message, momentKey, 'delivery-today'))
+        ? { kind: 'delivery-today', momentKey, hasSavedNotice: true }
+        : null,
+    ),
+  );
+  return [...claims, ...invitations, ...shipments].filter((claim) => claim !== null);
 }
 
-// A Morning card ID is a presentation key. Only the verified occurrence may
-// join the independent delivery cohort to this briefing's publishing costs.
-export async function rankedCommitmentCostKeys(
+async function boundMorningMoment(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: RankedMorningMessage,
+  key: string,
+  kind: 'delivery-today' | 'school-form-deadline',
+) {
+  const id = proactiveMomentDocumentId(agentId, key);
+  const moment = decodeRecord<Records['proactiveMoments'] | undefined>(
+    (await tx.get(store.doc('proactiveMoments', id))).data(),
+  );
+  // Shipments use the earlier admission clock. Their exact saved message
+  // binds the occurrence even if admission fell outside the Activity window.
+  return (
+    moment?.id === id &&
+    moment.agentId === agentId &&
+    moment.kind === kind &&
+    moment.momentKey === key &&
+    moment.messageId === message.id &&
+    moment.deliveredAt instanceof Date &&
+    Number.isFinite(+moment.deliveredAt) &&
+    (kind === 'delivery-today'
+      ? +moment.deliveredAt <= +message.createdAt
+      : +moment.deliveredAt === +message.createdAt)
+  );
+}
+
+export async function verifiedMorningCostKeys(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
   message: RankedMorningMessage,
 ) {
   const stack = rankedMorningStack(message);
-  if (!stack) return [];
+  if (!stack || !Array.isArray(message.parts) || !(message.createdAt instanceof Date)) return [];
+  const counts = new Map<string, number>();
+  const count = (key: unknown) => {
+    if (typeof key === 'string') counts.set(key, (counts.get(key) ?? 0) + 1);
+  };
+  for (const part of message.parts) {
+    if (part?.type !== 'data-card') continue;
+    count(part.data?.id);
+    if (part.data?.kind !== 'briefing' || !Array.isArray(part.data.sections)) continue;
+    for (const section of part.data.sections) {
+      if (Array.isArray(section?.items))
+        for (const item of section.items) count(item?.publishedMomentKey);
+    }
+  }
+  const unique = (key: string) => counts.get(key) === 1;
   const cards = stack.cards.filter(
     ({ id, category }) =>
-      category === 'commitment' &&
-      id.startsWith('morning-commitment:') &&
-      savedCommitmentCardBinding(message.parts, id) !== null,
+      unique(id) &&
+      (category !== 'commitment' || savedCommitmentCardBinding(message.parts, id) !== null),
   );
-  if (!cards.length) return [];
   const claims = await readRankedMorningDeliveryClaims(tx, store, agentId, message, {
     ...stack,
     cards,
-    invitationKeys: [],
+    invitationKeys: stack.invitationKeys.filter(unique),
   });
-  return claims.flatMap(({ kind, hasSavedNotice, momentKey }) =>
-    kind === 'commitment-due' && hasSavedNotice ? [momentKey] : [],
+  const verified = claims.flatMap(({ hasSavedNotice, momentKey }) =>
+    hasSavedNotice ? [momentKey] : [],
   );
+  const schoolKeys = [
+    ...stack.schoolKeys,
+    ...cards.filter(({ category }) => category === 'school').map(({ id }) => id),
+  ].filter((key) => unique(key) && /^school-form-deadline:[a-f0-9]{64}$/.test(key));
+  const shipmentKeys = message.parts.flatMap((part) => {
+    if (part?.type !== 'data-card') return [];
+    const id = part.data?.id;
+    return typeof id === 'string' &&
+      unique(id) &&
+      id.startsWith('delivery-today:') &&
+      readDeliveryNoticeCard([part], id)
+      ? [id]
+      : [];
+  });
+  const candidates = [
+    ...(schoolKeys.length <= 7 ? schoolKeys : []).map((key) => ({
+      key,
+      kind: 'school-form-deadline' as const,
+    })),
+    ...(shipmentKeys.length <= 7 ? shipmentKeys : []).map((key) => ({
+      key,
+      kind: 'delivery-today' as const,
+    })),
+  ];
+  const bound = await Promise.all(
+    candidates.map(async ({ key, kind }) =>
+      (await boundMorningMoment(tx, store, agentId, message, key, kind)) ? [key] : [],
+    ),
+  );
+  verified.push(...bound.flat());
+  return [...new Set(verified)];
 }
