@@ -560,6 +560,15 @@ describe('E3 scheduled weekly review', () => {
             const copyId = randomUUID();
             const copy = store.doc('messages', copyId);
             await copy.create({ ...original, id: copyId });
+            const ambiguous = await read();
+            expect(ambiguous.weeklyBirthdayShippingCandidates).toBeNull();
+            expect(ambiguous.deliveries).toEqual(verified.deliveries);
+            expect(ambiguous.costs.byKind).toContainEqual({
+              label: 'Birthday shipping leads',
+              saved: 6,
+              shared: 0,
+              unknown: 6,
+            });
             const bindingRef = store.doc('pulseCardRatings', initialMessage.id);
             const binding = (await bindingRef.get()).data();
             if (!binding) throw new Error('Missing saved birthday shipping binding');
