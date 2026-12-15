@@ -6,6 +6,7 @@ import {
 } from '@assistant/application/chat';
 import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import { profileMemoryCommands } from '@assistant/application/profile';
+import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { type ExecutorDeps, executeTask, runBriefing } from '@assistant/core';
 import {
@@ -48,6 +49,7 @@ import {
   FirestoreCommitmentMutationRepository,
   FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
+  firestoreBriefingCostPublications,
   firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
   setFirestoreSchoolDeadlinePreference,
@@ -1012,6 +1014,22 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           ).toEqual({ kind: 'delivered', messageId: first.receipt.messageId });
           expect(await billLedger(invoiceKey)).toHaveLength(1);
           expect(await billLedger(firstKey)).toHaveLength(1);
+
+          if (store) {
+            const read = firestoreBriefingCostPublications(store);
+            const readClaims = firestoreSavedPulseDeliveryClaims(store);
+            const asOf = new Date(+clock + 1);
+            const report = async () => {
+              const publications = (await read(agentId, asOf)).filter(({ taskId }) => taskId === first.task.id);
+              const claims = (await readClaims(agentId, asOf)).filter(({ momentKey }) => momentKey === firstKey);
+              return { publications, claims, costs: proactivePublishingCostsView(claims, publications) };
+            };
+            const { publications, claims, costs } = await report();
+            expect(claims).toContainEqual({kind:'commitment-due',momentKey:firstKey,hasSavedNotice:true});
+            expect(publications).toHaveLength(1);
+            console.log('H3_MORNING_ORIGINAL', JSON.stringify({ publications, costs:costs.byKind }));
+            expect(costs.byKind).toContainEqual({ label:'Commitments due', saved:1, shared:1, unknown:0 });
+          }
 
           // The next daily occurrence may publish the revised promise. The old
           // invoice, old nomination, and original due occurrence must stay quiet.
