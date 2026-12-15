@@ -725,11 +725,11 @@ struct BriefingCardView: View {
                 .id(["renewal-rating", messageId, cardId])
             }
             if let messageId = invitationRsvpMessageId, let model,
-               let cardId = item.weeklySchoolRatingID, card.weeklySchoolRatingIDs.contains(cardId) {
+               let cardId = item.weeklyReviewRatingID {
                 SavedPulseRatingAction { choice in
                     try await model.pulseCardRating(messageId: messageId, cardId: cardId, choice: choice)
                 }
-                .id(["weekly-school-rating", messageId, cardId])
+                .id(["weekly-review-rating", messageId, cardId])
             }
             if let messageId = invitationRsvpMessageId, let model,
                let cardId = item.morningSourceRatingID, card.morningSourceRatingIDs.contains(cardId) {
@@ -778,7 +778,7 @@ struct BriefingCardView: View {
                 }
             }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: item.weeklyReviewRatingID != nil || item.morningSourceRatingID != nil ? .contain : .combine)
     }
 
     private func symbolName(_ symbol: String) -> String {
