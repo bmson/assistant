@@ -573,18 +573,21 @@ export async function readScheduledCardRatings(
         )
       : null;
 
-  const liveSources =
-    includeOrdinary && isCanonicalMorning && sources.length
-      ? await liveMorningSourceRatingKeys(
-          tx,
-          store,
-          agentId,
-          message,
-          sources.map((row, index) => ({
+  // Preference reads exclude ordinary rows. Keep the original binding
+  // index when selecting the ranked cards that share their source checks.
+  const sourceEntries = sources.flatMap((row, index) =>
+    includeOrdinary || row.standalone?.rankedBirthday
+      ? [
+          {
             row,
             proof: binding.cards[primary.length + ordinary.length + index]?.morningSourceProof,
-          })),
-        )
+          },
+        ]
+      : [],
+  );
+  const liveSources =
+    isCanonicalMorning && sourceEntries.length
+      ? await liveMorningSourceRatingKeys(tx, store, agentId, message, sourceEntries)
       : null;
 
   const liveWeather = weather.length

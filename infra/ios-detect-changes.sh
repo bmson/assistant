@@ -39,7 +39,8 @@ else
   echo "native_controls=false" >> "$GITHUB_OUTPUT"
 fi
 
-if grep -Eq '^(apps/ios/AssistantUITestHost/|apps/ios/AssistantUITests/HouseholdCalendarUITests\.swift$|apps/ios/Assistant\.xcodeproj/(project\.pbxproj|xcshareddata/xcschemes/AssistantUIFixtures\.xcscheme)$|apps/ios/Assistant/(AppModel\.swift|Views/GoogleCalendarConnectionView\.swift|Models/GoogleCalendarConnection\.swift|Networking/APIClient\.swift)$|\.github/workflows/ios\.yml$|infra/ios-native-controls\.py$|infra/ios-detect-changes(\.test)?\.sh$)' <<<"$changed_paths"; then
+# Reuse the settings fixture build for consent and local wake timing checks.
+if grep -Eq '^(apps/ios/AssistantUITestHost/|apps/ios/AssistantUITests/(HouseholdCalendar|PhoneHealth)UITests\.swift$|apps/ios/Assistant\.xcodeproj/(project\.pbxproj|xcshareddata/xcschemes/AssistantUIFixtures\.xcscheme)$|apps/ios/Assistant/(AppModel\.swift|Views/(GoogleCalendarConnectionView|PhoneHealthView)\.swift|Models/(GoogleCalendarConnection|PhoneHealthSummary)\.swift|Networking/APIClient\.swift)$|\.github/workflows/ios\.yml$|infra/ios-native-controls\.py$|infra/ios-detect-changes(\.test)?\.sh$)' <<<"$changed_paths"; then
   echo "calendar_smoke=true" >> "$GITHUB_OUTPUT"
 else
   echo "calendar_smoke=false" >> "$GITHUB_OUTPUT"

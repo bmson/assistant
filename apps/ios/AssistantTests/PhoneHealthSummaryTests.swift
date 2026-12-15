@@ -17,8 +17,12 @@ final class PhoneHealthSummaryTests: XCTestCase {
             let availableAt = date("2026-11-19T\(clock)Z")
             let summary = try XCTUnwrap(PhoneSleepSummary.derive(from: evidence, day: day, asOf: availableAt))
             XCTAssertEqual(summary.estimatedWake, wake)
-            XCTAssertEqual(PhoneHealthObservation(summary: .sleep(summary), availableAt: availableAt)
-                .wakeKnownByCutoff(on: day), expected, clock)
+            let observation = PhoneHealthObservation(summary: .sleep(summary), availableAt: availableAt)
+            let timing = try XCTUnwrap(observation.wakeTiming(on: day))
+            XCTAssertEqual(timing.firstAvailableAt, availableAt)
+            XCTAssertEqual(timing.estimate, wake)
+            XCTAssertEqual(timing.knownByCutoff, expected, clock)
+            XCTAssertEqual(observation.wakeKnownByCutoff(on: day), expected, clock)
         }
     }
 
@@ -43,8 +47,25 @@ final class PhoneHealthSummaryTests: XCTestCase {
         let summary = try XCTUnwrap(PhoneSleepSummary.derive(from: evidence, day: day, asOf: day.cutoff))
         XCTAssertEqual(summary.window.end, day.cutoff)
         XCTAssertNil(summary.estimatedWake)
-        XCTAssertFalse(PhoneHealthObservation(summary: .sleep(summary), availableAt: day.cutoff)
-            .wakeKnownByCutoff(on: day))
+        let observation = PhoneHealthObservation(summary: .sleep(summary), availableAt: day.cutoff)
+        XCTAssertNil(observation.wakeTiming(on: day))
+        XCTAssertFalse(observation.wakeKnownByCutoff(on: day))
+    }
+
+    func testWakeTimingRejectsMismatchedAndOutOfOrderEvidence() {
+        let wake = date("2026-11-19T14:42:00Z")
+        let read = date("2026-11-19T14:55:00Z")
+        let day = PhoneHealthDay(at: read, timeZone: zone)
+        let summary = PhoneHealthSummary.sleep(.init(
+            window: DateInterval(start: wake.addingTimeInterval(-3600), end: wake), estimatedWake: wake
+        ))
+        for (estimate, first) in [(wake, wake.addingTimeInterval(-1)), (wake, read.addingTimeInterval(1)),
+                                  (wake.addingTimeInterval(-1), read)] {
+            let evidence = PhoneHealthObservation.WakeEvidence(day: day, estimate: estimate, firstAvailableAt: first)
+            let observation = PhoneHealthObservation(summary: summary, availableAt: read, wakeEvidence: evidence)
+            XCTAssertNil(observation.wakeTiming(on: day))
+        }
+        XCTAssertNil(PhoneHealthObservation(summary: summary, availableAt: day.end).wakeTiming(on: day))
     }
 
     func testEarlyAwakeStageOtherSourceAndFutureDataDoNotEstablishWake() throws {
@@ -133,6 +154,7 @@ final class PhoneHealthSummaryTests: XCTestCase {
         }
         XCTAssertEqual(observation.availableAt, late)
         XCTAssertEqual(observation.summary, .sleep(summary))
+        XCTAssertEqual(observation.wakeTiming(on: day)?.firstAvailableAt, late)
         XCTAssertFalse(observation.wakeKnownByCutoff(on: day))
     }
 
@@ -153,11 +175,13 @@ final class PhoneHealthSummaryTests: XCTestCase {
         let refreshed = try wakeObservation(in: settings)
         XCTAssertEqual(refreshed.summary, reader.sleepResult)
         XCTAssertEqual(refreshed.availableAt, late)
+        XCTAssertEqual(refreshed.wakeTiming(on: day)?.firstAvailableAt, early)
         XCTAssertTrue(refreshed.wakeKnownByCutoff(on: day))
 
         // Vancouver shares the same UTC offset and cutoff on this date.
         let otherZone = TimeZone(identifier: "America/Vancouver")!
         let otherDay = PhoneHealthDay(at: late, timeZone: otherZone)
+        XCTAssertNil(refreshed.wakeTiming(on: otherDay))
         XCTAssertFalse(refreshed.wakeKnownByCutoff(on: otherDay))
         await settings.refresh(timeZone: otherZone)
         let moved = try wakeObservation(in: settings)
@@ -198,6 +222,7 @@ final class PhoneHealthSummaryTests: XCTestCase {
             reader.sleepResult = original
             await settings.refresh(timeZone: zone)
             let restored = try wakeObservation(in: settings)
+            XCTAssertEqual(restored.wakeTiming(on: day)?.firstAvailableAt, late)
             XCTAssertFalse(restored.wakeKnownByCutoff(on: day))
         }
     }

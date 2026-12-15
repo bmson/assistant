@@ -100,7 +100,8 @@ export function rankedMorningStack(message: RankedMorningMessage) {
   const { cards, timeZone, sections } = stack;
   const envelope = morningSourceRatingEnvelope(message.parts, message.taskId);
   const birthdays = markedMorningRows(envelope).filter(
-    ({ kind }) => kind === 'gift-ship-by' || kind === 'occasion-lead',
+    // Ranked cards are already counted below from their own mention.
+    ({ kind, standalone }) => !standalone && (kind === 'gift-ship-by' || kind === 'occasion-lead'),
   );
   // Only the saved shape supplies a delivery candidate. The receipt must
   // independently bind it to this exact scheduled publication below.
@@ -405,7 +406,10 @@ export async function unverifiedRankedMorningRatings(
   const candidates = cards.filter(
     ({ cardId, kind }) =>
       (requestedCardId === undefined || requestedCardId === cardId) &&
-      (kind === 'delivery-today' || kind === 'school-form-deadline' || kind === 'rsvp-pending'),
+      (kind === 'delivery-today' ||
+        kind === 'school-form-deadline' ||
+        kind === 'rsvp-pending' ||
+        cardId.startsWith('morning-birthday:')),
   );
   const invalid = new Set<string>();
   if (!candidates.length) return invalid;
@@ -413,7 +417,15 @@ export async function unverifiedRankedMorningRatings(
   await Promise.all(
     candidates.map(async ({ cardId, kind }) => {
       if (stack?.unique(cardId)) {
-        if (kind === 'rsvp-pending') {
+        if (cardId.startsWith('morning-birthday:')) {
+          const card = stack.cards.find(({ id }) => id === cardId);
+          if (
+            card &&
+            birthdayReminderKind(card, cardId) === kind &&
+            (await matchesMorningMention(tx, store, agentId, message, cardId))
+          )
+            return;
+        } else if (kind === 'rsvp-pending') {
           if (
             stack.invitationKeys.includes(cardId) &&
             (await matchesMorningMention(tx, store, agentId, message, cardId))

@@ -51,13 +51,13 @@ import {
 // Briefing cards have no separate message reference on historical claims.
 const shipmentMessageReadLimit = 2_000;
 
-async function savedBriefingDeliveryClaims(
+async function savedBriefingCandidates(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
   start: Date,
   asOf: Date,
-  scope: 'all' | 'ranked' = 'all',
+  scope: 'all' | 'ranked' | 'costs' = 'all',
 ) {
   const notices = await tx.get(
     store
@@ -97,9 +97,10 @@ async function savedBriefingDeliveryClaims(
       const cards = scheduledRatingCards('school-care-lead', row.parts, row.taskId).filter(
         ({ kind, available }) => kind === 'school-day-change' && available,
       );
-      if (cards.length || hasWeeklySchoolPublicationRows(row.parts))
+      if (cards.length || (scope === 'all' && hasWeeklySchoolPublicationRows(row.parts)))
         schoolPublications.push({ message: row, cards });
     }
+    if (scope !== 'all') continue;
     const keys = shipmentNoticeKeys(row.parts);
     if (keys.length) {
       const chatKeys = keysByChat.get(row.conversationId) ?? new Set<string>();
@@ -115,8 +116,9 @@ async function savedBriefingDeliveryClaims(
     ...schoolBreaks.map(({ message }) => message.conversationId),
     ...schoolPublications.map(({ message }) => message.conversationId),
   ]);
-  if (!chatIds.size) return { shipments: keys, rankedClaims: [], schoolClaims: [] };
-  const chats = await tx.getAll(...[...chatIds].map((id) => store.doc('conversations', id)));
+  const chats = chatIds.size
+    ? await tx.getAll(...[...chatIds].map((id) => store.doc('conversations', id)))
+    : [];
   const owned = new Set<string>();
   for (const chat of chats) {
     const id = chat.get('id');
@@ -132,18 +134,43 @@ async function savedBriefingDeliveryClaims(
   }
   if (keys.size > pulseDeliveryReadLimit)
     throw new Error('Shipment delivery read exceeded its bound');
-  const rankedClaims = (
+  return {
+    shipments: keys,
+    ranked: ranked.filter(({ message }) => owned.has(message.conversationId)),
+    gaps: schoolBreaks
+      .filter(
+        ({ message }) => owned.has(message.conversationId) && message.createdAt instanceof Date,
+      )
+      .flatMap(({ message, gapKeys }) => gapKeys.map((key) => ({ message, key }))),
+    ownedPublications: schoolPublications.filter(({ message }) =>
+      owned.has(message.conversationId),
+    ),
+  };
+}
+
+type BriefingCandidates = Awaited<ReturnType<typeof savedBriefingCandidates>>;
+
+async function savedRankedClaims(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  { ranked }: BriefingCandidates,
+) {
+  return (
     await Promise.all(
-      ranked
-        .filter(({ message }) => owned.has(message.conversationId))
-        .map(({ message, stack }) =>
-          readRankedMorningDeliveryClaims(tx, store, agentId, message, stack),
-        ),
+      ranked.map(({ message, stack }) =>
+        readRankedMorningDeliveryClaims(tx, store, agentId, message, stack),
+      ),
     )
   ).flat();
-  const gaps = schoolBreaks
-    .filter(({ message }) => owned.has(message.conversationId) && message.createdAt instanceof Date)
-    .flatMap(({ message, gapKeys }) => gapKeys.map((key) => ({ message, key })));
+}
+
+async function savedSchoolClaims(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  { gaps, ownedPublications }: BriefingCandidates,
+) {
   if (gaps.length > pulseDeliveryReadLimit)
     throw new Error('School-break delivery read exceeded its bound');
   const receiptNames = new Set(gaps.map(({ key }) => schoolCareDeliveryReceiptName(agentId, key)));
@@ -168,9 +195,6 @@ async function savedBriefingDeliveryClaims(
         ]
       : [];
   });
-  const ownedPublications = schoolPublications.filter(({ message }) =>
-    owned.has(message.conversationId),
-  );
   if (
     ownedPublications.reduce((n, { cards }) => n + (cards.length || 7), 0) > pulseDeliveryReadLimit
   )
@@ -182,11 +206,7 @@ async function savedBriefingDeliveryClaims(
       ),
     )
   ).flat();
-  return {
-    shipments: keys,
-    rankedClaims,
-    schoolClaims: [...schoolBreakClaims, ...schoolPublicationClaims],
-  };
+  return [...schoolBreakClaims, ...schoolPublicationClaims];
 }
 
 export async function savedOwnedChatNotice(
@@ -416,15 +436,40 @@ export async function firestoreCuriosityPublications(
   return results.filter((publication) => publication !== null);
 }
 
-// Costs already reads standalone Pulse publications. Only add the independently
-// saved Morning cards here, without rereading Pulse or inferring deliveries from costs.
+// Costs already reads Pulse and Weekly Review publications. Share the bounded
+// message scan, but let each additional cohort fail independently.
+export function firestoreSavedCostCardClaims(store: InstallationStore) {
+  return (agentId: string, asOf: Date) =>
+    store.db.runTransaction(
+      async (tx) => {
+        const candidates = await savedBriefingCandidates(
+          tx,
+          store,
+          agentId,
+          pulseDeliveryWindowStart(asOf),
+          asOf,
+          'costs',
+        );
+        const [morning, school] = await Promise.allSettled([
+          savedRankedClaims(tx, store, agentId, candidates),
+          savedSchoolClaims(tx, store, agentId, candidates),
+        ]);
+        return {
+          morning: morning.status === 'fulfilled' ? morning.value : null,
+          school: school.status === 'fulfilled' ? school.value : null,
+        };
+      },
+      { readOnly: true },
+    );
+}
+
 export function firestoreSavedRankedMorningClaims(
   store: InstallationStore,
 ): ReadSavedPulseDeliveryClaims {
   return (agentId, asOf) =>
     store.db.runTransaction(
       async (tx) => {
-        const { rankedClaims } = await savedBriefingDeliveryClaims(
+        const candidates = await savedBriefingCandidates(
           tx,
           store,
           agentId,
@@ -432,7 +477,7 @@ export function firestoreSavedRankedMorningClaims(
           asOf,
           'ranked',
         );
-        return rankedClaims;
+        return savedRankedClaims(tx, store, agentId, candidates);
       },
       { readOnly: true },
     );
@@ -456,13 +501,10 @@ export function firestoreSavedPulseDeliveryClaims(
         if (moments.size > pulseDeliveryReadLimit)
           throw new Error('Pulse delivery read exceeded its bound');
 
-        const { shipments, rankedClaims, schoolClaims } = await savedBriefingDeliveryClaims(
-          tx,
-          store,
-          agentId,
-          start,
-          asOf,
-        );
+        const candidates = await savedBriefingCandidates(tx, store, agentId, start, asOf);
+        const { shipments } = candidates;
+        const rankedClaims = await savedRankedClaims(tx, store, agentId, candidates);
+        const schoolClaims = await savedSchoolClaims(tx, store, agentId, candidates);
         // The in-window moment and its saved Morning card describe a single
         // occurrence. Only the exact published message may verify bound rows.
         const scheduled = new Set(

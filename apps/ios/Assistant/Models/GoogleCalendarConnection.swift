@@ -223,9 +223,14 @@ struct GoogleHouseholdCalendarSetup: Decodable, Sendable {
         let calendar: String?
         let agenda: UseStatus?
         let briefing: UseStatus?
+        let coverage: UseStatus?
 
-        static let unavailable = Self(state: "unavailable", calendar: nil, agenda: nil, briefing: nil)
+        static let unavailable = Self(state: "unavailable", calendar: nil, agenda: nil, briefing: nil, coverage: nil)
         var settings: UseStatus { .init(state: state, calendar: calendar) }
+        var coverageReadback: String {
+            guard let coverage, coverage.state == "busy" || coverage.state == "off" else { return "Unknown" }
+            return coverage.readback
+        }
 
         private static func label(_ state: String) -> String {
             switch state {

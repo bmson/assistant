@@ -54,6 +54,7 @@ import {
   firestoreBriefingCostPublications,
   firestoreBriefingPublicationEvidence,
   firestorePulseCardRatings,
+  firestoreSavedCostCardClaims,
   firestoreSavedPulseDeliveryClaims,
   prepareRestoredHouseholdCalendarConsent as prepareFirestoreCalendarConsent,
   readFirestoreSavedBriefing,
@@ -1917,6 +1918,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             const afterLead = new Date(+leadAt + 60_000);
             expect(await gapClaims(afterLead)).toEqual([expectedGapClaim(fridayGapKey)]);
             expect(await gapClaims(afterLead, randomUUID())).toEqual([]);
+            const costCards = actualStore && firestoreSavedCostCardClaims(actualStore);
             const ratings = actualStore && new FirestorePulseCardRatingRepository(actualStore);
             const leadGap = message && {
               agentId: ownerId,
@@ -1925,6 +1927,31 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               cardId: `break-coverage:${fridayGapKey}`,
             };
             if (actualStore && ratings && leadGap && leadCase === 'timely') {
+              if (!costCards) throw new Error('Missing Costs reader');
+              const leadClaims = (await costCards(ownerId, afterLead)).school;
+              if (!leadClaims) throw new Error('Missing school lead claims');
+              expect(leadClaims).toContainEqual(expectedGapClaim(fridayGapKey));
+              expect((await costCards(randomUUID(), afterLead)).school).toEqual([]);
+              expect((await costCards(ownerId, leadAt)).school).toEqual([]);
+              expect((await costCards(ownerId, new Date(+leadAt + 86_400_000))).school).toEqual(
+                leadClaims,
+              );
+              expect((await costCards(ownerId, new Date(+leadAt + 86_400_001))).school).toEqual([]);
+              const publications = await firestoreBriefingCostPublications(actualStore)(
+                ownerId,
+                afterLead,
+              );
+              expect(proactivePublishingCostsView(leadClaims, publications).byKind).toEqual(
+                expect.arrayContaining([
+                  { label: 'School break coverage', saved: 1, shared: 0, unknown: 1 },
+                  {
+                    label: 'School closure leads',
+                    saved: dates.length,
+                    shared: 0,
+                    unknown: dates.length,
+                  },
+                ]),
+              );
               const choice = {
                 verdict: 'not_useful' as const,
                 expectedRevision: 0,
@@ -1967,8 +1994,10 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               const copy = actualStore.doc('messages', copyId);
               await copy.create({ ...original, id: copyId });
               try {
+                expect((await costCards(ownerId, afterLead)).school).toEqual(leadClaims);
                 await messageRef.update({ hiddenAt: afterLead });
                 expect(await readClosures()).toBeUndefined();
+                expect((await costCards(ownerId, afterLead)).school).toEqual([]);
               } finally {
                 await messageRef.set(original);
                 await copy.delete();
@@ -2078,6 +2107,13 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               expect(await readCursor(reminderReceipt)).toBe(followUp?.id);
               if (!followUp || !message) throw new Error('Missing saved school-break messages');
               expect(await gapClaims(afterReminder)).toEqual([expectedGapClaim(fridayReminderKey)]);
+              if (costCards) {
+                const reminderClaims = (await costCards(ownerId, afterReminder)).school;
+                expect(reminderClaims).toEqual([expectedGapClaim(fridayReminderKey)]);
+                expect(proactivePublishingCostsView(reminderClaims ?? [], []).byKind).toEqual([
+                  { label: 'School break coverage', saved: 1, shared: 0, unknown: 1 },
+                ]);
+              }
               expect(
                 (await savedPulseDeliveriesView(deliveries, ownerId, afterReminder)).byKind,
               ).toContainEqual({
@@ -2105,6 +2141,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               };
               await rewriteReceipt(message.id);
               expect(await gapClaims(afterReminder)).toEqual([]);
+              if (costCards) expect((await costCards(ownerId, afterReminder)).school).toEqual([]);
               if (ratings && leadGap) {
                 expect(
                   await ratings.rating({
@@ -2260,9 +2297,11 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 ownerId,
                 asOf,
               );
-              // Costs uses scheduled rows directly. Activity combines them with delivery claims.
+              // Weekly rows already come from scheduled publications, never the supplement.
+              const supplement = await firestoreSavedCostCardClaims(actualStore)(ownerId, asOf);
+              expect(supplement.school).toEqual([]);
               for (const deliveryClaims of [
-                [],
+                supplement.school ?? [],
                 await firestoreSavedPulseDeliveryClaims(actualStore)(ownerId, asOf),
               ]) {
                 expect(

@@ -230,13 +230,6 @@ private struct FixtureRoot: View {
                 if reopensSavedCard, let model {
                     SavedCardReopenFixtureView(model: model, invoice: invoiceSnooze)
                 } else if let phoneHealth, let model {
-                    if case .summary(let observation) = phoneHealth.statuses[.sleepWake],
-                       let zone = model.bootstrap.flatMap({ TimeZone(identifier: $0.conversation.agentTimezone) }) {
-                        let day = PhoneHealthDay(at: observation.availableAt, timeZone: zone)
-                        Text(observation.wakeKnownByCutoff(on: day) ? "Known by 07:00" : "Missed 07:00")
-                            .font(.caption2)
-                            .accessibilityIdentifier("fixture.phone-health.cutoff")
-                    }
                     NavigationStack {
                         if rendersWake,
                            let zone = model.bootstrap.flatMap({ TimeZone(identifier: $0.conversation.agentTimezone) }) {

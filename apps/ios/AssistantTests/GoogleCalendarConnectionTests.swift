@@ -84,6 +84,22 @@ final class GoogleCalendarConnectionTests: XCTestCase {
         func cancel() {}
     }
 
+    func testCaregiverCoverageDoesNotInheritOtherSharingChoices() throws {
+        func decode(_ json: String) throws -> GoogleHouseholdCalendarSetup.ParticipantSharing {
+            try JSONDecoder().decode(GoogleHouseholdCalendarSetup.ParticipantSharing.self, from: Data(json.utf8))
+        }
+        let legacy = try decode(#"{"state":"busy","agenda":{"state":"titles"},"briefing":{"state":"busy"}}"#)
+        XCTAssertNil(legacy.coverage)
+        XCTAssertEqual(legacy.coverageReadback, "Unknown")
+        let active = try decode(#"{"state":"off","coverage":{"state":"busy","calendar":"Care rota"}}"#)
+        XCTAssertEqual(active.settings.readback, "Off")
+        XCTAssertEqual(active.coverageReadback, "Care rota · Busy times only")
+        let revoked = try decode(#"{"state":"busy","coverage":{"state":"off","calendar":null}}"#)
+        XCTAssertEqual(revoked.coverageReadback, "Off")
+        let invalid = try decode(#"{"state":"off","coverage":{"state":"titles","calendar":"Private"}}"#)
+        XCTAssertEqual(invalid.coverageReadback, "Unknown")
+    }
+
     func testOlderServerDecodesWithoutOfferingWriteUpgrade() throws {
         let data = Data(#"{"configured":true,"state":"connected","account":{"subject":"subject","email":"owner@example.com"},"capabilities":{"calendarRead":true},"flow":null}"#.utf8)
         let value = try JSONDecoder().decode(GoogleCalendarStatus.self, from: data)
