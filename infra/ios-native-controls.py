@@ -17,10 +17,14 @@ if phase == 'calendar':
     expected_methods = [
         'HouseholdCalendarUITests/testHouseholdCalendarChoicesReopenAndPreview',
         'HouseholdCalendarUITests/testSchoolSettingsSaveReopenAndClear',
+        'HouseholdCalendarUITests/testParticipantSharingRefreshPreservesDraft',
+        'PhoneHealthUITests/testEarlyWakeThroughSignedInSettingsAndWithdrawal',
+        'PhoneHealthUITests/testLateWakeStillDisplaysThroughSignedInSettings',
+        'PhoneHealthUITests/testSleepWindowWithoutWakeEvidence',
     ]
     result_name = 'household-calendar.xcresult'
-    scope = 'synthetic household calendar picker and school settings smoke only'
-    qualification = 'synthetic calendar picker and school settings simulator smoke'
+    scope = 'synthetic household sharing, calendar picker, school settings and local wake timing'
+    qualification = 'synthetic calendar, sharing, school and wake timing controls on a simulator'
     build_seconds, test_seconds, allowance = 480, 300, '240'
 elif phase == 'noticing':
     evidence_name = 'noticing-smoke'

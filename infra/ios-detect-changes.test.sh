@@ -37,6 +37,12 @@ for index in $(seq 1 3000); do
     printf '%s\0' 'apps/ios/Assistant/Views/MoreView.swift'
   elif [ "$index" -eq 101 ] && [ "${MOCK_IOS_CHANGE:-true}" = shared-ui-tests ]; then
     printf '%s\0' 'apps/ios/AssistantUITests/MobileControlsUITests.swift'
+  elif [ "$index" -eq 102 ] && [ "${MOCK_IOS_CHANGE:-true}" = wake-view ]; then
+    printf '%s\0' 'apps/ios/Assistant/Views/PhoneHealthView.swift'
+  elif [ "$index" -eq 103 ] && [ "${MOCK_IOS_CHANGE:-true}" = wake-model ]; then
+    printf '%s\0' 'apps/ios/Assistant/Models/PhoneHealthSummary.swift'
+  elif [ "$index" -eq 104 ] && [ "${MOCK_IOS_CHANGE:-true}" = wake-tests ]; then
+    printf '%s\0' 'apps/ios/AssistantUITests/PhoneHealthUITests.swift'
   else
     printf 'docs/review/path-%04d.md\0' "$index"
   fi
@@ -73,6 +79,9 @@ run_filter pull_request true native-control true
 run_filter pull_request true native-host true true true
 run_filter pull_request true calendar-fixture true true true
 run_filter pull_request true calendar-view false true
+run_filter pull_request true wake-view false true
+run_filter pull_request true wake-model false true
+run_filter pull_request true wake-tests true true true
 run_filter pull_request true noticing false false true
 run_filter pull_request true shared-ui-tests true false true
 run_filter push true noticing
