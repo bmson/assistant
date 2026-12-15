@@ -205,7 +205,7 @@ async function publishComposedEvening(
       );
       return selectEveningPriorities([...pickups, ...rain]);
     };
-    let selected = selectPickupsAndRain([]);
+    let selected: ReadonlySet<string> = new Set();
     let rainPriorities: readonly EveningPriority[] = [];
     const readRain = () =>
       weather?.(excludedWeather, (priorities) => {
@@ -257,9 +257,9 @@ async function publishComposedEvening(
     if (travel && !currentTravel)
       candidates?.note('conference-heads-up', travel.part.data.id, 'source-changed');
     const travelPart = currentTravel?.part;
-    const careParts = care.flatMap(({ part, pickup }) =>
-      pickup === undefined || selected.has(part.data.id) ? [part] : [],
-    );
+    // Pickups take priority over rain, but even an unusually large
+    // household must keep every verified pickup and uncovered care gap.
+    const careParts = care.map(({ part }) => part);
     const parts = [
       ...primaryParts,
       ...(rain?.extraParts ?? []),
@@ -273,9 +273,6 @@ async function publishComposedEvening(
     candidates?.noteParts('evening-school-closure', school?.extraParts);
     candidates?.noteParts('evening-calendar-conflict', overlaps);
     candidates?.noteParts('evening-care', careParts);
-    for (const { part, pickup } of care)
-      if (pickup !== undefined && !selected.has(part.data.id))
-        candidates?.note('evening-care', part.data.id, 'section-limit');
     for (const { key } of rainPriorities)
       if (!selected.has(key)) candidates?.note('weather-impact', key, 'section-limit');
     if (travelPart) candidates?.note('conference-heads-up', travelPart.data.id);

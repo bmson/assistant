@@ -1475,6 +1475,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       'combined weather feedback',
       'standalone priority capacity',
       'combined priority capacity',
+      'pickup overflow priority capacity',
       'venue removed',
       'rescheduled',
       'cancelled',
@@ -1490,7 +1491,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const eveningChange = scenario.startsWith('evening ');
       const weatherFeedback = scenario === 'combined weather feedback';
       const crowded = scenario.endsWith('priority capacity');
-      const combinedCapacity = scenario === 'combined priority capacity';
+      const pickupOverflow = scenario === 'pickup overflow priority capacity';
+      const combinedCapacity = scenario === 'combined priority capacity' || pickupOverflow;
       const eveningAppend = eveningChange && scenario.endsWith('at append');
       const replacement =
         scenario === 'built-in replacement' ||
@@ -1792,6 +1794,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 ['pickup-later', '2026-11-20T20:00:00Z'],
                 ['pickup-earlier', '2026-11-20T17:00:00Z'],
                 ['pickup-outside', '2026-11-21T18:00:00Z'],
+                ...(pickupOverflow
+                  ? Array.from(
+                      { length: 6 },
+                      (_, i) => [`extra-pickup-${i}`, '2026-11-20T19:00:00Z'] as const,
+                    )
+                  : []),
               ] as const;
               return {
                 status: 'assessed',
@@ -2074,22 +2082,30 @@ for (const driver of ['postgres', 'firestore'] as const) {
             .mock.calls.slice(publicationsBeforeEvening);
           const submittedWeather = calls.find(([, input]) => input.eveningWeather)?.[1]
             .eveningWeather;
-          const expectedRain = capacityEvents.slice(0, combinedCapacity ? 5 : 7);
+          const expectedRain = capacityEvents.slice(
+            0,
+            pickupOverflow ? 0 : combinedCapacity ? 5 : 7,
+          );
           const expectedOccurrences = expectedRain.map(({ iCalUID, start, end }) =>
             createHash('sha256')
               .update(`ical:${iCalUID}\0bounds:instant:${start.dateTime}\0instant:${end.dateTime}`)
               .digest('hex'),
           );
-          expect(submittedWeather?.occurrences.toSorted()).toEqual(expectedOccurrences.toSorted());
-          expect(submittedWeather?.evidence.map(({ occurrence }) => occurrence).toSorted()).toEqual(
+          if (pickupOverflow) expect(submittedWeather).toBeUndefined();
+          expect(submittedWeather?.occurrences.toSorted() ?? []).toEqual(
             expectedOccurrences.toSorted(),
           );
+          expect(
+            submittedWeather?.evidence.map(({ occurrence }) => occurrence).toSorted() ?? [],
+          ).toEqual(expectedOccurrences.toSorted());
           const savedParts = JSON.stringify(eveningSaved.parts);
           expect(savedParts).not.toContain('Outdoor capacity dry control');
           expect(savedParts).not.toContain('Outdoor capacity wrong day');
           for (const entry of capacityEvents)
             expect(savedParts.includes(entry.summary)).toBe(expectedRain.includes(entry));
           if (combinedCapacity) {
+            if (pickupOverflow)
+              for (let i = 0; i < 6; i++) expect(savedParts).toContain(`extra-pickup-${i}`);
             expect(savedParts).toContain('pickup-earlier');
             expect(savedParts).toContain('pickup-later');
             expect(savedParts).toContain('protected-care');

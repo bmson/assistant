@@ -212,6 +212,10 @@ Activity shows candidate counts for scheduled Morning Stack briefings separately
 
 For a standalone Evening weather briefing, Firestore Activity counts each exact saved weather occurrence once. Costs shows one amount for the briefing and marks its weather items as shared. Without metering, the briefing cost is unknown.
 
+Evening ranks tomorrow’s verified early pickups and rain impacts together. The first seven ranked findings determine which rain impacts fit. All verified pickups, uncovered care gaps and separate school deadlines stay visible even on crowded days. Only published rain events receive a weather receipt.
+
+Outage recovery ranks previously unreported Calendar changes, confirmed booking changes and important mail together before selecting up to six findings. An approved departure retains its own 60-second delivery window. At the three-day renewal lead, a verified increase with comparable prices effective on the renewal date takes priority over other eligible renewals. Unspecified or unrelated effective dates confer no priority.
+
 For combined Evening Look-ahead on Firestore, Activity counts verified candidates by kind and explains section limits and sources that changed before saving. It shows one verified evaluation per evening, including a hold that left no briefing to save.
 
 In Firestore Activity, email watch suggestions have their own counts for saved proposals, verified Chat deliveries, and explicit dismissals. Model costs use the original composing task when its ledger supports the amount.
