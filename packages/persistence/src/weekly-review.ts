@@ -273,7 +273,8 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
     Array.isArray(logistics[0]?.items)
       ? logistics[0].items.length
       : 0;
-  const schoolCandidates =
+  type SchoolCount = { kind: WeeklySchoolCapacityKind; produced: number; capacityHeld: number };
+  const schoolCandidates: SchoolCount[] =
     typeof school?.messageId === 'string' &&
     school.messageId &&
     Array.isArray(school.kinds) &&
@@ -285,11 +286,7 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
       ? school.kinds.flatMap(
           (
             row: { kind?: unknown; produced?: unknown; selected?: unknown } | null,
-          ): {
-            kind: WeeklySchoolCapacityKind;
-            produced: number;
-            capacityHeld: number;
-          }[] => {
+          ): SchoolCount[] => {
             const kind = row?.kind;
             if (
               (kind !== 'school-day-change' && kind !== 'break-coverage') ||
@@ -340,7 +337,7 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
     ...(renewalCandidates && { renewalCandidates }),
     ...(birthdayShippingCandidates && { birthdayShippingCandidates }),
     ...(onCallCandidates && { onCallCandidates }),
-    ...(schoolCandidates.length && {
+    ...(schoolCandidates.length > 0 && {
       schoolCandidates: { messageId: school.messageId as string, kinds: schoolCandidates },
     }),
   };
