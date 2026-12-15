@@ -10187,6 +10187,64 @@ extension APIClientRetryTests {
     }
 
     @MainActor
+    func testNewerNotificationOpensAfterPendingCommitmentReceipt() async throws {
+        let receiptPath = "/api/mobile/v1/memory/commitments"
+        let chatPath = "/api/mobile/v1/chats/\(notificationOtherID)"
+        defer { StubURLProtocol.retireHeldResponse(path: receiptPath, testCaseID: testCaseID) }
+        let messageID = "00000000-0000-4000-8000-000000000043"
+        let message = ChatMessage(id: messageID, role: .assistant, parts: [
+            .init(type: "text", text: "Would you like to remember the library hours?"),
+            .init(type: "data-curiosity-notice", data: .object(["id": .string(messageID)])),
+        ])
+        var view = notificationConversation(notificationOtherID, messages: [message])
+        view.notificationMessageId = message.id
+        let newer = try XCTUnwrap(NotificationManager.responseDestination(
+            UNNotificationDefaultActionIdentifier, category: NotificationManager.updateCategory,
+            userInfo: ["route": "chat", "agentId": notificationOwner, "conversationId": notificationOtherID,
+                       "messageId": message.id, "messageKind": "graph-curiosity"]
+        ))
+
+        for action in [CommitmentReminderDecision.Action.snooze, .resolve] {
+            let model = try await notificationModel()
+            let first = try XCTUnwrap(NotificationManager.responseDestination(
+                action == .snooze ? NotificationManager.snoozeCommitmentAction : NotificationManager.resolveCommitmentAction,
+                category: NotificationManager.snoozableCommitmentCategory,
+                userInfo: ["route": "chat", "agentId": notificationOwner, "conversationId": notificationSideID,
+                           "commitmentMessageId": pulseNotificationMessageID, "commitmentId": pulseNotificationSiblingID,
+                           "commitmentDueAt": "2026-12-20T19:30:00.000Z", "commitmentExpectedUpdatedAt": "2026-10-01T00:00:00.000Z",
+                           action.operationKey: UUID().uuidString]
+            ))
+            let held = expectation(description: "Waiting for the \(action.rawValue) receipt")
+            // A missing receipt must not trigger a stale POST. An existing receipt
+            // must not display old feedback over the newer notification.
+            var receipt = try XCTUnwrap(first.commitmentDecision).fields
+            receipt["status"] = "resolved"
+            receipt["resolvedAt"] = "2026-11-26T07:45:00Z"
+            let saved = try JSONEncoder().encode(receipt)
+            let body = action == .snooze ? Data(#"{"error":"not_found"}"#.utf8) : saved
+            StubURLProtocol.prime([], paths: [
+                receiptPath: [.held(status: action == .snooze ? 404 : 200, body: body, didHold: held)],
+                chatPath: [.success(status: 200, body: try JSONEncoder().encode(view))],
+            ])
+            let earlier = Task { await model.openNotificationDestination(first) }
+            await fulfillment(of: [held], timeout: 10)
+            guard StubURLProtocol.isHoldingResponse(path: receiptPath) else {
+                earlier.cancel()
+                return XCTFail("Commitment receipt did not reach the held response")
+            }
+            await model.openNotificationDestination(newer)
+            XCTAssertEqual(StubURLProtocol.urls.map(\.path), [receiptPath])
+            StubURLProtocol.releaseHeldResponse(path: receiptPath)
+            await earlier.value
+            XCTAssertEqual(StubURLProtocol.attempts, ["GET", "GET"])
+            XCTAssertEqual(StubURLProtocol.urls.map(\.path), [receiptPath, chatPath])
+            XCTAssertEqual(model.conversationId, notificationOtherID)
+            XCTAssertEqual(model.notificationMessageFocus?.messageID, message.id)
+            XCTAssertNil(model.commitmentNotificationFeedback)
+        }
+    }
+
+    @MainActor
     func testNewerNotificationWinsOverASlowEarlierDestination() async throws {
         let model = try await notificationModel()
         StubURLProtocol.prime([

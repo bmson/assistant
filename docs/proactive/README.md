@@ -94,6 +94,8 @@ Fired reminders in web and iPhone Chat offer one-hour Snooze and Mark done. A fi
 
 The iPhone regression for a fired follow-up uses a synthetic notification captured from the scheduler. It checks the target after sign-in and rejects the original reminder’s receipt when recovering an interrupted Done request.
 
+E8 keeps the newest notification tap while the iPhone checks the receipt for a commitment action. If another alert opens during the initial check, the previous Snooze or Done response cannot redirect the app or submit a stale change. Physical lock-screen delivery still needs verification.
+
 Morning commitment cards and eligible commitments in the ordinary Morning list support Snooze and Mark done. A saved Snooze keeps its original wake on retry. The card offers review when it can no longer verify the current commitment revision. Newly saved ordinary Morning commitment rows on Firestore also offer private usefulness feedback while their original evidence remains visible, including after Snooze or Done. Those votes appear under Commitments due in Activity and are excluded from ranked preferences. Newly saved school form deadlines, RSVP reminders and confirmed advance birthday shipping and gift-order rows in the ordinary Morning list also support private feedback on the exact item. Gift-order feedback stays available while the original confirmed birthday and gift preference authorize the saved reminder.
 
 E4’s saved booking proposal opens a separate review for the personal primary calendar. The reviewed event keeps the saved title and start time, includes no attendees, and checks the booking revision again before creating the event.
