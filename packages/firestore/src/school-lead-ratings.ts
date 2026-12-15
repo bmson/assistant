@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   CARE_LEAD_SCHEDULE,
+  checksumV3,
   type ConfirmedCareFence,
   confirmedCareFence,
   isCareLeadSchedule,
@@ -58,7 +59,7 @@ type SchoolPart = {
   };
 };
 
-function leadScheduleId(task: Records['tasks']) {
+export function leadScheduleId(task: Records['tasks']) {
   const trigger = task.trigger as {
     source?: string;
     externalEventId?: string;
@@ -251,6 +252,32 @@ export function savedWeeklySchoolRatingRows(parts: unknown, task: Records['tasks
   return { scheduleId: section.evidence.scheduleId, rows };
 }
 
+// Stored only with the private rating binding. Owner feedback can change
+// later without changing the source proofs or the publishing operation.
+function schoolCarePublicationDigest(
+  binding: ScheduledCardRatings,
+  occurrenceId: string,
+  conversationId: string,
+  leadDays: 14 | 3,
+) {
+  try {
+    return checksumV3([
+      'school-care:no-model:v1',
+      binding.agentId,
+      binding.taskId,
+      occurrenceId,
+      conversationId,
+      binding.messageId,
+      binding.deliveredAt,
+      leadDays,
+      binding.cards.map(({ cardId, schoolLeadProof }) => [cardId, schoolLeadProof]),
+    ]);
+  } catch {
+    // An unencodable proof cannot block publication or establish a cost.
+    return null;
+  }
+}
+
 export function prepareSchoolLeadCardRatings(
   agentId: string,
   messageId: string,
@@ -258,6 +285,7 @@ export function prepareSchoolLeadCardRatings(
   parts: readonly unknown[],
   deliveredAt: Date,
   candidates: readonly SchoolLeadRatingCandidate[],
+  publication?: { conversationId: string; leadDays: 14 | 3 },
 ) {
   if (task.agentId !== agentId || !leadScheduleId(task) || candidates.length > 32) return null;
   const proofs = new Map(candidates.map((candidate) => [candidate.cardId, candidate]));
@@ -291,6 +319,15 @@ export function prepareSchoolLeadCardRatings(
       revision: 0,
     })),
   };
+  if (publication && task.externalEventId && selected.length === parts.length) {
+    const digest = schoolCarePublicationDigest(
+      binding,
+      task.externalEventId,
+      publication.conversationId,
+      publication.leadDays,
+    );
+    if (digest) binding.schoolCarePublicationDigest = digest;
+  }
   return {
     binding,
     parts: parts.map((part, index) => {
@@ -441,8 +478,86 @@ export async function savedSchoolPublicationClaims(
   );
   const task = decodeRecord<Records['tasks'] | undefined>(taskDoc?.data());
   const binding = decodeRecord<ScheduledCardRatings | undefined>(bindingDoc?.data());
+  if (!task || !binding) return [];
+  return verifiedSchoolClaims(tx, store, agentId, message, cards, task, binding);
+}
+
+/** Called only after checking that the visible message belongs to this owner's chat. */
+export async function savedSchoolLeadCostEvidence(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: Records['messages'],
+  task: Records['tasks'],
+) {
   if (
-    task?.id !== message.taskId ||
+    task.status !== 'done' ||
+    task.archivedAt ||
+    !task.externalEventId ||
+    !leadScheduleId(task) ||
+    !Array.isArray(message.parts)
+  )
+    return null;
+  const parts = message.parts;
+  const cards = scheduledRatingCards('school-care-lead', parts, task.id);
+  if (
+    !cards.length ||
+    cards.length > 32 ||
+    cards.length !== parts.filter((part) => part?.type === 'data-card').length
+  )
+    return null;
+  const binding = decodeRecord<ScheduledCardRatings | undefined>(
+    (await tx.get(store.doc('pulseCardRatings', message.id))).data(),
+  );
+  if (
+    binding?.source !== 'school-care-lead' ||
+    typeof binding.schoolCarePublicationDigest !== 'string' ||
+    !Array.isArray(binding.cards) ||
+    binding.cards.length !== cards.length ||
+    cards.some(({ cardId, index, available }, position) => {
+      const saved = binding.cards[position];
+      return (
+        !available ||
+        saved?.cardId !== cardId ||
+        !saved.schoolLeadProof ||
+        revisionFor(parts[index]) !== saved.schoolLeadProof.contentRevision
+      );
+    })
+  )
+    return null;
+  const occurrenceId = task.externalEventId;
+  const leadDays = ([14, 3] as const).find(
+    (days) =>
+      binding.schoolCarePublicationDigest ===
+      schoolCarePublicationDigest(binding, occurrenceId, message.conversationId, days),
+  );
+  if (!leadDays) return null;
+  const claims = await verifiedSchoolClaims(tx, store, agentId, message, cards, task, binding);
+  return claims.length
+    ? {
+        taskId: task.id,
+        occurrenceId,
+        messageId: message.id,
+        leadDays,
+        cardKeys: claims.map(({ momentKey }) => momentKey),
+      }
+    : null;
+}
+
+async function verifiedSchoolClaims(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: Records['messages'],
+  cards: ReturnType<typeof scheduledRatingCards>,
+  task: Records['tasks'],
+  binding: ScheduledCardRatings,
+): Promise<PulseDeliveryClaim[]> {
+  const parts = message.parts;
+  if (
+    !Array.isArray(parts) ||
+    !(message.createdAt instanceof Date) ||
+    task.id !== message.taskId ||
     task.agentId !== agentId ||
     task.status !== 'done' ||
     binding?.agentId !== agentId ||

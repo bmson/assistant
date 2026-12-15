@@ -51,6 +51,11 @@ export function ProactivePublishingCosts({
           ...publishingCosts.weekdayRenewals,
         },
         {
+          label: 'School care briefings',
+          summary: 'school care briefing',
+          ...publishingCosts.schoolCareLeads,
+        },
+        {
           label: 'Outage catch-up',
           summary: 'catch-up digest',
           ...publishingCosts.catchUp,

@@ -397,6 +397,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         task: Records['tasks'];
         candidates: readonly WeeklySchoolRatingCandidate[];
         combined: boolean;
+        noModelLeadDays?: 14 | 3;
       };
     },
   ) {
@@ -426,6 +427,12 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             input.extraParts,
             input.now,
             input.schoolLeadRating.candidates,
+            input.schoolLeadRating.noModelLeadDays
+              ? {
+                  conversationId: destination.row.id,
+                  leadDays: input.schoolLeadRating.noModelLeadDays,
+                }
+              : undefined,
           )
       : null;
     const weeklyRatings =

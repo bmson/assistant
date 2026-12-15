@@ -152,6 +152,7 @@ export function proactivePublishingCostsView(
   const renewals = empty();
   const weeklyReviews = empty();
   const weekdayRenewals = empty();
+  const schoolCareLeads = empty();
   const curiosity = empty();
   const applicationResults = empty();
   const emailCards = empty();
@@ -168,6 +169,7 @@ export function proactivePublishingCostsView(
     renewal: renewals,
     'weekly-review': weeklyReviews,
     'weekly-renewal-lead': weekdayRenewals,
+    'school-care-lead': schoolCareLeads,
     curiosity,
     'application-confirmation-result': applicationResults,
     'generated-email-card': emailCards,
@@ -212,8 +214,14 @@ export function proactivePublishingCostsView(
         totals.provenZero++;
         // Only the publisher's no-call evidence carries through to a verified saved
         // child. A priced call (even one billed at zero) cannot establish this.
-        if (publication.kind === 'morning-briefing') {
-          for (const key of publication.verifiedMorningKeys ?? []) {
+        // These cohorts have independent delivery readers. Their cost keys
+        // may qualify a saved claim but cannot create one.
+        if (publication.kind === 'morning-briefing' || publication.kind === 'school-care-lead') {
+          const verified =
+            publication.kind === 'school-care-lead'
+              ? publication.cardKeys
+              : (publication.verifiedMorningKeys ?? []);
+          for (const key of verified) {
             if (sharedKeys.has(key)) withoutDispatch.add(key);
           }
         }
@@ -279,6 +287,7 @@ export function proactivePublishingCostsView(
     renewals,
     weeklyReviews,
     weekdayRenewals,
+    schoolCareLeads,
     curiosity,
     applicationResults,
     emailCards,

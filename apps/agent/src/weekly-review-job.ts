@@ -1256,6 +1256,7 @@ async function runWeeklyReview(
                     task,
                     candidates: draft.schoolLeadCandidates,
                     combined: !lead,
+                    ...(lead ? { noModelLeadDays: leadDays } : {}),
                   },
                 }
               : {}),

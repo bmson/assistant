@@ -56,6 +56,7 @@ import {
   firestorePulseCardRatings,
   firestoreSavedCostCardClaims,
   firestoreSavedPulseDeliveryClaims,
+  type InstallationStore,
   prepareRestoredHouseholdCalendarConsent as prepareFirestoreCalendarConsent,
   readFirestoreSavedBriefing,
 } from '@assistant/firestore';
@@ -115,6 +116,114 @@ const event = (calendarId: string, summary: string, start: string, end: string, 
   blocksTime: false,
   location: '',
 });
+
+async function schoolCareCosts(store: InstallationStore, ownerId: string, asOf: Date) {
+  const [supplement, publications] = await Promise.all([
+    firestoreSavedCostCardClaims(store)(ownerId, asOf),
+    firestoreBriefingCostPublications(store)(ownerId, asOf),
+  ]);
+  if (!supplement.school) throw new Error('Missing school cost claims');
+  return {
+    leads: publications.filter(({ kind }) => kind === 'school-care-lead'),
+    costs: proactivePublishingCostsView(supplement.school, publications),
+  };
+}
+
+async function checkLeadCostEvidence(
+  store: InstallationStore,
+  ownerId: string,
+  asOf: Date,
+  messageId: string,
+  taskId: string,
+  closureCount: number,
+) {
+  const read = () => schoolCareCosts(store, ownerId, asOf);
+  const taskRef = store.doc('tasks', taskId);
+  const task = (await taskRef.get()).data();
+  if (!task) throw new Error('Missing persisted care task');
+  expect(task).toMatchObject({ id: taskId, agentId: ownerId, status: 'done' });
+  const verified = await read();
+  expect(verified.leads).toMatchObject([
+    {
+      taskId,
+      messageId,
+      publicationKey: `school-care-lead:${task.externalEventId}`,
+      canonicalPublication: true,
+      taskDone: true,
+      noModelDispatch: true,
+      events: [],
+      attempts: [],
+    },
+  ]);
+  const keys = verified.leads[0]?.cardKeys ?? [];
+  expect(new Set(keys).size).toBe(closureCount + 1);
+  expect(keys).toHaveLength(closureCount + 1);
+  expect(verified.costs).toMatchObject({
+    schoolCareLeads: { saved: 1, known: 1, provenZero: 1, unknown: 0 },
+    weeklyReviews: { saved: 0 },
+    byKind: [
+      { label: 'School break coverage', saved: 1, shared: 1, unknown: 0 },
+      { label: 'School closure leads', saved: closureCount, shared: closureCount, unknown: 0 },
+    ],
+    sharedWithoutDispatch: [
+      { label: 'School break coverage', saved: 1, covered: 1 },
+      { label: 'School closure leads', saved: closureCount, covered: closureCount },
+    ],
+  });
+  expect((await schoolCareCosts(store, randomUUID(), asOf)).leads).toEqual([]);
+
+  const bindingRef = store.doc('pulseCardRatings', messageId);
+  const binding = (await bindingRef.get()).data();
+  if (!binding) throw new Error('Missing private school publication proof');
+  const { schoolCarePublicationDigest, ...legacy } = binding;
+  expect(schoolCarePublicationDigest).toMatch(/^[a-f0-9]{64}$/u);
+  try {
+    for (const altered of [legacy, { ...legacy, schoolCarePublicationDigest: '0'.repeat(64) }]) {
+      await bindingRef.set(altered);
+      const unpriced = await read();
+      expect(unpriced.leads).toEqual([]);
+      expect(unpriced.costs).toMatchObject({
+        schoolCareLeads: { saved: 0, provenZero: 0 },
+        sharedWithoutDispatch: [],
+        byKind: [
+          { label: 'School break coverage', saved: 1, shared: 0, unknown: 1 },
+          { label: 'School closure leads', saved: closureCount, shared: 0, unknown: closureCount },
+        ],
+      });
+    }
+  } finally {
+    await bindingRef.set(binding);
+  }
+  try {
+    for (const change of [
+      { status: 'running' },
+      { agentId: randomUUID() },
+      { externalEventId: 'schedule:other:2026-11-09T16:00:00.000Z' },
+    ]) {
+      await taskRef.set({ ...task, ...change });
+      expect((await read()).leads).toEqual([]);
+    }
+  } finally {
+    await taskRef.set(task);
+  }
+  const id = randomUUID();
+  const call = store.doc('modelCalls', id);
+  try {
+    await call.create({ id, taskId: randomUUID() });
+    expect(await read()).toEqual(verified);
+    await call.update({ taskId });
+    const disputed = await read();
+    expect(disputed.leads).toMatchObject([{ taskId, modelCallObserved: true }]);
+    expect(disputed.costs).toMatchObject({
+      schoolCareLeads: { saved: 1, known: 0, provenZero: 0, unknown: 1 },
+      sharedWithoutDispatch: [],
+      byKind: verified.costs.byKind,
+    });
+  } finally {
+    await call.delete();
+  }
+  expect(await read()).toEqual(verified);
+}
 
 for (const driver of ['PostgreSQL', 'Firestore'] as const) {
   it
@@ -1937,20 +2046,13 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 leadClaims,
               );
               expect((await costCards(ownerId, new Date(+leadAt + 86_400_001))).school).toEqual([]);
-              const publications = await firestoreBriefingCostPublications(actualStore)(
+              await checkLeadCostEvidence(
+                actualStore,
                 ownerId,
                 afterLead,
-              );
-              expect(proactivePublishingCostsView(leadClaims, publications).byKind).toEqual(
-                expect.arrayContaining([
-                  { label: 'School break coverage', saved: 1, shared: 0, unknown: 1 },
-                  {
-                    label: 'School closure leads',
-                    saved: dates.length,
-                    shared: 0,
-                    unknown: dates.length,
-                  },
-                ]),
+                leadGap.messageId,
+                leadTask.id,
+                dates.length,
               );
               const choice = {
                 verdict: 'not_useful' as const,
@@ -1995,7 +2097,11 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               await copy.create({ ...original, id: copyId });
               try {
                 expect((await costCards(ownerId, afterLead)).school).toEqual(leadClaims);
+                const copied = await schoolCareCosts(actualStore, ownerId, afterLead);
+                expect(copied.leads).toMatchObject([{ messageId: leadGap.messageId }]);
+                expect(copied.costs.schoolCareLeads).toMatchObject({ saved: 1, provenZero: 1 });
                 await messageRef.update({ hiddenAt: afterLead });
+                expect((await schoolCareCosts(actualStore, ownerId, afterLead)).leads).toEqual([]);
                 expect(await readClosures()).toBeUndefined();
                 expect((await costCards(ownerId, afterLead)).school).toEqual([]);
               } finally {
@@ -2013,6 +2119,16 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 expect(await readClosures()).toEqual({
                   ...closureCount,
                   delivered: dates.length - 1,
+                });
+                const partial = await schoolCareCosts(actualStore, ownerId, afterLead);
+                const keys = partial.leads[0]?.cardKeys ?? [];
+                expect(keys).toHaveLength(dates.length);
+                expect(keys).not.toContain(`school-closure:${closureKey}`);
+                expect(keys).toContain(leadGap.cardId);
+                expect(partial.costs.sharedWithoutDispatch).toContainEqual({
+                  label: 'School closure leads',
+                  saved: dates.length - 1,
+                  covered: dates.length - 1,
                 });
               } finally {
                 await closureReceipt.set(witness);
@@ -2107,12 +2223,27 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               expect(await readCursor(reminderReceipt)).toBe(followUp?.id);
               if (!followUp || !message) throw new Error('Missing saved school-break messages');
               expect(await gapClaims(afterReminder)).toEqual([expectedGapClaim(fridayReminderKey)]);
-              if (costCards) {
+              if (costCards && actualStore) {
                 const reminderClaims = (await costCards(ownerId, afterReminder)).school;
                 expect(reminderClaims).toEqual([expectedGapClaim(fridayReminderKey)]);
                 expect(proactivePublishingCostsView(reminderClaims ?? [], []).byKind).toEqual([
                   { label: 'School break coverage', saved: 1, shared: 0, unknown: 1 },
                 ]);
+                const { leads, costs } = await schoolCareCosts(actualStore, ownerId, afterReminder);
+                expect(leads).toMatchObject([
+                  {
+                    taskId: reminderRun.task.id,
+                    messageId: followUp.id,
+                    cardKeys: [`break-coverage:${fridayReminderKey}`],
+                    taskDone: true,
+                    noModelDispatch: true,
+                  },
+                ]);
+                expect(costs).toMatchObject({
+                  schoolCareLeads: { saved: 1, known: 1, provenZero: 1, unknown: 0 },
+                  byKind: [{ label: 'School break coverage', saved: 1, shared: 1, unknown: 0 }],
+                  sharedWithoutDispatch: [{ label: 'School break coverage', saved: 1, covered: 1 }],
+                });
               }
               expect(
                 (await savedPulseDeliveriesView(deliveries, ownerId, afterReminder)).byKind,
@@ -2141,7 +2272,12 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               };
               await rewriteReceipt(message.id);
               expect(await gapClaims(afterReminder)).toEqual([]);
-              if (costCards) expect((await costCards(ownerId, afterReminder)).school).toEqual([]);
+              if (costCards && actualStore) {
+                expect((await costCards(ownerId, afterReminder)).school).toEqual([]);
+                expect((await schoolCareCosts(actualStore, ownerId, afterReminder)).leads).toEqual(
+                  [],
+                );
+              }
               if (ratings && leadGap) {
                 expect(
                   await ratings.rating({
@@ -2167,6 +2303,14 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
             }
             await reminderRun.executor.weeklyReviewJob?.(reminderRun.task);
             expect(await readReminder()).toEqual(reminder);
+            if (actualStore) {
+              const expected = leadCase === 'timely-covered' ? 0 : 1;
+              const replayed = await schoolCareCosts(actualStore, ownerId, afterReminder);
+              expect(replayed.costs.schoolCareLeads).toMatchObject({
+                saved: expected,
+                provenZero: expected,
+              });
+            }
             await runCareLead(new Date(+reminderAt + day));
             expect((await readReminder()).summaries).toEqual(reminder.summaries);
             expect(await readLead()).toMatchObject({ summaries: lead.summaries });

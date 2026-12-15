@@ -81,6 +81,7 @@ export interface ProactiveCostPublication {
     | 'pulse-execution'
     | 'weekly-review'
     | 'weekly-renewal-lead'
+    | 'school-care-lead'
     | 'renewal'
     | 'application-confirmation-result'
     | 'curiosity';
@@ -307,7 +308,8 @@ export type BriefingCostPublication = ProactiveCostPublication & {
     | 'evening-look-ahead'
     | 'evening-weather'
     | 'weekly-review'
-    | 'weekly-renewal-lead';
+    | 'weekly-renewal-lead'
+    | 'school-care-lead';
 };
 
 export type ReadBriefingCostPublications = (
