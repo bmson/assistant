@@ -62,12 +62,13 @@ struct PhoneHealthView: View {
                     .foregroundStyle(.secondary)
             }
         case .summary(let observation):
-            Text(observation.availableAt.formatted(
-                Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: timeZone)
-            ))
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            summaryRows(observation.summary)
+            let updated = observation.availableAt.formatted(
+                Date.FormatStyle(date: .abbreviated, time: .standard, timeZone: timeZone)
+            )
+            Text("Updated \(updated)")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            summaryRows(observation)
         }
 
         if settings.isEnabled(kind) || status == .requesting {
@@ -82,14 +83,25 @@ struct PhoneHealthView: View {
         }
     }
 
-    @ViewBuilder private func summaryRows(_ summary: PhoneHealthSummary) -> some View {
-        switch summary {
+    @ViewBuilder private func summaryRows(_ observation: PhoneHealthObservation) -> some View {
+        switch observation.summary {
         case .sleep(let sleep):
             Text("Sleep start \(time(sleep.window.start))")
             Text("Sleep end \(time(sleep.window.end))")
-            if let wake = sleep.estimatedWake {
-                Text("Estimated wake \(time(wake))")
+            let day = PhoneHealthDay(at: observation.availableAt, timeZone: timeZone)
+            if let timing = observation.wakeTiming(on: day) {
+                Text("Estimated wake \(wakeTime(timing.estimate))")
                     .accessibilityIdentifier("phone-health.estimated-wake")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(timing.knownByCutoff ? "Known by 07:00" : "Known after 07:00")
+                        .accessibilityIdentifier("phone-health.cutoff")
+                    Text("First available \(wakeTime(timing.firstAvailableAt))")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("phone-health.first-available")
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .contain)
             } else {
                 Text("Wake time unavailable")
             }
@@ -99,6 +111,14 @@ struct PhoneHealthView: View {
             Text(count == 1 ? "1 workout" : "\(count) workouts")
             Text("\(Int((duration / 60).rounded())) min total")
         }
+    }
+
+    private func wakeTime(_ date: Date) -> String {
+        // The offset distinguishes repeated local times when daylight saving ends.
+        let style = Date.FormatStyle(date: .omitted, time: .standard, timeZone: timeZone)
+            .timeZone(.localizedGMT(.long))
+        return date.formatted(date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1) == 0
+            ? style : style.secondFraction(.fractional(3)))
     }
 
     private func time(_ date: Date) -> String {

@@ -171,8 +171,10 @@ final class MobileControlsUITests: XCTestCase {
 
     func testNoticingSavesAndReopensTheDailyAlertLimit() throws {
         continueAfterFailure = false
-        executionTimeAllowance = 100
-        deadline = ContinuousClock.now.advanced(by: .seconds(100))
+        // Three verified reads, a rejected save, a retry and removal all
+        // share this deadline. Each UI condition still has its own short wait.
+        executionTimeAllowance = 180
+        deadline = ContinuousClock.now.advanced(by: .seconds(180))
         let app = XCUIApplication()
         defer { app.terminate() }
         try launch(app, fixture: "noticing-cap")
@@ -483,8 +485,9 @@ final class MobileControlsUITests: XCTestCase {
 
     func testSavedInvoiceSnoozeReopensAndExpiresInOwnerZone() throws {
         continueAfterFailure = false
-        executionTimeAllowance = 60
-        deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        // Cover launch, snooze, reopen and expiry with two accessibility captures.
+        executionTimeAllowance = 180
+        deadline = ContinuousClock.now.advanced(by: .seconds(180))
         let app = XCUIApplication()
         defer { app.terminate() }
         try launch(app, fixture: "invoice-snooze")

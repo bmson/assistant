@@ -73,13 +73,18 @@ async function sharingStatus(ownerId: string) {
   try {
     const sharing = await householdCalendarConsentRuntime(ownerId);
     if (!sharing) return {};
-    const { grant, agenda, briefing } = await sharing.ownerSettings();
+    const { grant, agenda, briefing, coverage } = await sharing.ownerSettings();
     const status = (entry: typeof grant) => ({
       state: entry?.visibility ?? 'off',
       calendar: entry?.label ?? null,
     });
     return {
-      participantSharing: { ...status(grant), agenda: status(agenda), briefing: status(briefing) },
+      participantSharing: {
+        ...status(grant),
+        agenda: status(agenda),
+        briefing: status(briefing),
+        coverage: status(coverage),
+      },
     };
   } catch {
     return { participantSharing: { state: 'unavailable' } };
