@@ -293,3 +293,5 @@ G2 restricts restored Live Activity labels and details to known status copy and 
 D1 gives the next Morning thank-you slot to the confirmed People-note arrival closest to expiry. The following morning can still surface the newer eligible note.
 
 G2 keeps Calendar provider errors out of agenda, booking reconciliation and Pulse logs. The regression supplies a synthetic provider failure and verifies the saved briefing, presentation inputs and diagnostics.
+
+G2 uses a generic title for Calendar conflict pushes, including retries from previously saved outbox rows. The delivery cutoff remains in force.
