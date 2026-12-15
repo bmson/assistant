@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   buildReconnectBatch,
   CADENCE_MAIL_LIMIT,
@@ -37,7 +38,6 @@ import {
   weeklyReconnectCapacity,
   weeklyReconnectDispositionCounts,
   weeklyReconnectNeedsEvidence,
-  weeklyReconnectPublicationDigest,
   weeklyReconnectState,
   weeklyReconnectView,
   withdrawRelationshipEncounter,
@@ -136,6 +136,37 @@ async function readWeeklyReconnectCandidateEvidence(
     },
     { readOnly: true },
   );
+}
+
+/** Bind the scheduled writer to the immutable saved slice. Owner decisions may change later. */
+function weeklyReconnectPublicationDigest(
+  agentId: string,
+  consentVersion: number,
+  taskId: string,
+  batch: NonNullable<WeeklyReconnectState['batch']>,
+) {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        agentId,
+        consentVersion,
+        taskId,
+        batch.week,
+        batch.occurrenceId,
+        batch.asOf,
+        [batch.coverage.email, batch.coverage.calendar, batch.coverage.message],
+        batch.suggestions.map((row) => [
+          row.personId,
+          row.elapsedDays,
+          row.reconnectEveryDays,
+          row.sourceRef,
+          row.sourceKind ?? 'email',
+          row.occurredAt,
+          row.ownerReported ?? false,
+        ]),
+      ]),
+    )
+    .digest('hex');
 }
 
 async function verifiedReconnectNoModelDispatch(

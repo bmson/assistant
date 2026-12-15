@@ -373,6 +373,20 @@ for (const driver of ['postgres', 'firestore'] as const) {
             await hidden.update({ hiddenAt: activityAt });
             expect(await readCost()).toBeUndefined();
             await hidden.update({ hiddenAt: null });
+            const ownerRef = store.doc('agents', agentId);
+            const witness = state.batch.noModelDispatch;
+            if (!witness) throw new Error('Missing Reconnect model dispatch evidence');
+            for (const invalid of [
+              null,
+              { ...witness, digest: '0'.repeat(64) },
+              { ...witness, taskId: randomUUID() },
+            ]) {
+              await ownerRef.update({ 'weeklyReconnect.batch.noModelDispatch': invalid });
+              expect(await readCost()).toBeUndefined();
+              expect((await readActivity())?.saved).toBe(3);
+            }
+            await ownerRef.update({ 'weeklyReconnect.batch.noModelDispatch': witness });
+            expect(await readCost()).toBe(0);
             const call = store.doc('modelCalls', 'reconnect-contradiction');
             await call.set({ id: 'reconnect-contradiction', taskId: 'other-synthetic-task' });
             expect(await readCost()).toBe(0);
