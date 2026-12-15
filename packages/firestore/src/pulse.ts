@@ -20,6 +20,7 @@ import {
   isLeaveTripOccurrence,
   isPulseKindDisabled,
   isPulseRatingCard,
+  leaveByNoModelDispatchWitness,
   leaveTripAdmissionCurrent,
   leaveTripMomentPrefix,
   leaveTripPhonePublicationWitness,
@@ -1180,6 +1181,9 @@ export class FirestorePulseRepository implements PulseRepository {
           ...extraParts,
           ...(monthlyRatings?.parts ?? []),
           ...(publishedTrip ? [leaveTripPhonePublicationWitness(publishedTrip)] : []),
+          ...(publishedTrip && !input.taskId && input.leaveTripSource?.modelDispatch === 'none'
+            ? [leaveByNoModelDispatchWitness(input.moment.key, input.now)]
+            : []),
           ...(renewalWitness ? [renewalWitness] : []),
           ...(resolutionPart ? [resolutionPart] : []),
           ...(suggestion

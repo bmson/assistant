@@ -1396,6 +1396,37 @@ it('renders proven zero and separately retains curiosity questions without task 
   expect(html).toContain('1 with no model dispatch');
 });
 
+it('separates publishing model costs from Maps and phone delivery', async () => {
+  const { proactivePublishingCostsView } = await vi.importActual<
+    typeof import('@assistant/application/tasks')
+  >('@assistant/application/tasks');
+  const { ProactivePublishingCosts } = await import('./tasks/proactive-publications');
+  const costs = proactivePublishingCostsView(
+    [],
+    [true, false].map((noModelDispatch, i) => ({
+      kind: 'leave-by' as const,
+      publicationKey: 'leave-by:' + i,
+      messageId: 'saved-' + i,
+      taskId: null,
+      cardKeys: [],
+      canonicalPublication: true,
+      taskDone: true,
+      noModelDispatch,
+      events: [],
+      attempts: [],
+    })),
+  );
+  const html = renderToString(<ProactivePublishingCosts publishingCosts={costs} />).replaceAll(
+    '<!-- -->',
+    '',
+  );
+  expect(html).toContain(
+    'Leave-by alerts</th><td>2</td><td>1</td><td>0</td><td>1</td><td>$0.000000',
+  );
+  expect(html).toContain('1 with no model dispatch');
+  expect(html).toContain('Maps and phone delivery are excluded');
+});
+
 it('shows recovery model cost separately for verified zero and missing evidence', async () => {
   const { proactivePublishingCostsView } = await vi.importActual<
     typeof import('@assistant/application/tasks')

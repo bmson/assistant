@@ -126,7 +126,34 @@ export type GeneratedMailCardCostPublication = Omit<
   messageId: null;
   cardId: string;
 };
+export type LeaveByCostPublication = Omit<RecoveryCostPublication, 'kind'> & {
+  kind: 'leave-by';
+};
+
+const leaveByWitnessPart = 'data-leave-by-no-model-dispatch';
+
+export function leaveByNoModelDispatchWitness(momentKey: string, publishedAt: Date) {
+  return { type: leaveByWitnessPart, data: { momentKey, publishedAtMs: +publishedAt } };
+}
+
+// A historical taskless notice is still a delivery. Absence of a model ledger
+// entry alone cannot establish how the original alert was composed.
+export function hasLeaveByNoModelDispatchWitness(
+  parts: unknown,
+  momentKey: string,
+  publishedAt: Date,
+) {
+  if (!Array.isArray(parts)) return false;
+  const rows = parts.filter((part) => part?.type === leaveByWitnessPart);
+  return (
+    rows.length === 1 &&
+    rows[0].data?.momentKey === momentKey &&
+    rows[0].data?.publishedAtMs === +publishedAt
+  );
+}
+
 export type ProactivePublishingCostEvidence =
+  | LeaveByCostPublication
   | ProactiveCostPublication
   | RecoveryCostPublication
   | GeneratedMailCardCostPublication;

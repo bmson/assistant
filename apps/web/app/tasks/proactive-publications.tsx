@@ -56,6 +56,11 @@ export function ProactivePublishingCosts({
           ...publishingCosts.catchUp,
         },
         {
+          label: 'Leave-by alerts',
+          summary: 'leave-by alert',
+          ...publishingCosts.leaveBy,
+        },
+        {
           label: 'Watchdog alerts',
           summary: 'watchdog alert',
           ...publishingCosts.watchdog,
@@ -91,6 +96,8 @@ export function ProactivePublishingCosts({
             Recorded model costs for saved publications in the last 24 hours. When multiple cards
             share an operation, its cost belongs to the whole publication. Card shares stay
             unpriced. Pulse review amounts cover the whole execution.
+            {publishingCosts.leaveBy.saved > 0 &&
+              ' Leave-by costs cover the alert text only. Maps and phone delivery are excluded.'}
           </p>
           {missingKinds.map((kind) => (
             <p key={kind} className="mt-1 text-sm text-muted">

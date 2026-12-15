@@ -296,6 +296,7 @@ export async function runLeaveTripWake(
       },
       moment: { kind: 'leave-by', key, summary: truncateAtBoundary(summary, 400) },
       leaveTripSource: {
+        modelDispatch: 'none',
         revision: claimed.revision,
         leaveBy,
         durationSeconds,
