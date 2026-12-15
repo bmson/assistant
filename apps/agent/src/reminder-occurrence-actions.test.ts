@@ -226,6 +226,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
           await expect(repository.rating(target)).resolves.toMatchObject({
             receipt: { verdict: null, revision: 0 },
           });
+          const deliveredAt = now;
+          at(new Date(+deliveredAt + 10));
           const [rated, repeat] = await Promise.all([
             repository.rating(target, notUseful),
             repository.rating(target, notUseful),
@@ -243,6 +245,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
             repository.rating({ ...target, agentId: randomUUID() }, notUseful),
           ).resolves.toBeNull();
           const readRatings = firestorePulseCardRatings(store);
+          expect(await pulseCardRatingsView(readRatings, owner, now)).toContainEqual({
+            label: 'Scheduled reminders',
+            eligible: 1,
+            rated: 0,
+            useful: 0,
+          });
           expect(await pulseCardRatingsView(readRatings, owner, new Date(+now + 1))).toContainEqual(
             {
               label: 'Scheduled reminders',
@@ -251,6 +259,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
               useful: 0,
             },
           );
+
+          at(deliveredAt);
 
           // A similarly shaped message or a binding copied to an unrelated ID has no delivery.
           const decoy = randomUUID();

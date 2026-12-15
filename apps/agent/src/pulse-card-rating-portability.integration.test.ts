@@ -8,6 +8,7 @@ import {
   createPostgresPulseCardRatingRepository,
   postgresPulseCardRatings,
   proactiveMoments,
+  pulseCardRatings,
   pulseMailFeedback,
 } from '@assistant/db';
 import { exportWorkspaceSnapshot } from '@assistant/db/workspace-migration';
@@ -28,6 +29,7 @@ import {
   persistNextPulseMoment,
   postgresPulseRepository,
 } from '../../../packages/core/src/proactive/pulse.js';
+import { decodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
@@ -195,12 +197,39 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         receipt: { verdict: 'useful', revision: 3 },
       });
       expect(await restored.rating(target, choice)).toMatchObject({ conflict: true });
-      expect(await firestorePulseCardRatings(destination)(range)).toEqual([
-        { kind: 'event-lead', verdict: 'useful' },
-      ]);
-      expect(await postgresPulseCardRatings(source.db)(range)).toEqual([
-        { kind: 'event-lead', verdict: 'useful' },
-      ]);
+      const [pgVote] = await source.db
+        .select({ ratedAt: pulseCardRatings.ratedAt })
+        .from(pulseCardRatings)
+        .where(eq(pulseCardRatings.messageId, target.messageId));
+      const fsVote = decodeRecord<{ ratedAt: Date }>(
+        (await destination.doc('pulseCardRatings', target.messageId).get()).data(),
+      );
+      for (const [read, ratedAt] of [
+        [postgresPulseCardRatings(source.db), pgVote?.ratedAt],
+        [firestorePulseCardRatings(destination), fsVote?.ratedAt],
+      ] as const) {
+        if (!ratedAt) throw new Error('Missing latest vote time');
+        // A historical read cannot recover the overwritten vote from the latest receipt.
+        expect(await read({ ...range, until: ratedAt })).toEqual([
+          { kind: 'event-lead', verdict: null },
+        ]);
+        expect(await read({ ...range, until: new Date(+ratedAt + 1) })).toEqual([
+          { kind: 'event-lead', verdict: 'useful' },
+        ]);
+      }
+
+      const backdatedAt = new Date(+deliveredAt - 1);
+      await source.db
+        .update(pulseCardRatings)
+        .set({ ratedAt: backdatedAt })
+        .where(eq(pulseCardRatings.messageId, target.messageId));
+      await destination.doc('pulseCardRatings', target.messageId).update({ ratedAt: backdatedAt });
+      for (const read of [
+        postgresPulseCardRatings(source.db),
+        firestorePulseCardRatings(destination),
+      ])
+        expect(await read(range)).toEqual([{ kind: 'event-lead', verdict: null }]);
+
       expect(
         await firestorePulseCardRatings(destination)({ ...range, until: deliveredAt }),
       ).toEqual([]);

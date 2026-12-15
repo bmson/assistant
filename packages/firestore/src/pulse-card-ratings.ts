@@ -1,6 +1,5 @@
 import {
   commitmentSnoozeReceiptId,
-  isPulseCardVerdict,
   isPulseMailFeedbackReason,
   isReasonedCalendarPulseKind,
   isScheduledCardRatingSource,
@@ -11,6 +10,7 @@ import {
   type PulseCardRatingRepository,
   type PulseCardRatingTarget,
   planPulseCardRatingWithReason,
+  pulseCardVerdictAt,
   pulseMailSource,
   type ReadPulseCardRatings,
   type Records,
@@ -231,14 +231,9 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             return cards.flatMap(({ card, kind, snoozedAt }) => {
               if (source && kind === newsDigestKind) return [];
               const chatId = message.conversationId;
-              if (
-                source !== 'morning-stack' ||
-                (card.ratedAt instanceof Date &&
-                  +card.ratedAt >= +message.createdAt &&
-                  +card.ratedAt < +until &&
-                  isPulseCardVerdict(card.verdict))
-              )
-                return [{ chatId, feedback: { kind, verdict: card.verdict } }];
+              const verdict = pulseCardVerdictAt(card, message.createdAt, until);
+              if (source !== 'morning-stack' || verdict !== null)
+                return [{ chatId, feedback: { kind, verdict } }];
               if (snoozedAt !== undefined && snoozedAt >= +message.createdAt && snoozedAt < +until)
                 return [{ chatId, feedback: { kind, verdict: null, snoozed: true as const } }];
               return [];
@@ -267,7 +262,10 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
         const visible = deliveries.filter(({ message }) => owned.has(message.conversationId));
         if (source !== 'pulse')
           return [
-            ...visible.map(({ rating, kind }) => ({ kind, verdict: rating.verdict })),
+            ...visible.map(({ rating, kind }) => ({
+              kind,
+              verdict: pulseCardVerdictAt(rating, rating.deliveredAt, until),
+            })),
             ...scheduledFeedback.flatMap(({ chatId, feedback }) =>
               owned.has(chatId) ? [feedback] : [],
             ),
