@@ -294,29 +294,8 @@ final class LiveActivityManager {
     /// A concise, non-sensitive activity description that is safe to show in
     /// both the system Live Activity and the in-app activity crown.
     nonisolated static func safeDetail(for thought: AssistantThought, proposed detail: String) -> String {
-        switch thought.tone {
-        case .thinking:
-            return "Preparing a response"
-        case .waiting:
-            if thought == .replyUnavailable { return detail }
-            if detail == "This task needs attention. Open the chat for details." { return detail }
-            return "A decision is ready to review"
-        case .done:
-            return "Your result is ready"
-        case .failed:
-            if thought == .stoppedByYou { return "You stopped this turn" }
-            if thought == .stopped, detail == "Task cancelled; external effects are not reversed" {
-                return detail
-            }
-            return "Open Assistant for details"
-        case .working:
-            if detail.range(of: #"^Step \d+$"#, options: .regularExpression) != nil {
-                return detail
-            }
-            if thought == .replying { return "Writing a response" }
-            if thought == .backgroundWork { return "Continuing in the background" }
-            return "Working on your request"
-        }
+        if thought == .replyUnavailable { return detail }
+        return thought.systemDisplayDetail(proposed: detail)
     }
 
 }

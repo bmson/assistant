@@ -287,3 +287,5 @@ E8 keeps restored reply-unavailable detail private on the lock screen and expand
 H2 counts a repeated renewal audit observation once. Equally recent conflicting revisions, orphan rollbacks and receipts from other attempts stay unresolved.
 
 H3 includes Weekly Review school changes and care gaps with saved, visible rows and source-bound delivery receipts. Hidden rows and copies cannot increase Activity counts.
+
+G2 restricts restored Live Activity labels and details to known status copy and bounded step counts. It preserves the pending approval indicator.
