@@ -179,6 +179,7 @@ export default async function TasksPage({
   const weekdayRenewalCandidates = proactivePublications?.weekdayRenewalCandidates;
   const monthlyRenewalCandidates = proactivePublications?.monthlyRenewalCandidates;
   const weeklyBirthdayShippingCandidates = proactivePublications?.weeklyBirthdayShippingCandidates;
+  const weeklyHolidayShippingCandidates = proactivePublications?.weeklyHolidayShippingCandidates;
   const weeklyOnCallCandidates = proactivePublications?.weeklyOnCallCandidates;
   const weeklySchoolCandidates = proactivePublications?.weeklySchoolCandidates;
   const weeklyReconnectCandidates = proactivePublications?.weeklyReconnectCandidates;
@@ -501,6 +502,22 @@ export default async function TasksPage({
                   No verified weekly birthday shipping candidate counts in the last 24 hours.
                 </p>
               )}
+            </section>
+          ) : null}
+          {showFirestoreActivity && weeklyHolidayShippingCandidates ? (
+            <section
+              aria-labelledby="weekly-holiday-shipping-candidates"
+              className="mt-4 border-t border-edge pt-4"
+            >
+              <h3 id="weekly-holiday-shipping-candidates" className="font-semibold text-strong">
+                Weekly holiday shipping
+              </h3>
+              <p className="mt-1 text-sm text-strong">
+                {weeklyHolidayShippingCandidates.produced} eligible ·{' '}
+                {weeklyHolidayShippingCandidates.produced -
+                  weeklyHolidayShippingCandidates.capacityHeld}{' '}
+                saved · {weeklyHolidayShippingCandidates.capacityHeld} held
+              </p>
             </section>
           ) : null}
           {showFirestoreActivity ? (

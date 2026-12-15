@@ -207,6 +207,7 @@ export function firestoreBriefingPublicationEvidence(
           'break-coverage': new Map(),
         };
         const shippingCounts = new Map<string, WeeklyCandidateCounts | null>();
+        const holidayCounts = new Map<string, WeeklyCandidateCounts | null>();
         const result = await Promise.all(
           candidates.map(async (message) => {
             const [chat, taskDoc] = await tx.getAll(
@@ -274,6 +275,22 @@ export function firestoreBriefingPublicationEvidence(
                 weekly.kind === 'weekly-review' && !task.parentTaskId && !task.conversationId
                   ? await savedWeeklyLogisticsKeys(tx, store, agentId, message, task.id)
                   : [];
+              if (includeActivityEvidence && weekly.kind === 'weekly-review') {
+                // Even a copy without the matching witness makes a publication
+                // ambiguous. A historical receipt alone cannot establish eligibility.
+                const holiday = weekly.holidayShippingCandidates;
+                holidayCounts.set(
+                  weekly.publicationKey,
+                  !holidayCounts.has(weekly.publicationKey) &&
+                    task.status === 'done' &&
+                    !task.parentTaskId &&
+                    !task.conversationId &&
+                    holiday?.messageId === message.id &&
+                    logisticsKeys.includes(holiday.momentKey)
+                    ? { produced: 1, capacityHeld: 0 }
+                    : null,
+                );
+              }
               const duty = weekly.onCallCandidates;
               const school = weekly.schoolCandidates;
               // Shared job costs follow the saved row receipts even on reviews
@@ -467,6 +484,8 @@ export function firestoreBriefingPublicationEvidence(
           weeklyRenewalCandidates: sumWeeklyCandidates(weeklyCounts),
           weekdayRenewalCandidates: sumWeeklyCandidates(weekdayRenewalCounts),
           weeklyBirthdayShippingCandidates: sumWeeklyCandidates(shippingCounts),
+          weeklyHolidayShippingCandidates:
+            holidayCounts.size === 1 ? sumWeeklyCandidates(holidayCounts) : null,
           weeklyOnCallCandidates: sumWeeklyCandidates(onCallCounts),
           weeklySchoolCandidates: {
             'school-day-change': sumWeeklyCandidates(schoolCounts['school-day-change']),
