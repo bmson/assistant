@@ -228,7 +228,11 @@ async function checkShipmentReporting(
   const publications = evidence.publications.filter((row) => row.messageId === messageId);
   expect(
     evidence.publications
-      .flatMap((row) => (row.verifiedMorningKeys ?? []).filter((key) => issued.includes(key)))
+      .flatMap((row) =>
+        row.kind === 'morning-briefing'
+          ? (row.verifiedMorningKeys ?? []).filter((key) => issued.includes(key))
+          : [],
+      )
       .sort(),
   ).toEqual(verified);
   if (!verified.length) return;
