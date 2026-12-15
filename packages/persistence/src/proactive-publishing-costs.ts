@@ -88,6 +88,8 @@ export interface ProactiveCostPublication {
   messageId: string;
   taskId: string;
   cardKeys: string[];
+  /** Ranked child occurrences independently matched to the saved Morning receipt. */
+  rankedCommitmentKeys?: string[];
   noModelDispatch: boolean;
   modelCallObserved?: true;
   canonicalPublication: boolean;

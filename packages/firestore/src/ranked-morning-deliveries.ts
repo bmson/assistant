@@ -12,6 +12,7 @@ import {
   ownerLocalDay,
   type PulseDeliveryClaim,
   type Records,
+  savedCommitmentCardBinding,
   savedMorningStackParts,
   scheduledBriefingIdentity,
   storedBirthdayGiftReference,
@@ -281,4 +282,31 @@ export async function readRankedMorningDeliveryClaims(
     })),
   );
   return [...claims.filter((claim) => claim !== null), ...invitations];
+}
+
+// A Morning card ID is a presentation key. Only the verified occurrence may
+// join the independent delivery cohort to this briefing's publishing costs.
+export async function rankedCommitmentCostKeys(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: RankedMorningMessage,
+) {
+  const stack = rankedMorningStack(message);
+  if (!stack) return [];
+  const cards = stack.cards.filter(
+    ({ id, category }) =>
+      category === 'commitment' &&
+      id.startsWith('morning-commitment:') &&
+      savedCommitmentCardBinding(message.parts, id) !== null,
+  );
+  if (!cards.length) return [];
+  const claims = await readRankedMorningDeliveryClaims(tx, store, agentId, message, {
+    ...stack,
+    cards,
+    invitationKeys: [],
+  });
+  return claims.flatMap(({ kind, hasSavedNotice, momentKey }) =>
+    kind === 'commitment-due' && hasSavedNotice ? [momentKey] : [],
+  );
 }

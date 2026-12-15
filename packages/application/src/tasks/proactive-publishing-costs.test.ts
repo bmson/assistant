@@ -566,3 +566,41 @@ it('counts only uniquely linked scheduled cards whose complete publisher made no
   ])
     expect(proactivePublishingCostsView([], rows).sharedWithoutDispatch).toEqual([]);
 });
+
+it('joins only verified ranked commitments to one publisher and never creates a delivery', () => {
+  const key = 'commitment-due:fixture:2027-01-22T20:00:00.000Z';
+  const due = { kind: 'commitment-due', momentKey: key, hasSavedNotice: true };
+  const witness = {
+    ...publication,
+    cardKeys: [],
+    rankedCommitmentKeys: [key],
+    noModelDispatch: true,
+  };
+  expect(proactivePublishingCostsView([], [witness]).byKind).toEqual([]);
+  expect(proactivePublishingCostsView([due], [{ ...publication, cardKeys: [key] }]).byKind).toEqual(
+    [{ label: 'Commitments due', saved: 1, shared: 0, unknown: 1 }],
+  );
+  expect(proactivePublishingCostsView([due, due], [witness, witness])).toMatchObject({
+    briefing: { saved: 1, provenZero: 1 },
+    sharedWithoutDispatch: [{ label: 'Commitments due', saved: 1, covered: 1 }],
+    byKind: [{ label: 'Commitments due', saved: 1, shared: 1, unknown: 0 }],
+  });
+  const event = {
+    id: 'priced',
+    reservationId: null,
+    usd: '0.000000',
+    evidence: { basis: 'provider_reported' as const },
+  };
+  for (const rows of [
+    [
+      witness,
+      { ...witness, publicationKey: 'briefing:other', taskId: 'other', messageId: 'other' },
+    ],
+    [{ ...witness, noModelDispatch: false, events: [event] }],
+    [{ ...witness, modelCallObserved: true as const }],
+    [{ ...witness, canonicalPublication: false }],
+    [{ ...witness, taskDone: false }],
+    [{ ...witness, rankedCommitmentKeys: [key + '-other'] }],
+  ])
+    expect(proactivePublishingCostsView([due], rows).sharedWithoutDispatch).toEqual([]);
+});

@@ -6,6 +6,7 @@ import {
 } from '@assistant/application/chat';
 import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import { profileMemoryCommands } from '@assistant/application/profile';
+import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { type ExecutorDeps, executeTask, runBriefing } from '@assistant/core';
 import {
@@ -48,6 +49,7 @@ import {
   FirestoreCommitmentMutationRepository,
   FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
+  firestoreBriefingCostPublications,
   firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
   setFirestoreSchoolDeadlinePreference,
@@ -1013,6 +1015,71 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           expect(await billLedger(invoiceKey)).toHaveLength(1);
           expect(await billLedger(firstKey)).toHaveLength(1);
 
+          if (store) {
+            const read = firestoreBriefingCostPublications(store);
+            const readClaims = firestoreSavedPulseDeliveryClaims(store);
+            const asOf = new Date(+clock + 1);
+            const report = async () => {
+              const publications = (await read(agentId, asOf)).filter(
+                ({ taskId }) => taskId === first.task.id,
+              );
+              const claims = (await readClaims(agentId, asOf)).filter(
+                ({ momentKey }) => momentKey === firstKey,
+              );
+              return {
+                publications,
+                claims,
+                costs: proactivePublishingCostsView(claims, publications),
+              };
+            };
+            const { publications, claims, costs } = await report();
+            expect(claims).toContainEqual({
+              kind: 'commitment-due',
+              momentKey: firstKey,
+              hasSavedNotice: true,
+            });
+            expect(publications).toHaveLength(1);
+            expect(publications[0]?.rankedCommitmentKeys).toEqual([firstKey]);
+            expect(costs.sharedWithoutDispatch).toEqual([]);
+            const message = store.doc('messages', first.receipt.messageId);
+            const parts = await partsFor(first.receipt.messageId);
+            if (!Array.isArray(parts)) throw new Error('Missing ranked commitment parts');
+            const part = parts.find((part) => part?.data?.id === morningPart?.id);
+            if (!part) throw new Error('Missing ranked commitment');
+            const ref = (
+              await store.collection('proactiveMoments').where('momentKey', '==', firstKey).get()
+            ).docs[0]?.ref;
+            const deliveredAt = (await billLedger(firstKey))[0]?.deliveredAt;
+            if (!ref || !deliveredAt) throw new Error('Missing exact delivery time');
+            try {
+              await ref.update({ deliveredAt: new Date(+deliveredAt + 1) });
+              expect((await report()).publications[0]?.rankedCommitmentKeys).toBeUndefined();
+              await ref.update({ deliveredAt });
+              await message.update(encodeRecord({ parts: [...parts, part] }));
+              expect((await report()).publications[0]?.rankedCommitmentKeys).toBeUndefined();
+              await message.update(
+                encodeRecord({
+                  parts: parts.map((p) =>
+                    p === part ? { ...p, data: { ...p.data, dueAt: clock.toISOString() } } : p,
+                  ),
+                }),
+              );
+              expect((await report()).publications[0]?.rankedCommitmentKeys).toBeUndefined();
+              await message.update(encodeRecord({ parts, hiddenAt: clock }));
+              expect((await report()).publications).toEqual([]);
+            } finally {
+              await ref.update({ deliveredAt });
+              await message.update(encodeRecord({ parts, hiddenAt: null }));
+            }
+            expect((await report()).costs.byKind).toEqual(costs.byKind);
+            expect(costs.byKind).toContainEqual({
+              label: 'Commitments due',
+              saved: 1,
+              shared: 1,
+              unknown: 0,
+            });
+          }
+
           // The next daily occurrence may publish the revised promise. The old
           // invoice, old nomination, and original due occurrence must stay quiet.
           const nextDeadline = new Date('2027-01-23T20:00:00Z');
@@ -1035,6 +1102,21 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           expect(await billLedger(invoiceKey)).toHaveLength(1);
           expect(await billLedger(firstKey)).toHaveLength(1);
           expect(await billLedger(nextKey)).toHaveLength(1);
+          if (store) {
+            // The two briefs are exactly 24 hours apart. At the next read the
+            // earlier publication has left the half-open Activity window.
+            const read = firestoreBriefingCostPublications(store);
+            const publications = await read(agentId, new Date(+clock + 1));
+            expect(publications.some((row) => row.taskId === first.task.id)).toBe(false);
+            const prior = await read(agentId, clock);
+            expect(prior.find((row) => row.taskId === first.task.id)?.rankedCommitmentKeys).toEqual(
+              [firstKey],
+            );
+            expect(prior.some((row) => row.taskId === next.task.id)).toBe(false);
+            expect(
+              publications.find((row) => row.taskId === next.task.id)?.rankedCommitmentKeys,
+            ).toEqual([nextKey]);
+          }
           console.log(
             'D14_SHARED_MORNING_READBACK',
             JSON.stringify({
