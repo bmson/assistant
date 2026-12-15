@@ -85,6 +85,7 @@ const workReference = z.discriminatedUnion('use', [
   readReference.extend({ use: z.literal('coverage'), work: workSelection, timeZone: z.string() }),
 ]);
 type WorkSelection = z.infer<typeof workSelection>;
+type ComparisonAuthority = { work: WorkSelection; expires: number };
 type BusyInterval = { start: string; end: string };
 
 export class HouseholdCalendarConsentError extends Error {}
@@ -161,9 +162,11 @@ export function createHouseholdCalendarConsentService(deps: {
       : null;
   }
 
-  const ensureCurrent = async (expected: HouseholdCalendarConsent) => {
+  const ensureCurrent = async (expected: HouseholdCalendarConsent, expires?: number) => {
     if ((await read())?.revision !== expected.revision)
       throw new HouseholdCalendarConsentError('Sharing changed. Open Settings again.');
+    if (expires !== undefined && expires <= +now())
+      throw new HouseholdCalendarConsentError('Sharing link expired.');
   };
   const participantState = async (cookie: string) => {
     const session = unseal('session', cookie, sessionSchema);
@@ -205,13 +208,13 @@ export function createHouseholdCalendarConsentService(deps: {
   async function provider(
     state: HouseholdCalendarConsent,
     participant: Participant,
-    work?: WorkSelection,
+    comparison?: ComparisonAuthority,
   ) {
     const authorize = async () => {
       await assertDistinctAccount(participant.subject, participant.email);
-      await ensureCurrent(state);
-      if (work && !(await workCurrent(work)))
+      if (comparison && !(await workCurrent(comparison.work)))
         throw new HouseholdCalendarConsentError('Work sharing changed.');
+      await ensureCurrent(state, comparison?.expires);
     };
     await authorize();
     const refreshToken = unseal('refresh', participant.sealedRefreshToken, z.string());
@@ -262,9 +265,9 @@ export function createHouseholdCalendarConsentService(deps: {
     participant: Participant,
     grant: Grant,
     window: CalendarWindow,
-    work?: WorkSelection,
+    comparison?: ComparisonAuthority,
   ) {
-    const call = await provider(state, participant, work);
+    const call = await provider(state, participant, comparison);
     const id = encodeURIComponent(grant.calendarId);
     const assertOwned = async () => {
       const ownership = calendarEntry.parse(
@@ -280,8 +283,8 @@ export function createHouseholdCalendarConsentService(deps: {
       grant.visibility === 'busy'
         ? await busyRows(call, grant.calendarId, window)
         : await titleRows(call, id, window);
-    if (work) await assertOwned();
-    await ensureCurrent(state);
+    if (comparison) await assertOwned();
+    await ensureCurrent(state, comparison?.expires);
     return { visibility: grant.visibility, rows };
   }
 
@@ -326,12 +329,14 @@ export function createHouseholdCalendarConsentService(deps: {
       return null;
     await assertDistinctAccount(participant.subject, participant.email);
     await ensureCurrent(state);
+    if (ref.expires <= +now()) return null;
     return {
       state,
       participant,
       grant,
       window: ref.window,
       work,
+      expires: ref.expires,
       timeZone: ref.use === 'coverage' ? ref.timeZone : undefined,
     };
   }
@@ -699,19 +704,19 @@ export function createHouseholdCalendarConsentService(deps: {
     async openConsumer(use: unknown, sealedReference: string) {
       const resolved = await resolveConsumer(use, sealedReference);
       if (!resolved) return { visibility: 'off' as const, rows: [] };
-      const { state, participant, grant, window, work } = resolved;
+      const { state, participant, grant, window, work, expires } = resolved;
       if (!work) return readGrant(state, participant, grant, window);
       if (!deps.readOwnerWorkBusy)
         throw new HouseholdCalendarConsentError('Work hours are unavailable.');
-      const assertSharing = () => ensureCurrent(state);
+      const assertSharing = () => ensureCurrent(state, expires);
       await assertSharing();
       const owner = await deps.readOwnerWorkBusy(work, window, assertSharing);
       const shared = owner.length
-        ? (await readGrant(state, participant, grant, window, work)).rows
+        ? (await readGrant(state, participant, grant, window, { work, expires })).rows
         : [];
       if (!(await workCurrent(work)))
         throw new HouseholdCalendarConsentError('Work sharing changed.');
-      await ensureCurrent(state);
+      await assertSharing();
       return {
         visibility: 'busy' as const,
         comparison: 'work' as const,

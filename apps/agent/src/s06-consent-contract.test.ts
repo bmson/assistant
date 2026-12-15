@@ -42,6 +42,10 @@ it('S06 companion opens only independently authorized Work and participant busy 
   const window = { timeMin: '2026-11-26T08:00:00.000Z', timeMax: '2026-11-27T08:00:00.000Z' };
   const overlap = { start: '2026-11-27T04:05:00.000Z', end: '2026-11-27T04:45:00.000Z' };
   let now = new Date(initialTime);
+  let expireDuring: 'owner roster' | 'participant busy' | 'participant final ownership' | null =
+    null;
+  let deadline = new Date(window.timeMax);
+
   let ownerState: GoogleCalendarConnectionState = {
     ...emptyGoogleCalendarConnection(ownerId),
     connection: {
@@ -75,6 +79,7 @@ it('S06 companion opens only independently authorized Work and participant busy 
   const picker = createGoogleHouseholdCalendarService(ownerRepository, () => ({
     async roster() {
       ownerReads.push('roster');
+      if (expireDuring === 'owner roster') now = deadline;
       return { complete: true, calendars: [work, unselected] };
     },
     async details() {
@@ -174,6 +179,8 @@ it('S06 companion opens only independently authorized Work and participant busy 
       }
       if (url.pathname.endsWith(`/calendarList/${calendarId}`)) {
         participantReads.push('ownership');
+        if (expireDuring === 'participant final ownership' && participantReads.includes('busy'))
+          now = deadline;
         return Response.json(participantSource);
       }
       if (url.pathname.endsWith('/freeBusy')) {
@@ -182,6 +189,7 @@ it('S06 companion opens only independently authorized Work and participant busy 
         expect(Date.parse(payload.timeMin)).toBe(Date.parse(window.timeMin));
         expect(Date.parse(payload.timeMax)).toBe(Date.parse(window.timeMax));
         participantReads.push('busy');
+        if (expireDuring === 'participant busy') now = deadline;
         return Response.json({
           calendars: {
             [calendarId]: {
@@ -269,6 +277,40 @@ it('S06 companion opens only independently authorized Work and participant busy 
   expect(await service.openConsumer('coverage', ref)).toEqual(off);
   now = new Date(initialTime);
   expect(await service.consumerActive('coverage', ref)).toBe(true);
+  for (const [stage, expectedOwner, expectedParticipant] of [
+    ['owner roster', ['roster'], []],
+    ['participant busy', ['roster', 'busy'], ['refresh', 'ownership', 'busy']],
+    [
+      'participant final ownership',
+      ['roster', 'busy'],
+      ['refresh', 'ownership', 'busy', 'ownership'],
+    ],
+  ] as const) {
+    now = new Date(initialTime);
+    expect(await service.consumerActive('coverage', ref)).toBe(true);
+    expireDuring = stage;
+    await expect(service.openConsumer('coverage', ref)).rejects.toThrow('Sharing link expired');
+    expect(ownerReads.splice(0)).toEqual(expectedOwner);
+    expect(participantReads.splice(0)).toEqual(expectedParticipant);
+    expect(await service.consumerActive('coverage', ref)).toBe(false);
+  }
+  expireDuring = null;
+  now = new Date(initialTime);
+  const briefingLink = await service.consumerLink('briefing', window, true);
+  if (!briefingLink) throw new Error('Missing scheduled caregiver comparison');
+  const briefingRef = new URL(briefingLink).searchParams.get('ref') ?? '';
+  deadline = new Date(+now + 48 * 3600_000);
+  now = new Date(+deadline - 1);
+  expect(await service.consumerActive('briefing', briefingRef)).toBe(true);
+  expireDuring = 'owner roster';
+  await expect(service.openConsumer('briefing', briefingRef)).rejects.toThrow(
+    'Sharing link expired',
+  );
+  expect(ownerReads.splice(0)).toEqual(['roster']);
+  expect(participantReads).toEqual([]);
+  expect(await service.consumerActive('briefing', briefingRef)).toBe(false);
+  expireDuring = null;
+  now = new Date(initialTime);
   await setGrant('off', 'coverage');
   expect(await service.consumerActive('coverage', ref)).toBe(false);
   expect(await service.openConsumer('coverage', ref)).toEqual(off);
