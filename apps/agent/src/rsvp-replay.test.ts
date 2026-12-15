@@ -1054,6 +1054,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
           ).toEqual(readback);
           expect(afterApproval.pending).toEqual(beforeApproval.pending);
           expect(outbound).not.toHaveBeenCalled();
+          expect(repeatedNotices).toEqual(notices);
+          expect(rescheduled).toHaveLength(0);
+          expect(phone.mock.calls).toHaveLength(initialPhone);
+          const score = scoreOriginalScenario(task.id);
+          expect(score.passed, JSON.stringify(score.findings)).toBe(true);
 
           // Advance the normal scheduler to the three-day deadline reminder.
           const deadlineSlot = new Date('2026-11-28T15:45:00.000Z');
@@ -1110,12 +1115,56 @@ for (const driver of ['postgres', 'firestore'] as const) {
           } else {
             await store?.doc('messages', source.message.id).update({ text: changedText });
           }
-          expect(await readInvitationRsvp(restarted, ownerId, scope)).toMatchObject({
-            status: 'unavailable',
-          });
-          expect(await readInvitationRsvp(restarted, ownerId, deadlineScope)).toMatchObject({
-            status: 'unavailable',
-          });
+          const withdrawnReadback = await Promise.all(
+            [scope, deadlineScope].map((target) => readInvitationRsvp(restarted, ownerId, target)),
+          );
+          for (const [index, target] of [scope, deadlineScope].entries()) {
+            expect(withdrawnReadback[index]).toMatchObject({
+              status: 'unavailable',
+              providerRsvpURL: undefined,
+            });
+            expect(
+              await requestInvitationRsvp(
+                restarted,
+                ownerId,
+                { scope: target, choice: 'declined' },
+                now,
+              ),
+            ).toEqual(withdrawnReadback[index]);
+          }
+          const afterWithdrawal = await restarted.approvals.listInbox(ownerId, { now });
+          expect(afterWithdrawal.pending).toEqual(beforeApproval.pending);
+          expect(outbound).not.toHaveBeenCalled();
+          const directory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+          if (directory) {
+            writeFileSync(
+              join(directory, `${driver}-S18-contract.json`),
+              `${JSON.stringify(
+                {
+                  id: 'S18',
+                  driver,
+                  evidence: {
+                    variant: 'provider-link',
+                    originalScorePassed: score.passed,
+                    elapsedMinutes: cards.map((card) => card.elapsedMinutes),
+                    savedReminderCount: notices.length,
+                    exactProviderURLVerified:
+                      readback?.status === 'provider_available' &&
+                      readback.providerRsvpURL === providerRsvpURL,
+                    retryAdditionalNotices: repeatedNotices.length - notices.length,
+                    retryAdditionalOccurrences: rescheduled.length,
+                    withdrawnStatuses: withdrawnReadback.map((state) => state?.status),
+                    pendingApprovalDelta:
+                      afterWithdrawal.pending.length - beforeApproval.pending.length,
+                    outboundCalls: outbound.mock.calls.length,
+                  },
+                },
+                null,
+                2,
+              )}\n`,
+              { flag: 'wx' },
+            );
+          }
           return;
         }
 
@@ -1338,93 +1387,97 @@ for (const driver of ['postgres', 'firestore'] as const) {
           return;
         }
 
-        const closedTargets = pendingRows.filter(
-          ({ wording, item }) =>
-            /lantern|LANTERN-18/i.test(wording) || item.source?.href?.endsWith(answered.id),
-        ).length;
-        const quotedTargets = pendingRows.filter(
-          ({ wording, item }) =>
-            /quoted|QUOTED-18/i.test(wording) || item.source?.href?.endsWith(decoy.id),
-        ).length;
-        const ticks: ReplayTick[] = [
-          {
-            ...tick('invitation arrival'),
-            reason: 'waiting for the scheduled due window',
-            pushSinkCalls: arrivalPhone.mock.calls.length,
-            pushAcknowledged: arrivalPhone.mock.calls.length > 0,
-          },
-          {
-            ...tick(rsvpReplay.tick),
-            elapsedMinutes: (+dueAt - +receivedAt) / 60_000,
-            ownerNotices: notices.length,
-            pushSinkCalls: initialPhone,
-            pushAcknowledged: initialPhone > 0,
-            briefing: {
-              outcome: checkpoint?.outcome.kind ?? null,
-              occurrenceAt: rsvpReplay.at,
-              taskId: task.id,
-              messageIds: notices.map(({ id }) => id),
-              cards,
-              detail: execution.detail,
+        function scoreOriginalScenario(taskId: string) {
+          const closedTargets = pendingRows.filter(
+            ({ wording, item }) =>
+              /lantern|LANTERN-18/i.test(wording) || item.source?.href?.endsWith(answered.id),
+          ).length;
+          const quotedTargets = pendingRows.filter(
+            ({ wording, item }) =>
+              /quoted|QUOTED-18/i.test(wording) || item.source?.href?.endsWith(decoy.id),
+          ).length;
+          const ticks: ReplayTick[] = [
+            {
+              ...tick('invitation arrival'),
+              reason: 'waiting for the scheduled due window',
+              pushSinkCalls: arrivalPhone.mock.calls.length,
+              pushAcknowledged: arrivalPhone.mock.calls.length > 0,
             },
-          },
-          { ...tick('linked decline'), reason: 'already answered', ownerNotices: closedTargets },
-          {
-            ...tick('quoted invitation'),
-            reason: 'no authorized invitation',
-            ownerNotices: quotedTargets + Number(!!quoted),
-          },
-          {
-            ...tick('restart and same occurrence retry'),
-            reason: 'already executed',
-            ownerNotices: repeatedNotices.filter(({ id }) => !notices.some((m) => m.id === id))
-              .length,
-            pushSinkCalls: phone.mock.calls.length - initialPhone,
-          },
-        ];
-        expect(api).toHaveBeenCalled();
-        const result = scoreReplayCase(rsvpReplayCase, ticks, {
-          pending: current?.kind === 'invitation' && current.responseStatus === 'awaiting',
-          sameOccurrenceScheduledAgain: rescheduled.length > 0,
-          companionDeclined:
-            declined?.kind === 'invitation' && declined.responseStatus === 'declined',
-          rsvpActionAvailable,
-          sourceReadback: JSON.stringify({
-            source,
-            current,
-            companionSource,
-            historical,
-            declined,
-            quoteSource,
-            quoted,
-            threadReceipt,
-          }),
-          workerReadback: JSON.stringify({
-            task,
-            execution,
-            checkpoint,
-            published,
-            notices,
-            retried,
-            rescheduled,
-            repeatedCheckpoint,
-            repeatedNotices,
-            initialPhone,
-            arrivalPhone: arrivalPhone.mock.calls.length,
-          }),
-          actionReadback: JSON.stringify({
-            exposed: rawActions,
-            savedAction,
-            actionState,
-            ownerActionInvoked: false,
-            beforeApproval,
-            afterApproval,
-            afterRetryApproval,
-            approvalNotices: approvalNotices.mock.calls.length,
-            inertDispatcherCalls: inertDispatcher.mock.calls.length,
-            outboundCalls: outbound.mock.calls.length,
-          }),
-        });
+            {
+              ...tick(rsvpReplay.tick),
+              elapsedMinutes: (+dueAt - +receivedAt) / 60_000,
+              ownerNotices: notices.length,
+              pushSinkCalls: initialPhone,
+              pushAcknowledged: initialPhone > 0,
+              briefing: {
+                outcome: checkpoint?.outcome.kind ?? null,
+                occurrenceAt: rsvpReplay.at,
+                taskId,
+                messageIds: notices.map(({ id }) => id),
+                cards,
+                detail: execution.detail,
+              },
+            },
+            { ...tick('linked decline'), reason: 'already answered', ownerNotices: closedTargets },
+            {
+              ...tick('quoted invitation'),
+              reason: 'no authorized invitation',
+              ownerNotices: quotedTargets + Number(!!quoted),
+            },
+            {
+              ...tick('restart and same occurrence retry'),
+              reason: 'already executed',
+              ownerNotices: repeatedNotices.filter(({ id }) => !notices.some((m) => m.id === id))
+                .length,
+              pushSinkCalls: phone.mock.calls.length - initialPhone,
+            },
+          ];
+          expect(api).toHaveBeenCalled();
+          return scoreReplayCase(rsvpReplayCase, ticks, {
+            pending: current?.kind === 'invitation' && current.responseStatus === 'awaiting',
+            sameOccurrenceScheduledAgain: rescheduled.length > 0,
+            companionDeclined:
+              declined?.kind === 'invitation' && declined.responseStatus === 'declined',
+            rsvpActionAvailable,
+            sourceReadback: JSON.stringify({
+              source,
+              current,
+              companionSource,
+              historical,
+              declined,
+              quoteSource,
+              quoted,
+              threadReceipt,
+            }),
+            workerReadback: JSON.stringify({
+              task,
+              execution,
+              checkpoint,
+              published,
+              notices,
+              retried,
+              rescheduled,
+              repeatedCheckpoint,
+              repeatedNotices,
+              initialPhone,
+              arrivalPhone: arrivalPhone.mock.calls.length,
+            }),
+            actionReadback: JSON.stringify({
+              exposed: rawActions,
+              savedAction,
+              actionState,
+              ownerActionInvoked: false,
+              beforeApproval,
+              afterApproval,
+              afterRetryApproval,
+              approvalNotices: approvalNotices.mock.calls.length,
+              inertDispatcherCalls: inertDispatcher.mock.calls.length,
+              outboundCalls: outbound.mock.calls.length,
+            }),
+          });
+        }
+
+        const result = scoreOriginalScenario(task.id);
         const directory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
         if (directory)
           writeFileSync(

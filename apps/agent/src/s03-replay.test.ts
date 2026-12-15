@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { revokeLeaveTrip } from '@assistant/application/leave-trip';
@@ -94,11 +94,13 @@ const conference = {
 };
 type Part = {
   type: string;
+  text?: string;
   contextCard?: { id?: string; details?: unknown; summary?: string };
   data?: {
     id?: string;
     kind?: string;
     title?: string;
+    summary?: string;
     startsAt?: string;
     timeZone?: string;
     details?: unknown;
@@ -703,6 +705,111 @@ for (const driver of ['postgres', 'firestore'] as const) {
             `${JSON.stringify([scored], null, 2)}\n`,
             { flag: 'wx' },
           );
+
+        const morningElapsed = difference(published?.createdAt, at(6, 42));
+        const departureElapsed = difference(ledger?.deliveredAt, at(14, 40));
+        // The grant binds the conference occurrence. The saved card key binds the
+        // grant and exact overlapping occurrence, even when its title is masked.
+        expect(approved.plan.occurrence).toMatchObject({
+          calendarId,
+          eventId: conference.id,
+          start: conference.start.dateTime,
+        });
+        const reviewKey = createHash('sha256')
+          .update(
+            JSON.stringify([
+              approved.plan.grantId,
+              conference.start.dateTime,
+              calendarId,
+              medical.id,
+              medical.start.dateTime,
+              medical.end.dateTime,
+              '2026-12-09',
+              'morning',
+            ]),
+          )
+          .digest('hex');
+        const reviews = (morningParts ?? []).filter(
+          ({ type, data }) => type === 'data-card' && data?.id?.startsWith('conflict-proposal:'),
+        );
+        expect(morningMessages).toHaveLength(1);
+        expect(checkpoint?.outcome).toMatchObject({
+          kind: 'delivered',
+          messageId: published?.messageId,
+        });
+        expect(morningElapsed).toBeGreaterThanOrEqual(0);
+        expect(morningElapsed).toBeLessThanOrEqual(138);
+        expect(reviews).toHaveLength(1);
+        expect(reviews[0]?.data).toMatchObject({
+          id: `conflict-proposal:${reviewKey}`,
+          kind: 'proactive-alert',
+          summary: `Busy overlaps ${conference.summary} at 3:10 PM (${school}). Confirm the location for Busy and who can cover each commitment.`,
+        });
+        const morningText = (morningParts ?? []).map(({ text }) => text ?? '').join(' ');
+        expect(morningText).toMatch(/Busy .*overlaps .*School conference.*3:10 PM.*3:20 PM/);
+        expect(JSON.stringify(morningParts ?? [])).not.toMatch(/medical|Child A|Other parent/i);
+        const namedDriverCount = (morningParts ?? []).filter(({ contextCard }) =>
+          contextCard?.id?.startsWith('household-handoff:'),
+        ).length;
+        expect(namedDriverCount).toBe(0);
+        expect(morningCalls).toBe(0);
+        expect(before.push).toHaveLength(0);
+
+        const departureMessages = due.messages.length - earlyState.messages.length;
+        const departurePushCalls = due.calls - earlyState.calls;
+        expect(departureMessages).toBe(1);
+        expect(departurePushCalls).toBe(1);
+        expect(key).toBe(leaveTripMomentKey(id, latest.plan));
+        expect(latest.plan.occurrence).toMatchObject(approved.plan.occurrence);
+        expect(card).toMatchObject({
+          kind: 'proactive-alert',
+          title: conference.summary,
+          startsAt: conference.start.dateTime,
+          timeZone: zone,
+          details: expect.arrayContaining([
+            { label: 'Drive and buffer', value: '20 min drive + 10 min buffer' },
+          ]),
+        });
+        expect(departureElapsed).toBeGreaterThanOrEqual(0);
+        expect(departureElapsed).toBeLessThan(1);
+        expect(submitted?.at).toEqual(at(14, 40));
+        expect(submitted?.data?.messageId).toBe(saved?.id);
+        expect(acknowledgment).toMatchObject({
+          status: 'delivered',
+          providerMessageId: submitted?.id,
+          payload: { purpose: 'leave-by', data: { messageId: saved?.id } },
+        });
+
+        if (output) {
+          const contract = {
+            id: 'S03',
+            driver,
+            evidence: {
+              morning: {
+                elapsedMinutes: morningElapsed,
+                messages: morningMessages.length,
+                reviews: reviews.length,
+                exactOccurrenceCount: 2,
+                privateTitleMasked: true,
+                namedDriverCount,
+                pushCalls: morningCalls,
+                pushOutboxRows: before.push.length,
+              },
+              departure: {
+                elapsedMinutes: departureElapsed,
+                messages: departureMessages,
+                pushCalls: departurePushCalls,
+                acknowledged: true,
+                exactOccurrenceCount: 1,
+              },
+            },
+          };
+          writeFileSync(
+            join(output, `${driver}-S03-contract.json`),
+            `${JSON.stringify(contract, null, 2)}\n`,
+            { flag: 'wx' },
+          );
+        }
       } finally {
         vi.unstubAllGlobals();
         vi.restoreAllMocks();

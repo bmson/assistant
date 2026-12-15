@@ -28,6 +28,7 @@ import { giftThankYouReplay } from '../apps/agent/src/s20-replay-case.js';
 import { dentistReschedulingReplay } from '../apps/agent/src/s21-replay-case.js';
 import { meetingReminderReplay } from '../apps/agent/src/s26-replay-case.js';
 import { replayBenchmarkFiles } from './proactive-replay/benchmark-files.js';
+import { checkReplayContracts } from './proactive-replay/contract-checks.js';
 import { personalNewsReplay } from './proactive-replay/s28-replay.fixture.js';
 
 const host = process.env.FIRESTORE_EMULATOR_HOST;
@@ -183,6 +184,15 @@ try {
     ).length,
     scenarios,
   };
+  const pairedChecks = checkReplayContracts(adapters, (file) => {
+    try {
+      return JSON.parse(readFileSync(join(evidenceDir, file), 'utf8'));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      if (error instanceof SyntaxError) return null;
+      throw error;
+    }
+  });
   const sourceAtEnd = sourceSnapshot();
   const source = {
     revision: sourceAtStart?.revision ?? null,
@@ -204,6 +214,7 @@ try {
         replayValidated: validated,
         executedSubsetPassed: passed,
         coverage,
+        pairedChecks,
         productionRecall: 'unmeasured',
         adapters,
       },
@@ -246,6 +257,19 @@ try {
           : 'Unimplemented',
     );
     markdown.push(`| ${id} | ${signal} | ${statuses.join(' | ')} |`);
+  }
+  markdown.push(
+    '',
+    '## Separate product checks',
+    '',
+    'These checks change an input or verify a distinct product requirement. They earn no additional credit in the frozen benchmark above. S06 exercises the consent service once, independently of storage.',
+    '',
+    '| ID | Product check | Evidence |',
+    '| --- | --- | --- |',
+  );
+  for (const { id, condition, receipts } of pairedChecks.checks) {
+    const status = receipts.map((row) => `${row.driver} ${row.status}`).join(', ');
+    markdown.push(`| ${id} | ${condition} | ${status} |`);
   }
   markdown.push('');
   for (const adapter of adapters) {
@@ -333,7 +357,15 @@ try {
   }
   writeFileSync(join(outputDir, 'benchmark-result.md'), `${markdown.join('\n').trimEnd()}\n`);
   console.log(`Proactive replay scorecard written to ${outputDir}`);
-  process.exitCode = validated ? 0 : result.status || 1;
+  if (!pairedChecks.complete) {
+    for (const check of pairedChecks.checks.filter((row) => !row.verified))
+      console.error(
+        'Incomplete proactive replay check',
+        check.id,
+        check.receipts.map((row) => [row.driver, row.status]),
+      );
+  }
+  process.exitCode = validated && pairedChecks.complete ? 0 : result.status || 1;
 } finally {
   rmSync(evidenceDir, { recursive: true, force: true });
 }
