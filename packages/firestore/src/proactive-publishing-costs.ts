@@ -26,10 +26,11 @@ import {
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { verifiedMorningCostKeys } from './ranked-morning-deliveries.js';
 import {
+  matchesSavedWeeklyDecision,
   savedEveningConferenceKeys,
   savedEveningWeatherKeys,
   savedWeeklyLogisticsKeys,
-  savedWeeklyVehicleServiceKeys,
+  savedWeeklyVehicleServiceReceipts,
   standaloneWeatherDay,
 } from './saved-scheduled-card-receipts.js';
 import {
@@ -165,6 +166,7 @@ export function firestoreBriefingPublicationEvidence(
         const morningSuggestions = new Map<string, SavedMorningSuggestion[] | null>();
         const weeklyCounts = new Map<string, WeeklyCandidateCounts | null>();
         const weekdayRenewalCounts = new Map<string, WeeklyCandidateCounts | null>();
+        const vehicleCounts = new Map<string, WeeklyCandidateCounts | null>();
         const onCallCounts = new Map<string, WeeklyCandidateCounts | null>();
         const schoolCounts: Record<
           WeeklySchoolCapacityKind,
@@ -190,10 +192,24 @@ export function firestoreBriefingPublicationEvidence(
             if (
               chat?.get('agentId') !== agentId ||
               chat?.get('channel') !== 'chat' ||
-              chat?.get('id') !== message.conversationId ||
-              !taskDoc?.exists
+              chat?.get('id') !== message.conversationId
             )
               return null;
+            // At most one Sunday review can belong to a 24-hour window. Include
+            // visible copies even if their task or publication witness is invalid.
+            if (
+              includeActivityEvidence &&
+              Array.isArray(message.parts) &&
+              message.parts.some(
+                (part) =>
+                  part?.type === 'data-card' &&
+                  part.data?.kind === 'briefing' &&
+                  typeof part.data.id === 'string' &&
+                  part.data.id.startsWith(`weekly-review-v1:${agentId}:`),
+              )
+            )
+              vehicleCounts.set(message.id, null);
+            if (!taskDoc?.exists) return null;
             const task = decodeRecord<Records['tasks']>(taskDoc.data());
             if (task.id !== message.taskId || task.agentId !== agentId) return null;
             if (leadScheduleId(task)) {
@@ -241,16 +257,41 @@ export function firestoreBriefingPublicationEvidence(
                   );
                 }
               }
-              const vehicleKeys =
+              const vehicleReceipts =
                 weekly.kind === 'weekly-review' && !task.parentTaskId && !task.conversationId
-                  ? await savedWeeklyVehicleServiceKeys(
+                  ? await savedWeeklyVehicleServiceReceipts(
                       tx,
                       store,
                       agentId,
                       message,
                       weekly.publicationKey,
                     )
-                  : [];
+                  : null;
+              const vehicleKeys = vehicleReceipts?.keys ?? [];
+              const vehicle = weekly.vehicleCandidates;
+              if (
+                includeActivityEvidence &&
+                vehicleReceipts &&
+                task.status === 'done' &&
+                !task.archivedAt &&
+                vehicle?.messageId === message.id &&
+                vehicle.produced - vehicle.capacityHeld === vehicleKeys.length &&
+                renewalKeys.length === weekly.renewalKeys.length &&
+                (vehicleKeys.length
+                  ? vehicleReceipts.exact
+                  : await matchesSavedWeeklyDecision(
+                      tx,
+                      store,
+                      agentId,
+                      message,
+                      weekly.publicationKey,
+                    ).catch(() => false))
+              ) {
+                vehicleCounts.set(message.id, {
+                  produced: vehicle.produced,
+                  capacityHeld: vehicle.capacityHeld,
+                });
+              }
               const logisticsKeys =
                 weekly.kind === 'weekly-review' && !task.parentTaskId && !task.conversationId
                   ? await savedWeeklyLogisticsKeys(tx, store, agentId, message, task.id)
@@ -521,6 +562,8 @@ export function firestoreBriefingPublicationEvidence(
           weeklyHolidayShippingCandidates:
             holidayCounts.size === 1 ? sumWeeklyCandidates(holidayCounts) : null,
           weeklyOnCallCandidates: sumWeeklyCandidates(onCallCounts),
+          weeklyVehicleCandidates:
+            activityAllowed && vehicleCounts.size === 1 ? sumWeeklyCandidates(vehicleCounts) : null,
           weeklySchoolCandidates: {
             'school-day-change': sumWeeklyCandidates(schoolCounts['school-day-change']),
             'break-coverage': sumWeeklyCandidates(schoolCounts['break-coverage']),

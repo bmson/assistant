@@ -286,6 +286,8 @@ Weekly Review in web Chat also accepts feedback on individual standalone on-call
 
 The signed-in Firestore owner can also see counts of verified paycheck and unusual-charge notices saved in the last 24 hours for the current grant. The counts exclude prior grants and disappear when permission is withdrawn. Activity displays incomplete or unavailable evidence separately and omits amounts and transaction details.
 
+For the local Firestore vehicle-service preview, Activity shows how many distinct Sunday maintenance reminders were eligible, saved, and held because logistics and renewals used the remaining Weekly Review slots. Previously reported cycles and withdrawn or ambiguous sources do not count. The optional count requires a completed review and matching receipts. When no slots remain it also requires the saved weekly decision. If the history exceeds 100 signals or an extra lookup fails, the review can still publish without counts. The preview remains disabled outside development and tests.
+
 Activity counts a saved Weekly Review vehicle-maintenance card and a saved Evening travel conflict under their own kinds when the exact publication receipts match. Costs links each card to its parent review or look-ahead and shows shared publishing cost evidence.
 
 Activity counts booking, booking cancellation and payment reminder suggestions when their saved Firestore suggestion identifies the exact visible Morning Briefing. Each suggestion shares the briefing's recorded publishing cost. Dismissing a suggestion preserves its verified delivery.

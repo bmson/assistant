@@ -180,6 +180,7 @@ export default async function TasksPage({
   const monthlyRenewalCandidates = proactivePublications?.monthlyRenewalCandidates;
   const weeklyBirthdayShippingCandidates = proactivePublications?.weeklyBirthdayShippingCandidates;
   const weeklyHolidayShippingCandidates = proactivePublications?.weeklyHolidayShippingCandidates;
+  const weeklyVehicleCandidates = proactivePublications?.weeklyVehicleCandidates;
   const weeklyOnCallCandidates = proactivePublications?.weeklyOnCallCandidates;
   const weeklySchoolCandidates = proactivePublications?.weeklySchoolCandidates;
   const weeklyReconnectCandidates = proactivePublications?.weeklyReconnectCandidates;
@@ -582,6 +583,21 @@ export default async function TasksPage({
                   No verified on-call shift counts in the last 24 hours.
                 </p>
               )}
+            </section>
+          ) : null}
+          {showFirestoreActivity && weeklyVehicleCandidates ? (
+            <section
+              aria-labelledby="weekly-vehicle-candidates"
+              className="mt-4 border-t border-edge pt-4"
+            >
+              <h3 id="weekly-vehicle-candidates" className="font-semibold text-strong">
+                Weekly vehicle maintenance
+              </h3>
+              <p className="mt-1 text-sm text-strong">
+                {weeklyVehicleCandidates.produced} eligible ·{' '}
+                {weeklyVehicleCandidates.produced - weeklyVehicleCandidates.capacityHeld} saved ·{' '}
+                {weeklyVehicleCandidates.capacityHeld} held (shared weekly limit)
+              </p>
             </section>
           ) : null}
           {showFirestoreActivity ? (

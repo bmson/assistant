@@ -106,6 +106,8 @@ export const weeklyRenewalSectionLimit = 7;
 export const weeklyBirthdayShippingSectionLimit = 6;
 export const weeklyRenewalSectionTitle = 'Renewing in three days';
 export const vehicleServiceKind = 'vehicle-service';
+/** Upper bound on the optional survey of cycles beyond the seven saved items. */
+export const weeklyVehicleCandidateLimit = 100;
 
 export function isWeeklyVehicleServiceKey(key: unknown): key is string {
   return typeof key === 'string' && /^vehicle-service:[a-f0-9]{64}$/u.test(key);
@@ -118,15 +120,26 @@ export function weeklyReviewPublicationWitness(
   taskId: string,
   occurrenceId: string,
   renewalKeys: readonly string[],
-  renewalCandidates?: { messageId: string; produced: number },
-  birthdayShippingCandidates?: { messageId: string; produced: number },
-  onCallCandidates?: { messageId: string; produced: number; selected: number },
-  schoolCandidates?: {
-    messageId: string;
-    kinds: readonly { kind: WeeklySchoolCapacityKind; produced: number; selected: number }[];
+  candidates: {
+    renewalCandidates?: { messageId: string; produced: number };
+    birthdayShippingCandidates?: { messageId: string; produced: number };
+    onCallCandidates?: { messageId: string; produced: number; selected: number };
+    schoolCandidates?: {
+      messageId: string;
+      kinds: readonly { kind: WeeklySchoolCapacityKind; produced: number; selected: number }[];
+    };
+    holidayShippingCandidates?: { messageId: string; produced: 1; momentKey: string };
+    vehicleCandidates?: { messageId: string; produced: number; selected: number };
   },
-  holidayShippingCandidates?: { messageId: string; produced: 1; momentKey: string },
 ) {
+  const {
+    renewalCandidates,
+    birthdayShippingCandidates,
+    onCallCandidates,
+    schoolCandidates,
+    holidayShippingCandidates,
+    vehicleCandidates,
+  } = candidates;
   return {
     type: weeklyReviewPublicationPart,
     data: {
@@ -138,8 +151,47 @@ export function weeklyReviewPublicationWitness(
       ...(onCallCandidates && { onCallCandidates }),
       ...(schoolCandidates && { schoolCandidates }),
       ...(holidayShippingCandidates && { holidayShippingCandidates }),
+      ...(vehicleCandidates && { vehicleCandidates }),
     },
   };
+}
+
+function savedVehicleCandidates(
+  parts: unknown[],
+  raw: { messageId?: unknown; produced?: unknown; selected?: unknown },
+  capacity: number,
+) {
+  const { messageId, produced, selected } = raw;
+  if (
+    typeof messageId !== 'string' ||
+    !messageId.trim() ||
+    Object.keys(raw).length !== 3 ||
+    typeof produced !== 'number' ||
+    !Number.isSafeInteger(produced) ||
+    produced <= 0 ||
+    produced > weeklyVehicleCandidateLimit ||
+    selected !== Math.min(produced, capacity)
+  )
+    return;
+  const ids = new Set<string>();
+  for (const part of parts) {
+    const { type, data } = (part ?? {}) as {
+      type?: unknown;
+      data?: { id?: unknown; kind?: unknown; title?: unknown };
+    };
+    if (type !== 'data-card' || data?.kind === 'briefing') continue;
+    if (
+      data?.kind !== 'status' ||
+      !isWeeklyVehicleServiceKey(data.id) ||
+      typeof data.title !== 'string' ||
+      !data.title.trim() ||
+      ids.has(data.id)
+    )
+      return;
+    ids.add(data.id);
+  }
+  if (ids.size !== selected) return;
+  return { messageId, produced, capacityHeld: produced - selected };
 }
 
 /** The code-only publisher writes this evidence in the same transaction as the notice. */
@@ -274,8 +326,9 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
   // A due renewal can reserve one slot, even when seven findings were eligible.
   const duty = lead ? undefined : witness?.onCallCandidates;
   const school = lead ? undefined : witness?.schoolCandidates;
+  const vehicle = lead ? undefined : witness?.vehicleCandidates;
   const logistics =
-    duty || school
+    duty || school || vehicle
       ? card.sections.filter(
           (section: { title?: unknown } | null) => section?.title === 'Week-ahead logistics',
         )
@@ -286,6 +339,24 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
     Array.isArray(logistics[0]?.items)
       ? logistics[0].items.length
       : 0;
+  // Vehicle cards take only the space left after logistics and renewals. The
+  // separate birthday and holiday sections do not use that space.
+  const vehicleCandidates =
+    vehicle &&
+    card.presentation == null &&
+    logistics.length === 1 &&
+    logistics[0]?.type === 'attention' &&
+    Array.isArray(logistics[0]?.items) &&
+    sectionSize <= weeklyReviewItemLimit &&
+    logistics[0].items.every(
+      (item: { title?: unknown } | null) => typeof item?.title === 'string' && item.title.trim(),
+    )
+      ? savedVehicleCandidates(
+          parts,
+          vehicle,
+          Math.max(0, weeklyReviewItemLimit - sectionSize - keys.length),
+        )
+      : undefined;
   type SchoolCount = { kind: WeeklySchoolCapacityKind; produced: number; capacityHeld: number };
   const schoolCandidates: SchoolCount[] =
     typeof school?.messageId === 'string' &&
@@ -350,6 +421,7 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
     ...(renewalCandidates && { renewalCandidates }),
     ...(birthdayShippingCandidates && { birthdayShippingCandidates }),
     ...(onCallCandidates && { onCallCandidates }),
+    ...(vehicleCandidates && { vehicleCandidates }),
     ...(holidayShippingCandidates && { holidayShippingCandidates }),
     ...(schoolCandidates.length > 0 && {
       schoolCandidates: { messageId: school.messageId as string, kinds: schoolCandidates },

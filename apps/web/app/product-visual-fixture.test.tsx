@@ -1412,6 +1412,7 @@ it('shows verified grouped closure and weekly capacity holds in Activity', async
     weeklyBirthdayShippingCandidates: { produced: 7, capacityHeld: 1 },
     weeklyHolidayShippingCandidates: { produced: 1, capacityHeld: 0 },
     weeklyOnCallCandidates: { produced: 8, capacityHeld: 3 },
+    weeklyVehicleCandidates: { produced: 3, capacityHeld: 2 },
     weeklySchoolCandidates: {
       'school-day-change': { produced: 5, capacityHeld: 2 },
       'break-coverage': null,
@@ -1451,6 +1452,10 @@ it('shows verified grouped closure and weekly capacity holds in Activity', async
   expect(html).toContain('Weekly holiday shipping');
   expect(html.replace(/<!-- -->/g, '')).toContain('1 eligible · 1 saved · 0 held');
   expect(html).toContain('Weekly on-call shifts');
+  expect(html).toContain('Weekly vehicle maintenance');
+  expect(html.replaceAll('<!-- -->', '')).toContain(
+    '3 eligible · 1 saved · 2 held (shared weekly limit)',
+  );
   expect(html.replace(/<!-- -->/g, '')).toContain(
     '8 eligible · 5 saved · 3 held (shared weekly limit)',
   );
@@ -1479,6 +1484,7 @@ const unavailablePublications = {
   weeklyBirthdayShippingCandidates: null,
   weeklyHolidayShippingCandidates: null,
   weeklyOnCallCandidates: null,
+  weeklyVehicleCandidates: null,
   weeklySchoolCandidates: null,
   weeklyReconnectCandidates: null,
   commitmentClosureCandidates: null,
@@ -1506,6 +1512,7 @@ it.each([
     });
     const html = (await renderActivityPage()).replaceAll('<!-- -->', '');
     const monthly = html.split('id="monthly-renewal-candidates"')[1]?.split('</section>')[0];
+    expect(html).not.toContain('Weekly vehicle maintenance');
     expect(monthly).toContain(`${produced} produced · ${produced} saved · 0 held`);
     expect(monthly).toContain(`Previously reported · ${expected}`);
     expect(monthly).not.toContain('No verified monthly renewal candidate counts');
@@ -1525,6 +1532,7 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
   expect(html).not.toContain('Weekday T−3 renewal candidates');
   expect(html).not.toContain('Weekly holiday shipping');
   expect(html).not.toContain('Weekly on-call shifts');
+  expect(html).not.toContain('Weekly vehicle maintenance');
   expect(html).not.toContain('Weekly Review school candidates');
   expect(html).not.toContain('Weekly Reconnect candidates');
   expect(html).toContain('Pulse delivery counts are unavailable.');

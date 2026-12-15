@@ -6,7 +6,7 @@ import {
   savedPulseDeliveriesView,
 } from '@assistant/application/tasks';
 import { loadConfig } from '@assistant/config';
-import { runDueSchedules } from '@assistant/core';
+import { executeTask, runDueSchedules } from '@assistant/core';
 import {
   agents,
   createPostgresEmailSyncRepository,
@@ -24,6 +24,7 @@ import {
   decodeRecord,
   FirestoreScheduleRepository,
   firestoreBriefingCostPublications,
+  firestoreBriefingPublicationEvidence,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
@@ -44,6 +45,7 @@ import { vehicleReplay, vehicleServiceReplay } from './h1-vehicle-replay-case.js
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 import { type ReplayTick, scoreReplayCase } from './proactive-replay-score.js';
 import { weeklyReviewJob } from './weekly-review-job.js';
+import { vehicleMomentId } from './weekly-vehicle-service.js';
 
 const space = { provider: 'synthetic', model: 'service-review', dimensions: 1536, revision: '1' };
 const from = vehicleReplay.from;
@@ -53,9 +55,15 @@ const firstSunday = new Date(vehicleReplay.weeklyAt);
 
 describe('D9 vehicle-service Sunday review', () => {
   for (const driver of ['postgres', 'firestore'] as const) {
-    it
-      .skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)
-      .each(['maintenance-due', 'missed-recovery', 'missed-with-reminder-link'] as const)(
+    const scenarios = [
+      'maintenance-due',
+      'missed-recovery',
+      'missed-with-reminder-link',
+      ...(driver === 'firestore'
+        ? (['weekly-vehicle-activity', 'weekly-vehicle-activity-surplus-failure'] as const)
+        : []),
+    ] as const;
+    it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST).each(scenarios)(
       `publishes one %s card and ledger entry on ${driver}`,
       async (scenario) => {
         let clock = new Date('2026-12-11T17:00:00Z');
@@ -177,6 +185,230 @@ describe('D9 vehicle-service Sunday review', () => {
             ).toBe('triaged');
             return `gmail:${id}`;
           };
+
+          const failSurplus = scenario === 'weekly-vehicle-activity-surplus-failure';
+          if (scenario === 'weekly-vehicle-activity' || failSurplus) {
+            if (!store) throw new Error('Missing vehicle Activity store');
+            const firestore = store;
+            const repository = new FirestoreScheduleRepository(firestore);
+            const read = firestoreBriefingPublicationEvidence(firestore, true);
+            const counts = async (id = agentId) =>
+              (await read(id, new Date(+clock + 1))).weeklyVehicleCandidates;
+            const unavailable = new Proxy(
+              {},
+              {
+                get() {
+                  throw new Error('Unexpected tool or model call in Weekly Review');
+                },
+              },
+            );
+            const executor: Parameters<typeof executeTask>[0] = {
+              db,
+              persistence,
+              router: unavailable as Parameters<typeof executeTask>[0]['router'],
+              dispatcher: unavailable as Parameters<typeof executeTask>[0]['dispatcher'],
+              weeklyReviewJob: async (task) => {
+                const result = await weeklyReviewJob(
+                  { config, db, firestoreStore: firestore },
+                  task,
+                  () => clock,
+                  async () => ({ events: [], complete: true }),
+                );
+                // A saved message alone is insufficient while the task is still running.
+                expect(await counts()).toBeNull();
+                return result;
+              },
+            };
+            const run = async (now: Date) => {
+              clock = now;
+              const fired = await runDueSchedules(repository, owner.timezone, {
+                now,
+                isJobEnabled: (job) => job === 'weekly-review.compose',
+              });
+              const taskId = fired.find(({ schedule }) => schedule === 'weekly-review')?.taskId;
+              if (!taskId) throw new Error('Missing Weekly Review task');
+              const task = await persistence.executionContext.getTask(agentId, taskId);
+              if (!task) throw new Error('Missing scheduled Sunday occurrence');
+              const execute = () => executeTask(executor, task.id, task.queueGeneration);
+              expect(await execute()).toMatchObject({
+                outcome: 'done',
+                detail: 'Weekly review saved',
+              });
+              expect((await firestore.doc('tasks', task.id).get()).get('status')).toBe('done');
+              const saved = await firestore
+                .collection('messages')
+                .where('taskId', '==', task.id)
+                .get();
+              expect(saved.size).toBe(1);
+              const [message] = saved.docs;
+              if (!message) throw new Error('Missing saved vehicle review');
+              return { message, execute };
+            };
+            await admit('PRIOR', 1, [currentLink], 18);
+            await run(firstSunday);
+            expect(await counts()).toEqual({ produced: 1, capacityHeld: 0 });
+
+            // Neither last week's cycle nor the withdrawn and ambiguous reminders
+            // compete with the current, distinct service cycles.
+            await admit('PRIOR', 2, [currentLink], 21);
+            const withdrawn = await admit('WITHDRAWN', 1, [currentLink], 22);
+            const ingest = await persistence.emailSync?.ingestRecord(withdrawn);
+            if (!ingest) throw new Error('Missing vehicle source');
+            await firestore.doc('emailIngest', ingest.id).delete();
+            await admit('AMBIGUOUS', 1, [currentLink, oldLink], 23);
+            const eligible = new Set<string>();
+            for (let index = 0; index < (failSurplus ? 8 : 9); index++) {
+              const cycle = `SERVICE-${index}`;
+              await admit(cycle, 1, [currentLink], 24);
+              eligible.add(
+                `vehicle-service:${createHash('sha256')
+                  .update(JSON.stringify([agentId, from, vehicleReplay.vehicleRef, cycle]))
+                  .digest('hex')}`,
+              );
+            }
+            await admit('SERVICE-0', 2, [currentLink], 25);
+            const secondSunday = () => run(new Date('2026-12-28T02:00:00Z'));
+            const attempts: string[][] = [];
+            const failEighthRead = async () => {
+              // Only the eighth eligible cycle is outside normal publication work.
+              // Identify it by its real receipt path in the publisher's read order.
+              const paths = new Map(
+                [...eligible].map((key) => [
+                  firestore.doc('proactiveMoments', vehicleMomentId(agentId, key)).path,
+                  key,
+                ]),
+              );
+              const begin = firestore.db.runTransaction.bind(firestore.db);
+              const spy = vi
+                .spyOn(firestore.db, 'runTransaction')
+                .mockImplementation((callback, options) =>
+                  begin((tx) => {
+                    const checked: string[] = [];
+                    return callback(
+                      new Proxy(tx, {
+                        get(target, property, receiver) {
+                          if (property !== 'get') return Reflect.get(target, property, receiver);
+                          return async (ref: { path?: string }) => {
+                            const key = ref.path && paths.get(ref.path);
+                            if (key) {
+                              if (!checked.length) attempts.push(checked);
+                              checked.push(key);
+                              if (checked.length === 8)
+                                throw new Error('Optional vehicle read failed');
+                            }
+                            return Reflect.apply(target.get, target, [ref]);
+                          };
+                        },
+                      }),
+                    );
+                  }, options),
+                );
+              try {
+                return await secondSunday();
+              } finally {
+                spy.mockRestore();
+              }
+            };
+            const { message, execute } = await (failSurplus ? failEighthRead() : secondSunday());
+            const original = message.data();
+            const messageId = original.id as string;
+            const parts = original.parts as { type: string; data?: Record<string, unknown> }[];
+            const marker = { messageId, produced: 9, selected: 7 };
+            const witness = parts.find(
+              ({ type }) => type === 'data-weekly-review-publication',
+            )?.data;
+            expect(witness).toBeDefined();
+            expect(witness?.vehicleCandidates).toEqual(failSurplus ? undefined : marker);
+            const cards = parts.filter(
+              ({ type, data }) => type === 'data-card' && data?.kind === 'status',
+            );
+            expect(cards).toHaveLength(7);
+            const keys = cards.map(({ data }) => data?.id as string);
+            expect(new Set(keys).size).toBe(7);
+            expect(keys.every((key) => eligible.has(key))).toBe(true);
+            const receipts = (
+              await firestore.collection('proactiveMoments').where('agentId', '==', agentId).get()
+            ).docs.filter(
+              (row) => row.get('kind') === 'vehicle-service' && row.get('messageId') === messageId,
+            );
+            expect(receipts.map((row) => row.get('momentKey')).sort()).toEqual([...keys].sort());
+            const expected = failSurplus ? null : { produced: 9, capacityHeld: 2 };
+            expect(await counts()).toEqual(expected);
+            expect(await execute()).toMatchObject({ outcome: 'not_claimable' });
+            expect(await counts()).toEqual(expected);
+            expect(await counts(randomUUID())).toBeNull();
+            if (failSurplus) {
+              expect(attempts.map((checked) => checked.length)).toEqual([8, 7]);
+              expect(attempts[0]?.slice(0, 7)).toEqual(keys);
+              expect(attempts[1]).toEqual(keys);
+              const claims = savedScheduledPublicationClaims(
+                await firestoreBriefingCostPublications(firestore)(agentId, new Date(+clock + 1)),
+              );
+              expect(
+                claims
+                  .filter(({ kind }) => kind === 'vehicle-service')
+                  .map(({ momentKey }) => momentKey)
+                  .sort(),
+              ).toEqual([...keys].sort());
+              expect(notices).not.toHaveBeenCalled();
+              return;
+            }
+
+            const [receipt] = receipts;
+            if (!receipt) throw new Error('Missing saved service receipt');
+            try {
+              await receipt.ref.update({ messageId: randomUUID() });
+              expect(await counts()).toBeNull();
+              await receipt.ref.delete();
+              expect(await counts()).toBeNull();
+            } finally {
+              await receipt.ref.set(receipt.data());
+            }
+            expect(await counts()).toEqual(expected);
+            const copyId = randomUUID();
+            const copy = firestore.doc('messages', copyId);
+            try {
+              await copy.create({ ...original, id: copyId });
+              expect(await counts()).toBeNull();
+              await message.ref.update({ hiddenAt: clock });
+              expect(await counts()).toBeNull();
+            } finally {
+              await copy.delete();
+              await message.ref.set(original);
+            }
+            const withMarker = (replacement?: Record<string, unknown>) =>
+              parts.map((part) => {
+                if (part.type !== 'data-weekly-review-publication') return part;
+                const data = { ...part.data };
+                delete data.vehicleCandidates;
+                if (replacement) data.vehicleCandidates = replacement;
+                return { ...part, data };
+              });
+            try {
+              for (const changed of [
+                withMarker(),
+                withMarker({ ...marker, messageId: randomUUID() }),
+                withMarker({ ...marker, produced: 6 }),
+                withMarker({ ...marker, selected: 6 }),
+                withMarker({ ...marker, produced: 9.5 }),
+                [
+                  ...parts,
+                  {
+                    type: 'data-card',
+                    data: { kind: 'status', id: 'unrelated', title: 'Other status' },
+                  },
+                ],
+              ]) {
+                await message.ref.update({ parts: changed });
+                expect(await counts()).toBeNull();
+              }
+            } finally {
+              await message.ref.set(original);
+            }
+            expect(await counts()).toEqual(expected);
+            expect(notices).not.toHaveBeenCalled();
+            return;
+          }
 
           const reminders: string[] = [];
           for (let index = 0; index < 6; index++) {
