@@ -1,11 +1,21 @@
 import { randomUUID } from 'node:crypto';
+import { getChatConversationView } from '@assistant/application/chat';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
-import { firestoreCodeJobUnavailable, sqlOnlyCodeJobs } from '@assistant/core';
+import {
+  type ExecutorDeps,
+  executeTask,
+  firestoreCodeJobUnavailable,
+  runBriefing,
+  sqlOnlyCodeJobs,
+} from '@assistant/core';
 import type { Db } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
   embeddingSpaceKey,
+  FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
+  readFirestoreBriefingHealth,
+  readFirestoreSavedBriefing,
 } from '@assistant/firestore';
 import {
   installModules,
@@ -13,6 +23,7 @@ import {
   noopOwnerNotifier,
   watchesModule,
 } from '@assistant/modules';
+import { briefingMessageKey } from '@assistant/persistence';
 import { ToolRegistry } from '@assistant/tools/registry';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeRecord, type InstallationStore } from '../../../packages/firestore/src/store.js';
@@ -161,14 +172,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore maintenance swe
     expect(sqlAccesses).toEqual([]);
   });
 
-  it('retires the obsolete default before the normal scheduler can fire it', async () => {
+  async function conflictingBriefs(due: Date, legacyDue = due) {
     const schedules = new FirestoreScheduleRepository(store);
-    const due = new Date(Date.now() - 60_000);
     const old = await schedules.ensure({
       agentId,
       name: 'morning-brief',
       cron: '30 7 * * *',
-      nextRunAt: due,
+      nextRunAt: legacyDue,
       taskTemplate: {
         type: 'scheduled',
         budgetUsdLimit: '0.10',
@@ -183,6 +193,11 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore maintenance swe
       nextRunAt: due,
       taskTemplate: { type: 'scheduled', budgetUsdLimit: '0.10', job: 'briefing.compose' },
     });
+    return { old, daily };
+  }
+
+  it('retires the obsolete default before the normal scheduler can fire it', async () => {
+    const { old, daily } = await conflictingBriefs(new Date(Date.now() - 60_000));
     expect(await runFirestoreSweep(deps)).toMatchObject({ report: { schedulesFired: 1 } });
     expect((await store.doc('schedules', old.id).get()).get('enabled')).toBe(false);
     expect((await store.doc('schedules', daily.id).get()).get('enabled')).toBe(true);
@@ -191,6 +206,129 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore maintenance swe
     ).toEqual(['briefing.compose']);
     expect(sqlAccesses).toEqual([]);
   });
+
+  it('reopens one canonical morning brief after sweeping competing defaults and retrying', async () => {
+    // Both Los Angeles defaults are overdue when maintenance resumes at 07:46.
+    const due = new Date('2026-09-24T14:45:00Z');
+    const { old, daily } = await conflictingBriefs(due, new Date('2026-09-24T14:30:00Z'));
+    await store.doc('agents', agentId).update({ email: 'owner@example.invalid' });
+    now = new Date(+due + 60_000);
+    vi.setSystemTime(now);
+    const clock = () => now;
+    expect(await runFirestoreSweep(deps, { clock })).toMatchObject({
+      ready: true,
+      report: { schedulesFired: 1 },
+    });
+    expect(await runFirestoreSweep(deps, { clock })).toMatchObject({
+      ready: true,
+      report: { schedulesFired: 0 },
+    });
+    expect((await store.doc('schedules', old.id).get()).get('enabled')).toBe(false);
+    const occurrenceId = `schedule:${daily.id}:${due.toISOString()}`;
+    const queued = await persistence().tasks.findDueTasks();
+    expect(queued).toMatchObject([
+      {
+        agentId,
+        externalEventId: occurrenceId,
+        trigger: {
+          source: 'schedule',
+          payload: {
+            schedule: 'daily-briefing',
+            scheduleId: daily.id,
+            job: 'briefing.compose',
+            occurrenceId,
+          },
+        },
+      },
+    ]);
+    const [task] = queued;
+    if (!task) throw new Error('Missing scheduled morning occurrence');
+
+    // A three-hour off-site event gives the brief a reason to publish.
+    const summary = 'Synthetic library workshop';
+    const executor: ExecutorDeps = {
+      db: deps.db,
+      persistence: persistence(),
+      dispatcher: { toolDefs: () => [] } as unknown as ExecutorDeps['dispatcher'],
+      router: {
+        object: async () => ({
+          ok: true,
+          modelId: 'synthetic',
+          object: { lead: summary },
+        }),
+      } as unknown as ExecutorDeps['router'],
+      calendarReader: async () => ({
+        complete: true,
+        events: [
+          {
+            eventId: 'library',
+            calendarId: 'synthetic',
+            calendar: 'Appointments',
+            summary,
+            location: 'Example Hall',
+            status: 'confirmed',
+            allDay: false,
+            calendarPurpose: 'commitments',
+            blocksTime: true,
+            start: '2026-09-24T17:00:00Z',
+            end: '2026-09-24T20:00:00Z',
+          },
+        ],
+      }),
+    };
+    const result = await executeTask(executor, task.id);
+    expect(result.outcome, result.detail).toBe('done');
+    const messageId = briefingMessageKey(task.id);
+    const reopen = async () => {
+      // Count stored rows independently of the Chat view's duplicate collapsing.
+      const messages = await store.collection('messages').get();
+      expect(messages.docs.map((doc) => doc.get('id'))).toEqual([messageId]);
+      const saved = await readFirestoreSavedBriefing(store, agentId, task.id, messageId);
+      if (!saved) throw new Error('Missing canonical morning receipt');
+      expect(saved.messageId).toBe(messageId);
+      expect(await readFirestoreBriefingHealth(store, agentId, now)).toMatchObject({
+        ok: true,
+        state: 'delivered',
+      });
+      const chat = await getChatConversationView(
+        new FirestoreApplicationChatPersistence(store, agentId),
+        saved.conversationId,
+        { now },
+      );
+      expect(chat?.messages).toMatchObject([
+        {
+          id: messageId,
+          role: 'assistant',
+          parts: expect.arrayContaining([
+            expect.objectContaining({
+              type: 'data-card',
+              data: expect.objectContaining({
+                id: `briefing-${task.id}`,
+                kind: 'briefing',
+                sections: expect.arrayContaining([
+                  expect.objectContaining({
+                    type: 'agenda',
+                    items: expect.arrayContaining([expect.objectContaining({ title: summary })]),
+                  }),
+                ]),
+              }),
+            }),
+          ]),
+        },
+      ]);
+      return { saved, messages: chat?.messages };
+    };
+    const original = await reopen();
+    expect(await executeTask(executor, task.id)).toMatchObject({ outcome: 'not_claimable' });
+    expect(
+      await runBriefing(executor, { agentId, taskId: task.id, trigger: task.trigger }),
+    ).toMatchObject({
+      outcome: { kind: 'delivered', messageId },
+      pinged: false,
+    });
+    expect(await reopen()).toEqual(original);
+    expect(sqlAccesses).toEqual([]);
+  }, 30_000);
 
   it('fires portable schedules past disabled jobs and a goal session whose goal is gone', async () => {
     const schedules = new FirestoreScheduleRepository(store);
