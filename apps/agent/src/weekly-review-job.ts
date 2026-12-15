@@ -912,17 +912,22 @@ async function runWeeklyReview(
           ]
         : [],
     );
+    const logistics =
+      fullReview && store
+        ? weeklyLogisticsRows(parts, task.id).filter(
+            ({ kind, index }) => kind !== 'weekly-on-call' || items[index]?.onCall,
+          )
+        : [];
     return {
       birthdays,
       birthdayShippingCandidatesProduced: eligibleShipping.length,
       onCallProduced,
       schoolCapacity,
-      logistics:
-        fullReview && store
-          ? weeklyLogisticsRows(parts, task.id).filter(
-              ({ kind, index }) => kind !== 'weekly-on-call' || items[index]?.onCall,
-            )
-          : [],
+      logistics,
+      // The rota alone cannot authorize feedback about additional care details.
+      onCallRatingKeys: logistics.flatMap(({ kind, index, momentKey }) =>
+        kind === 'weekly-on-call' && !items[index]?.timeSensitiveCare ? [momentKey] : [],
+      ),
       renewals: currentRenewals,
       renewalCandidatesProduced: dueRenewals.length,
       holidayItem,
@@ -1242,6 +1247,16 @@ async function runWeeklyReview(
                     task,
                     candidates: draft.schoolLeadCandidates,
                     combined: !lead,
+                  },
+                }
+              : {}),
+            ...(rotaReceipt && draft.onCallRatingKeys.length
+              ? {
+                  weeklyOnCallRating: {
+                    task,
+                    cardIds: draft.onCallRatingKeys,
+                    binding: rotaReceipt.binding,
+                    expiresAt: rotaReceipt.expiresAt,
                   },
                 }
               : {}),

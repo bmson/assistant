@@ -60,6 +60,10 @@ import {
   savedWeeklyBirthdayShippingRatingRows,
 } from './weekly-birthday-shipping-ratings.js';
 import {
+  liveWeeklyOnCallRatingKeys,
+  savedWeeklyOnCallRatingRows,
+} from './weekly-on-call-ratings.js';
+import {
   liveWeeklyRenewalRatingKeys,
   savedWeeklyRenewalRatingCards,
   type WeeklyRenewalRatingSource,
@@ -74,6 +78,7 @@ type ScheduledRating = PulseCardRatingState & {
   morningSourceProof?: MorningSourceRatingProof;
   weeklyRenewalSource?: WeeklyRenewalRatingSource;
   weeklyBirthdayShippingRevision?: string;
+  weeklyOnCallProof?: string;
   eveningWeatherProof?: EveningWeatherRatingProof;
   eveningTravelGrantId?: string;
   schoolLeadProof?: SchoolLeadRatingProof;
@@ -368,6 +373,10 @@ export async function readScheduledCardRatings(
     binding.source === 'weekly-review'
       ? savedWeeklyBirthdayShippingRatingRows(message.parts, task)
       : null;
+  const weeklyOnCall =
+    binding.source === 'weekly-review'
+      ? savedWeeklyOnCallRatingRows(message.parts, task, message.id)
+      : null;
   const weather =
     binding.source === 'evening-look-ahead' ? savedEveningWeatherRatingRows(message, agentId) : [];
   const selected = [
@@ -378,6 +387,7 @@ export async function readScheduledCardRatings(
     ...monthly,
     ...(weeklySchool?.rows ?? []).map((entry) => ({ ...entry, weeklySchool: true as const })),
     ...(weeklyShipping?.rows ?? []).map((entry) => ({ ...entry, weeklyShipping: true as const })),
+    ...(weeklyOnCall?.rows ?? []).map((entry) => ({ ...entry, weeklyOnCall: true as const })),
     ...weather.map(({ cardId }) => ({
       cardId,
       kind: 'weather-impact',
@@ -415,6 +425,10 @@ export async function readScheduledCardRatings(
         weeklyShipping,
         binding,
       )
+    : null;
+
+  const liveWeeklyOnCall = weeklyOnCall
+    ? await liveWeeklyOnCallRatingKeys(tx, store, agentId, message, task, weeklyOnCall, binding)
     : null;
 
   if (binding.source === 'morning-stack') {
@@ -563,6 +577,7 @@ export async function readScheduledCardRatings(
       ('monthlyRenewal' in entry && liveMonthly[index]?.cardId !== cardId) ||
       ('weeklySchool' in entry && !liveWeeklySchool?.has(cardId)) ||
       ('weeklyShipping' in entry && !liveWeeklyShipping?.has(cardId)) ||
+      ('weeklyOnCall' in entry && !liveWeeklyOnCall?.has(cardId)) ||
       (binding.source === 'school-care-lead' && !liveSchoolLeads?.has(cardId)) ||
       (kind === 'change-digest' && !liveChanges.has(cardId)) ||
       (kind === 'conflict-proposal' && !savedConflicts.has(cardId)) ||
