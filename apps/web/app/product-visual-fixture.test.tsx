@@ -1383,6 +1383,7 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
     pulsePhoneOutcomes: null,
     morningPhoneOutcomes: null,
     weeklyRenewalCandidates: null,
+    weekdayRenewalCandidates: null,
     weeklyBirthdayShippingCandidates: null,
     weeklyOnCallCandidates: null,
     weeklySchoolCandidates: null,
