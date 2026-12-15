@@ -1813,6 +1813,7 @@ function acceptedEventReview(
     sent.threadId !== current.threadId ||
     gmailReceivedAt(source)?.toISOString() !== current.sourceReceivedAt ||
     gmailReceivedAt(sent)?.toISOString() !== reply.sentAt ||
+    !gmailSenderAuthenticated(source.payload, current.organizer) ||
     singleInvitationAddress(soleGmailHeader(source, 'from')) !== current.organizer ||
     singleInvitationAddress(soleGmailHeader(source, 'to')) !== current.recipient ||
     singleInvitationAddress(soleGmailHeader(sent, 'from')) !== current.recipient ||
@@ -1842,19 +1843,26 @@ function acceptedEventReview(
   )
     return;
   // Only show a single literal organizer statement. Never infer an end or zone.
-  const slots = completeSenderLines(text, provenance).flatMap((line) => {
-    const match =
-      /^(?:The [\p{L} -]{1,50} starts|Starts) at ((?:1[0-2]|0?[1-9]):[0-5]\d [ap]m) at ([\p{L}\p{N}][\p{L}\p{N} ’',-]{0,99})\.?$/iu.exec(
-        line,
-      );
-    return match?.[1] && match[2] ? [{ localTime: match[1], place: match[2] }] : [];
-  });
+  const times = completeSenderLines(text, provenance).filter((line) =>
+    /\b\d{1,2}(?::\d\d|\s*[ap]m\b)/iu.test(line),
+  );
+  const slot =
+    times.length === 1 && times[0]
+      ? /^(?:The ([\p{L} -]{1,50}) starts|Starts) at ((?:1[0-2]|0?[1-9]):[0-5]\d [ap]m) at ([\p{L}\p{N}][\p{L}\p{N} ’',-]{0,99})\.?$/iu.exec(
+          times[0],
+        )
+      : null;
+  const subject = slot?.[1]?.toLowerCase();
+  const eventStart =
+    !subject || subject === 'event' || ` ${current.title.toLowerCase()}`.endsWith(` ${subject}`);
   return {
     invitationMessageId: source.id,
     sentMessageId: sent.id,
     title: current.title,
     eventDate: current.eventDate,
-    ...(slots.length === 1 && slots[0] ? { timeAndPlace: slots[0] } : {}),
+    ...(eventStart && slot?.[2] && slot[3]
+      ? { timeAndPlace: { localTime: slot[2], place: slot[3] } }
+      : {}),
     calendarStatus: 'not_checked',
   };
 }

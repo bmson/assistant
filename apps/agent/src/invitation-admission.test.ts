@@ -714,6 +714,13 @@ describe('C2 invitation mail admission', () => {
             expect(await readThread(thread, thursday)).not.toHaveProperty(
               'invitationResponse.acceptedEvent',
             );
+            fixtureMail.set(root.id, {
+              ...original,
+              body: original.body.replace('The event starts', 'The shuttle starts'),
+            });
+            expect(await readThread(thread, thursday)).not.toHaveProperty(
+              'invitationResponse.acceptedEvent.timeAndPlace',
+            );
             fixtureMail.set(root.id, original);
             await exerciseApprovedInvitation({ event, agentId, db, store, persistence });
             const declined = response(
