@@ -20,11 +20,30 @@ const kind = z.enum([
 export type MorningStackActivityKind = z.infer<typeof kind>;
 
 const count = z.number().int().nonnegative().max(100_000);
-const byKind = z
-  .strictObject({ kind, produced: count.positive(), capacityHeld: count, scoreHeld: count })
-  .refine(({ produced, capacityHeld, scoreHeld }) => capacityHeld + scoreHeld <= produced);
+const ranked = z.strictObject({
+  kind,
+  produced: count.positive(),
+  capacityHeld: count,
+  scoreHeld: count,
+  birthdayLimitHeld: count.positive().optional(),
+  publicationHeld: count.positive().optional(),
+});
 
-export type RankedMorningCandidateCount = z.infer<typeof byKind>;
+export type RankedMorningCandidateCount = z.infer<typeof ranked>;
+
+export function rankedMorningHeldCount(row: RankedMorningCandidateCount) {
+  return (
+    row.capacityHeld + row.scoreHeld + (row.birthdayLimitHeld ?? 0) + (row.publicationHeld ?? 0)
+  );
+}
+
+const byKind = ranked.refine(
+  (row) =>
+    rankedMorningHeldCount(row) <= row.produced &&
+    (row.kind === 'gift-ship-by' ||
+      row.kind === 'occasion-lead' ||
+      (row.birthdayLimitHeld === undefined && row.publicationHeld === undefined)),
+);
 
 const newsCandidate = z.strictObject({
   kind: z.literal('news-digest'),

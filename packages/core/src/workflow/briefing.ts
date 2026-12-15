@@ -34,6 +34,7 @@ import type {
   HouseholdCalendarConsumerLink,
   MorningStackCandidateCounts,
   NewsBriefingResult,
+  RankedMorningCandidateCount,
 } from '@assistant/persistence';
 import {
   admittedBillEmailEvidence,
@@ -1789,11 +1790,12 @@ async function composeBriefing(
       const row = birthdayRows.get(source.contactId)?.find(({ id }) => id === source.occasionId);
       return row?.[birthdayReminderReceiptField(source.stage)] !== source.occurrence;
     });
+    const birthdayLimit = 6;
     const orderReminders = (
       await Promise.all(
         unsaidReminders
           .filter(({ stage }) => stage === 'order')
-          .slice(0, 6)
+          .slice(0, birthdayLimit)
           .map(async (reminder) => {
             const target = birthdayGiftOrderTarget(reminder);
             const gift = portable
@@ -1803,12 +1805,13 @@ async function composeBriefing(
           }),
       )
     ).flat();
-    let reminders = [
+    const eligibleReminders = [
       ...unsaidReminders.filter(({ stage }) => stage === 'ship' || stage === 'wish'),
       ...unsaidReminders.filter(({ stage }) => stage === 'prepare'),
       ...unsaidReminders.filter(({ stage }) => stage === 'ship-ahead'),
       ...orderReminders,
-    ].slice(0, 6);
+    ];
+    let reminders = eligibleReminders.slice(0, birthdayLimit);
     const calendarPrivacy = calendarDisplayProjection([
       ...(calendar?.events ?? []),
       ...(outdoorCalendar?.events ?? []),
@@ -2177,7 +2180,28 @@ async function composeBriefing(
             displayEvent: displayCalendarEvent,
           })
         : { cards: [], calendarLeadKeys: [], activity: [] };
-      if (morningStack) result.morningStackActivity = selection.activity;
+      // Selection sees only the six admitted reminders that survived publication.
+      // Reconcile against the original eligible stages after every rebuild. A
+      // removed stage can no longer also count as a ranked capacity or score hold.
+      const activity: RankedMorningCandidateCount[] = selection.activity;
+      if (morningStack && rankingV2) {
+        const counted = new Set(reminders.map(({ key }) => key));
+        for (const [index, { key, stage }] of eligibleReminders.entries()) {
+          if (counted.has(key)) continue;
+          counted.add(key);
+          const reason = index < birthdayLimit ? 'publicationHeld' : 'birthdayLimitHeld';
+          const kind =
+            stage === 'ship' || stage === 'ship-ahead' ? 'gift-ship-by' : 'occasion-lead';
+          let row = activity.find((entry) => entry.kind === kind);
+          if (!row) {
+            row = { kind, produced: 0, capacityHeld: 0, scoreHeld: 0 };
+            activity.push(row);
+          }
+          row.produced++;
+          row[reason] = (row[reason] ?? 0) + 1;
+        }
+      }
+      if (morningStack) result.morningStackActivity = activity;
       return selection;
     };
     const outdoorEvents = visibleOutdoorForecastEvents(
