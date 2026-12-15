@@ -58,7 +58,7 @@ type Tick = {
 export interface WeeklyAuditObservation {
   event: BriefingCalendarEvent;
   observedAt: Date;
-  /** A completed trace covers all relevant ticks, including known scheduler outages. */
+  /** Trace ticks must identify exact scheduled instants, including known scheduler outages. */
   trace?: { revision: string; complete: boolean; ticks: readonly Tick[] };
   notices?: readonly (WeeklyAuditReceiptLink & { revision: string })[];
 }
@@ -133,17 +133,23 @@ function verdictForTrace(
   revision: string,
   leadOpens: number,
   deadline: number,
+  timeZone: string,
+  cadence: WeeklyAuditAuthority['grant']['pulseCadence'],
 ): WeeklyAuditStage | 'quiet' | 'unresolved' {
-  if (
-    !trace?.complete ||
-    trace.revision !== revision ||
-    !trace.ticks.length ||
-    trace.ticks.some(
-      ({ at }) =>
-        at.getTime() < leadOpens || at.getTime() >= deadline || !Number.isFinite(at.getTime()),
-    )
-  )
+  if (!trace?.complete || trace.revision !== revision || (cadence !== 10 && cadence !== 20))
     return 'unresolved';
+
+  // Use the cadence bound to the grant. The reader's completeness flag
+  // cannot establish that all scheduled slots were actually observed.
+  const ticks = new Set(trace.ticks.map(({ at }) => at.getTime()));
+  if (!ticks.size || ticks.size !== trace.ticks.length) return 'unresolved';
+  const cron = `*/${cadence} * * * *`;
+  let slot = nextRun(cron, timeZone, new Date(leadOpens - 1));
+  while (slot.getTime() < deadline) {
+    if (!ticks.delete(slot.getTime())) return 'unresolved';
+    slot = nextRun(cron, timeZone, slot);
+  }
+  if (ticks.size) return 'unresolved';
   const result = trace.ticks[0]?.result;
   // Mixed evidence does not establish a single failure that blocked the entire window.
   return result && result !== 'unknown' && trace.ticks.every((tick) => tick.result === result)
@@ -331,7 +337,14 @@ export async function runWeeklySignalAudit(
       ? 'timing'
       : links.length
         ? 'unresolved'
-        : verdictForTrace(observation.trace, revision, opens, start);
+        : verdictForTrace(
+            observation.trace,
+            revision,
+            opens,
+            start,
+            authority.grant.timeZone,
+            authority.grant.pulseCadence,
+          );
     if (verdict === 'quiet') report.quiet += 1;
     else if (verdict === 'unresolved') report.unresolved += 1;
     else {

@@ -56,6 +56,52 @@ const event: BriefingCalendarEvent = {
 };
 
 describe('weekly audit matching', () => {
+  it.each([
+    { name: 'sparse', cadence: 20, minutes: [20], misses: 0 },
+    { name: 'duplicate', cadence: 20, minutes: [20, 40, 40], misses: 0 },
+    { name: 'off-cadence', cadence: 20, minutes: [20, 41], misses: 0 },
+    { name: 'extra off-cadence', cadence: 20, minutes: [20, 30, 40], misses: 0 },
+    { name: 'without an authorized cadence', cadence: undefined, minutes: [20, 40], misses: 0 },
+    { name: 'exact 20-minute slots', cadence: 20, minutes: [20, 40], misses: 1 },
+    { name: 'exact 10-minute slots', cadence: 10, minutes: [20, 30, 40, 50], misses: 1 },
+  ] as const)('classifies a trace with $name', async ({ cadence, minutes, misses }) => {
+    const scopedAuthority: WeeklyAuditAuthority = {
+      ...authority,
+      grant: { ...authority.grant, ...(cadence ? { pulseCadence: cadence } : {}) },
+    };
+    const file = vi.fn<WeeklySignalAuditRepository['file']>().mockResolvedValue(true);
+    const store: WeeklySignalAuditRepository = {
+      authority: async () => scopedAuthority,
+      receipts: async () => [],
+      file,
+      listReports: async () => [],
+    };
+    await runWeeklySignalAudit(store, task, async () => ({
+      scopeKey: weeklyAuditScopeKey(agentId, scopedAuthority),
+      coverage: 'complete',
+      observations: [
+        {
+          event,
+          observedAt: new Date('2026-10-28T18:00:00Z'),
+          trace: {
+            complete: true,
+            revision: weeklyAuditEventRevision(event),
+            ticks: minutes.map((minute) => ({
+              at: new Date(Date.UTC(2026, 9, 28, 19, minute)),
+              result: 'selection' as const,
+            })),
+          },
+        },
+      ],
+    }));
+    expect(file.mock.calls[0]?.[2]).toMatchObject({
+      eligible: 1,
+      misses,
+      unresolved: 1 - misses,
+      top: misses ? [{ stage: 'selection' }] : [],
+    });
+  });
+
   it('ignores a same-key notice from a different material revision and a partial trace', async () => {
     const file = vi.fn<WeeklySignalAuditRepository['file']>().mockResolvedValue(true);
     const receipts = vi.fn<WeeklySignalAuditRepository['receipts']>().mockResolvedValue([]);

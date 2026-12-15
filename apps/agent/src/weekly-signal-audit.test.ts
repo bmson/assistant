@@ -460,6 +460,7 @@ describe('H2 weekly missed-signal audit', () => {
             calendarId,
             timeZone: zone,
             enrolledAt: '2026-10-25T00:00:00Z',
+            pulseCadence: 20 as const,
           };
           const taskTemplate = {
             type: 'scheduled',
@@ -594,7 +595,7 @@ describe('H2 weekly missed-signal audit', () => {
             if (candidates.some(({ event }) => event.eventId === 'unresolved')) continue;
             const deadline = Date.parse(time);
             const ticks = [];
-            const interval = 20 * 60_000;
+            const interval = grant.pulseCadence * 60_000;
             for (
               let at = Math.ceil((deadline - 45 * 60_000) / interval) * interval;
               at < deadline;

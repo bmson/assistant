@@ -259,3 +259,5 @@ For Sunday Weekly Reviews on Firestore, Activity shows how many eligible renewal
 Activity counts new Firestore Weekly Reviews, three-day renewal briefings, and individual renewal reminders. Each reminder needs a receipt that names the exact saved notice. Costs keeps the publication and its reminders separate and verifies no model dispatch against the task ledger. Older weekly notices without the publication evidence are outside these totals.
 
 With household preview enabled, Settings can compare tomorrow’s busy times on demand. It needs a current caregiver coverage grant and the owner’s Work free/busy selection. It reads the two calendars when the owner opens the link. A busy interval does not identify who can help.
+
+H2 checks each scheduled observation against the enrolled cadence before attributing a missed signal. Incomplete, duplicate or off-schedule evidence remains unresolved.
