@@ -5,7 +5,10 @@ import { handleChatTurn } from '@assistant/application';
 import { createGoogleHouseholdCalendarService } from '@assistant/application/google-household-calendar';
 import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import { createSchoolRhythmService } from '@assistant/application/school-rhythm';
-import { savedPulseDeliveriesView } from '@assistant/application/tasks';
+import {
+  proactivePublishingCostsView,
+  savedPulseDeliveriesView,
+} from '@assistant/application/tasks';
 import { createWeeklyCarePlanService } from '@assistant/application/weekly-care-plan';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import {
@@ -48,6 +51,7 @@ import {
   FirestoreApplicationChatPersistence,
   FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
+  firestoreBriefingCostPublications,
   firestoreBriefingPublicationEvidence,
   firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
@@ -2243,6 +2247,26 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 'school-day-change': null,
                 'break-coverage': null,
               });
+              const costKeys = async () => {
+                const asOf = new Date(+sunday + 1);
+                const publications = await firestoreBriefingCostPublications(actualStore)(
+                  ownerId,
+                  asOf,
+                );
+                return publications.find((item) => item.messageId === message.id)?.cardKeys;
+              };
+              const asOf = new Date(+sunday + 1);
+              const costs = proactivePublishingCostsView(
+                await firestoreSavedPulseDeliveryClaims(actualStore)(ownerId, asOf),
+                await firestoreBriefingCostPublications(actualStore)(ownerId, asOf),
+              );
+              expect(costs.byKind).toContainEqual({
+                label: 'School break coverage',
+                saved: gapSaved,
+                shared: gapSaved,
+                unknown: 0,
+              });
+              expect(await costKeys()).toEqual(expect.arrayContaining(ids));
               const gapId = ids.find((id) => schoolCareRatingKind(id) === 'break-coverage');
               if (!gapId) throw new Error('Missing saved care gap');
               const gapReceipt = actualStore.doc(
@@ -2254,6 +2278,9 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               await gapReceipt.delete();
               try {
                 expect(await view()).toEqual({ ...expected, 'break-coverage': null });
+                const remaining = await costKeys();
+                expect(remaining).not.toContain(gapId);
+                expect(remaining).toEqual(expect.arrayContaining(ids.filter((id) => id !== gapId)));
               } finally {
                 await gapReceipt.create(receiptData);
               }
@@ -2278,11 +2305,13 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               try {
                 expect(await view()).toEqual({ 'school-day-change': null, 'break-coverage': null });
                 expect((await readPublication()).cursor).toEqual(publication.cursor);
+                expect(await costKeys()).toEqual(expect.arrayContaining(ids));
               } finally {
                 await messageRef.update({ parts });
               }
               await messageRef.update({ hiddenAt: sunday });
               try {
+                expect(await costKeys()).toBeUndefined();
                 expect(await view()).toEqual({ 'school-day-change': null, 'break-coverage': null });
               } finally {
                 await messageRef.update({ hiddenAt: null });
@@ -2340,6 +2369,16 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               ];
               expect(await closureClaims()).toEqual(expected);
               expect(await closureClaims(randomUUID())).toEqual([]);
+              const costs = proactivePublishingCostsView(
+                await claims(ownerId, asOf),
+                await firestoreBriefingCostPublications(actualStore)(ownerId, asOf),
+              );
+              expect(costs.byKind).toContainEqual({
+                label: 'School closure leads',
+                saved: 1,
+                shared: 1,
+                unknown: 0,
+              });
               expect((await savedPulseDeliveriesView(claims, ownerId, asOf)).byKind).toContainEqual(
                 {
                   label: 'School closure leads',
