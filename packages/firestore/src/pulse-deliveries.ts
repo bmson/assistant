@@ -16,6 +16,7 @@ import {
   pulseNoticeMessageId,
   type ReadSavedPulseDeliveryClaims,
   type Records,
+  readDeliveryNoticeCard,
   scheduledRatingCards,
   schoolBreakCoverageKeys,
   schoolBreakCoverageKind,
@@ -34,7 +35,7 @@ import {
   type RankedMorningStack,
   rankedMorningStack,
   readRankedMorningDeliveryClaims,
-  savedSchoolDeadlineMatches,
+  savedEveningSchoolDeadlineMatches,
 } from './ranked-morning-deliveries.js';
 import {
   hasWeeklySchoolPublicationRows,
@@ -462,7 +463,43 @@ export function firestoreSavedPulseDeliveryClaims(
           start,
           asOf,
         );
-        const shipmentClaims = new Set<string>();
+        // The in-window moment and its saved Morning card describe a single
+        // occurrence. Only the exact published message may verify bound rows.
+        const scheduled = new Set(
+          rankedClaims.flatMap(({ kind, momentKey, hasSavedNotice }) =>
+            hasSavedNotice && (kind === shipmentDeliveryKind || kind === 'school-form-deadline')
+              ? [momentKey]
+              : [],
+          ),
+        );
+        const reported = new Set<string>();
+        async function savedShipment(moment: Records['proactiveMoments']) {
+          const { momentKey, messageId } = moment;
+          // Imported receipts without a message reference retain their historical lookup.
+          if (messageId === undefined) return shipments.has(momentKey);
+          if (moment.id !== proactiveMomentDocumentId(agentId, momentKey)) return false;
+          if (scheduled.has(momentKey)) return true;
+          // An on-demand briefing may have no scheduled task. Never let a
+          // malformed scheduled publication fall back to an unrelated copy.
+          if (
+            typeof messageId !== 'string' ||
+            !messageId ||
+            messageId.startsWith('briefing:') ||
+            !shipments.has(momentKey)
+          )
+            return false;
+          const notice = await savedOwnedChatNotice(tx, store, messageId, agentId);
+          return (
+            !!notice &&
+            !notice.taskId &&
+            notice.createdAt >= start &&
+            notice.createdAt < asOf &&
+            moment.deliveredAt instanceof Date &&
+            moment.deliveredAt <= notice.createdAt &&
+            Array.isArray(notice.parts) &&
+            !!readDeliveryNoticeCard(notice.parts, momentKey)
+          );
+        }
         const claims = await Promise.all(
           moments.docs.map(async (doc) => {
             const moment = decodeRecord<Records['proactiveMoments']>(doc.data());
@@ -501,10 +538,20 @@ export function firestoreSavedPulseDeliveryClaims(
             if (kind === vehicleServiceKind || isWeeklyLogisticsKind(kind))
               return { momentKey, kind, hasSavedNotice: false };
             if (kind === shipmentDeliveryKind) {
-              shipmentClaims.add(momentKey);
-              return { momentKey, kind, hasSavedNotice: shipments.has(momentKey) };
+              reported.add(momentKey);
+              return { momentKey, kind, hasSavedNotice: await savedShipment(moment) };
             }
             if (kind === 'school-form-deadline' && moment.messageId !== undefined) {
+              if (!momentKey.startsWith('school-form-deadline:evening:')) {
+                reported.add(momentKey);
+                return {
+                  momentKey,
+                  kind,
+                  hasSavedNotice:
+                    scheduled.has(momentKey) &&
+                    moment.id === proactiveMomentDocumentId(agentId, momentKey),
+                };
+              }
               const notice =
                 typeof moment.messageId === 'string' && moment.messageId
                   ? await savedOwnedChatNotice(tx, store, moment.messageId, agentId)
@@ -514,7 +561,7 @@ export function firestoreSavedPulseDeliveryClaims(
                 kind,
                 hasSavedNotice:
                   notice?.createdAt.getTime() === moment.deliveredAt.getTime() &&
-                  savedSchoolDeadlineMatches(notice, agentId, momentKey),
+                  savedEveningSchoolDeadlineMatches(notice, agentId, momentKey),
               };
             }
             if (isTextOnlyProactiveNotice(kind) || kind === 'renewal') {
@@ -576,7 +623,7 @@ export function firestoreSavedPulseDeliveryClaims(
         // The briefing's admission clock may precede this window even though
         // the matching card's saved message is inside it.
         for (const momentKey of shipments) {
-          if (shipmentClaims.has(momentKey)) continue;
+          if (reported.has(momentKey) || scheduled.has(momentKey)) continue;
           const matches = await tx.get(
             store
               .collection('proactiveMoments')
@@ -585,18 +632,19 @@ export function firestoreSavedPulseDeliveryClaims(
           );
           if (matches.size > pulseDeliveryReadLimit)
             throw new Error('Shipment claim read exceeded its bound');
-          if (
-            matches.docs.some((doc) => {
-              const row = decodeRecord<Records['proactiveMoments']>(doc.data());
-              return (
-                row.agentId === agentId &&
-                row.kind === shipmentDeliveryKind &&
-                typeof row.id === 'string' &&
-                doc.id === documentKey(row.id)
-              );
-            })
-          )
-            claims.push({ momentKey, kind: shipmentDeliveryKind, hasSavedNotice: true });
+          for (const doc of matches.docs) {
+            const row = decodeRecord<Records['proactiveMoments']>(doc.data());
+            if (
+              row.agentId === agentId &&
+              row.kind === shipmentDeliveryKind &&
+              typeof row.id === 'string' &&
+              doc.id === documentKey(row.id) &&
+              (await savedShipment(row))
+            ) {
+              claims.push({ momentKey, kind: shipmentDeliveryKind, hasSavedNotice: true });
+              break;
+            }
+          }
         }
         const [closure, curiosity] = await Promise.all([
           readCommitmentClosureEvidence(tx, store, agentId, start, asOf),
@@ -605,7 +653,7 @@ export function firestoreSavedPulseDeliveryClaims(
         return [
           ...claims,
           ...closure.map(({ claim }) => claim),
-          ...rankedClaims,
+          ...rankedClaims.filter(({ momentKey }) => !reported.has(momentKey)),
           ...schoolClaims,
           ...curiosity.map(({ momentKey, kind }) => ({ momentKey, kind, hasSavedNotice: true })),
         ];

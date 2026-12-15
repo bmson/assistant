@@ -12,8 +12,10 @@ import {
   morningGiftThanksKey,
   ownerLocalDay,
   type PulseDeliveryClaim,
+  pulseDeliveryReadLimit,
   type Records,
   readDeliveryNoticeCard,
+  SCHOOL_DEADLINE_DAY_LIMIT,
   savedCommitmentCardBinding,
   savedMorningStackParts,
   scheduledBriefingIdentity,
@@ -73,20 +75,71 @@ function attentionOccurrenceKeys(sections: unknown, title: string): string[] {
   );
 }
 
+function uniqueMorningKey(parts: unknown) {
+  if (!Array.isArray(parts)) return () => false;
+  const counts = new Map<string, number>();
+  const count = (key: unknown) => {
+    if (typeof key === 'string') counts.set(key, (counts.get(key) ?? 0) + 1);
+  };
+  for (const part of parts) {
+    if (part?.type !== 'data-card') continue;
+    count(part.data?.id);
+    if (part.data?.kind !== 'briefing' || !Array.isArray(part.data.sections)) continue;
+    for (const section of part.data.sections) {
+      if (Array.isArray(section?.items))
+        for (const item of section.items) count(item?.publishedMomentKey);
+    }
+  }
+  return (key: string) => counts.get(key) === 1;
+}
+
 export function rankedMorningStack(message: RankedMorningMessage) {
   if (!message.taskId || message.id !== briefingMessageKey(message.taskId)) return null;
   const stack = savedMorningStackParts(message.parts, message.taskId);
-  if (!stack) return null;
+  if (!stack || !Array.isArray(message.parts)) return null;
   const { cards, timeZone, sections } = stack;
-  const envelope = Array.isArray(message.parts)
-    ? morningSourceRatingEnvelope(message.parts, message.taskId)
-    : null;
+  const envelope = morningSourceRatingEnvelope(message.parts, message.taskId);
   const birthdays = markedMorningRows(envelope).filter(
     ({ kind }) => kind === 'gift-ship-by' || kind === 'occasion-lead',
   );
-  const overflowShipments = (envelope?.rows ?? []).flatMap(({ cardId, kind, standalone }) =>
-    kind === 'delivery-today' && !standalone ? [cardId] : [],
-  );
+  // Only the saved shape supplies a delivery candidate. The receipt must
+  // independently bind it to this exact scheduled publication below.
+  const unique = uniqueMorningKey(message.parts);
+  const shipmentKeys = message.parts.flatMap((part) => {
+    if (part?.type !== 'data-card') return [];
+    const id = part.data?.id;
+    return typeof id === 'string' &&
+      unique(id) &&
+      id.startsWith('delivery-today:') &&
+      readDeliveryNoticeCard([part], id)
+      ? [id]
+      : [];
+  });
+  // The seven-card display and rating limits do not cap the saved
+  // publication. Check section occurrences against the same exact receipt.
+  const shipmentSections = Array.isArray(sections)
+    ? sections.filter(
+        (section) => section?.type === 'upcoming' && section.title === 'Other deliveries today',
+      )
+    : [];
+  const items = shipmentSections.length === 1 ? shipmentSections[0]?.items : null;
+  if (Array.isArray(items)) {
+    for (const item of items) {
+      const key = item?.publishedMomentKey;
+      if (
+        typeof key === 'string' &&
+        /^delivery-today:gmail:[^\s/]{1,180}$/.test(key) &&
+        unique(key) &&
+        typeof item.title === 'string' &&
+        item.title.trim()
+      )
+        shipmentKeys.push(key);
+    }
+  }
+  const schoolKeys = [
+    ...attentionOccurrenceKeys(sections, 'School deadlines'),
+    ...cards.filter(({ category }) => category === 'school').map(({ id }) => id),
+  ].filter((key) => unique(key) && /^school-form-deadline:[a-f0-9]{64}$/.test(key));
   const invitationKeys = [
     ...new Set([
       ...cards.filter(({ category }) => category === 'invitation').map(({ id }) => id),
@@ -98,10 +151,11 @@ export function rankedMorningStack(message: RankedMorningMessage) {
   return {
     cards,
     timeZone,
-    overflowShipments,
+    unique,
+    shipmentKeys: shipmentKeys.length <= pulseDeliveryReadLimit ? shipmentKeys : [],
     birthdays,
     invitationKeys: invitationKeys.length <= INVITATION_REMINDER_LIMIT ? invitationKeys : [],
-    schoolKeys: attentionOccurrenceKeys(sections, 'School deadlines'),
+    schoolKeys: schoolKeys.length <= SCHOOL_DEADLINE_DAY_LIMIT ? schoolKeys : [],
   };
 }
 
@@ -111,25 +165,18 @@ export function hasMorningDeliveryCandidates(stack: RankedMorningStack) {
   return Boolean(
     stack.cards.length ||
       stack.invitationKeys.length ||
-      stack.overflowShipments.length ||
+      stack.shipmentKeys.length ||
+      stack.schoolKeys.length ||
       stack.birthdays.length,
   );
 }
 
-export function savedSchoolDeadlineMatches(
+export function savedEveningSchoolDeadlineMatches(
   message: RankedMorningMessage,
   agentId: string,
   momentKey: string,
 ): boolean {
   if (!message.taskId) return false;
-  if (/^school-form-deadline:[a-f0-9]{64}$/.test(momentKey)) {
-    const briefing = rankedMorningStack(message);
-    return (
-      !!briefing &&
-      (briefing.schoolKeys.includes(momentKey) ||
-        briefing.cards.some(({ id, category }) => id === momentKey && category === 'school'))
-    );
-  }
   const eveningPrefix = `evening-look-ahead:combined:${agentId}:`;
   return (
     /^school-form-deadline:evening:[a-f0-9]{64}$/.test(momentKey) &&
@@ -309,10 +356,16 @@ export async function readRankedMorningDeliveryClaims(
       hasSavedNotice: await matchesSavedReceipt(momentKey),
     })),
   );
-  const shipments = await Promise.all(
-    stack.overflowShipments.map(async (momentKey) =>
-      (await boundMorningMoment(tx, store, agentId, message, momentKey, 'delivery-today'))
-        ? { kind: 'delivery-today', momentKey, hasSavedNotice: true }
+  const boundCards = await Promise.all(
+    [
+      ...stack.shipmentKeys.map((momentKey) => ({ momentKey, kind: 'delivery-today' as const })),
+      ...stack.schoolKeys.map((momentKey) => ({
+        momentKey,
+        kind: 'school-form-deadline' as const,
+      })),
+    ].map(async ({ momentKey, kind }) =>
+      (await boundMorningMoment(tx, store, agentId, message, momentKey, kind))
+        ? { kind, momentKey, hasSavedNotice: true }
         : null,
     ),
   );
@@ -327,7 +380,7 @@ export async function readRankedMorningDeliveryClaims(
           new Set(stack.cards.map(({ id }) => id)),
         )
       : [];
-  return [...claims, ...invitations, ...shipments, ...birthdays].filter((claim) => claim !== null);
+  return [...claims, ...invitations, ...boundCards, ...birthdays].filter((claim) => claim !== null);
 }
 
 async function boundMorningMoment(
@@ -366,20 +419,7 @@ export async function verifiedMorningCostKeys(
 ) {
   const stack = rankedMorningStack(message);
   if (!stack || !Array.isArray(message.parts) || !(message.createdAt instanceof Date)) return [];
-  const counts = new Map<string, number>();
-  const count = (key: unknown) => {
-    if (typeof key === 'string') counts.set(key, (counts.get(key) ?? 0) + 1);
-  };
-  for (const part of message.parts) {
-    if (part?.type !== 'data-card') continue;
-    count(part.data?.id);
-    if (part.data?.kind !== 'briefing' || !Array.isArray(part.data.sections)) continue;
-    for (const section of part.data.sections) {
-      if (Array.isArray(section?.items))
-        for (const item of section.items) count(item?.publishedMomentKey);
-    }
-  }
-  const unique = (key: string) => counts.get(key) === 1;
+  const unique = stack.unique;
   const cards = stack.cards.filter(
     ({ id, category }) =>
       unique(id) &&
@@ -394,35 +434,5 @@ export async function verifiedMorningCostKeys(
   const verified = claims.flatMap(({ hasSavedNotice, momentKey }) =>
     hasSavedNotice ? [momentKey] : [],
   );
-  const schoolKeys = [
-    ...stack.schoolKeys,
-    ...cards.filter(({ category }) => category === 'school').map(({ id }) => id),
-  ].filter((key) => unique(key) && /^school-form-deadline:[a-f0-9]{64}$/.test(key));
-  const shipmentKeys = message.parts.flatMap((part) => {
-    if (part?.type !== 'data-card') return [];
-    const id = part.data?.id;
-    return typeof id === 'string' &&
-      unique(id) &&
-      id.startsWith('delivery-today:') &&
-      readDeliveryNoticeCard([part], id)
-      ? [id]
-      : [];
-  });
-  const candidates = [
-    ...(schoolKeys.length <= 7 ? schoolKeys : []).map((key) => ({
-      key,
-      kind: 'school-form-deadline' as const,
-    })),
-    ...(shipmentKeys.length <= 7 ? shipmentKeys : []).map((key) => ({
-      key,
-      kind: 'delivery-today' as const,
-    })),
-  ];
-  const bound = await Promise.all(
-    candidates.map(async ({ key, kind }) =>
-      (await boundMorningMoment(tx, store, agentId, message, key, kind)) ? [key] : [],
-    ),
-  );
-  verified.push(...bound.flat());
   return [...new Set(verified)];
 }

@@ -52,6 +52,7 @@ import {
   firestoreBriefingCostPublications,
   firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
+  firestoreSavedRankedMorningClaims,
   setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
 import {
@@ -92,6 +93,7 @@ import {
   decodeRecord,
   encodeRecord,
   type InstallationStore,
+  proactiveMomentDocumentId,
 } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import {
@@ -2411,12 +2413,21 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             const readPublications = firestoreBriefingCostPublications(store);
             const overflowKeys = new Set(rows.map(({ cardId }) => cardId));
             expect(overflowKeys.size).toBe(6);
+            const readMorning = firestoreSavedRankedMorningClaims(store);
             const expectOverflowDeliveries = async (withheld?: string) => {
-              const [allClaims, allPublications] = await Promise.all([
+              const [allClaims, allPublications, morning] = await Promise.all([
                 readClaims(agentId, asOf),
                 readPublications(agentId, asOf),
+                readMorning(agentId, asOf),
               ]);
               const claims = allClaims.filter(({ momentKey }) => overflowKeys.has(momentKey));
+              const supplement = morning.filter(({ momentKey }) => overflowKeys.has(momentKey));
+              expect(
+                supplement
+                  .filter(({ hasSavedNotice }) => hasSavedNotice)
+                  .map(({ momentKey }) => momentKey)
+                  .sort(),
+              ).toEqual([...overflowKeys].filter((key) => key !== withheld).sort());
               const publications = allPublications.filter(
                 ({ taskId }) => taskId === overflow.task.id,
               );
@@ -2442,6 +2453,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               }
               if (withheld) return;
               const costs = proactivePublishingCostsView(claims, publications);
+              expect(proactivePublishingCostsView(supplement, publications)).toEqual(costs);
               expect(costs.briefing.saved).toBe(1);
               for (const [label, saved] of [
                 ['Gift shipping reminders', 1],
@@ -2452,6 +2464,19 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 expect(costs.byKind).toContainEqual({ label, saved, shared: saved, unknown: 0 });
             };
             await expectOverflowDeliveries();
+            const schoolKey = rows.find(({ kind }) => kind === 'school-form-deadline')?.cardId;
+            if (!schoolKey) throw new Error('Missing section school deadline');
+            const schoolReceipt = store.doc(
+              'proactiveMoments',
+              proactiveMomentDocumentId(agentId, schoolKey),
+            );
+            expect((await schoolReceipt.get()).get('messageId')).toBe(publicationId);
+            try {
+              await schoolReceipt.update({ messageId: `briefing:${randomUUID()}` });
+              await expectOverflowDeliveries(schoolKey);
+            } finally {
+              await schoolReceipt.update({ messageId: publicationId });
+            }
             for (const prefix of ['gift-ship-by:advance:', 'occasion-lead:gift-order:']) {
               const row = rows.find(({ cardId }) => cardId.startsWith(prefix));
               if (!row) throw new Error(`Missing ${prefix} delivery`);
