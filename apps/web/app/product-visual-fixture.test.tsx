@@ -689,7 +689,7 @@ vi.mock('@/lib/task-activity', () => ({
     state.empty
       ? { saved: 0, acknowledged: 0, sleepWindowSkipped: 0, failedOrSkipped: 0, unknown: 0 }
       : { saved: 5, acknowledged: 2, sleepWindowSkipped: 1, failedOrSkipped: 0, unknown: 2 },
-  getActivityPulseCardRatings: async () => [],
+  getActivityPulseCardRatings: vi.fn(async () => []),
   getActivityPlanReviewDismissals: async () =>
     state.empty
       ? { eligible: 0, dismissed: 0 }
@@ -1526,6 +1526,25 @@ it('shows recovery model cost separately for verified zero and missing evidence'
     /Watchdog alerts<\/th><td>1<\/td><td>1<\/td><td>0<\/td><td>0<\/td><td>\$0\.000000/u,
   );
   expect(html).toContain('1 with no model dispatch');
+});
+
+it('separates card dismissals from votes and unreadable receipts in Activity', async () => {
+  state.path = '/tasks';
+  state.empty = false;
+  state.firestore = true;
+  const { getActivityPulseCardRatings } = await import('@/lib/task-activity');
+  vi.mocked(getActivityPulseCardRatings).mockResolvedValueOnce([
+    { label: 'Synthetic digest', eligible: 3, rated: 2, useful: 1, dismissed: 2 },
+    { label: 'Unverified source', eligible: 1, rated: 0, useful: 0, dismissed: null },
+  ]);
+  const html = (await renderActivityPage()).replaceAll('<!-- -->', '');
+  expect(html).toContain('Dismissed in Chat');
+  expect(html).toContain(
+    'Synthetic digest</th><td>3</td><td>2</td><td>1</td><td>1</td><td>33%</td><td>2</td>',
+  );
+  expect(html).toContain(
+    'Unverified source</th><td>1</td><td>0</td><td>0</td><td>0</td><td>0%</td><td>Unavailable</td>',
+  );
 });
 
 it('shows Pulse candidate holds separately from saved cards in Activity', async () => {

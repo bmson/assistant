@@ -14,6 +14,7 @@ import {
   morningGiftThanksKey,
   morningPromiseRevision,
   newsDigestKind,
+  type PulseCardDismissal,
   type PulseCardRatingState,
   type PulseMailFeedbackReceipt,
   type Records,
@@ -61,6 +62,7 @@ import {
 } from './weekly-renewal-ratings.js';
 
 type ScheduledRating = PulseCardRatingState & {
+  dismissal?: PulseCardDismissal;
   cardId: string;
   feedback?: PulseMailFeedbackReceipt;
   ordinaryCommitmentRevision?: string;

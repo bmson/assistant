@@ -42,6 +42,39 @@ export const pulseRatingKinds = Object.keys(ratingCardCategories) as PulseRating
 export type PulseRatingKind = keyof typeof ratingCardCategories;
 export type PulseCardVerdict = 'useful' | 'not_useful';
 export type PulseCardRating = Records['pulseCardRatings'];
+/** One explicit dismissal per saved card. It neither edits the vote nor resolves the source. */
+export type PulseCardDismissal = PulseCardRatingTarget & {
+  operationId: string;
+  dismissedAt: Date;
+};
+export type PulseDismissalReceipt = Pick<PulseCardDismissal, 'operationId' | 'dismissedAt'>;
+export function validDismissalOperation(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+  );
+}
+/** An invalid receipt cannot be attributed to a sibling, or overwritten on retry. */
+export function savedPulseDismissal(
+  value: PulseCardDismissal | undefined,
+  target: PulseCardRatingTarget,
+  deliveredAt: Date,
+): PulseDismissalReceipt | undefined {
+  if (
+    !value ||
+    !validDismissalOperation(value.operationId) ||
+    value.agentId !== target.agentId ||
+    value.conversationId !== target.conversationId ||
+    value.messageId !== target.messageId ||
+    value.cardId !== target.cardId ||
+    !(value.dismissedAt instanceof Date) ||
+    !Number.isFinite(+value.dismissedAt) ||
+    !(deliveredAt instanceof Date) ||
+    !(+value.dismissedAt >= +deliveredAt)
+  )
+    return;
+  return { operationId: value.operationId, dismissedAt: value.dismissedAt };
+}
 export type PulseCardRatingState = Pick<
   PulseCardRating,
   'verdict' | 'revision' | 'operationId' | 'ratedAt'
@@ -60,6 +93,7 @@ export type PulseCardRatingTarget = {
 };
 export type PulseCardRatingReceipt = Pick<PulseCardRating, 'revision' | 'verdict'>;
 export type PulseCardRatingResult = {
+  dismissal?: PulseDismissalReceipt;
   receipt: PulseCardRatingReceipt;
   conflict: boolean;
   feedback?: PulseMailFeedbackReceipt;
@@ -67,6 +101,10 @@ export type PulseCardRatingResult = {
 
 export interface PulseCardRatingRepository {
   readonly supportsRankedBriefings?: true;
+  dismiss?(
+    target: PulseCardRatingTarget,
+    operationId: string,
+  ): Promise<PulseDismissalReceipt | null>;
   rating(
     target: PulseCardRatingTarget,
     choice?: PulseCardRatingChoice,
@@ -83,6 +121,8 @@ export type ReadPulseCardRatings = (input: {
 }) => Promise<PulseRankingFeedback[]>;
 
 type PulseRankingFeedback = {
+  /** Present only on Activity reads. Null means invalid evidence. */
+  dismissed?: true | null;
   kind: string;
   verdict: PulseCardVerdict | null;
   snoozed?: true;

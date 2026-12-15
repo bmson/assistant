@@ -460,6 +460,37 @@ globalThis.Date = new Proxy(RealDate, {
             await page.reload({ waitUntil: 'domcontentloaded' });
             await confirmed.waitFor();
             await card.screenshot({ path: resolve(workspace, 'reason-reopened.png') });
+            if (store) {
+              const message = page.locator(`[id="message-${delivery.messageId}"]`);
+              await card.getByRole('button', { name: 'Dismiss card', exact: true }).click();
+              const reveal = message.getByRole('button', { name: 'Show card', exact: true });
+              await reveal.waitFor();
+              const dismissed = await read();
+              expect(dismissed).toMatchObject({
+                ...saved,
+                dismissal: { operationId: expect.any(String), dismissedAt: expect.any(String) },
+              });
+              await page.reload({ waitUntil: 'domcontentloaded' });
+              await reveal.waitFor();
+              await reveal.click();
+              await confirmed.waitFor();
+              expect(await read()).toEqual(dismissed);
+              await page.goto(`${url}/tasks`, { waitUntil: 'domcontentloaded' });
+              const row = page
+                .locator('#pulse-card-usefulness')
+                .locator('..')
+                .getByRole('row')
+                .filter({
+                  has: page.getByRole('rowheader', { name: 'Upcoming events', exact: true }),
+                });
+              await row.waitFor();
+              const cells = await row.getByRole('cell').allTextContents();
+              expect(cells).toEqual(['1', '1', '0', '1', '0%', '1']);
+              await writeFile(
+                resolve(workspace, 'dismissal-readback.json'),
+                JSON.stringify({ dismissed, cells }, null, 2),
+              );
+            }
             await writeFile(
               resolve(workspace, 'e4-feedback-readback.json'),
               JSON.stringify(

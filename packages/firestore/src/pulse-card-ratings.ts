@@ -5,9 +5,11 @@ import {
   isScheduledCardRatingSource,
   matchesPulseRatingDelivery,
   newsDigestKind,
+  type PulseCardDismissal,
   type PulseCardRating,
   type PulseCardRatingChoice,
   type PulseCardRatingRepository,
+  type PulseCardRatingResult,
   type PulseCardRatingTarget,
   planPulseCardRatingWithReason,
   pulseCardVerdictAt,
@@ -15,10 +17,35 @@ import {
   type ReadPulseCardRatings,
   type Records,
   readPulseRankingFeedback,
+  savedPulseDismissal,
+  validDismissalOperation,
 } from '@assistant/persistence';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { readScheduledCardRatings, type ScheduledCardRatings } from './scheduled-card-ratings.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
+
+type DirectRating = PulseCardRating & { dismissal?: PulseCardDismissal };
+
+function dismissalEvidence(
+  row: { cardId: string; dismissal?: PulseCardDismissal },
+  message: Records['messages'],
+  agentId: string,
+  until: Date,
+) {
+  if (row.dismissal === undefined) return {};
+  const receipt = savedPulseDismissal(
+    row.dismissal,
+    {
+      agentId,
+      conversationId: message.conversationId,
+      messageId: message.id,
+      cardId: row.cardId,
+    },
+    message.createdAt,
+  );
+  if (!receipt) return { dismissed: null };
+  return +receipt.dismissedAt < +until ? { dismissed: true as const } : {};
+}
 
 export class FirestorePulseCardRatingRepository implements PulseCardRatingRepository {
   readonly supportsRankedBriefings = true;
@@ -26,6 +53,20 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
   constructor(readonly store: InstallationStore) {}
 
   rating(target: PulseCardRatingTarget, choice?: PulseCardRatingChoice) {
+    return this.apply(target, choice);
+  }
+
+  async dismiss(target: PulseCardRatingTarget, operationId: string) {
+    if (!validDismissalOperation(operationId)) return null;
+    const result = await this.apply(target, undefined, operationId);
+    return result?.dismissal ?? null;
+  }
+
+  private apply(
+    target: PulseCardRatingTarget,
+    choice?: PulseCardRatingChoice,
+    dismissId?: string,
+  ): Promise<PulseCardRatingResult | null> {
     return this.store.db.runTransaction(
       async (tx) => {
         const { agentId, conversationId, messageId, cardId } = target;
@@ -42,9 +83,17 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
           !message?.exists ||
           message.get('id') !== messageId ||
           message.get('conversationId') !== conversationId ||
-          !delivery?.exists
+          !delivery?.exists ||
+          (dismissId && conversation.get('channel') !== 'chat')
         )
           return null;
+        const prepare = (row: { dismissal?: PulseCardDismissal }, deliveredAt: Date) => {
+          const previous = savedPulseDismissal(row.dismissal, target, deliveredAt);
+          if (!dismissId || row.dismissal !== undefined) return { previous };
+          const dismissal = { ...target, operationId: dismissId, dismissedAt: this.store.now() };
+          const receipt = savedPulseDismissal(dismissal, target, deliveredAt);
+          return receipt ? { previous: receipt, write: dismissal } : {};
+        };
         if (isScheduledCardRatingSource(delivery.get('source'))) {
           if (conversation.get('channel') !== 'chat') return null;
           const binding = decodeRecord<ScheduledCardRatings>(delivery.data());
@@ -64,7 +113,8 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
             (choice?.verdict === 'not_useful' && !choice.reason && !matched.card.feedback)
           )
             return null;
-          if (choice) await assertPrivacyErasureInactiveInTransaction(tx, this.store, agentId);
+          if (choice || dismissId)
+            await assertPrivacyErasureInactiveInTransaction(tx, this.store, agentId);
           const { card, index } = matched;
           const { result, update, newFeedback } = planPulseCardRatingWithReason(
             card,
@@ -72,20 +122,26 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
             card.feedback,
             this.store.now(),
           );
-          if (update || newFeedback)
+          const { previous, write } = prepare(card, saved.createdAt);
+          if (update || newFeedback || write)
             tx.update(
               ratingRef,
               encodeRecord({
                 cards: binding.cards.map((row, position) =>
                   position === index
-                    ? { ...row, ...update, ...(newFeedback ? { feedback: newFeedback } : {}) }
+                    ? {
+                        ...row,
+                        ...update,
+                        ...(newFeedback ? { feedback: newFeedback } : {}),
+                        ...(write && { dismissal: write }),
+                      }
                     : row,
                 ),
               }),
             );
-          return result;
+          return previous ? { ...result, dismissal: previous } : result;
         }
-        const rating = decodeRecord<PulseCardRating>(delivery.data());
+        const rating = decodeRecord<DirectRating>(delivery.data());
         if (
           rating.agentId !== agentId ||
           rating.messageId !== messageId ||
@@ -109,7 +165,14 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
             (choice?.verdict === 'not_useful' && !choice.reason))
         )
           return null;
-        if (choice) await assertPrivacyErasureInactiveInTransaction(tx, this.store, agentId);
+        if (
+          dismissId &&
+          (!(savedMessage.createdAt instanceof Date) ||
+            +savedMessage.createdAt !== +rating.deliveredAt)
+        )
+          return null;
+        if (choice || dismissId)
+          await assertPrivacyErasureInactiveInTransaction(tx, this.store, agentId);
         const boundMail = pulseMailSource(savedMessage) !== undefined;
         if (boundMail && choice?.reason) return null;
         const feedbackRef = this.store.doc('pulseMailFeedback', messageId);
@@ -132,12 +195,14 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
           feedback,
           this.store.now(),
         );
+        const { previous, write } = prepare(rating, rating.deliveredAt);
+        if (write) tx.update(ratingRef, encodeRecord({ dismissal: write }));
         if (update) tx.update(ratingRef, encodeRecord(update));
         if (newFeedback)
           tx.create(feedbackRef, encodeRecord({ agentId, cardId, messageId, ...newFeedback }));
-        return result;
+        return previous ? { ...result, dismissal: previous } : result;
       },
-      choice ? undefined : { readOnly: true },
+      choice || dismissId ? undefined : { readOnly: true },
     );
   }
 }
@@ -171,7 +236,7 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
         const ratings = snapshot.docs.flatMap((doc) => {
           if (source === 'morning-stack' || isScheduledCardRatingSource(doc.get('source')))
             return [];
-          const rating = decodeRecord<PulseCardRating>(doc.data());
+          const rating = decodeRecord<DirectRating>(doc.data());
           return rating.agentId === agentId &&
             typeof rating.messageId === 'string' &&
             doc.id === documentKey(rating.messageId) &&
@@ -233,7 +298,16 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
               const chatId = message.conversationId;
               const verdict = pulseCardVerdictAt(card, message.createdAt, until);
               if (source !== 'morning-stack' || verdict !== null)
-                return [{ chatId, feedback: { kind, verdict } }];
+                return [
+                  {
+                    chatId,
+                    feedback: {
+                      kind,
+                      verdict,
+                      ...(!source && dismissalEvidence(card, message, agentId, until)),
+                    },
+                  },
+                ];
               if (snoozedAt !== undefined && snoozedAt >= +message.createdAt && snoozedAt < +until)
                 return [{ chatId, feedback: { kind, verdict: null, snoozed: true as const } }];
               return [];
@@ -262,7 +336,8 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
         const visible = deliveries.filter(({ message }) => owned.has(message.conversationId));
         if (source !== 'pulse')
           return [
-            ...visible.map(({ rating, kind }) => ({
+            ...visible.map(({ rating, kind, message }) => ({
+              ...(!source && dismissalEvidence(rating, message, agentId, until)),
               kind,
               verdict: pulseCardVerdictAt(rating, rating.deliveredAt, until),
             })),

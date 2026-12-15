@@ -287,7 +287,11 @@ export async function pulseCardRatingsView(
         { eligible: 0, rated: 0, useful: 0 },
       ]),
     );
+    const dismissals = new Map<string, number | null>();
     for (const row of rows) {
+      if (row.dismissed === null) dismissals.set(row.kind, null);
+      else if (row.dismissed && dismissals.get(row.kind) !== null)
+        dismissals.set(row.kind, (dismissals.get(row.kind) ?? 0) + 1);
       if (
         (!isPulseRatingKind(row.kind) && !scheduledRatingKinds.has(row.kind)) ||
         (row.verdict !== null && !isPulseCardVerdict(row.verdict))
@@ -301,7 +305,13 @@ export async function pulseCardRatingsView(
     }
     return [...counts].flatMap(([kind, count]) =>
       count.eligible > 0 || kind === 'event-lead' || kind === 'bill-due'
-        ? [{ label: proactiveKindLabel(kind), ...count }]
+        ? [
+            {
+              label: proactiveKindLabel(kind),
+              ...count,
+              ...(dismissals.has(kind) && { dismissed: dismissals.get(kind) }),
+            },
+          ]
         : [],
     );
   } catch {
