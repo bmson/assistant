@@ -2,6 +2,7 @@ import {
   commitmentClosedKind,
   curiosityPublication,
   hasRenewalDigestNotice,
+  isPulseRatingCard,
   isTextOnlyProactiveNotice,
   matchesCommitmentClosedReceipt,
   publishedPulseNoticeId,
@@ -222,13 +223,18 @@ export function postgresSavedPulseDeliveryClaims(db: Db): ReadSavedPulseDelivery
             )
             .map((row) => {
               const { deliveredAt, ...claim } = row;
-              if (!isTextOnlyProactiveNotice(claim.kind) && claim.kind !== 'renewal') return claim;
-              const notice = byNoticeId.get(messageIdFor(row) ?? '');
+              const id = messageIdFor(row);
+              // Only older kinds without a stable message identity use a timestamp match.
+              if (!id && !isTextOnlyProactiveNotice(claim.kind) && claim.kind !== 'renewal')
+                return claim;
+              const notice = id ? byNoticeId.get(id) : undefined;
               return {
                 ...claim,
                 hasSavedNotice:
                   notice?.createdAt.getTime() === deliveredAt.getTime() &&
-                  (claim.kind !== 'renewal' || hasRenewalDigestNotice(notice.parts)),
+                  (claim.kind !== 'renewal' || hasRenewalDigestNotice(notice.parts)) &&
+                  (claim.kind !== 'conflict-proposal' ||
+                    isPulseRatingCard(notice.parts, claim.momentKey, claim.kind)),
               };
             }),
           ...closed.map((receipt) => {

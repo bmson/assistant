@@ -558,7 +558,11 @@ export function firestoreSavedPulseDeliveryClaims(
             }
 
             const { momentKey, kind } = moment;
-            if (kind === 'leave-by') {
+            // A copy with the same timestamp cannot replace the original conflict notice.
+            if (
+              kind === 'leave-by' ||
+              (kind === 'conflict-proposal' && publishedPulseNoticeId(agentId, kind, momentKey))
+            ) {
               const notice =
                 moment.id === proactiveMomentDocumentId(agentId, momentKey)
                   ? await savedOwnedChatNotice(
