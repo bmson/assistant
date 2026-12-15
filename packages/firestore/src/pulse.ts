@@ -28,7 +28,7 @@ import {
   leaveTripSupersedesFixedLead,
   mergeCalendarRecovery,
   momentReceiptId,
-  monthlyRenewalTaskDueAt,
+  monthlyRenewalTaskScope,
   PULSE_BILL_DISCOVERY_LIMIT,
   PULSE_TRIP_BOOKING_SCAN_LIMIT,
   PULSE_TRIP_PROPOSAL_HISTORY_LIMIT,
@@ -52,6 +52,7 @@ import {
   RENEWAL_LEDGER_LIMIT,
   type Records,
   renewalNoModelDispatchWitness,
+  renewalScheduleGrant,
   type SuggestionRecord,
   securityIncidentId,
   tripPackMayPublish,
@@ -831,15 +832,22 @@ export class FirestorePulseRepository implements PulseRepository {
             lockedUntil: Date;
             occurrenceId: string;
             produced: number;
+            previouslyReported: number | undefined;
             current: number;
             publicationHash: string | null;
           }
         | undefined;
       const recordMonthlyDecision = (
-        disposition: 'saved' | 'stale-source' | 'permission-revoked' | 'daily-cap' | 'min-gap',
+        disposition:
+          | 'saved'
+          | 'stale-source'
+          | 'permission-revoked'
+          | 'daily-cap'
+          | 'min-gap'
+          | 'already-said',
       ) => {
         if (!monthlyDecision || !(monthlyDecision.lockedUntil > this.store.now())) return;
-        const { task, occurrenceId, produced, current } = monthlyDecision;
+        const { task, occurrenceId, produced, previouslyReported, current } = monthlyDecision;
         tx.update(task, {
           monthlyRenewalActivity: {
             version: 1,
@@ -849,6 +857,7 @@ export class FirestorePulseRepository implements PulseRepository {
             messageId: disposition === 'saved' ? messageId : null,
             publicationHash: disposition === 'saved' ? monthlyDecision.publicationHash : null,
             produced,
+            ...(previouslyReported !== undefined ? { previouslyReported } : {}),
             saved: disposition === 'saved' ? current : 0,
             held: {
               sourceChanged: disposition === 'permission-revoked' ? 0 : produced - current,
@@ -880,7 +889,7 @@ export class FirestorePulseRepository implements PulseRepository {
             .limit(RENEWAL_LEDGER_LIMIT + 1),
         );
         if (history.size > RENEWAL_LEDGER_LIMIT) throw new Error('Renewal ledger exceeded bound');
-        let produced: number | undefined;
+        let candidates: { produced: number; previouslyReported: number | undefined } | undefined;
         const batch = await prepareRenewalDigestNotice(
           { ...input, renewalDigest: input.renewalDigest },
           timeZone,
@@ -892,8 +901,8 @@ export class FirestorePulseRepository implements PulseRepository {
             return { momentKey, summary };
           }),
           (fences) => recheckRenewal(tx, { agentId: input.agentId, timeZone }, fences, input.now),
-          (count) => {
-            produced = count;
+          (produced, previouslyReported) => {
+            candidates = { produced, previouslyReported };
           },
         );
         const execution = this.renewalExecution;
@@ -901,7 +910,7 @@ export class FirestorePulseRepository implements PulseRepository {
           execution &&
           input.taskId === execution.taskId &&
           input.moment.kind === 'renewal' &&
-          (batch.status === 'ready' || produced)
+          (batch.status === 'ready' || candidates)
         ) {
           const task = await tx.get(this.store.doc('tasks', execution.taskId));
           const lockedUntil = decodeRecord<{ lockedUntil?: Date }>(task.data() ?? {}).lockedUntil;
@@ -917,18 +926,37 @@ export class FirestorePulseRepository implements PulseRepository {
             lockedUntil > this.store.now()
           ) {
             const scheduled = decodeRecord<Records['tasks']>(task.data());
-            if (produced && monthlyRenewalTaskDueAt(scheduled))
+            const scope = monthlyRenewalTaskScope(scheduled);
+            if (candidates && scope) {
+              // There are no unseen sources to recheck on this path. Verify the
+              // scheduled opt-in under the same lease without rereading mail.
+              if (batch.status === 'already-said') {
+                if (!/^[A-Za-z0-9_-]{1,256}$/u.test(scope.scheduleId)) return batch;
+                const snapshot = await tx.get(this.store.doc('schedules', scope.scheduleId));
+                const schedule = decodeRecord<Records['schedules'] | undefined>(snapshot.data());
+                if (
+                  !schedule ||
+                  !renewalScheduleGrant(schedule, {
+                    ...scope,
+                    agentId: input.agentId,
+                    timeZone,
+                    now: input.now,
+                  })
+                )
+                  return batch;
+              }
               monthlyDecision = {
                 task: task.ref,
                 lockedUntil,
                 occurrenceId: execution.occurrenceId,
-                produced,
+                ...candidates,
                 current: batch.status === 'ready' ? batch.items.length : 0,
                 publicationHash:
                   batch.status === 'ready'
                     ? monthlyPublicationHash(batch.summary, batch.notice.extraParts[0]?.data.items)
                     : null,
               };
+            }
             if (batch.status === 'ready') {
               monthlyRatings = prepareMonthlyRenewalRatings(
                 scheduled,
@@ -945,8 +973,7 @@ export class FirestorePulseRepository implements PulseRepository {
           }
         }
         if (batch.status !== 'ready') {
-          if (batch.status === 'stale-source' || batch.status === 'permission-revoked')
-            recordMonthlyDecision(batch.status);
+          recordMonthlyDecision(batch.status);
           return batch;
         }
         notice = batch.notice;

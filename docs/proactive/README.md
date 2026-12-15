@@ -236,7 +236,7 @@ New Firestore Weekly Reviews support Useful, Not useful and Dismiss on each birt
 
 H3 counts candidates for verified Firestore catch-up digests. Held items include previously reported changes, Calendar matches, repeat mail threads and items beyond the six-item limit. Only the saved attempt contributes. Quiet gaps and digests without valid counts add no candidate evidence.
 
-H3 reports the latest recorded decision for each monthly renewal digest in Firestore. Counts cover previously unseen items checked at publication. Activity separates saved items from holds for changed sources, lost permission, the daily limit, or minimum spacing. Saved totals require a matching message, delivery ledger and ordered item revisions. A saved item does not establish phone delivery or usefulness.
+H3 reports the latest recorded decision for each monthly renewal digest in Firestore. Produced, saved and held totals cover previously unseen items checked at publication. A separate count shows items skipped because the ledger already recorded them. A repeat-only check can show a positive count with no new delivery. Missing or older evidence leaves this count unavailable. Activity separates saved items from holds for changed sources, lost permission, the daily limit, or minimum spacing. Saved totals require a matching message, delivery ledger and ordered item revisions. A saved item does not establish phone delivery or usefulness.
 
 New grouped Firestore “Reply sent” cards support Useful, Not useful and Dismiss. A vote and a dismissal can coexist. They count once for the visible group and require its original delivery receipt and a current privacy check. Older cards and individual obligations receive no retroactive feedback credit.
 

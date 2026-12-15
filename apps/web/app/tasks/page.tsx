@@ -645,22 +645,31 @@ export default async function TasksPage({
                 Monthly renewal digest candidates
               </h3>
               {monthlyRenewalCandidates ? (
-                <p className="mt-1 text-sm text-strong">
-                  {monthlyRenewalCandidates.produced} produced · {monthlyRenewalCandidates.saved}{' '}
-                  saved · {monthlyRenewalCandidates.produced - monthlyRenewalCandidates.saved} held
-                  {monthlyRenewalCandidates.held.sourceChanged
-                    ? ` · ${monthlyRenewalCandidates.held.sourceChanged} source changed`
-                    : null}
-                  {monthlyRenewalCandidates.held.permission
-                    ? ` · ${monthlyRenewalCandidates.held.permission} permission ended`
-                    : null}
-                  {monthlyRenewalCandidates.held.dailyCap
-                    ? ` · ${monthlyRenewalCandidates.held.dailyCap} at the daily notice limit`
-                    : null}
-                  {monthlyRenewalCandidates.held.minGap
-                    ? ` · ${monthlyRenewalCandidates.held.minGap} within the minimum time between notices`
-                    : null}
-                </p>
+                <>
+                  <p className="mt-1 text-sm text-strong">
+                    {monthlyRenewalCandidates.produced} produced · {monthlyRenewalCandidates.saved}{' '}
+                    saved · {monthlyRenewalCandidates.produced - monthlyRenewalCandidates.saved}{' '}
+                    held
+                    {monthlyRenewalCandidates.held.sourceChanged
+                      ? ` · ${monthlyRenewalCandidates.held.sourceChanged} source changed`
+                      : null}
+                    {monthlyRenewalCandidates.held.permission
+                      ? ` · ${monthlyRenewalCandidates.held.permission} permission ended`
+                      : null}
+                    {monthlyRenewalCandidates.held.dailyCap
+                      ? ` · ${monthlyRenewalCandidates.held.dailyCap} at the daily notice limit`
+                      : null}
+                    {monthlyRenewalCandidates.held.minGap
+                      ? ` · ${monthlyRenewalCandidates.held.minGap} within the minimum time between notices`
+                      : null}
+                  </p>
+                  <p className="mt-1 text-sm text-muted">
+                    Previously reported ·{' '}
+                    {monthlyRenewalCandidates.previouslyReported == null
+                      ? 'Unavailable'
+                      : `${monthlyRenewalCandidates.previouslyReported} (counted separately)`}
+                  </p>
+                </>
               ) : (
                 <p className="mt-1 text-sm text-muted">
                   No verified monthly renewal candidate counts in the last 24 hours.

@@ -62,6 +62,7 @@ export function readFirestoreMonthlyRenewalActivity(
       );
       if (tasks.size > pulseDeliveryReadLimit) return null;
       const seen = new Set<string>();
+      let previouslyReported: number | null = 0;
       const totals = {
         produced: 0,
         saved: 0,
@@ -113,6 +114,9 @@ export function readFirestoreMonthlyRenewalActivity(
             return null;
         }
         seen.add(counts.momentKey);
+        // Legacy and permission-revoked decisions do not establish a repeat count.
+        if (counts.previouslyReported === undefined) previouslyReported = null;
+        else if (previouslyReported !== null) previouslyReported += counts.previouslyReported;
         totals.produced += counts.produced;
         totals.saved += counts.saved;
         totals.held.sourceChanged += counts.held.sourceChanged;
@@ -120,7 +124,7 @@ export function readFirestoreMonthlyRenewalActivity(
         totals.held.dailyCap += counts.held.dailyCap;
         totals.held.minGap += counts.held.minGap;
       }
-      return seen.size ? totals : null;
+      return seen.size ? { ...totals, previouslyReported } : null;
     },
     { readOnly: true },
   );
