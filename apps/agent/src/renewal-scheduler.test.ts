@@ -911,9 +911,126 @@ describe('monthly and weekly renewals through the scheduler', () => {
 
           const weekdayMail = await admit('SYN-WEEKDAY-T3', '2026-01-31');
           const neighborMail = store ? await admit('SYN-WEEKDAY-NEIGHBOR', '2026-01-31') : null;
+          const tuesdayMail: string[] = [];
+          if (store)
+            for (let index = 0; index < 8; index++)
+              tuesdayMail.push(await admit(`SYN-TUESDAY-CAPACITY-${index}`, '2026-01-30'));
           const early = await weeklyTask('2026-01-28T02:00:00Z', supplementalName);
+          const tuesdayCandidates = store
+            ? (
+                await firestoreWeeklyRenewals(store, { agentId, timeZone }, grantKey, now)
+              ).items.filter(
+                ({ fence, day }) =>
+                  day === '2026-01-27' && tuesdayMail.includes(fence.providerMessageId),
+              )
+            : [];
           expect(await executeWeekly(early)).toMatchObject({ outcome: 'done' });
-          expect(await readWeekly(early.id)).toEqual([]);
+          if (store) {
+            const [tuesday] = await readWeekly(early.id);
+            if (!tuesday) throw new Error('Missing Tuesday T−3 publication');
+            expect(early.externalEventId).toMatch(/:2026-01-28T02:00:00.000Z$/u);
+            expect(tuesdayCandidates).toHaveLength(8);
+            const selected = tuesdayCandidates.slice(0, 7);
+            const keys = selected.map(({ key }) => key);
+            expect(savedWeeklyReviewEvidence(tuesday.parts, early)?.renewalKeys).toEqual(keys);
+            expect(renewalLinks(tuesday.parts)).toEqual(selected.map(({ source }) => source.href));
+            for (const key of keys)
+              expect(
+                (
+                  await store
+                    .doc('maintenanceCursors', weeklyRenewalReceiptName(agentId, key))
+                    .get()
+                ).get('cursor'),
+              ).toBe(tuesday.id);
+            const held = tuesdayCandidates[7];
+            if (!held) throw new Error('Missing held Tuesday candidate');
+            expect(
+              (
+                await store
+                  .doc('maintenanceCursors', weeklyRenewalReceiptName(agentId, held.key))
+                  .get()
+              ).exists,
+            ).toBe(false);
+            const asOf = new Date(+now + 1);
+            const readTuesday = () =>
+              firestoreBriefingPublicationEvidence(store, true)(agentId, asOf);
+            const counts = { produced: 8, capacityHeld: 1 };
+            expect(await readTuesday()).toMatchObject({
+              weekdayRenewalCandidates: counts,
+              weeklyRenewalCandidates: null,
+            });
+            expect(await executeWeekly(early)).toMatchObject({ outcome: 'not_claimable' });
+            expect(await readWeekly(early.id)).toEqual([tuesday]);
+            expect((await readTuesday()).weekdayRenewalCandidates).toEqual(counts);
+            expect(await readDecision()).toBe(sundayCursor);
+
+            const ref = store.doc('messages', tuesday.id);
+            const parts = tuesday.parts;
+            if (!Array.isArray(parts)) throw new Error('Missing saved Tuesday publication parts');
+            try {
+              for (const produced of [undefined, 6]) {
+                await ref.update({
+                  parts: parts.map((part) => {
+                    if (part?.type !== 'data-weekly-review-publication') return part;
+                    const { renewalCandidates: _previous, ...data } = part.data;
+                    return {
+                      ...part,
+                      data:
+                        produced === undefined
+                          ? data
+                          : {
+                              ...data,
+                              renewalCandidates: { messageId: tuesday.id, produced },
+                            },
+                    };
+                  }),
+                });
+                const report = await readTuesday();
+                expect(report.weekdayRenewalCandidates).toBeNull();
+                expect(
+                  report.publications.find(({ messageId }) => messageId === tuesday.id),
+                ).toMatchObject({
+                  kind: 'weekly-renewal-lead',
+                  cardKeys: keys,
+                });
+              }
+            } finally {
+              await ref.update({ parts });
+            }
+            expect((await readTuesday()).weekdayRenewalCandidates).toEqual(counts);
+            const firstSelected = selected[0];
+            if (!firstSelected) throw new Error('Missing saved Tuesday candidate');
+            const firstReceipt = store.doc(
+              'maintenanceCursors',
+              weeklyRenewalReceiptName(agentId, firstSelected.key),
+            );
+            const receiptData = (await firstReceipt.get()).data();
+            if (!receiptData) throw new Error('Missing exact Tuesday receipt');
+            await firstReceipt.delete();
+            try {
+              expect((await readTuesday()).weekdayRenewalCandidates).toBeNull();
+            } finally {
+              await firstReceipt.create(receiptData);
+            }
+            expect((await readTuesday()).weekdayRenewalCandidates).toEqual(counts);
+            const output = process.env.H3_WEEKDAY_RENEWAL_EVIDENCE;
+            if (output)
+              writeFileSync(
+                join(output, 'tuesday-capacity.json'),
+                JSON.stringify(
+                  {
+                    taskId: early.id,
+                    messageId: tuesday.id,
+                    ...counts,
+                    saved: keys.length,
+                  },
+                  null,
+                  2,
+                ),
+              );
+          } else {
+            expect(await readWeekly(early.id)).toEqual([]);
+          }
           const exact = await weeklyTask('2026-01-29T02:00:00Z', supplementalName);
           expect(await executeWeekly(exact)).toMatchObject({ outcome: 'done' });
           const [weekday] = await readWeekly(exact.id);
@@ -931,7 +1048,7 @@ describe('monthly and weekly renewals through the scheduler', () => {
           const weeklyReceipts = receipts.filter(({ name }) =>
             name.startsWith(`weekly-renewal-delivery:${agentId}:`),
           );
-          expect(weeklyReceipts).toHaveLength(store ? 4 : 3);
+          expect(weeklyReceipts).toHaveLength(store ? 11 : 3);
           expect(weeklyReceipts).toEqual(
             expect.arrayContaining([
               expect.objectContaining({ cursor: sundayNotice?.id }),

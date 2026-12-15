@@ -167,6 +167,7 @@ export default async function TasksPage({
   ]);
   const pulseDeliveries = proactivePublications?.deliveries ?? null;
   const weeklyRenewalCandidates = proactivePublications?.weeklyRenewalCandidates;
+  const weekdayRenewalCandidates = proactivePublications?.weekdayRenewalCandidates;
   const weeklyBirthdayShippingCandidates = proactivePublications?.weeklyBirthdayShippingCandidates;
   const weeklyOnCallCandidates = proactivePublications?.weeklyOnCallCandidates;
   const weeklySchoolCandidates = proactivePublications?.weeklySchoolCandidates;
@@ -371,7 +372,7 @@ export default async function TasksPage({
               className="mt-4 border-t border-edge pt-4"
             >
               <h3 id="weekly-renewal-candidates" className="font-semibold text-strong">
-                Weekly renewal candidates
+                Sunday renewal candidates
               </h3>
               {weeklyRenewalCandidates ? (
                 <p className="mt-1 text-sm text-strong">
@@ -381,6 +382,27 @@ export default async function TasksPage({
               ) : (
                 <p className="mt-1 text-sm text-muted">
                   No verified Sunday renewal candidate counts in the last 24 hours.
+                </p>
+              )}
+            </section>
+          ) : null}
+          {showFirestoreActivity ? (
+            <section
+              aria-labelledby="weekday-renewal-candidates"
+              className="mt-4 border-t border-edge pt-4"
+            >
+              <h3 id="weekday-renewal-candidates" className="font-semibold text-strong">
+                Weekday T−3 renewal candidates
+              </h3>
+              {weekdayRenewalCandidates ? (
+                <p className="mt-1 text-sm text-strong">
+                  {weekdayRenewalCandidates.produced} produced ·{' '}
+                  {weekdayRenewalCandidates.produced - weekdayRenewalCandidates.capacityHeld} saved
+                  · {weekdayRenewalCandidates.capacityHeld} held (section limit)
+                </p>
+              ) : (
+                <p className="mt-1 text-sm text-muted">
+                  No verified weekday T−3 renewal candidate counts in the last 24 hours.
                 </p>
               )}
             </section>

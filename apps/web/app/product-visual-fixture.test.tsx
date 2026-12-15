@@ -1340,6 +1340,7 @@ it('shows verified Sunday renewal capacity holds in Activity', async () => {
     pulsePhoneOutcomes: null,
     morningPhoneOutcomes: null,
     weeklyRenewalCandidates: { produced: 8, capacityHeld: 1 },
+    weekdayRenewalCandidates: { produced: 8, capacityHeld: 1 },
     weeklyBirthdayShippingCandidates: { produced: 7, capacityHeld: 1 },
     weeklyOnCallCandidates: { produced: 8, capacityHeld: 3 },
     weeklySchoolCandidates: {
@@ -1355,7 +1356,9 @@ it('shows verified Sunday renewal capacity holds in Activity', async () => {
   expect(html.replace(/<!-- -->/g, '')).toContain(
     'School break care gaps · No verified counts in the last 24 hours.',
   );
-  expect(html).toContain('Weekly renewal candidates');
+  expect(html).toContain('Sunday renewal candidates');
+  expect(html).toContain('Weekday T−3 renewal candidates');
+  expect(html.replace(/<!-- -->/g, '')).toContain('8 produced · 7 saved · 1 held (section limit)');
   expect(html.replace(/<!-- -->/g, '')).toContain('8 produced · 1 held (section limit)');
   expect(html).toContain('Weekly on-call shifts');
   expect(html.replace(/<!-- -->/g, '')).toContain(
@@ -1380,13 +1383,15 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
     pulsePhoneOutcomes: null,
     morningPhoneOutcomes: null,
     weeklyRenewalCandidates: null,
+    weekdayRenewalCandidates: null,
     weeklyBirthdayShippingCandidates: null,
     weeklyOnCallCandidates: null,
     weeklySchoolCandidates: null,
     weeklyReconnectCandidates: null,
   });
   const html = await renderActivityPage();
-  expect(html).not.toContain('Weekly renewal candidates');
+  expect(html).not.toContain('Sunday renewal candidates');
+  expect(html).not.toContain('Weekday T−3 renewal candidates');
   expect(html).not.toContain('Weekly on-call shifts');
   expect(html).not.toContain('Weekly Review school candidates');
   expect(html).not.toContain('Weekly Reconnect candidates');
