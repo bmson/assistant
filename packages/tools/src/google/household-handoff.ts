@@ -1,4 +1,5 @@
 import type { Config } from '@assistant/config';
+import { calendarDisplayProjection } from '@assistant/core/calendar-disclosure';
 import {
   evaluateHouseholdConflict,
   householdAgendaEvents,
@@ -48,7 +49,11 @@ export function householdHandoffCalendar(config: Config, persistence: CalendarPo
     const calendars = settings.choices
       .filter(({ purpose }) => purpose === 'work_free_busy')
       .map(({ id }) => id);
+    // Use the same occurrence-level privacy boundary for the Settings picker,
+    // the driving suggestion and the final recheck of an approved handoff.
+    const privacy = calendarDisplayProjection(events);
     const appointments = events.flatMap((event) => {
+      if (privacy.isPrivate(event)) return [];
       const attribution = parseCalendarSubjectAttribution(event.subjectAttribution);
       const subject =
         attribution?.state === 'attributed' && attribution.people.length === 1

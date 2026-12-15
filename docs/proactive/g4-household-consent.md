@@ -19,7 +19,7 @@ The participant can separately share a bounded window of personally confirmed ca
 
 A complete window with no confirmed slots is valid. Requests outside the selected window, expired or withdrawn grants, and mismatched accounts yield no evidence. The internal reader clips confirmed slots to the requested window. It returns only positive intervals and a private revision fence. Before writing a dependent result, the care-plan publisher checks the fence in the same transaction. Briefing and notification projections carry only the resulting coverage. The on-demand school and care reply checks the same fence at message append. If sharing has changed, it saves an unverified answer without the dependent coverage.
 
-In the protected local profile, general Calendar readers restrict Google reads to proven ownership and omit phone snapshots without authoritative provenance. B2 and C6 still use their own classifications and source checks. The D3 handoff storage and consent rules inherited from C6 remain separate from G4.
+In the protected local profile, general Calendar readers restrict Google reads to proven ownership and omit phone snapshots without authoritative provenance. B2 and C6 still use their own classifications and source checks. The D3 handoff storage and consent rules inherited from C6 remain separate from G4. A private appointment or one without a current destination cannot be selected for a driving handoff. If either appointment changes to one of these states after review, the assistant stops before checking drivers’ availability, requesting directions or sending the handoff text.
 
 ## Storage and validation
 

@@ -232,6 +232,8 @@ describe('normal household handoff on Firestore', () => {
       for (const person of people)
         await store.doc('contacts', person.id).set({ ...person, agentId: owner });
       let busy = false;
+      let privateAppointment = false;
+      let missingLocation = false;
       let cancelled = false;
       let venueForecasts = 0;
       type RequestStage =
@@ -343,8 +345,10 @@ describe('normal household handoff on Firestore', () => {
             {
               id: 'clinic',
               status: 'confirmed',
-              summary: 'D3 Child A – Orthodontist',
-              location: clinic,
+              summary: privateAppointment
+                ? 'D3 Child A – Medical appointment'
+                : 'D3 Child A – Orthodontist',
+              ...(missingLocation ? {} : { location: clinic }),
               start: { dateTime: '2030-11-19T22:50:00Z' },
               end: { dateTime: '2030-11-19T23:20:00Z' },
             },
@@ -629,6 +633,31 @@ describe('normal household handoff on Firestore', () => {
         expect((await sharePage(new Request(priorLink))).status).toBe(400);
         expect((await share(newLink, 'share')).status).toBe(200);
       }
+      // The plan was confirmed before the event changed. Its old destination
+      // and the participant’s opt-in cannot replace current event evidence.
+      const changedInvite = await configure();
+      expect((await share(changedInvite, 'share')).status).toBe(200);
+      providerRequests.length = 0;
+      for (const change of ['missing location', 'private with location'] as const) {
+        missingLocation = change === 'missing location';
+        privateAppointment = change === 'private with location';
+        const updated = await householdHandoffSettingsView();
+        expect(updated?.appointments.map(({ id }) => id)).toEqual([
+          JSON.stringify([family, 'school']),
+        ]);
+        expect(await handoffReader(owner, 'America/Los_Angeles', NOW)).toBeNull();
+        expect(providerRequests).toEqual([]);
+        const saved = await readMorning();
+        expect(saved.parts.some(({ type }) => type === 'suggestion')).toBe(false);
+        expect(JSON.stringify(saved)).not.toContain('Medical appointment');
+        expect(JSON.stringify(saved)).not.toContain('Sam’s calendar');
+        if (missingLocation) expect(JSON.stringify(saved)).toContain('Confirm the location');
+        if (privateAppointment) expect(JSON.stringify(saved)).toContain('Busy');
+        expect(providerRequests).toEqual([]);
+        expect(fakeSend).not.toHaveBeenCalled();
+      }
+      missingLocation = false;
+      privateAppointment = false;
       const c6Invite = await configure();
       expect((await share(c6Invite, 'share')).status).toBe(200);
       expect(await invalidateDuring('maps-token', () => morning(), reviseC6)).toBeUndefined();
@@ -914,6 +943,7 @@ describe('normal household handoff on Firestore', () => {
         'c6-revised',
         'selection-revised',
         'plan-replaced',
+        'private-after-review',
         'cancelled',
         'busy',
         'edited',
@@ -981,6 +1011,10 @@ describe('normal household handoff on Firestore', () => {
           expect(g4Readback).toEqual({ visibility: 'off', rows: [] });
           expect((await householdHandoffSettingsView())?.plan?.sharing).toBe(true);
         }
+        if (scenario === 'private-after-review') {
+          privateAppointment = true;
+          providerRequests.length = 0;
+        }
         if (scenario === 'cancelled') cancelled = true;
         if (scenario === 'busy') busy = true;
         const id = pending.approvalId;
@@ -1034,6 +1068,8 @@ describe('normal household handoff on Firestore', () => {
         );
         expect(await executeTask(deps, taskId)).toMatchObject({ outcome: 'not_claimable' });
         expect(fakeSend).toHaveBeenCalledTimes(scenario === 'success' ? 1 : 0);
+        if (scenario === 'private-after-review') expect(providerRequests).toEqual([]);
+        privateAppointment = false;
         cancelled = false;
         busy = false;
       }
