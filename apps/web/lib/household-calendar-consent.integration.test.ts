@@ -953,9 +953,17 @@ describe.each(drivers)('G4 household Calendar on %s', (driver) => {
       const display = await readLink(direct);
       expect(display.headers.get('cache-control')).toBe('no-store');
       const html = await display.text();
-      expect(html).toContain('Confirm whether you need coverage');
-      expect(html).toContain('Nov 26, 8:05 PM PST');
-      expect(html).toContain('Nov 26, 8:45 PM PST');
+      expect(html).toContain('Compare busy times');
+      expect(html).not.toContain('Nov 26, 8:05 PM PST');
+      expect(html).not.toContain('Nov 26, 8:45 PM PST');
+      expect(ownerReads).toEqual([]);
+      expect(calls).toEqual([]);
+      expect(await (await readLink(direct, undefined, true)).json()).toMatchObject({
+        comparison: 'work',
+        visibility: 'busy',
+        timeZone: 'America/Los_Angeles',
+        rows: [{ start: '2026-11-27T04:05:00.000Z', end: '2026-11-27T04:45:00.000Z' }],
+      });
       for (const raw of [
         adult,
         agendaId,
@@ -1076,7 +1084,7 @@ describe.each(drivers)('G4 household Calendar on %s', (driver) => {
       expect((await readLink(review, 'briefing', true)).status).toBe(409);
       expect(calls).toEqual(['refresh', 'ownership']);
       ownsCalendar = true;
-      expect(await (await readLink(review)).text()).toContain('Confirm whether you need coverage');
+      expect(await (await readLink(review)).text()).toContain('Compare busy times');
       workSlots = [{ start: sharedBusy.end, end: '2026-11-26T22:00:00-08:00' }];
       expect(await (await readLink(review, 'briefing', true)).json()).toMatchObject({ rows: [] });
       workSlots = [];

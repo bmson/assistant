@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import type { createHouseholdCalendarConsentService } from '@assistant/application/household-calendar-consent';
 import { resolveBookingLocalDateTime } from '@assistant/persistence';
+import { comparisonScript } from './household-calendar-comparison-page';
 
 type Service = ReturnType<typeof createHouseholdCalendarConsentService>;
 const path = '/api/household-calendar-sharing';
@@ -72,6 +74,23 @@ function page(body: string, status = 200, responseHeaders?: Headers) {
   return new Response(
     `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Household Calendar Settings</title><main><h1>Household Calendar Settings</h1>${body}</main></html>`,
     { status, headers: resultHeaders },
+  );
+}
+
+function comparisonPage() {
+  const nonce = randomBytes(24).toString('base64');
+  const responseHeaders = new Headers(headers);
+  responseHeaders.set(
+    'Content-Security-Policy',
+    `${headers['Content-Security-Policy']}; script-src 'nonce-${nonce}'; connect-src 'self'`,
+  );
+  return page(
+    `<h2>Compare busy times</h2><p id="comparison-status" role="status"></p>
+    <ul id="comparison-rows"></ul><button id="comparison-show" type="button">Show busy times</button>
+    <noscript><p>JavaScript is required to check sharing while this comparison is open.</p></noscript>
+    <p><a href="/settings">Back to Settings</a></p><script nonce="${nonce}">${comparisonScript}</script>`,
+    200,
+    responseHeaders,
   );
 }
 
@@ -195,15 +214,17 @@ export function createHouseholdCalendarSharingHandlers(
             : inCard
               ? Response.json({ rows: [] }, { status: 401, headers })
               : page('<p><a href="/settings">Sign in to Settings</a> to view sharing.</p>', 401);
+        const ref = url.searchParams.get('ref') ?? '';
+        const standaloneComparison =
+          view === 'coverage' || (view === 'briefing' && ref.startsWith('coverage.'));
+        if (standaloneComparison && !statusOnly && !inCard) return comparisonPage();
         try {
           if (statusOnly) {
-            const active = await service.consumerActive(view, url.searchParams.get('ref') ?? '');
+            const active = await service.consumerActive(view, ref);
             return Response.json({ active }, { headers });
           }
           const preview =
-            view === 'preview'
-              ? await service.preview()
-              : await service.openConsumer(view, url.searchParams.get('ref') ?? '');
+            view === 'preview' ? await service.preview() : await service.openConsumer(view, ref);
           if (inCard) return Response.json(preview, { headers });
           const localTime =
             'timeZone' in preview && typeof preview.timeZone === 'string'
