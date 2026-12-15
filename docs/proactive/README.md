@@ -297,3 +297,5 @@ G2 keeps Calendar provider errors out of agenda, booking reconciliation and Puls
 G2 uses a generic title for Calendar conflict pushes, including retries from previously saved outbox rows. The delivery cutoff remains in force.
 
 F6 checks the run, model, case and repeat for each evaluation reservation. The terminal marker binds the exact results file to that run. Older evidence without those fields cannot qualify for a verified comparison.
+
+A1 verifies a delayed cost receipt racing estimated settlement and duplicate retries. The emulator retained one corrected cost event and preserved an unrelated hold.
