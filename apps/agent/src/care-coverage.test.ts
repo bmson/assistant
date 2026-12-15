@@ -48,6 +48,7 @@ import {
   FirestoreApplicationChatPersistence,
   FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
+  firestoreBriefingPublicationEvidence,
   firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
   prepareRestoredHouseholdCalendarConsent as prepareFirestoreCalendarConsent,
@@ -59,6 +60,9 @@ import {
   eveningPublicationKey,
   GOOGLE_CALENDAR_READ_SCOPE,
   type PhoneCalendarSnapshotInput,
+  savedWeeklyReviewEvidence,
+  schoolCareDeliveryReceiptName,
+  schoolCareRatingKind,
   TOMORROW_CHECK_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
   type WeeklyCarePlanInput,
@@ -118,6 +122,7 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
       'lead-unknown',
       'withdrawn',
       'plan-withdrawn',
+      'crowded Sunday capacity',
       'Sunday dismissal',
       'Evening exceptions',
       'Caregiver covered',
@@ -2190,6 +2195,117 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
           let publicationClock = sunday;
           const sundayClock = () => publicationClock;
           const weeklyExecutor = executorDeps(weeklyRuntime, sundayClock);
+          if (leadCase === 'crowded Sunday capacity') {
+            await savePlan(
+              dates.map((date) => ({
+                date,
+                kind: 'confirmed',
+                camp: { start: '12:00', end: '13:00' },
+                ownerCare: null,
+              })),
+            );
+            expect(await executeTask(weeklyExecutor, task.id)).toMatchObject({
+              outcome: 'done',
+              detail: 'Weekly review saved',
+            });
+            const publication = await readPublication();
+            const [message] = publication.summaries;
+            if (!message) throw new Error('Missing crowded Sunday publication');
+            expect(publication.summaries).toHaveLength(1);
+            expect(publication.cursor.delivered).toHaveLength(7);
+            expect(await weeklyExecutor.weeklyReviewJob?.(task)).toMatchObject({ done: true });
+            expect(await readPublication()).toEqual(publication);
+            if (actualStore) {
+              const manifest = savedWeeklyReviewEvidence(message.parts, task)?.schoolCandidates;
+              expect(manifest?.messageId).toBe(message.id);
+              const rating = await actualStore.doc('pulseCardRatings', message.id).get();
+              const ids = (rating.get('cards') as { cardId: string }[]).map(({ cardId }) => cardId);
+              expect(ids).toHaveLength(7);
+              const closureSaved = ids.filter(
+                (id) => schoolCareRatingKind(id) === 'school-day-change',
+              ).length;
+              const gapSaved = ids.filter(
+                (id) => schoolCareRatingKind(id) === 'break-coverage',
+              ).length;
+              const expected = {
+                'school-day-change': { produced: 5, capacityHeld: 5 - closureSaved },
+                'break-coverage': { produced: 10, capacityHeld: 10 - gapSaved },
+              };
+              const view = async (owner = ownerId) =>
+                (
+                  await firestoreBriefingPublicationEvidence(actualStore, true)(
+                    owner,
+                    new Date(+sunday + 1),
+                  )
+                ).weeklySchoolCandidates;
+              expect(await view()).toEqual(expected);
+              expect(await view(randomUUID())).toEqual({
+                'school-day-change': null,
+                'break-coverage': null,
+              });
+              const gapId = ids.find((id) => schoolCareRatingKind(id) === 'break-coverage');
+              if (!gapId) throw new Error('Missing saved care gap');
+              const gapReceipt = actualStore.doc(
+                'maintenanceCursors',
+                schoolCareDeliveryReceiptName(ownerId, gapId.slice(gapId.indexOf(':') + 1)),
+              );
+              const receiptData = (await gapReceipt.get()).data();
+              if (!receiptData) throw new Error('Missing exact gap delivery receipt');
+              await gapReceipt.delete();
+              try {
+                expect(await view()).toEqual({ ...expected, 'break-coverage': null });
+              } finally {
+                await gapReceipt.create(receiptData);
+              }
+              const messageRef = actualStore.doc('messages', message.id);
+              const parts = (await messageRef.get()).get('parts') as {
+                type: string;
+                data?: Record<string, unknown>;
+              }[];
+              await messageRef.update({
+                parts: parts.map((part) =>
+                  part.type === 'data-weekly-review-publication'
+                    ? {
+                        ...part,
+                        data: {
+                          ...part.data,
+                          schoolCandidates: { messageId: message.id, kinds: 'invalid' },
+                        },
+                      }
+                    : part,
+                ),
+              });
+              try {
+                expect(await view()).toEqual({ 'school-day-change': null, 'break-coverage': null });
+                expect((await readPublication()).cursor).toEqual(publication.cursor);
+              } finally {
+                await messageRef.update({ parts });
+              }
+              await messageRef.update({ hiddenAt: sunday });
+              try {
+                expect(await view()).toEqual({ 'school-day-change': null, 'break-coverage': null });
+              } finally {
+                await messageRef.update({ hiddenAt: null });
+              }
+              expect(await view()).toEqual(expected);
+              const capacityEvidence = process.env.H3_WEEKLY_SCHOOL_CAPACITY_EVIDENCE;
+              if (capacityEvidence)
+                await writeFile(
+                  join(capacityEvidence, 'school-capacity.json'),
+                  JSON.stringify(
+                    {
+                      publicationId: message.id,
+                      counts: expected,
+                      saved: { 'school-day-change': closureSaved, 'break-coverage': gapSaved },
+                    },
+                    null,
+                    2,
+                  ),
+                  { mode: 0o600 },
+                );
+            }
+            return;
+          }
           if (leadCase === 'unknown') {
             expect(await executeTask(weeklyExecutor, task.id)).toMatchObject({
               outcome: 'done',

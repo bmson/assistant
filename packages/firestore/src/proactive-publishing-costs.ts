@@ -14,6 +14,7 @@ import {
   sameEveningWeatherTask,
   savedEveningWeatherOccurrences,
   savedWeeklyReviewEvidence,
+  type WeeklySchoolCapacityKind,
   weeklyLogisticsKindForKey,
   weeklyRenewalReceiptName,
 } from '@assistant/persistence';
@@ -29,6 +30,10 @@ import {
   savedWeeklyLogisticsKeys,
   savedWeeklyVehicleServiceKeys,
 } from './saved-scheduled-card-receipts.js';
+import {
+  savedSchoolPublicationClaims,
+  savedWeeklySchoolRatingRows,
+} from './school-lead-ratings.js';
 import {
   decodeRecord,
   documentKey,
@@ -191,6 +196,13 @@ export function firestoreBriefingPublicationEvidence(
         const morningMessages = new Map<string, SavedMorningMessage | null>();
         const weeklyCounts = new Map<string, WeeklyCandidateCounts | null>();
         const onCallCounts = new Map<string, WeeklyCandidateCounts | null>();
+        const schoolCounts: Record<
+          WeeklySchoolCapacityKind,
+          Map<string, WeeklyCandidateCounts | null>
+        > = {
+          'school-day-change': new Map(),
+          'break-coverage': new Map(),
+        };
         const shippingCounts = new Map<string, WeeklyCandidateCounts | null>();
         const result = await Promise.all(
           candidates.map(async (message) => {
@@ -256,6 +268,36 @@ export function firestoreBriefingPublicationEvidence(
                   ? await savedWeeklyLogisticsKeys(tx, store, agentId, message, task.id)
                   : [];
               const duty = weekly.onCallCandidates;
+              const school = weekly.schoolCandidates;
+              if (
+                includeActivityEvidence &&
+                task.status === 'done' &&
+                !task.parentTaskId &&
+                !task.conversationId &&
+                school?.messageId === message.id
+              ) {
+                const visible = savedWeeklySchoolRatingRows(message.parts, task);
+                if (visible) {
+                  const saved = visible.rows.length
+                    ? await savedSchoolPublicationClaims(tx, store, agentId, message, [])
+                    : [];
+                  for (const row of school.kinds) {
+                    const selected = row.produced - row.capacityHeld;
+                    if (
+                      visible.rows.filter(({ kind }) => kind === row.kind).length !== selected ||
+                      saved.filter(({ kind }) => kind === row.kind).length !== selected
+                    )
+                      continue;
+                    const counts = schoolCounts[row.kind];
+                    counts.set(
+                      weekly.publicationKey,
+                      counts.has(weekly.publicationKey)
+                        ? null
+                        : { produced: row.produced, capacityHeld: row.capacityHeld },
+                    );
+                  }
+                }
+              }
               if (
                 includeActivityEvidence &&
                 task.status === 'done' &&
@@ -408,6 +450,10 @@ export function firestoreBriefingPublicationEvidence(
           weeklyRenewalCandidates: sumWeeklyCandidates(weeklyCounts),
           weeklyBirthdayShippingCandidates: sumWeeklyCandidates(shippingCounts),
           weeklyOnCallCandidates: sumWeeklyCandidates(onCallCounts),
+          weeklySchoolCandidates: {
+            'school-day-change': sumWeeklyCandidates(schoolCounts['school-day-change']),
+            'break-coverage': sumWeeklyCandidates(schoolCounts['break-coverage']),
+          },
         };
       },
       { readOnly: true },

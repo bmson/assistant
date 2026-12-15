@@ -112,6 +112,8 @@ export function isWeeklyVehicleServiceKey(key: unknown): key is string {
 }
 const weeklyReviewPublicationPart = 'data-weekly-review-publication';
 
+export type WeeklySchoolCapacityKind = 'school-day-change' | 'break-coverage';
+
 export function weeklyReviewPublicationWitness(
   taskId: string,
   occurrenceId: string,
@@ -119,6 +121,10 @@ export function weeklyReviewPublicationWitness(
   renewalCandidates?: { messageId: string; produced: number },
   birthdayShippingCandidates?: { messageId: string; produced: number },
   onCallCandidates?: { messageId: string; produced: number; selected: number },
+  schoolCandidates?: {
+    messageId: string;
+    kinds: readonly { kind: WeeklySchoolCapacityKind; produced: number; selected: number }[];
+  },
 ) {
   return {
     type: weeklyReviewPublicationPart,
@@ -129,6 +135,7 @@ export function weeklyReviewPublicationWitness(
       ...(renewalCandidates && { renewalCandidates }),
       ...(birthdayShippingCandidates && { birthdayShippingCandidates }),
       ...(onCallCandidates && { onCallCandidates }),
+      ...(schoolCandidates && { schoolCandidates }),
     },
   };
 }
@@ -253,17 +260,56 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
   // The on-call rows share logistics space with school and Calendar findings.
   // A due renewal can reserve one slot, even when seven findings were eligible.
   const duty = lead ? undefined : witness?.onCallCandidates;
-  const logistics = duty
-    ? card.sections.filter(
-        (section: { title?: unknown } | null) => section?.title === 'Week-ahead logistics',
-      )
-    : [];
+  const school = lead ? undefined : witness?.schoolCandidates;
+  const logistics =
+    duty || school
+      ? card.sections.filter(
+          (section: { title?: unknown } | null) => section?.title === 'Week-ahead logistics',
+        )
+      : [];
   const sectionSize =
     logistics.length === 1 &&
     logistics[0]?.type === 'attention' &&
     Array.isArray(logistics[0]?.items)
       ? logistics[0].items.length
       : 0;
+  type SchoolCount = { kind: WeeklySchoolCapacityKind; produced: number; capacityHeld: number };
+  const schoolCandidates: SchoolCount[] =
+    typeof school?.messageId === 'string' &&
+    school.messageId &&
+    Array.isArray(school.kinds) &&
+    school.kinds.length > 0 &&
+    school.kinds.length <= 2 &&
+    logistics.length === 1 &&
+    sectionSize > 0 &&
+    sectionSize <= weeklyReviewItemLimit
+      ? school.kinds.flatMap(
+          (
+            row: { kind?: unknown; produced?: unknown; selected?: unknown } | null,
+          ): SchoolCount[] => {
+            const kind = row?.kind;
+            if (
+              (kind !== 'school-day-change' && kind !== 'break-coverage') ||
+              school.kinds.filter(
+                (candidate: { kind?: unknown } | null) => candidate?.kind === kind,
+              ).length !== 1 ||
+              typeof row?.produced !== 'number' ||
+              !Number.isSafeInteger(row.produced) ||
+              row.produced <= 0 ||
+              typeof row.selected !== 'number' ||
+              !Number.isSafeInteger(row.selected) ||
+              row.selected < 0 ||
+              row.selected > row.produced ||
+              row.selected > sectionSize ||
+              (row.selected < row.produced &&
+                sectionSize !== weeklyReviewItemLimit &&
+                !(keys.length > 0 && sectionSize === weeklyReviewItemLimit - 1))
+            )
+              return [];
+            return [{ kind, produced: row.produced, capacityHeld: row.produced - row.selected }];
+          },
+        )
+      : [];
   const onCallCandidates =
     typeof duty?.messageId === 'string' &&
     duty.messageId &&
@@ -291,6 +337,9 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
     ...(renewalCandidates && { renewalCandidates }),
     ...(birthdayShippingCandidates && { birthdayShippingCandidates }),
     ...(onCallCandidates && { onCallCandidates }),
+    ...(schoolCandidates.length > 0 && {
+      schoolCandidates: { messageId: school.messageId as string, kinds: schoolCandidates },
+    }),
   };
 }
 
