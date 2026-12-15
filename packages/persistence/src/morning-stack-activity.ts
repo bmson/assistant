@@ -37,12 +37,19 @@ export function rankedMorningHeldCount(row: RankedMorningCandidateCount) {
   );
 }
 
+// A weather card can replace an ordinary Calendar row. Calendar-only birthdays
+// are rechecked separately from the publication decision.
+export function supportsMorningPublicationHold(kind: MorningStackActivityKind) {
+  return kind !== 'morning-calendar' && kind !== 'morning-calendar-birthday';
+}
+
 const byKind = ranked.refine(
   (row) =>
     rankedMorningHeldCount(row) <= row.produced &&
-    (row.kind === 'gift-ship-by' ||
-      row.kind === 'occasion-lead' ||
-      (row.birthdayLimitHeld === undefined && row.publicationHeld === undefined)),
+    (row.birthdayLimitHeld === undefined ||
+      row.kind === 'gift-ship-by' ||
+      row.kind === 'occasion-lead') &&
+    (row.publicationHeld === undefined || supportsMorningPublicationHold(row.kind)),
 );
 
 const newsCandidate = z.strictObject({

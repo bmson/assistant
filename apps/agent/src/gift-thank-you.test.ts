@@ -197,8 +197,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
           task: Awaited<ReturnType<typeof fire>>,
           heartbeat?: () => Promise<void>,
         ) => {
-          expect((await run(task, heartbeat)).outcome?.kind).toBe('quiet');
+          const result = await run(task, heartbeat);
+          expect(result.outcome?.kind).toBe('quiet');
           expect(await publication(task.id)).toBeNull();
+          return result.morningStackActivity;
         };
 
         await note('Unknown Fixture', 'Gift from Unknown Fixture may have arrived.');
@@ -223,7 +225,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
             ),
           ).toEqual({});
         });
-        await quiet(await fire('2031-12-31'), cancel);
+        reloadConfig({ ...process.env, PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED: 'true' });
+        const canceledActivity = await quiet(await fire('2031-12-31'), cancel);
+        reloadConfig();
+        expect(canceledActivity).toStrictEqual([
+          { kind: 'thank-you', produced: 1, capacityHeld: 0, scoreHeld: 0, publicationHeld: 1 },
+        ]);
         expect(cancel).toHaveBeenCalledTimes(1);
 
         const first = await note('Avery Fixture', 'Gift from Avery Fixture arrived on 2031-12-31.');

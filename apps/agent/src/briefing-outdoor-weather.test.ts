@@ -60,6 +60,7 @@ import {
   type HomeWeatherSettings,
   type Records,
   type SavedPlacesRepository,
+  savedMorningStackActivity,
   savedScheduledPublicationClaims,
   TOMORROW_CHECK_SCHEDULE,
   WEATHER_IMPACT_EVENING_SCHEDULE,
@@ -2980,6 +2981,27 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const morningRun = await executeTask(synthetic, morningTask);
         expect(morningRun, morningRun.detail).toMatchObject({ outcome: 'done' });
         const morningSaved = await state.readFresh(morningTask);
+        const activity = savedMorningStackActivity(morningSaved?.parts, morningTask);
+        if (morningAppend || scenario === 'invoice withdrawn') {
+          expect(
+            activity?.filter((row) => row.kind !== 'news-digest' && row.publicationHeld),
+          ).toStrictEqual([
+            {
+              kind: morningAppend ? 'weather-impact' : 'bill-due',
+              produced: 1,
+              capacityHeld: 0,
+              scoreHeld: 0,
+              publicationHeld: 1,
+            },
+          ]);
+          if (morningAppend)
+            expect(activity).toContainEqual({
+              kind: 'bill-due',
+              produced: 1,
+              capacityHeld: 0,
+              scoreHeld: 0,
+            });
+        }
         if (scenario === 'invoice withdrawn') {
           expect(
             await Promise.all(publications.slice(publicationStart).map(({ value }) => value)),
@@ -3106,6 +3128,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
             const task = await state.persistence.executionContext.getTask(agentId, taskId);
             if (!task) throw new Error('Missing task for publication replay');
             const replay = await runCodeJob(synthetic, job, task);
+            if (job === 'briefing.compose' && (morningAppend || scenario === 'invoice withdrawn'))
+              expect(replay.morningStackActivity).toStrictEqual(activity);
             expect(replay).toMatchObject(
               job === 'briefing.compose'
                 ? {

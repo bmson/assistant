@@ -66,9 +66,40 @@ it('replays unique candidate counts across the seven-card limit without exposing
     ),
   ).toEqual(stack.activity);
 
+  // A rejected save removes one ranked and one overflow occurrence. The
+  // remaining seven can all be selected, regardless of their previous ranks.
+  const rebuilt = selectMorningStack({
+    ...input,
+    rejectedCandidates: stack.publicationCandidates,
+    invitations: invitations.slice(1, 8),
+  });
+  expect(rebuilt.cards).toHaveLength(7);
+  expect(rebuilt.activity).toStrictEqual([
+    { kind: 'rsvp-pending', produced: 9, capacityHeld: 0, scoreHeld: 0, publicationHeld: 2 },
+  ]);
+  expect(
+    savedMorningStackActivity(
+      [
+        { ...envelope, data: { ...data, morningStackActivity: rebuilt.activity } },
+        ...rebuilt.cards,
+      ],
+      'task',
+    ),
+  ).toStrictEqual(rebuilt.activity);
+  const retry = selectMorningStack({
+    ...input,
+    rejectedCandidates: rebuilt.publicationCandidates,
+    invitations: invitations.slice(1, 8).reverse(),
+  });
+  expect(retry.activity).toStrictEqual(rebuilt.activity);
+  const restored = selectMorningStack({ ...input, rejectedCandidates: retry.publicationHolds });
+  expect(restored.activity).toStrictEqual(stack.activity);
+  expect(restored.publicationHolds.size).toBe(0);
+
   for (const weight of [0, -1, 1.1, Number.NaN, Number.POSITIVE_INFINITY]) {
     const held = selectMorningStack({
       ...input,
+      rejectedCandidates: stack.publicationCandidates,
       preferenceWeights: new Map([['rsvp-pending', weight]]),
     });
     expect(held.cards).toEqual([]);
@@ -212,6 +243,7 @@ it.each([
     const stack = selectMorningStack(input);
     const withRatings = selectMorningStack({
       ...input,
+      rejectedCandidates: stack.publicationCandidates,
       preferenceWeights: new Map([['morning-calendar', 5 / 6]]),
     });
     expect(withRatings.cards.map(({ data }) => data.category)).toEqual([
