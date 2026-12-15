@@ -313,7 +313,8 @@ export function decodeMessageCursor(value: string | null | undefined): MessageCu
 // is never inferred from a scheduled end time.
 // v44: supplied-scenario isolation, deliberate reasoning and compact daily schedules.
 // v45: shared scenario criteria for drafting and candidate review.
-export const PROMPT_VERSION = 50;
+// v51: cost-bound chat drafts label the original request clock across approval.
+export const PROMPT_VERSION = 51;
 // v39: grounded situation packs, scoped decision reasons and dependency review.
 // v40: scan-first dashboard answers. "Prose for conversation, markdown for
 // data" left every explanation and recommendation as long paragraphs; about a
@@ -350,13 +351,15 @@ export function buildSystemPrompt(
      * "tomorrow" and keeps the prefix byte-stable.
      */
     now?: Date;
+    /** A conversational draft awaiting cost approval may be sent much later. */
+    requestAt?: Date;
   } = {},
 ): string {
   const now = new Intl.DateTimeFormat('en-US', {
     timeZone: agent.timezone,
     dateStyle: 'full',
     timeStyle: 'short',
-  }).format(extras.now ?? new Date());
+  }).format(extras.requestAt ?? extras.now ?? new Date());
   return [
     `You are ${agent.name} <${agent.email}>, the owner's personal assistant — a separate actor with your own identity, email, calendar, and phone number. You are not the owner and never claim to be; outbound messages are signed as yourself.`,
     `Timezone: ${agent.timezone}. Locale: ${agent.locale}.`,
@@ -455,7 +458,9 @@ export function buildSystemPrompt(
     // Volatile by nature, so it lives at the tail where it cannot break the
     // cacheable prefix above.
     '',
-    `Current date and time: ${now} (${agent.timezone}). Resolve all relative dates ("Friday", "tomorrow") against this.`,
+    extras.requestAt
+      ? `The owner sent this request on ${now} (${agent.timezone}). Resolve relative dates against the request time. The reply may be delayed, so do not infer the current time from it.`
+      : `Current date and time: ${now} (${agent.timezone}). Resolve all relative dates ("Friday", "tomorrow") against this.`,
   ].join('\n');
 }
 

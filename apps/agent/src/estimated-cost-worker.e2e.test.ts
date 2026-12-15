@@ -43,12 +43,14 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
   () => {
     let store: InstallationStore;
     afterEach(async () => {
+      vi.useRealTimers();
       vi.restoreAllMocks();
       if (store) await disposeStore(store);
     });
     it.each([
       'classify',
       'draft',
+      'changed_draft',
       'lost_park',
       'lost_decision',
       'exhausted',
@@ -59,6 +61,11 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       'parks A at %s, completes B, then resumes A under its grant',
       async (boundary) => {
         resetConfigForTest();
+        const atDraft = boundary === 'draft' || boundary === 'changed_draft';
+        if (atDraft) {
+          vi.useFakeTimers({ toFake: ['Date'] });
+          vi.setSystemTime(new Date('2026-12-15T00:49:59.000Z'));
+        }
         store = emulatorStore();
         const agentId = randomUUID();
         await store.doc('agents', agentId).set({
@@ -105,11 +112,11 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           await store
             .doc('modelRoles', role)
             .set({ role, primaryModel: 'test/model', fallbackModel: 'test/model', params: {} });
-        for (const role of boundary !== 'draft' ? ['draft', 'reason'] : ['classify'])
+        for (const role of atDraft ? ['classify'] : ['draft', 'reason'])
           await store
             .doc('modelRoles', role)
             .update({ primaryModel: 'test/cheap', fallbackModel: 'test/cheap' });
-        if (boundary === 'draft')
+        if (atDraft)
           for (const role of ['draft', 'reason'])
             await store
               .doc('modelRoles', role)
@@ -178,8 +185,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           ESTIMATED_COST_APPROVAL_ENABLED: 'true',
         });
         const conversation = await chat.createConversation(agentId);
-        const conversationB =
-          boundary !== 'draft' ? conversation : await chat.createConversation(agentId);
+        const conversationB = atDraft ? await chat.createConversation(agentId) : conversation;
         await store.doc('conversations', conversationB.id).update({ modelOverride: 'test/cheap' });
         const operationA = randomUUID(),
           operationB = randomUUID();
@@ -199,16 +205,15 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         const parking = createFirestoreEstimatedCostTurnParking(store, {
           mutationsEnabled: () => true,
         });
-        const hook =
-          boundary === 'lost_park'
-            ? {
-                async park(input: Parameters<typeof parking.park>[0]) {
-                  const saved = await parking.park(input);
-                  if (saved.ok) throw new Error('synthetic lost response');
-                  return saved;
-                },
-              }
-            : parking;
+        const hook = {
+          async park(input: Parameters<typeof parking.park>[0]) {
+            // Give the persisted quote a later timestamp than its triggering message.
+            if (atDraft) vi.setSystemTime(new Date('2026-12-15T00:49:59.500Z'));
+            const saved = await parking.park(input);
+            if (boundary === 'lost_park' && saved.ok) throw new Error('synthetic lost response');
+            return saved;
+          },
+        };
         const textA = 'A '.repeat(3000);
         const a = await handleChatTurn(request(operationA, textA), {
           config,
@@ -233,7 +238,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
               operationA,
             ),
           ).toMatchObject({ request: { status: 'pending', operationId: operationA } });
-        expect(model.doGenerateCalls).toHaveLength(boundary !== 'draft' ? 0 : 1);
+        expect(model.doGenerateCalls).toHaveLength(atDraft ? 1 : 0);
         expect(model.doStreamCalls).toHaveLength(0);
         const b = await handleChatTurn(request(operationB, 'Hello B', conversationB.id), {
           config,
@@ -284,8 +289,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         } else approved = await approve();
         expect(approved).toMatchObject({ ok: true, receipt: { status: 'approved' } });
         const task = await persistence.tasks.getTask(taskId);
+        if (!task) throw new Error('Missing approved task');
         const marker = (
-          task!.state as { estimatedCostApproval: { grantId: string; bindingDigest: string } }
+          task.state as { estimatedCostApproval: { grantId: string; bindingDigest: string } }
         ).estimatedCostApproval;
         if (boundary === 'exhausted') {
           const exhaustedAttemptId = randomUUID();
@@ -375,7 +381,30 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           db: {},
           modules: { taskHandlerFor: () => undefined, taskKindUnavailable: () => null },
         } as unknown as AgentDeps;
-        expect(await executeAgentTask(deps, taskId, task!.queueGeneration)).toMatchObject({
+        // Approval can cross a minute boundary without changing the admitted request.
+        if (atDraft) vi.setSystemTime(new Date('2026-12-15T00:50:01.000Z'));
+        if (boundary === 'changed_draft') {
+          // A same-length change keeps the price stable. The request digest must still differ.
+          await store.doc('agents', agentId).update({ name: 'Synthetic guest' });
+          expect(await executeAgentTask(deps, taskId, task.queueGeneration)).toMatchObject({
+            outcome: 'admission_recovered',
+            status: 502,
+          });
+          expect(model.doGenerateCalls.length + model.doStreamCalls.length).toBe(
+            attemptsBeforeResume,
+          );
+          expect((await persistence.tasks.getTask(taskId))?.status).toBe('failed');
+          const grant = await store.doc('estimatedCostGrants', marker.grantId).get();
+          expect(grant.exists).toBe(true);
+          expect(grant.get('firstDispatchRecorded')).not.toBe(true);
+          expect(
+            (await chat.listMessages(agentId, conversationB.id, { limit: 30 }))?.messages.filter(
+              (row) => row.taskId === bTaskId,
+            ),
+          ).toEqual(bRows);
+          return;
+        }
+        expect(await executeAgentTask(deps, taskId, task.queueGeneration)).toMatchObject({
           outcome: 'admission_recovered',
           status: boundary === 'lost_renewal' ? 503 : 200,
         });
@@ -466,8 +495,14 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           ),
         ).toBe(true);
         const observed = JSON.stringify(
-          boundary !== 'draft' ? model.doGenerateCalls.at(-1) : model.doStreamCalls.at(-1),
+          atDraft ? model.doStreamCalls.at(-1) : model.doGenerateCalls.at(-1),
         );
+        if (atDraft) {
+          expect(observed).toContain(
+            'The owner sent this request on Tuesday, December 15, 2026 at 12:49 AM (UTC)',
+          );
+          expect(observed).not.toContain('Current date and time:');
+        }
         expect(observed).toContain('A A A');
         expect(observed).not.toContain('Hello B');
         const reservations = await store

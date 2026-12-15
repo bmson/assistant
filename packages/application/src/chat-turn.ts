@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { Config } from '@assistant/config';
+import { type Config, estimatedCostApprovalEnabled } from '@assistant/config';
 import {
   assistantMessageParts,
   BACKGROUND_NOTICE_MARKER,
@@ -28,6 +28,7 @@ import {
 import {
   type CallOptions,
   EstimatedCostParkedError,
+  estimatedCostGrantContextForTask,
   type ModelRouter,
   type StreamOutcome,
 } from '@assistant/core/model-router';
@@ -1740,6 +1741,16 @@ export async function handleChatTurn(
     return result;
   };
 
+  // The first approved draft dispatch must reproduce the exact quoted prompt.
+  // Only its request clock is stable. Re-read the current context and let the
+  // grant reject any change to its content, model, policy or privacy scope.
+  const costBoundDraft =
+    parkEstimatedCost ||
+    (dependencies.resumeTask &&
+      estimatedCostApprovalEnabled(config) &&
+      estimatedCostGrantContextForTask(dependencies.resumeTask, config.ASSISTANT_WORKSPACE_ID)
+        ?.operationId === clientOperationId);
+
   let outcome: StreamOutcome;
   try {
     outcome = await router.stream(
@@ -1776,6 +1787,7 @@ export async function handleChatTurn(
         modelOverrideResolved: true,
         system: [
           buildSystemPrompt(agent, {
+            ...(costBoundDraft && { requestAt: admittedTask.createdAt }),
             ownerCard: safeOwnerCard,
             recall: recallBlock,
             situationDecisions: safeDecisions,
