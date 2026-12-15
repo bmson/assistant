@@ -213,14 +213,16 @@ function catchUpCandidateActivity(
     if (publication.kind !== 'sweep-recovery' || !('catchUpCounts' in publication)) continue;
     const counts = publication.catchUpCounts;
     if (!counts) continue;
-    totals = {
-      candidates: (totals?.candidates ?? 0) + counts.candidates,
-      saved: (totals?.saved ?? 0) + counts.saved,
-      alreadyReported: (totals?.alreadyReported ?? 0) + counts.alreadyReported,
-      calendarOverlap: (totals?.calendarOverlap ?? 0) + counts.calendarOverlap,
-      sameMailThread: (totals?.sameMailThread ?? 0) + counts.sameMailThread,
-      digestLimit: (totals?.digestLimit ?? 0) + counts.digestLimit,
-    };
+    if (!totals) {
+      totals = { ...counts };
+      continue;
+    }
+    totals.candidates += counts.candidates;
+    totals.saved += counts.saved;
+    totals.alreadyReported += counts.alreadyReported;
+    totals.calendarOverlap += counts.calendarOverlap;
+    totals.sameMailThread += counts.sameMailThread;
+    totals.digestLimit += counts.digestLimit;
   }
   return totals;
 }
