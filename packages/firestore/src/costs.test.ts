@@ -770,25 +770,125 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore atomic cost led
     });
   });
 
-  it('moves a stale dispatch into unknown instead of releasing its estimate', async () => {
-    const reserved = await costs.reserve({ source: 'model', estimatedUsd: 0.25 });
-    if (!reserved.ok) throw new Error('Fixture failed to reserve');
-    await costs.beginAttempt(reserved.reservationId, {
-      provider: 'openrouter',
-      model: 'fixture/model',
-      role: 'draft',
-      requestDigest: 'b'.repeat(64),
-      inputTokenEstimate: 100,
-      outputTokenLimit: 100,
-      reasoning: 'unknown',
-    });
-    now = new Date(now.getTime() + 121 * 60_000);
-    expect(await costs.releaseStale()).toEqual({ released: 0, markedUnknown: 1 });
-    expect((await store.doc('costReservations', reserved.reservationId).get()).get('status')).toBe(
-      'unknown',
+  it('settles a recorded terminal attempt at the default TTL while protecting a dispatch', async () => {
+    const started = now.getTime();
+    const terminal = await costs.reserve({ source: 'model', estimatedUsd: 0.4 });
+    const inFlight = await costs.reserve({ source: 'model', estimatedUsd: 0.1 });
+    if (!terminal.ok || !inFlight.ok) throw new Error('Fixture failed to reserve');
+    const metadata = { provider: 'synthetic', model: 'fixture/model' };
+    expect(await costs.beginAttempt(terminal.reservationId, metadata)).toBe(true);
+    expect(await costs.beginAttempt(inFlight.reservationId, metadata)).toBe(true);
+    await costs.markAttemptUnknown(
+      terminal.reservationId,
+      'Synthetic terminal response without usage',
     );
-    expect((await costs.totals()).heldUsd).toBe(0.25);
+
+    now = new Date(started + 30 * 60_000 - 1);
+    expect(await costs.releaseStale()).toEqual({ released: 0, markedUnknown: 0 });
+    expect((await costs.totals()).heldUsd).toBe(0.5);
+    now = new Date(started + 30 * 60_000);
+    expect(await costs.releaseStale()).toEqual({
+      released: 0,
+      markedUnknown: 0,
+      settledAtEstimate: 1,
+    });
+    expect(await costs.totals()).toMatchObject({ heldUsd: 0.1, dailySpentUsd: 0.4 });
+    const events = await store.collection('costEvents').get();
+    expect(events.size).toBe(1);
+    expect(events.docs[0]?.data()).toMatchObject({
+      reservationId: terminal.reservationId,
+      usd: '0.400000',
+      evidence: { basis: 'preflight_estimate', modelAttemptEstimate: 'usage_missing_after_ttl' },
+    });
+    const inFlightRow = await store.doc('costReservations', inFlight.reservationId).get();
+    expect(inFlightRow.get('status')).toBe('dispatching');
   });
+
+  it.each(['receipt first', 'estimate first', 'concurrent'] as const)(
+    'preserves a delayed dispatch and reconciles it once with %s settlement',
+    async (ordering) => {
+      const started = now.getTime();
+      const taskId = 'delayed-dispatch-task';
+      const task = store.doc('tasks', taskId);
+      await task.set({ spentUsd: '0', budgetUsdLimit: '1' });
+      const reservation = await costs.reserve({ source: 'model', estimatedUsd: 0.4, taskId });
+      if (!reservation.ok) throw new Error('Fixture failed to reserve');
+      const id = reservation.reservationId;
+      const row = store.doc('costReservations', id);
+      const taskHolds = store.doc('taskBudgetHolds', taskId);
+      const events = () => store.collection('costEvents').where('reservationId', '==', id).get();
+      expect(await costs.beginAttempt(id, { provider: 'synthetic', model: 'fixture/model' })).toBe(
+        true,
+      );
+
+      for (const minutes of [60, 120]) {
+        now = new Date(started + minutes * 60_000);
+        expect(await costs.releaseStale()).toEqual({ released: 0, markedUnknown: 0 });
+        expect((await row.get()).get('status')).toBe('dispatching');
+        expect((await costs.totals()).heldUsd).toBe(0.4);
+        expect((await taskHolds.get()).get('heldMicros')).toBe(400_000);
+        expect((await events()).size).toBe(0);
+      }
+
+      now = new Date(started + 121 * 60_000);
+      const sibling = await costs.reserve({ source: 'model', estimatedUsd: 0.1, taskId });
+      expect(sibling.ok).toBe(true);
+      expect(await costs.releaseStale()).toEqual({ released: 0, markedUnknown: 1 });
+      expect((await row.get()).get('status')).toBe('unknown');
+      expect((await costs.totals()).heldUsd).toBe(0.5);
+      expect((await taskHolds.get()).get('heldMicros')).toBe(500_000);
+      expect((await events()).size).toBe(0);
+
+      now = new Date(started + 122 * 60_000);
+      const receipt = {
+        usd: 0.25,
+        evidence: { basis: 'provider_reported' as const, requestId: 'synthetic-receipt' },
+      };
+      const reconcile = () => costs.reconcile(id, receipt);
+      let estimateId: string | undefined;
+      if (ordering === 'receipt first') {
+        await reconcile();
+      } else if (ordering === 'estimate first') {
+        expect(await costs.releaseStale()).toMatchObject({ settledAtEstimate: 1 });
+        const estimate = await events();
+        expect(estimate.size).toBe(1);
+        expect(estimate.docs[0]?.data()).toMatchObject({
+          usd: '0.400000',
+          evidence: {
+            basis: 'preflight_estimate',
+            modelAttemptEstimate: 'usage_missing_after_ttl',
+          },
+        });
+        estimateId = estimate.docs[0]?.id;
+      }
+      await Promise.all([costs.releaseStale(), reconcile(), costs.releaseStale(), reconcile()]);
+
+      const final = await events();
+      expect(final.size).toBe(1);
+      const event = final.docs[0];
+      if (!event) throw new Error('Missing reconciled event');
+      expect(event.data()).toMatchObject({ usd: '0.250000', evidence: receipt.evidence });
+      if (estimateId) expect(event.id).toBe(estimateId);
+      expect((await row.get()).data()).toMatchObject({
+        status: 'reconciled',
+        actualUsd: '0.250000',
+      });
+      expect((await task.get()).get('spentUsd')).toBe('0.250000');
+      expect((await costs.totals()).heldUsd).toBe(0.1);
+      expect((await taskHolds.get()).get('heldMicros')).toBe(100_000);
+
+      const accountedAt = event.get('accountedAt') ?? event.get('createdAt');
+      const day = accountedAt.toDate().toISOString().slice(0, 10);
+      if (ordering === 'receipt first') expect(day).toBe('2026-09-30');
+      else if (ordering === 'estimate first') expect(day).toBe('2026-10-01');
+      else expect(['2026-09-30', '2026-10-01']).toContain(day);
+      const winningPeriods = [`day:${day}`, `month:${day.slice(0, 7)}`];
+      for (const period of ['day:2026-09-30', 'day:2026-10-01', 'month:2026-09', 'month:2026-10']) {
+        const counter = await store.doc('budgetPeriods', period).get();
+        expect(counter.get('spentMicros') ?? 0).toBe(winningPeriods.includes(period) ? 250_000 : 0);
+      }
+    },
+  );
 
   it('resumes a bounded scan past protected attempts with identical dispatch times', async () => {
     const started = new Date(now.getTime() - 60 * 60_000);
