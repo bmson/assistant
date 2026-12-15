@@ -2,7 +2,9 @@ import { contacts, type Db, occasions } from '@assistant/db';
 import { decodeRecord, type InstallationStore } from '@assistant/firestore';
 import {
   type BirthdayReminderSource,
+  horizonUrgency,
   type Records,
+  scoreEligibleMoment,
   upcomingBirthdayShipping,
   weeklyBirthdayShippingItem,
 } from '@assistant/persistence';
@@ -107,15 +109,29 @@ export function weeklyBirthdayShippingFindings(
     if (siblings) siblings.push(row);
     else byPerson.set(row.contactId, [row]);
   }
+  // UTC midnight is a civil-day index here, not an event or delivery time.
+  const firstDay = new Date(`${from}T00:00:00Z`);
   return [...byPerson.values()]
     .flatMap((birthdays) => {
       const name = birthdays[0]?.contactName;
       if (!name?.trim()) return [];
-      return upcomingBirthdayShipping(birthdays, from, through).map((source) =>
-        weeklyBirthdayShippingItem(name, source),
-      );
+      return upcomingBirthdayShipping(birthdays, from, through).map((source) => ({
+        item: weeklyBirthdayShippingItem(name, source),
+        score: scoreEligibleMoment('gift-ship-by', {
+          urgency: horizonUrgency(new Date(`${source.due}T00:00:00Z`), firstDay, 'digest'),
+          confidence: 1,
+          novelty: 1,
+          preference: 1,
+        }),
+      }));
     })
-    .sort((a, b) => a.source.due.localeCompare(b.source.due) || a.key.localeCompare(b.key));
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        a.item.source.due.localeCompare(b.item.source.due) ||
+        a.item.key.localeCompare(b.item.key),
+    )
+    .map(({ item }) => item);
 }
 
 export type WeeklyBirthdayShippingFinding = ReturnType<
