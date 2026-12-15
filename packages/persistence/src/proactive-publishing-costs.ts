@@ -91,6 +91,8 @@ export interface ProactiveCostPublication {
   cardKeys: string[];
   /** Occurrence keys verified against this Morning publication. Only an independent delivery claim can add a card to the cost denominator. */
   verifiedMorningKeys?: string[];
+  /** A single verified scheduled Pulse winner. Still requires its own saved delivery claim. */
+  verifiedPulseKind?: string;
   noModelDispatch: boolean;
   modelCallObserved?: true;
   canonicalPublication: boolean;

@@ -16,6 +16,9 @@ export function ProactivePublishingCosts({
   publishingCosts: PublishingCosts;
   missingKinds?: readonly string[];
 }) {
+  const modelFree = new Map(
+    publishingCosts?.sharedWithoutDispatch.map(({ label, covered }) => [label, covered]),
+  );
   const publications = publishingCosts
     ? [
         { label: 'Morning Briefing', summary: 'Briefing', ...publishingCosts.briefing },
@@ -103,9 +106,9 @@ export function ProactivePublishingCosts({
       {publishingCosts ? (
         <>
           <p className="mt-1 text-sm text-muted">
-            Recorded model costs for saved publications in the last 24 hours. When multiple cards
-            share an operation, its cost belongs to the whole publication. Card shares stay
-            unpriced. Pulse review amounts cover the whole execution.
+            Publishing costs over the last 24 hours. Averages cover only items with a known cost.
+            Shared charges stay with the publishing job. A card can show $0 when its verified
+            publishing job made no model call.
             {publishingCosts.leaveBy.saved > 0 &&
               ' Leave-by costs cover the alert text only. Maps and phone delivery are excluded.'}
           </p>
@@ -127,12 +130,23 @@ export function ProactivePublishingCosts({
                   <th scope="col">Kind</th>
                   <th scope="col">Saved</th>
                   <th scope="col">Cost known</th>
-                  <th scope="col">Shared</th>
+                  <th scope="col">Shared, unpriced</th>
                   <th scope="col">Unknown</th>
-                  <th scope="col">USD per known publication</th>
+                  <th scope="col">USD per known item</th>
                 </tr>
               </thead>
               <tbody>
+                {publications.length > 0 ? (
+                  <tr>
+                    <th
+                      scope="rowgroup"
+                      colSpan={6}
+                      className="pt-3 pb-1 font-semibold text-strong"
+                    >
+                      Publishing jobs
+                    </th>
+                  </tr>
+                ) : null}
                 {publications.map(
                   ({ label, saved, known, unknown, reportedMicros, estimatedMicros }) => (
                     <tr key={label}>
@@ -147,18 +161,34 @@ export function ProactivePublishingCosts({
                     </tr>
                   ),
                 )}
-                {publishingCosts.byKind.map(({ label, saved, shared, unknown }) => (
-                  <tr key={label}>
-                    <th scope="row" className="py-1 font-medium">
-                      {label}
+              </tbody>
+              <tbody>
+                {publishingCosts.byKind.length > 0 ? (
+                  <tr>
+                    <th
+                      scope="rowgroup"
+                      colSpan={6}
+                      className="pt-3 pb-1 font-semibold text-strong"
+                    >
+                      Saved cards by kind
                     </th>
-                    <td>{saved}</td>
-                    <td>0</td>
-                    <td>{shared}</td>
-                    <td>{unknown}</td>
-                    <td>—</td>
                   </tr>
-                ))}
+                ) : null}
+                {publishingCosts.byKind.map(({ label, saved, shared, unknown }) => {
+                  const known = modelFree.get(label) ?? 0;
+                  return (
+                    <tr key={label}>
+                      <th scope="row" className="py-1 font-medium">
+                        {label}
+                      </th>
+                      <td>{saved}</td>
+                      <td>{known}</td>
+                      <td>{shared - known}</td>
+                      <td>{unknown}</td>
+                      <td>{known ? usd(0) : '—'}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -166,9 +196,8 @@ export function ProactivePublishingCosts({
             <div className="mt-3 text-sm">
               <h3 className="font-medium text-strong">Cards published without a model call</h3>
               <p className="text-muted">
-                The publishing job made no model calls and incurred $0 in model costs. This excludes
-                earlier analysis and delivery costs. Each card is already included in the Shared
-                column.
+                Only these cards count toward the $0 average for their kind. Earlier analysis and
+                delivery costs are excluded.
               </p>
               <ul className="mt-1 space-y-1">
                 {publishingCosts.sharedWithoutDispatch.map(({ label, covered, saved }) => (

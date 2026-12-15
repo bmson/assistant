@@ -412,6 +412,12 @@ export class FirestoreTaskRepository
           updatedAt: now,
           ...(arrivalRedaction ?? {}),
           ...(pulseActivity?.success ? { pulseActivity: pulseActivity.data } : {}),
+          ...(pulseActivity?.success &&
+          pulseActivity.data.candidates.filter(({ outcome }) => outcome === 'saved').length === 1 &&
+          typeof outcome.pulsePublicationDigest === 'string' &&
+          /^[a-f0-9]{64}$/u.test(outcome.pulsePublicationDigest)
+            ? { pulsePublicationDigest: outcome.pulsePublicationDigest }
+            : {}),
           ...(morningStackActivity?.success
             ? { morningStackActivity: morningStackActivity.data }
             : {}),

@@ -440,12 +440,36 @@ export function isReasonedCalendarPulseKind(kind: unknown) {
   return kind === 'leave-by' || kind === 'conflict-proposal';
 }
 
+function savedPulseAlert(
+  parts: unknown,
+  cardId: string,
+  kind: PulseRatingKind,
+): { pulseRatingAvailable?: unknown } | null {
+  if (!Array.isArray(parts)) return null;
+  const matches = parts.filter((part) => part?.type === 'data-card' && part.data?.id === cardId);
+  if (matches.length !== 1) return null;
+  const card = matches[0].data;
+  return card.kind === 'proactive-alert' &&
+    card.category === ratingCardCategories[kind] &&
+    typeof card.title === 'string' &&
+    card.title.trim()
+    ? card
+    : null;
+}
+
+/** Direct Calendar conflicts predate the rating control. Delivery still requires the exact event card. */
+export function hasCalendarConflictNotice(parts: unknown, cardId: string): boolean {
+  return (
+    /^calendar-conflict:[a-f0-9]{64}$/u.test(cardId) &&
+    savedPulseAlert(parts, cardId, 'conflict-proposal') !== null
+  );
+}
+
 /** Exactly one rendered card in the committed notice must carry this occurrence key. */
 export function isPulseRatingCard(parts: unknown, cardId: string, kind: unknown): boolean {
-  if (!isPulseRatingKind(kind) || !Array.isArray(parts)) return false;
-  const matches = parts.filter((part) => part?.type === 'data-card' && part.data?.id === cardId);
-  if (matches.length !== 1) return false;
-  const card = matches[0].data;
+  if (!isPulseRatingKind(kind)) return false;
+  const card = savedPulseAlert(parts, cardId, kind);
+  if (!card) return false;
   // Older recovery digests and adjacent watchdog alerts did not offer a vote.
   if (
     kind === 'sweep-recovery' &&
@@ -462,12 +486,7 @@ export function isPulseRatingCard(parts: unknown, cardId: string, kind: unknown)
       ).test(cardId))
   )
     return false;
-  return (
-    card.kind === 'proactive-alert' &&
-    card.category === ratingCardCategories[kind] &&
-    typeof card.title === 'string' &&
-    Boolean(card.title.trim())
-  );
+  return true;
 }
 
 export function matchesPulseRatingDelivery(

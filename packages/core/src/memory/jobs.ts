@@ -300,6 +300,7 @@ export interface CodeJobOutcome {
   summary: string;
   pulseCompleted?: boolean;
   pulseCandidates?: import('@assistant/persistence').PulseCandidateObservation[];
+  pulsePublicationDigest?: string;
   briefingOutcome?: import('@assistant/persistence').BriefingRunOutcome;
   morningStackActivity?: import('@assistant/persistence').MorningStackCandidateCounts;
 }
@@ -876,11 +877,13 @@ export async function runCodeJob(
         now: deps.weeklySignalRuntime?.now(),
         awarenessScheduleId: scheduleId,
         recordCandidateActivity: deps.persistence?.driver === 'firestore',
+        publicationTask: task,
       });
       const coverage = review.groundedCoverage;
       return {
         done: true,
         pulseCandidates: review.candidateObservations,
+        pulsePublicationDigest: review.pulsePublicationDigest,
         summary: `Life awareness: ${review.delivered ?? (review.heldBy === 'no-candidates' ? 'no qualifying observation' : review.heldBy)}. ${coverage ? `Calendar ${coverage.calendar}; mail ${coverage.mail}; due commitments checked.` : 'Source scan held by pacing.'}`,
       };
     }
@@ -899,6 +902,7 @@ export async function runCodeJob(
           agentId: task.agentId,
           now: (deps.weeklySignalRuntime ?? deps.weeklyCommitmentRuntime)?.now(),
           recordCandidateActivity: deps.persistence?.driver === 'firestore',
+          publicationTask: task,
         },
       );
       return {
@@ -906,6 +910,7 @@ export async function runCodeJob(
         summary: pulseSummary(result),
         pulseCompleted: true,
         pulseCandidates: result.candidateObservations,
+        pulsePublicationDigest: result.pulsePublicationDigest,
       };
     }
     case 'reconnect.weekly': {

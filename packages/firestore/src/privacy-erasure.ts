@@ -96,6 +96,23 @@ export async function assertPrivacyErasureInactiveInTransaction(
     throw new Error('Privacy erasure is in progress');
 }
 
+/** The generation checked at Pulse admission also fences its private publishing evidence. */
+export function pulseObservationGeneration(
+  snapshot: DocumentSnapshot,
+  agentId: string,
+): string | null {
+  if (!snapshot.exists) return null;
+  const generation = snapshot.get('generation');
+  if (
+    snapshot.get('agentId') !== agentId ||
+    privacyErasureIsActive(snapshot.get('status')) ||
+    typeof generation !== 'string' ||
+    !generation
+  )
+    throw new Error('Privacy erasure is in progress or malformed');
+  return generation;
+}
+
 /** Exact commit token; completed erasure still invalidates older source work. */
 export function privacyErasureGeneration(
   snapshot: DocumentSnapshot,

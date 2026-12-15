@@ -57,6 +57,7 @@ import {
   type PulseEmailSourceFence,
   type PulseMail,
   type PulseNoticeOutcome,
+  type PulsePublicationTask,
   type PulseRepository,
   practiceChangeFromMail,
   pulseBillDueThrough,
@@ -64,6 +65,7 @@ import {
   pulseCandidateLimit,
   pulseDailyCap,
   pulseMailCandidatePool,
+  pulseNoModelPublicationDigest,
   type PulseMomentKind as RoutinePulseMomentKind,
   weightMomentScore,
 } from '@assistant/persistence';
@@ -282,6 +284,7 @@ export interface PulseResult {
   /** Candidates found, before the one-at-a-time rule. */
   candidates: number;
   candidateObservations?: PulseCandidateObservation[];
+  pulsePublicationDigest?: string;
   delivered: PulseMomentKind | null;
   pinged: boolean;
   suggested: boolean;
@@ -1777,6 +1780,7 @@ export async function runPulse(
     agentId?: string;
     awarenessScheduleId?: string;
     recordCandidateActivity?: boolean;
+    publicationTask?: PulsePublicationTask;
   } = {},
 ): Promise<PulseResult> {
   const { db } = deps;
@@ -2325,6 +2329,33 @@ export async function runPulse(
         : {}),
     });
     const { conversationId } = notice;
+    const publicationTask = opts.publicationTask;
+    if (
+      result.candidateObservations &&
+      publicationTask &&
+      publicationTask.agentId === agent.id &&
+      publicationTask.id === opts.taskId
+    ) {
+      // Admission is already committed. Optional evidence must never prevent
+      // the notification or change the scheduler's result.
+      try {
+        const digest = pulseNoModelPublicationDigest(
+          publicationTask,
+          result.candidateObservations,
+          {
+            kind: moment.kind,
+            momentKey: moment.key,
+            messageId: notice.messageId,
+            conversationId,
+            deliveredAt: now,
+            observationFence,
+          },
+        );
+        if (digest) result.pulsePublicationDigest = digest;
+      } catch {
+        // Leave this delivery unpriced.
+      }
+    }
     result.suggested = notice.suggestionCreated;
     result.delivered = moment.kind;
     acknowledgedCalendarKeys.add(moment.key);

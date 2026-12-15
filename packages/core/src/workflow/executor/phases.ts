@@ -660,6 +660,7 @@ export async function runCodeJobPhase(
       briefingOutcome: outcome.briefingOutcome,
       pulseCompleted: outcome.pulseCompleted,
       pulseCandidates: outcome.pulseCandidates,
+      pulsePublicationDigest: outcome.pulsePublicationDigest,
       morningStackActivity: outcome.morningStackActivity,
     });
     if (!completed) return LOST_LEASE;

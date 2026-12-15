@@ -3,6 +3,7 @@ import {
   commitmentClosedKind,
   curiosityMessageId,
   curiosityPublication,
+  hasCalendarConflictNotice,
   hasPulseNoticeCard,
   hasRenewalDigestNotice,
   isCommitmentClosedGroup,
@@ -558,7 +559,11 @@ export function firestoreSavedPulseDeliveryClaims(
             }
 
             const { momentKey, kind } = moment;
-            if (kind === 'leave-by') {
+            // A copy with the same timestamp cannot replace the original conflict notice.
+            if (
+              kind === 'leave-by' ||
+              (kind === 'conflict-proposal' && publishedPulseNoticeId(agentId, kind, momentKey))
+            ) {
               const notice =
                 moment.id === proactiveMomentDocumentId(agentId, momentKey)
                   ? await savedOwnedChatNotice(
@@ -573,7 +578,9 @@ export function firestoreSavedPulseDeliveryClaims(
                 kind,
                 hasSavedNotice:
                   notice?.createdAt.getTime() === moment.deliveredAt.getTime() &&
-                  isPulseRatingCard(notice.parts, momentKey, kind),
+                  (kind === 'conflict-proposal'
+                    ? hasCalendarConflictNotice(notice.parts, momentKey)
+                    : isPulseRatingCard(notice.parts, momentKey, kind)),
               };
             }
             // Weekly rows require exact bindings from the saved publication reader.
