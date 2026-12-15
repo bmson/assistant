@@ -136,6 +136,15 @@ With a local PostgreSQL test server and the Firestore emulator running, set `TES
 
 The regular replay enumerates all 28 original scenario IDs and requires one score result per store for each. A completed producer or scheduled occurrence without an in-window, source-bound outcome is a measured miss. A missing replay receipt prevents validation. Source availability, durable outcome, phone delivery, and owner approval are recorded independently where the scenario needs them.
 
+The same run also checks six product requirements separately. The JSON report stores these checks under `pairedChecks` version 1. Each row records the original result on both stores and the observations from the additional check. Original scoring, deadlines and precision denominators stay fixed. Missing, invalid or misidentified receipts fail the command. The original benchmark can still have measured misses when all of these checks pass.
+
+- **S02** — Require a Sunday preview and a distinct Monday ship-day card, then preparation and the birthday wish. All seven quiet controls still apply.
+- **S03** — Bind the overlap review to both occurrences. Conceal the private title, leave the driver unassigned and acknowledge the conference departure once.
+- **S06** — Exercise the consent service on demand with a Work selection and an independent grant. Return only the busy intersection. Deny expired and revoked access before reading either calendar. This check has no database or scheduled-delivery credit.
+- **S10** — Open the app at 07:44. Require both exact travel cards inside their windows and no duplicate at 07:45 or on retry.
+- **S18** — Provide a verified RSVP link. Require the saved 48-hour reminder to pass the original scorer and deny the withdrawn link on both saved reminders.
+- **S19** — Confirm that a mail review alone performs no write. Then supply an explicit owner request with the end time, zone and private note. After approval, verify one fake Calendar write, provider readback, one saved note and no invitations or replies.
+
 The original replay slice measures delivery timing for S08, S13, S16, S17 and S24, and suppression after a source-matched payment for S14. It reads durable cards and ledger acknowledgments from a simulated push service. S13 measures each unpaid source on arrival day and again three days before its due date. Its same-day arrival control and S14's pre-payment setup confirm that a bill can be delivered. S24 checks an early sweep before the minimum source age, three next-morning sweeps, and a repeat sweep while the mail is still recent. Those controls and the generic-mail control are excluded from recall and precision.
 
 S21 scores two same-day closures in Recently closed. Both open dentist email commitments refer to the same synthetic appointment. The owner sends one rescheduling reply in that thread. It directly answers the latest request and references both. The scheduled read-only Gmail check must resolve both original rows and cite the exact sent message. The unrelated receipt commitment stays open. A new worker repeats intake without changing the saved result.
