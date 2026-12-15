@@ -30,6 +30,7 @@ import {
   firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
   firestoreSavedRankedMorningClaims,
+  readFirestoreMorningStackActivity,
 } from '@assistant/firestore';
 import {
   DAILY_BRIEFING,
@@ -1054,9 +1055,27 @@ for (const driver of ['postgres', 'firestore'] as const) {
         }
 
         calendarReader = async () => ({ complete: true, events: [] });
+        const claimMorning = async (taskId: string) => {
+          if (!store) return;
+          const lease = await persistence.tasks.claim(taskId);
+          if (!lease) throw new Error('Missing scheduled Morning lease');
+          return async (result: Awaited<ReturnType<typeof brief>>) => {
+            expect(
+              await persistence.tasks.completeTask(lease, {
+                status: 'done',
+                briefingOutcome: result.outcome,
+                morningStackActivity: result.morningStackActivity,
+              }),
+            ).toBe(true);
+            expect(
+              await readFirestoreMorningStackActivity(store, agentId, new Date(+now + 1)),
+            ).toEqual([{ version: 1, recordedAt: now, counts: result.morningStackActivity }]);
+          };
+        };
         // Both ship-day and preparation are due for this single occasion.
         const withdrawnPair = await seed('Withdrawn Pair Fixture', 2, 10, 1);
         const pairTask = await fire('2031-02-09T15:45:00Z');
+        const finishPair = await claimMorning(pairTask.id);
         const quiet = await brief(pairTask, () => update(withdrawnPair.id, { quarantined: true }));
         expect(quiet.outcome).toEqual({ kind: 'quiet' });
         expect(quiet.morningStackActivity).toHaveLength(2);
@@ -1068,6 +1087,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             scoreHeld: 0,
             publicationHeld: 1,
           });
+        await finishPair?.(quiet);
         expect(await taskMessages(pairTask.id)).toEqual([]);
         const pair = await readOccasion(withdrawnPair.id);
         expect(pair?.shipReminderOccurrence ?? null).toBeNull();
@@ -1085,6 +1105,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           if (!firstWish) throw new Error('Missing wish fixture');
           if (acknowledged) await update(firstWish.id, { wishReminderOccurrence: occurrence });
           const task = await fire(`${occurrence}T15:45:00Z`);
+          const finishWishes = await claimMorning(task.id);
           const published = await brief(task);
           const counts = {
             kind: 'occasion-lead',
@@ -1093,10 +1114,6 @@ for (const driver of ['postgres', 'firestore'] as const) {
             capacityHeld: 0,
             ...(acknowledged ? {} : { birthdayLimitHeld: 1 }),
           };
-          console.log(
-            'H3_MORNING_COUNTS',
-            JSON.stringify({ driver, acknowledged, activity: published.morningStackActivity }),
-          );
           expect(published).toMatchObject({ delivered: true, morningStackCount: 6 });
           expect(published.morningStackActivity).toContainEqual(counts);
           expect((await brief(task)).morningStackActivity).toEqual(published.morningStackActivity);
@@ -1104,6 +1121,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect(receipts.filter((r) => r?.wishReminderOccurrence === occurrence)).toHaveLength(
             acknowledged ? 7 : 6,
           );
+          await finishWishes?.(published);
           console.log('H3_BIRTHDAY_LIMIT', JSON.stringify({ driver, acknowledged, counts }));
         }
 
