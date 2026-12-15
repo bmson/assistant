@@ -15,6 +15,7 @@ import type { Records } from './records.js';
 import { TOMORROW_CHECK_SCHEDULE, WEATHER_IMPACT_EVENING_SCHEDULE } from './schedules.js';
 
 export const EVENING_LOOK_AHEAD_LABEL = 'Evening look-ahead';
+export const EVENING_OPTIONAL_FINDINGS_LIMIT = 7;
 
 export function isBuiltInTomorrowCheck(name: unknown, template: unknown): boolean {
   if (name !== TOMORROW_CHECK_SCHEDULE.name || !template || typeof template !== 'object')
@@ -139,6 +140,8 @@ export interface MorningWeatherFence extends WeatherEvidenceFence {
 export interface EveningWeatherFence extends EveningScheduleFence, WeatherEvidenceFence {
   weatherScheduleId: string;
   weatherCron: string;
+  /** Transient occurrence hashes below the dedicated briefing's limit, for checking prior claims. */
+  standaloneOverflow?: readonly string[];
 }
 
 export interface OutdoorCalendarAuthority {

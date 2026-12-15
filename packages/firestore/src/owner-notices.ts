@@ -27,8 +27,10 @@ import {
   briefingSchoolPickupIsCurrent,
   commitmentDigestMomentKey,
   commitmentDueMomentKey,
+  EVENING_OPTIONAL_FINDINGS_LIMIT,
   EVENING_WEATHER_RECEIPT_TASK_LIMIT,
   earlyBriefingGrant,
+  eveningActivityEvidence,
   eveningDelivery,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
@@ -1070,6 +1072,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       }));
       let inactiveWeatherAt: ((at: Date) => string[]) | undefined;
       let standaloneWeatherTask: Records['tasks'] | undefined;
+      let standaloneWeatherProduced: number | undefined;
       if (weatherEvidence?.occurrences.length) {
         const { base: calendar } = await readFirestoreHouseholdCalendarInTransaction(
           tx,
@@ -1160,13 +1163,33 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           ),
         );
 
+        // An earlier publication can now rank below the cut. Check those hashes too
+        // without creating claims for held rows or persisting their identities.
+        const overflow = standaloneWeatherTask && weather.standaloneOverflow;
+        const checkedOverflow =
+          overflow &&
+          overflow.length <= EVENING_WEATHER_RECEIPT_TASK_LIMIT &&
+          new Set(overflow).size === overflow.length &&
+          overflow.every((id) => /^[a-f0-9]{64}$/.test(id) && !weather.occurrences.includes(id))
+            ? overflow.filter((id) => !priorOccurrences.has(id))
+            : undefined;
+        const overflowRefs = (checkedOverflow ?? []).map((id) =>
+          this.store.doc(
+            'proactiveMoments',
+            proactiveMomentDocumentId(this.agentId, eveningWeatherMomentKey(weather.tomorrow, id)),
+          ),
+        );
         const [weatherSchedule, lookAhead, existing] = await Promise.all([
           tx.get(this.store.doc('schedules', weather.weatherScheduleId)),
           weather.scheduleId === weather.weatherScheduleId
             ? null
             : tx.get(this.store.doc('schedules', weather.scheduleId)),
-          tx.getAll(...weatherClaims.map(({ ref }) => ref)),
+          tx.getAll(...weatherClaims.map(({ ref }) => ref), ...overflowRefs),
         ]);
+        if (checkedOverflow)
+          standaloneWeatherProduced =
+            weatherClaims.length +
+            existing.slice(weatherClaims.length).filter((doc) => !doc.exists).length;
         const inactiveWeatherOccurrences =
           priorTasks.size <= EVENING_WEATHER_RECEIPT_TASK_LIMIT &&
           eveningWeatherScheduleIsCurrent(
@@ -2053,6 +2076,41 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           eveningWeatherProof ? [cardId] : [],
         ),
       );
+      const produced = standaloneWeatherProduced;
+      if (
+        standaloneWeatherTask &&
+        !standaloneWeatherTask.parentTaskId &&
+        !standaloneWeatherTask.conversationId &&
+        !standaloneWeatherTask.archivedAt &&
+        weather &&
+        produced !== undefined &&
+        weatherClaims.length > 0 &&
+        weatherClaims.length === Math.min(EVENING_OPTIONAL_FINDINGS_LIMIT, produced) &&
+        weatherRatingIds.size === weatherClaims.length &&
+        weatherClaims.every(({ key }) => weatherRatingIds.has(key))
+      ) {
+        // Save the final selection totals with the same occurrence claims, never on a retry alone.
+        const activity = eveningActivityEvidence.safeParse({
+          version: 1,
+          recordedAt: publicationNow,
+          targetDay: weather.tomorrow,
+          outcome: 'saved',
+          privacyGeneration: currentGeneration,
+          counts: [
+            {
+              kind: 'weather-impact',
+              produced,
+              sectionLimitHeld: produced - weatherClaims.length,
+              sourceChangedHeld: 0,
+            },
+          ],
+        });
+        if (activity.success)
+          tx.update(
+            this.store.doc('tasks', standaloneWeatherTask.id),
+            encodeRecord({ eveningActivity: activity.data }),
+          );
+      }
       for (const { key: momentKey, ref } of weatherClaims) {
         tx.create(
           ref,

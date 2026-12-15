@@ -13,7 +13,7 @@ import {
 import {
   type EveningPriority,
   eveningPriority,
-  selectEveningPriorities,
+  rankEveningPriorities,
 } from '../proactive/evening-priority.js';
 import { bookingMailTitle } from './booking-disclosure.js';
 import { type BriefingCard, type BriefingListItem, briefingMarkdown } from './briefing-card.js';
@@ -247,9 +247,7 @@ export async function prepareEveningWeather(
   const scheduleId = payload.scheduleId;
   return async (
     skipped: ReadonlySet<string>,
-    select: (
-      candidates: readonly EveningPriority[],
-    ) => ReadonlySet<string> = selectEveningPriorities,
+    select?: (candidates: readonly EveningPriority[]) => ReadonlySet<string>,
   ) => {
     const { items, evidence } = await currentWeatherImpact(
       reader,
@@ -261,11 +259,14 @@ export async function prepareEveningWeather(
     );
     const eligibleEvidence = evidence.filter(({ occurrence }) => !skipped.has(occurrence));
     const projectedAt = now();
-    const selected = select(
-      eligibleEvidence.map(({ occurrence, eventStartsAt }) =>
-        eveningPriority('weather-impact', occurrence, new Date(eventStartsAt), projectedAt),
-      ),
+    const priorities = eligibleEvidence.map(({ occurrence, eventStartsAt }) =>
+      eveningPriority('weather-impact', occurrence, new Date(eventStartsAt), projectedAt),
     );
+    // Combined reviews rank rain alongside pickups. Only the dedicated selector
+    // can attest how many rain occurrences competed for its own seven slots.
+    const { selected, overflow } = select
+      ? { selected: select(priorities), overflow: undefined }
+      : rankEveningPriorities(priorities);
     const selectedEvidence = eligibleEvidence.filter(({ occurrence }) => selected.has(occurrence));
     const authorized = new Set(selectedEvidence.map(({ occurrence }) => occurrence));
     const remaining = items.filter(({ weatherImpact }) => authorized.has(weatherImpact.occurrence));
@@ -290,6 +291,12 @@ export async function prepareEveningWeather(
       sections: [{ type: 'attention', title: 'Weather impact tomorrow', items: remaining }],
     };
     const occurrences = remaining.map(({ weatherImpact }) => weatherImpact.occurrence);
+    const exactStandaloneProjection =
+      dedicated &&
+      overflow !== undefined &&
+      selectedEvidence.length === selected.size &&
+      occurrences.length === selected.size &&
+      new Set(occurrences).size === selected.size;
     return {
       agentId,
       taskId,
@@ -302,6 +309,7 @@ export async function prepareEveningWeather(
         timeZone: agent.timezone,
         occurrences,
         evidence: selectedEvidence,
+        ...(exactStandaloneProjection ? { standaloneOverflow: overflow } : {}),
       },
       text: briefingMarkdown(lead, card.sections),
       extraParts: [{ type: 'data-card', data: card }],

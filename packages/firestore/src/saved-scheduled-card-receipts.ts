@@ -1,17 +1,24 @@
 import {
   briefingCostReadLimit,
   briefingMessageKey,
+  eveningWeatherMomentKey,
   isWeeklyVehicleServiceKey,
   nextCivilDay,
   ownerLocalDay,
   type Records,
   sameEveningWeatherTask,
+  savedEveningWeatherOccurrences,
   scheduledRatingCards,
   vehicleServiceKind,
   weeklyLogisticsRows,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
-import { decodeRecord, type InstallationStore, proactiveMomentDocumentId } from './store.js';
+import {
+  decodeRecord,
+  documentKey,
+  type InstallationStore,
+  proactiveMomentDocumentId,
+} from './store.js';
 
 /** Use the same canonical dedicated task and local day for delivery and feedback. */
 export function standaloneWeatherDay(
@@ -53,6 +60,46 @@ export function standaloneWeatherDay(
   } catch {
     return null;
   }
+}
+
+export async function savedEveningWeatherKeys(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: Records['messages'],
+  taskId: string,
+  day: string,
+  binding: 'allow-legacy' | 'exact',
+) {
+  if (!(message.createdAt instanceof Date)) return [];
+  const keys = savedEveningWeatherOccurrences(taskId, message)
+    .filter((occurrence) => /^[a-f0-9]{64}$/.test(occurrence))
+    .map((occurrence) => eveningWeatherMomentKey(day, occurrence));
+  if (keys.length > briefingCostReadLimit)
+    throw new Error('Evening weather receipt read exceeded its bound');
+  if (!keys.length) return [];
+
+  const refs = keys.map((key) =>
+    store.doc('proactiveMoments', proactiveMomentDocumentId(agentId, key)),
+  );
+  const snapshots = await tx.getAll(...refs);
+  return keys.filter((key, index) => {
+    const snapshot = snapshots[index];
+    const receipt = decodeRecord<Records['proactiveMoments'] | undefined>(snapshot?.data());
+    if (!snapshot?.exists || !receipt) return false;
+    const id = proactiveMomentDocumentId(agentId, key);
+    return (
+      snapshot.id === documentKey(id) &&
+      (receipt.id === snapshot.id || receipt.id === id) &&
+      receipt.agentId === agentId &&
+      receipt.kind === 'weather-impact' &&
+      receipt.momentKey === key &&
+      (receipt.messageId === message.id ||
+        (binding === 'allow-legacy' && receipt.messageId == null)) &&
+      receipt.deliveredAt instanceof Date &&
+      +receipt.deliveredAt === +message.createdAt
+    );
+  });
 }
 
 function matchesWeeklyDecision(value: unknown, week: string, messageId: string): boolean {

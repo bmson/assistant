@@ -1,13 +1,54 @@
 import {
+  briefingMessageKey,
+  EVENING_OPTIONAL_FINDINGS_LIMIT,
   type EveningActivityEvidence,
   eveningActivityEvidence,
   hasEveningCommitmentCheck,
   pulseDeliveryReadLimit,
   pulseDeliveryWindowStart,
   type Records,
+  WEATHER_IMPACT_EVENING_SCHEDULE,
 } from '@assistant/persistence';
+import type { Transaction } from '@google-cloud/firestore';
+import { savedEveningWeatherRatingRows } from './evening-weather-card-ratings.js';
 import { privacyErasureGeneration } from './privacy-erasure.js';
+import { savedEveningWeatherKeys, standaloneWeatherDay } from './saved-scheduled-card-receipts.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
+
+async function verifiedStandaloneWeather(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  task: Records['tasks'],
+  message: Records['messages'],
+  activity: EveningActivityEvidence,
+) {
+  const [count] = activity.counts;
+  if (
+    activity.counts.length !== 1 ||
+    count?.kind !== 'weather-impact' ||
+    count.sourceChangedHeld !== 0 ||
+    activity.targetDay !== standaloneWeatherDay(message, task, agentId) ||
+    +activity.recordedAt !== +message.createdAt
+  )
+    return false;
+
+  const saved = Math.min(EVENING_OPTIONAL_FINDINGS_LIMIT, count.produced);
+  if (count.produced - count.sectionLimitHeld !== saved) return false;
+  const rows = savedEveningWeatherRatingRows(message, agentId, task, true);
+  if (rows.length !== saved) return false;
+
+  const keys = await savedEveningWeatherKeys(
+    tx,
+    store,
+    agentId,
+    message,
+    task.id,
+    activity.targetDay,
+    'exact',
+  );
+  return keys.length === saved && rows.every(({ cardId }) => keys.includes(cardId));
+}
 
 export async function readFirestoreEveningActivity(
   store: InstallationStore,
@@ -35,6 +76,8 @@ export async function readFirestoreEveningActivity(
             'trust',
             'trigger',
             'parentTaskId',
+            'conversationId',
+            'archivedAt',
             'externalEventId',
             'eveningActivity',
           )
@@ -43,9 +86,9 @@ export async function readFirestoreEveningActivity(
       if (snapshot.size > pulseDeliveryReadLimit)
         throw new Error('Evening activity read exceeded its bound');
 
-      const byNight = new Map<
+      const byMessage = new Map<
         string,
-        Array<{ taskId: string; activity: EveningActivityEvidence }>
+        Array<{ task: Records['tasks']; activity: EveningActivityEvidence; combined: boolean }>
       >();
       for (const doc of snapshot.docs) {
         const task = decodeRecord<Records['tasks'] & { eveningActivity?: unknown }>(doc.data());
@@ -53,28 +96,46 @@ export async function readFirestoreEveningActivity(
           !task.id ||
           doc.id !== documentKey(task.id) ||
           task.agentId !== agentId ||
-          task.eveningActivity === undefined ||
-          !hasEveningCommitmentCheck(task)
+          task.eveningActivity === undefined
         )
           continue;
-        const activity = eveningActivityEvidence.parse(task.eveningActivity);
+        const combined = hasEveningCommitmentCheck(task);
+        if (!combined) {
+          const trigger = task.trigger as { payload?: { job?: unknown } } | null;
+          if (
+            task.parentTaskId ||
+            task.conversationId ||
+            task.archivedAt ||
+            trigger?.payload?.job !== WEATHER_IMPACT_EVENING_SCHEDULE.taskTemplate.job
+          )
+            continue;
+        }
+        const parsed = eveningActivityEvidence.safeParse(task.eveningActivity);
+        if (!parsed.success) {
+          if (combined) throw parsed.error;
+          continue;
+        }
+        const activity = parsed.data;
+        if (!combined && activity.outcome !== 'saved') continue;
         if (
           activity.privacyGeneration !== privacyGeneration ||
           activity.recordedAt < start ||
           activity.recordedAt >= asOf
         )
           continue;
-        const key = `evening-look-ahead:combined:${agentId}:${activity.targetDay}`;
-        const evaluations = byNight.get(key) ?? [];
-        evaluations.push({ taskId: task.id, activity });
-        byNight.set(key, evaluations);
+        const key = combined
+          ? `evening-look-ahead:combined:${agentId}:${activity.targetDay}`
+          : briefingMessageKey(task.id);
+        const evaluations = byMessage.get(key) ?? [];
+        evaluations.push({ task, activity, combined });
+        byMessage.set(key, evaluations);
       }
-      if (!byNight.size) return [];
+      if (!byMessage.size) return [];
       const notices = await tx.getAll(
-        ...[...byNight.keys()].map((key) => store.doc('messages', key)),
+        ...[...byMessage.keys()].map((key) => store.doc('messages', key)),
       );
       const results = await Promise.all(
-        [...byNight.entries()].map(async ([key, evaluations], index) => {
+        [...byMessage.entries()].map(async ([key, evaluations], index) => {
           const notice = notices[index];
           if (!notice?.exists) {
             // An older hold must not replace an evaluation whose saved Chat message was removed.
@@ -83,7 +144,7 @@ export async function readFirestoreEveningActivity(
               evaluations.sort(
                 (a, b) =>
                   +b.activity.recordedAt - +a.activity.recordedAt ||
-                  a.taskId.localeCompare(b.taskId),
+                  a.task.id.localeCompare(b.task.id),
               )[0]?.activity ?? null
             );
           }
@@ -97,15 +158,29 @@ export async function readFirestoreEveningActivity(
           )
             return null;
           const exact = evaluations.find(
-            ({ taskId, activity }) => taskId === message.taskId && activity.outcome === 'saved',
+            ({ task, activity }) => task.id === message.taskId && activity.outcome === 'saved',
           );
           if (!exact) return null;
           const conversation = await tx.get(store.doc('conversations', message.conversationId));
-          return conversation.get('id') === message.conversationId &&
-            conversation.get('agentId') === agentId &&
-            conversation.get('channel') === 'chat'
-            ? exact.activity
-            : null;
+          if (
+            conversation.get('id') !== message.conversationId ||
+            conversation.get('agentId') !== agentId ||
+            conversation.get('channel') !== 'chat'
+          )
+            return null;
+          if (
+            !exact.combined &&
+            !(await verifiedStandaloneWeather(
+              tx,
+              store,
+              agentId,
+              exact.task,
+              message,
+              exact.activity,
+            ))
+          )
+            return null;
+          return exact.activity;
         }),
       );
       return results.filter((entry) => entry !== null);
