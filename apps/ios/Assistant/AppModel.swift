@@ -1809,10 +1809,17 @@ final class AppModel {
     /// The "woke up" signal the server's wake-up brief listens for. Throttled
     /// so rapid background/foreground flips stay one cheap POST; the real
     /// dedupe (once per morning) lives server-side.
-    func reportForegroundActivity() async {
-        guard !Task.isCancelled, bootstrap != nil, let client else { return }
-        let attempt = Date()
-        if let last = lastForegroundReportAt, attempt.timeIntervalSince(last) < 30 * 60 { return }
+    func reportForegroundActivity(at attempt: Date = Date()) async {
+        guard !Task.isCancelled, let bootstrap, let client else { return }
+        if let last = lastForegroundReportAt, attempt.timeIntervalSince(last) < 30 * 60 {
+            // An open before the server's 04:00 wake window can succeed without
+            // firing a brief. Let the first actual open across that boundary through.
+            guard attempt > last, let zone = TimeZone(identifier: bootstrap.conversation.agentTimezone) else { return }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = zone
+            guard calendar.component(.hour, from: last) < 4,
+                  calendar.component(.hour, from: attempt) >= 4 else { return }
+        }
         let version = connectionVersion
         // Reserve the window while the POST is pending. A failed report can
         // try again on the next foreground, without replaying this request.

@@ -5955,7 +5955,8 @@ extension APIClientRetryTests {
         systemSurfaces suppliedSystemSurfaces: RecordingAppSystemSurfaces? = nil,
         apiClient suppliedClient: APIClient? = nil,
         memoryCorrections: NativeMemoryCorrectionConsumer? = nil,
-        editRecoveryRoot: URL? = nil
+        editRecoveryRoot: URL? = nil,
+        ownerTimeZone: String = "UTC"
     ) async throws -> AppModel {
         let systemSurfaces = suppliedSystemSurfaces ?? RecordingAppSystemSurfaces()
         let notificationScheduler: LocalNotificationScheduler = scheduleLocalNotification
@@ -6000,7 +6001,7 @@ extension APIClientRetryTests {
             }
         }
         model.scenePhaseDidChange(.background)
-        StubURLProtocol.primeBootstrap(try notificationBootstrap())
+        StubURLProtocol.primeBootstrap(try notificationBootstrap(ownerTimeZone: ownerTimeZone))
         await model.refreshAll(reportFailure: false)
         _ = try XCTUnwrap(model.bootstrap, "Notification fixture bootstrap did not become ready")
         return model
@@ -10782,6 +10783,52 @@ extension APIClientRetryTests {
         StubURLProtocol.primeBootstrap(try JSONEncoder().encode(replacement))
         await model.refreshAll(reportFailure: false)
         XCTAssertEqual(model.composerDraftScope?.session, newScope.session, "The same replacement identity must not reset twice")
+    }
+
+    @MainActor
+    func testFirstEligibleForegroundCrossesOwnerWakeBoundaryOnce() async throws {
+        let model = try await notificationModel(ownerTimeZone: "America/Los_Angeles")
+        let path = "/api/mobile/v1/activity/foreground"
+        let before = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-23T10:55:00Z"))
+        StubURLProtocol.prime([], paths: [
+            path: [
+                .success(status: 200, body: Data(#"{"ok":true,"wakeBriefFired":false}"#.utf8)),
+                .success(status: 200, body: Data(#"{"ok":true,"wakeBriefFired":true}"#.utf8)),
+                .success(status: 200, body: Data(#"{"ok":true,"wakeBriefFired":false}"#.utf8)),
+            ],
+        ])
+        await model.reportForegroundActivity(at: before)
+        await model.reportForegroundActivity(at: before.addingTimeInterval(299))
+        XCTAssertEqual(StubURLProtocol.attempts, ["POST"], "03:59:59 is still before the owner's wake window")
+        await model.reportForegroundActivity(at: before.addingTimeInterval(300))
+        XCTAssertEqual(StubURLProtocol.attempts, ["POST", "POST"], "The 04:00 open must reach the server")
+        await model.reportForegroundActivity(at: before.addingTimeInterval(2099))
+        XCTAssertEqual(StubURLProtocol.attempts.count, 2, "The second report starts a fresh throttle window")
+        await model.reportForegroundActivity(at: before.addingTimeInterval(2100))
+        XCTAssertEqual(StubURLProtocol.urls.map(\.path), [path, path, path])
+    }
+
+    @MainActor
+    func testPendingPreWakeFailureCannotClearFirstEligibleForeground() async throws {
+        let model = try await notificationModel(ownerTimeZone: "America/Los_Angeles")
+        let path = "/api/mobile/v1/activity/foreground"
+        let before = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-01T11:55:00Z"))
+        let held = expectation(description: "Pre-wake report is pending")
+        StubURLProtocol.prime([], paths: [
+            path: [
+                .held(status: 503, body: Data(), didHold: held),
+                .success(status: 200, body: Data(#"{"ok":true,"wakeBriefFired":true}"#.utf8)),
+            ],
+        ])
+        defer { StubURLProtocol.retireHeldResponse(path: path, testCaseID: testCaseID) }
+        let previous = Task { await model.reportForegroundActivity(at: before) }
+        await fulfillment(of: [held], timeout: 5)
+        await model.reportForegroundActivity(at: before.addingTimeInterval(600))
+        XCTAssertEqual(StubURLProtocol.attempts, ["POST", "POST"], "04:05 is a new foreground opportunity")
+        StubURLProtocol.releaseHeldResponse(path: path)
+        await previous.value
+        await model.reportForegroundActivity(at: before.addingTimeInterval(660))
+        XCTAssertEqual(StubURLProtocol.urls.map(\.path), [path, path])
     }
 
     @MainActor
