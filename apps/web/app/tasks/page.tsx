@@ -392,25 +392,32 @@ export default async function TasksPage({
           </section>
           {showFirestoreActivity && morningSuggestionFeedback?.length ? (
             <section
-              aria-labelledby="morning-suggestion-dismissals"
+              aria-labelledby="morning-suggestion-feedback"
               className="mt-4 border-t border-edge pt-4"
             >
-              <h3 id="morning-suggestion-dismissals" className="font-semibold text-strong">
-                Morning Briefing suggestion dismissals
+              <h3 id="morning-suggestion-feedback" className="font-semibold text-strong">
+                Morning Briefing suggestion feedback
               </h3>
               <p className="mt-1 text-sm text-muted">
-                Suggestions saved in Morning Briefings in the last 24 hours.
-                {morningSuggestionFeedback.some(({ unknown }) => unknown > 0)
-                  ? ' Unknown means the dismissal status could not be verified.'
-                  : null}
+                Suggestions saved in Morning Briefings in the last 24 hours. Only your latest rating
+                counts. Dismissing a suggestion leaves its rating unchanged.
               </p>
-              <ul className="mt-3 grid gap-1 text-sm text-strong sm:grid-cols-2">
-                {morningSuggestionFeedback.map(({ label, saved, dismissed, unknown }) => (
-                  <li key={label}>
-                    {label} · {saved} saved · {dismissed} dismissed
-                    {unknown > 0 ? ` · ${unknown} unknown` : null}
-                  </li>
-                ))}
+              <ul className="mt-3 grid gap-3 text-sm text-strong sm:grid-cols-2">
+                {morningSuggestionFeedback.map(
+                  ({ label, saved, dismissed, unknown, useful, notUseful, voteUnknown }) => (
+                    <li key={label}>
+                      <p className="font-medium">{label}</p>
+                      <p>
+                        {saved} saved · {dismissed} dismissed
+                        {unknown > 0 ? ` · ${unknown} with unverified dismissal status` : null}
+                      </p>
+                      <p>
+                        {useful} useful · {notUseful} not useful
+                        {voteUnknown > 0 ? ` · ${voteUnknown} with unverified ratings` : null}
+                      </p>
+                    </li>
+                  ),
+                )}
               </ul>
             </section>
           ) : null}

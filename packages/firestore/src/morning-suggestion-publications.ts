@@ -3,6 +3,7 @@ import {
   isMorningSuggestionKind,
   isScheduledMorningStackActivityTask,
   type MorningSuggestionKind,
+  type PulseCardVerdict,
   type Records,
   type SuggestionRecord,
   suggestionUuid,
@@ -11,7 +12,7 @@ import type { Transaction } from '@google-cloud/firestore';
 import { decodeRecord, type InstallationStore } from './store.js';
 import { suggestionIdFor } from './suggestions.js';
 
-const maxSuggestions = 64;
+export const maxSuggestions = 64;
 
 interface SuggestionPart {
   type: 'suggestion';
@@ -119,6 +120,7 @@ export function morningSuggestionPublicationBindings(
 }
 
 export type SavedMorningSuggestion = {
+  suggestionId: string;
   key: string;
   kind: MorningSuggestionKind;
   dismissed: boolean | null;
@@ -137,8 +139,12 @@ function dismissal(row: SuggestionRecord, publishedAt: Date, asOf: Date) {
     : null;
 }
 
+export type MorningSuggestionFeedback = SavedMorningSuggestion & {
+  vote: PulseCardVerdict | null | 'unknown';
+};
+
 export function summarizeMorningSuggestionFeedback(
-  publications: Iterable<readonly SavedMorningSuggestion[] | null>,
+  publications: Iterable<readonly MorningSuggestionFeedback[] | null>,
 ) {
   const counts = new Map<
     MorningSuggestionKind,
@@ -147,11 +153,25 @@ export function summarizeMorningSuggestionFeedback(
       saved: number;
       dismissed: number;
       unknown: number;
+      useful: number;
+      notUseful: number;
+      voteUnknown: number;
     }
   >();
   for (const suggestions of publications) {
-    for (const { kind, dismissed } of suggestions ?? []) {
-      const row = counts.get(kind) ?? { kind, saved: 0, dismissed: 0, unknown: 0 };
+    for (const { kind, dismissed, vote } of suggestions ?? []) {
+      const row = counts.get(kind) ?? {
+        kind,
+        saved: 0,
+        dismissed: 0,
+        unknown: 0,
+        useful: 0,
+        notUseful: 0,
+        voteUnknown: 0,
+      };
+      if (vote === 'useful') row.useful++;
+      if (vote === 'not_useful') row.notUseful++;
+      if (vote === 'unknown') row.voteUnknown++;
       row.saved++;
       if (dismissed === null) row.unknown++;
       else if (dismissed) row.dismissed++;
@@ -263,6 +283,7 @@ export async function savedMorningSuggestions(
       }) === binding.kind
       ? [
           {
+            suggestionId: part.suggestionId,
             key: `${binding.kind}:${part.suggestionId}`,
             kind: binding.kind,
             dismissed: dismissal(row, message.createdAt, asOf),

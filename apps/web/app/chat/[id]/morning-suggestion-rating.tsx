@@ -1,0 +1,131 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { rateMorningSuggestion, readMorningSuggestionRatings } from '@/app/suggestions/actions';
+import { focusRing } from '@/lib/ui';
+import type { InlineSuggestionPart } from './inline-suggestion';
+
+const choices = [
+  ['useful', 'Useful'],
+  ['not_useful', 'Not useful'],
+] as const;
+type Verdict = (typeof choices)[number][0];
+
+// The keyed parent owns this state across decisions, including the switch to a collapsed receipt.
+export function useMorningSuggestionRatings(
+  conversationId: string | undefined,
+  messageId: string | undefined,
+  parts: InlineSuggestionPart[],
+) {
+  const [votes, setVotes] = useState(() => new Map<string, Verdict | null>());
+  const [readFailed, setReadFailed] = useState(false);
+  const reading = useRef(false);
+  const [saving, setSaving] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const writing = useRef(false);
+
+  const load = useCallback(async () => {
+    if (!conversationId || !messageId?.startsWith('briefing:') || reading.current) return;
+    reading.current = true;
+    setReadFailed(false);
+    try {
+      const rows = await readMorningSuggestionRatings({ conversationId, messageId });
+      setVotes(new Map(rows.map(({ suggestionId, verdict }) => [suggestionId, verdict])));
+    } catch {
+      setReadFailed(true);
+    } finally {
+      reading.current = false;
+    }
+  }, [conversationId, messageId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function save(suggestionId: string, verdict: Verdict) {
+    if (
+      !conversationId ||
+      !messageId ||
+      writing.current ||
+      (failed !== suggestionId && votes.get(suggestionId) === verdict)
+    )
+      return;
+    writing.current = true;
+    setSaving(suggestionId);
+    setFailed(null);
+    try {
+      const saved = await rateMorningSuggestion({
+        conversationId,
+        messageId,
+        suggestionId,
+        verdict,
+      });
+      setVotes((previous) => {
+        const next = new Map(previous);
+        if (saved?.suggestionId === suggestionId && saved.verdict === verdict)
+          next.set(suggestionId, saved.verdict);
+        else next.delete(suggestionId);
+        return next;
+      });
+    } catch {
+      setFailed(suggestionId);
+    } finally {
+      writing.current = false;
+      setSaving(null);
+    }
+  }
+
+  const counts = new Map<string, number>();
+  for (const { suggestionId } of parts)
+    counts.set(suggestionId, (counts.get(suggestionId) ?? 0) + 1);
+
+  function controls({ suggestionId, summary }: InlineSuggestionPart) {
+    const current = votes.get(suggestionId);
+    if (current === undefined || counts.get(suggestionId) !== 1) return null;
+    return (
+      <fieldset
+        aria-label={`Rate suggestion: ${summary}`}
+        className="mt-2 flex flex-wrap items-center gap-2"
+      >
+        {choices.map(([verdict, label]) => (
+          <button
+            key={verdict}
+            type="button"
+            aria-pressed={current === verdict}
+            disabled={saving !== null}
+            onClick={() => void save(suggestionId, verdict)}
+            className={`min-h-[44px] min-w-[44px] rounded-md border border-edge px-3 py-2 text-sm text-strong aria-pressed:border-accent aria-pressed:font-semibold disabled:opacity-60 ${focusRing}`}
+          >
+            {label}
+          </button>
+        ))}
+        {saving === suggestionId ? (
+          <span role="status" className="text-xs text-muted">
+            Saving rating…
+          </span>
+        ) : null}
+        {failed === suggestionId ? (
+          <span role="alert" className="text-xs text-muted">
+            Couldn’t confirm your rating. Choose again to retry.
+          </span>
+        ) : null}
+      </fieldset>
+    );
+  }
+
+  return {
+    controls,
+    retry: readFailed ? (
+      <div className="mt-2 text-sm text-muted">
+        Couldn’t load suggestion ratings.{' '}
+        <button
+          type="button"
+          className={`min-h-[44px] min-w-[44px] underline ${focusRing}`}
+          onClick={() => void load()}
+        >
+          Retry ratings
+        </button>
+      </div>
+    ) : null,
+  };
+}

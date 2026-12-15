@@ -7,6 +7,7 @@ import { decideSuggestionInline, snoozeSuggestionInline } from '@/app/suggestion
 import { focusRing } from '@/lib/ui';
 import { ActionButton } from '@/lib/ui-client';
 import { DecisionActions, DecisionCard, DecisionReceipt, DecisionReceipts } from './decision-card';
+import { useMorningSuggestionRatings } from './morning-suggestion-rating';
 import {
   SuggestionContextContent,
   suggestionContext,
@@ -47,13 +48,26 @@ export interface InlineSuggestionPart {
  * surface, but never the amber tone, because a card that looks like an
  * approval trains the owner to skim both.
  */
-export function SuggestionCard({
-  parts,
-  timeZone,
-}: {
+interface SuggestionCardProps {
   parts: InlineSuggestionPart[];
   timeZone?: string;
-}) {
+  conversationId?: string;
+  messageId?: string;
+}
+
+export function SuggestionCard(props: SuggestionCardProps) {
+  if (!props.parts.length) return null;
+  // Remount on a new publication so late decisions and votes can only update the old card.
+  const key = JSON.stringify([
+    props.conversationId,
+    props.messageId,
+    props.parts.map((part) => part.suggestionId),
+  ]);
+  return <SuggestionCardBody key={key} {...props} />;
+}
+
+function SuggestionCardBody({ parts, timeZone, conversationId, messageId }: SuggestionCardProps) {
+  const ratings = useMorningSuggestionRatings(conversationId, messageId, parts);
   const [resolved, setResolved] = useState<Record<string, SuggestionResolution>>({});
   const [taskIds, setTaskIds] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -124,8 +138,6 @@ export function SuggestionCard({
     });
   };
 
-  if (parts.length === 0) return null;
-
   // Only a live question renders open. A hydrated 'snoozed' means the snooze
   // is still sleeping (an elapsed one already came back as 'pending'), so it
   // settles to a receipt instead of re-asking what the owner just put down.
@@ -195,13 +207,19 @@ export function SuggestionCard({
               {part.acceptedTaskSummary}
             </p>
           ) : null}
+          {ratings.controls(part)}
         </div>
       </details>
     );
   };
 
   if (openParts.length === 0) {
-    return <DecisionReceipts>{parts.map(receiptOf)}</DecisionReceipts>;
+    return (
+      <DecisionReceipts>
+        {parts.map(receiptOf)}
+        {ratings.retry}
+      </DecisionReceipts>
+    );
   }
 
   const singleContext = parts.length === 1 ? suggestionContext(parts[0]?.contextCard) : undefined;
@@ -256,10 +274,12 @@ export function SuggestionCard({
                   No thanks
                 </ActionButton>
               </DecisionActions>
+              {ratings.controls(part)}
             </li>
           );
         })}
       </ul>
+      {ratings.retry}
       {error ? (
         <p role="alert" className="mt-2 text-xs text-red-700 dark:text-red-300">
           {error}

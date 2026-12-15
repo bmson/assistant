@@ -19,10 +19,14 @@ import {
   type SavedMorningMessage,
 } from './morning-briefing-phone-outcomes.js';
 import {
-  type SavedMorningSuggestion,
+  type MorningSuggestionFeedback,
   savedMorningSuggestions,
   summarizeMorningSuggestionFeedback,
 } from './morning-suggestion-publications.js';
+import {
+  morningSuggestionEnvelope,
+  readMorningSuggestionVotes,
+} from './morning-suggestion-ratings.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { verifiedMorningCostKeys } from './ranked-morning-deliveries.js';
 import {
@@ -162,7 +166,7 @@ export function firestoreBriefingPublicationEvidence(
           throw new Error('Briefing publication read exceeded its bound');
 
         const morningMessages = new Map<string, SavedMorningMessage | null>();
-        const morningSuggestions = new Map<string, SavedMorningSuggestion[] | null>();
+        const morningSuggestions = new Map<string, MorningSuggestionFeedback[] | null>();
         const weeklyCounts = new Map<string, WeeklyCandidateCounts | null>();
         const weekdayRenewalCounts = new Map<string, WeeklyCandidateCounts | null>();
         const onCallCounts = new Map<string, WeeklyCandidateCounts | null>();
@@ -429,23 +433,19 @@ export function firestoreBriefingPublicationEvidence(
             ) {
               // A duplicate visible briefing for the occurrence, including a
               // legacy copy, makes the attribution ambiguous. Keep costs separate.
-              const envelopes = Array.isArray(message.parts)
-                ? message.parts.filter(
-                    (part) => part?.type === 'data-card' && part.data?.kind === 'briefing',
-                  )
-                : [];
+              const feedback =
+                publication.canonicalPublication &&
+                chat?.get('archivedAt') == null &&
+                morningSuggestionEnvelope(message, task) &&
+                suggestions.length > 0 &&
+                (await privacyAllowsRead())
+                  ? await readMorningSuggestionVotes(tx, store, agentId, message, suggestions, asOf)
+                      .then(({ rows }) => rows)
+                      .catch(() => suggestions.map((row) => ({ ...row, vote: 'unknown' as const })))
+                  : null;
               morningSuggestions.set(
                 task.externalEventId,
-                !morningSuggestions.has(task.externalEventId) &&
-                  publication.taskDone &&
-                  publication.canonicalPublication &&
-                  message.hiddenAt == null &&
-                  (message.channelMessageId == null || message.channelMessageId === message.id) &&
-                  envelopes.length === 1 &&
-                  envelopes[0]?.data?.review == null &&
-                  envelopes[0]?.data?.presentation == null
-                  ? suggestions
-                  : null,
+                morningSuggestions.has(task.externalEventId) ? null : feedback,
               );
             }
             const eveningEvidence =
