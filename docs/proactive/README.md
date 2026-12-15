@@ -252,4 +252,6 @@ Activity counts school-break care gap cards when their owner-scoped receipts mat
 
 Ranked Calendar birthdays count from the exact scheduled briefing when their saved Calendar source matches the card ID. Their model cost is shared with the briefing.
 
+For Sunday Weekly Reviews on Firestore, Activity shows how many eligible renewals remained after withdrawal and prior delivery checks, and how many exceeded the section limit. Counts require a visible review with matching receipts for every saved renewal. A missing count does not establish zero activity.
+
 Activity counts new Firestore Weekly Reviews, three-day renewal briefings, and individual renewal reminders. Each reminder needs a receipt that names the exact saved notice. Costs keeps the publication and its reminders separate and verifies no model dispatch against the task ledger. Older weekly notices without the publication evidence are outside these totals.

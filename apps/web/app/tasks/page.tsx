@@ -361,24 +361,26 @@ export default async function TasksPage({
               </p>
             )}
           </section>
-          <section
-            aria-labelledby="weekly-renewal-candidates"
-            className="mt-4 border-t border-edge pt-4"
-          >
-            <h3 id="weekly-renewal-candidates" className="font-semibold text-strong">
-              Weekly renewal candidates
-            </h3>
-            {weeklyRenewalCandidates ? (
-              <p className="mt-1 text-sm text-strong">
-                {weeklyRenewalCandidates.produced} produced · {weeklyRenewalCandidates.capacityHeld}{' '}
-                held (section limit)
-              </p>
-            ) : (
-              <p className="mt-1 text-sm text-muted">
-                No verified Sunday renewal candidate counts in the last 24 hours.
-              </p>
-            )}
-          </section>
+          {showFirestoreActivity ? (
+            <section
+              aria-labelledby="weekly-renewal-candidates"
+              className="mt-4 border-t border-edge pt-4"
+            >
+              <h3 id="weekly-renewal-candidates" className="font-semibold text-strong">
+                Weekly renewal candidates
+              </h3>
+              {weeklyRenewalCandidates ? (
+                <p className="mt-1 text-sm text-strong">
+                  {weeklyRenewalCandidates.produced} produced ·{' '}
+                  {weeklyRenewalCandidates.capacityHeld} held (section limit)
+                </p>
+              ) : (
+                <p className="mt-1 text-sm text-muted">
+                  No verified Sunday renewal candidate counts in the last 24 hours.
+                </p>
+              )}
+            </section>
+          ) : null}
           <section aria-labelledby="pulse-phone-holds" className="mt-4 border-t border-edge pt-4">
             <h3 id="pulse-phone-holds" className="font-semibold text-strong">
               Phone alerts held

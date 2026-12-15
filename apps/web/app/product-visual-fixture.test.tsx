@@ -1323,6 +1323,7 @@ it('accounts for all 37 source routes and asserts the legacy person redirect', a
 }, 30_000);
 
 it('shows verified Sunday renewal capacity holds in Activity', async () => {
+  state.firestore = true;
   state.path = '/tasks';
   const { getActivityProactivePublications } = await import('@/lib/task-activity');
   vi.mocked(getActivityProactivePublications).mockResolvedValueOnce({
@@ -1352,6 +1353,7 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
   });
   const { default: Page } = await import('./tasks/page');
   const html = renderToString(await Page({ searchParams: Promise.resolve({}) }));
+  expect(html).not.toContain('Weekly renewal candidates');
   expect(html).toContain('Pulse delivery counts are unavailable.');
   expect(html).toContain('Morning Briefing push results are unavailable.');
   expect(html).not.toContain('0 saved Chat deliveries');
@@ -1437,6 +1439,7 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   state.firestore = true;
   const { default: Page } = await import('./tasks/page');
   const html = renderToString(await Page({ searchParams: Promise.resolve({}) }));
+  expect(html).toContain('No verified Sunday renewal candidate counts in the last 24 hours.');
   expect(html).toContain('Pulse candidates');
   expect(html).toContain('produced');
   expect(html.replaceAll('<!-- -->', '')).toContain('1 held (Kind turned off)');
