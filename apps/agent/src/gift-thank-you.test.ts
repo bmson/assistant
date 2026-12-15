@@ -459,10 +459,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
           await run(scheduled);
           const posted = await publication(scheduled.id);
           if (!posted) throw new Error('Missing durable competing gift publication');
-          const [stored] = await chat.listMessagesByIds(ownerId, posted.conversationId, [
+          const messages = await chat.listMessagesByIds(ownerId, posted.conversationId, [
             posted.messageId,
           ]);
-          const part = (stored?.parts as Array<{ type: string; data?: unknown }> | undefined)?.find(
+          const stored = messages?.find((message) => message.id === posted.messageId);
+          if (!stored) throw new Error('Missing saved competing gift message');
+          const part = (stored.parts as Array<{ type: string; data?: unknown }> | undefined)?.find(
             ({ type }) => type === giftThankYouPartType,
           );
           const reference = parseGiftThankYouReference(part?.data);
