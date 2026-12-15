@@ -674,7 +674,7 @@ describe('monthly and weekly renewals through the scheduler', () => {
               data?: {
                 sections?: {
                   title: string;
-                  items: { title: string; source?: { href?: string } }[];
+                  items: { title: string; detail: string; source?: { href?: string } }[];
                 }[];
               };
             };
@@ -688,9 +688,9 @@ describe('monthly and weekly renewals through the scheduler', () => {
             sectionItems(parts, 'Renewing in three days').map(({ source }) => source?.href);
           const logisticsTitles = (parts: unknown) =>
             sectionItems(parts, 'Week-ahead logistics').map(({ title }) => title);
-          const crowdedReview = (weekStart: string, mix: 'mixed' | 'care-only' = 'mixed') => {
+          const crowdedReview = (weekStart: string, mix: 'mixed' | 'overflow' = 'mixed') => {
             const first = Date.parse(`${weekStart}T15:00:00Z`);
-            const events = Array.from({ length: mix === 'mixed' ? 4 : 0 }, (_, index) => {
+            const events = Array.from({ length: 4 }, (_, index) => {
               const start = first + index * 90 * 60_000;
               return ['Activity', 'Appointment'].map((kind, side) => ({
                 summary: `Fixture ${kind} ${index + 1}`,
@@ -706,7 +706,7 @@ describe('monthly and weekly renewals through the scheduler', () => {
               }));
             }).flat();
             const readCare: NonNullable<Parameters<typeof weeklyReviewJob>[4]> = async () => {
-              const firstGap = mix === 'mixed' ? 20 : 16;
+              const firstGap = mix === 'mixed' ? 20 : 15;
               const gaps = Array.from({ length: 23 - firstGap }, (_, index) => {
                 const hour = firstGap + index;
                 return {
@@ -732,7 +732,7 @@ describe('monthly and weekly renewals through the scheduler', () => {
                       start: `${weekStart}T${firstGap}:00:00Z`,
                       end: `${weekStart}T22:30:00Z`,
                     },
-                    gaps,
+                    gaps: mix === 'overflow' ? gaps.toReversed() : gaps,
                   },
                 ],
               };
@@ -1270,8 +1270,18 @@ describe('monthly and weekly renewals through the scheduler', () => {
             'SEVEN',
             'EIGHT',
             'NINE',
-          ])
-            overflowMail.push(await admit(`SYN-WEEKLY-CARE-ONLY-${suffix}`, '2026-02-04'));
+          ]) {
+            const renewal = 'Renewal date: 2026-02-04.';
+            const terms =
+              suffix === 'EIGHT' || suffix === 'NINE'
+                ? `${renewal}\n${priceTerms}\nEffective date: 2026-02-04.`
+                : suffix === 'SEVEN'
+                  ? `${renewal}\n${priceTerms}`
+                  : suffix === 'SIX'
+                    ? `${renewal}\n${priceTerms}\nEffective date: 2026-02-03.`
+                    : renewal;
+            overflowMail.push(await admit(`SYN-WEEKLY-CARE-ONLY-${suffix}`, terms));
+          }
           expect(await scheduleRepo.setOwnerEnabled(agentId, weekly.id, true)).toBe(true);
           await runScheduleBatch(scheduleRepo, timeZone, { now });
           const careOnly = await weeklyTask('2026-02-02T02:00:00Z');
@@ -1285,13 +1295,21 @@ describe('monthly and weekly renewals through the scheduler', () => {
           // One source is withdrawn during publication. Seven still fit in
           // the renewal section and the eighth must have no delivery receipt.
           expect(overflowCandidates).toHaveLength(9);
+          expect(
+            overflowCandidates
+              .slice(0, 2)
+              .map(({ fence }) => fence.providerMessageId)
+              .sort(),
+          ).toEqual(overflowMail.slice(-2).sort());
+          const ordinaryKeys = overflowCandidates.slice(2).map(({ key }) => key);
+          expect(ordinaryKeys).toEqual([...ordinaryKeys].sort((a, b) => a.localeCompare(b)));
           const withdrawnOverflow = overflowCandidates[0];
           const selectedOverflow = overflowCandidates.slice(1, 8);
           const heldOverflow = overflowCandidates[8];
           if (!withdrawnOverflow || !heldOverflow)
             throw new Error('Missing eligible Sunday overflow renewals');
           const selectedKeys = selectedOverflow.map(({ key }) => key);
-          const protectedCare = crowdedReview('2026-02-02', 'care-only');
+          const protectedCare = crowdedReview('2026-02-02', 'overflow');
           expect(
             await executeCrowdedReview(careOnly, protectedCare, () =>
               withdraw(withdrawnOverflow.fence.providerMessageId),
@@ -1303,6 +1321,23 @@ describe('monthly and weekly renewals through the scheduler', () => {
           if (!careOnlyNotice) throw new Error('Missing Sunday overflow notice');
           expect(logisticsTitles(careOnlyNotice.parts)).toEqual(
             Array.from({ length: 7 }, () => 'Fixture child · Care coverage needed'),
+          );
+          // Eight gaps arrive latest first, after four Calendar conflicts.
+          // The seven earliest uncovered periods must survive the section cap.
+          const display = new Intl.DateTimeFormat('en-US', {
+            timeZone,
+            weekday: 'short',
+            month: 'short',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+          });
+          expect(
+            sectionItems(careOnlyNotice.parts, 'Week-ahead logistics').map(({ detail }) => detail),
+          ).toEqual(
+            Array.from({ length: 7 }, (_, i) =>
+              expect.stringContaining(display.format(new Date(`2026-02-02T${15 + i}:00:00Z`))),
+            ),
           );
           expect(renewalLinks(careOnlyNotice.parts)).toEqual(
             selectedOverflow.map(({ source }) => source.href),

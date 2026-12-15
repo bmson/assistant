@@ -9,7 +9,12 @@ import {
   savedPulseDeliveriesView,
 } from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
-import { executeTask, maybeFireWakeBrief, runDueSchedules } from '@assistant/core';
+import {
+  type ExecutorDeps,
+  executeTask,
+  maybeFireWakeBrief,
+  runDueSchedules,
+} from '@assistant/core';
 import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
 import {
   agents,
@@ -1468,6 +1473,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
       'evening Calendar revoked at append',
       'evening forecast expired at append',
       'combined weather feedback',
+      'standalone priority capacity',
+      'combined priority capacity',
+      'pickup overflow priority capacity',
       'venue removed',
       'rescheduled',
       'cancelled',
@@ -1482,9 +1490,16 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const olderReceipt = scenario === 'older D5 receipt after a custom time';
       const eveningChange = scenario.startsWith('evening ');
       const weatherFeedback = scenario === 'combined weather feedback';
+      const crowded = scenario.endsWith('priority capacity');
+      const pickupOverflow = scenario === 'pickup overflow priority capacity';
+      const combinedCapacity = scenario === 'combined priority capacity' || pickupOverflow;
       const eveningAppend = eveningChange && scenario.endsWith('at append');
       const replacement =
-        scenario === 'built-in replacement' || olderReceipt || eveningChange || weatherFeedback;
+        scenario === 'built-in replacement' ||
+        olderReceipt ||
+        eveningChange ||
+        weatherFeedback ||
+        combinedCapacity;
       const morning = new Date('2026-11-20T15:45:00Z');
       const wake = new Date('2026-11-20T14:10:00Z');
       const target = Date.parse('2026-11-20T18:45:00Z');
@@ -1535,6 +1550,22 @@ for (const driver of ['postgres', 'firestore'] as const) {
           +wake - HOUR,
         ),
       ];
+      const capacityEvents = Array.from({ length: 8 }, (_, index) =>
+        testEvent(
+          `priority-${index}`,
+          `Outdoor practice priority ${index}`,
+          venue,
+          target + index * 120_000,
+        ),
+      );
+      if (crowded)
+        events.splice(
+          0,
+          events.length,
+          ...capacityEvents.toReversed(),
+          testEvent('capacity-dry', 'Outdoor capacity dry control', venue, dryHour),
+          testEvent('capacity-late', 'Outdoor capacity wrong day', venue, target + 24 * HOUR),
+        );
       let beforeCutover = false;
       let providerReads = 0;
       let mutated = false;
@@ -1752,6 +1783,56 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const synthetic = {
           ...deps,
           builtInEveningLookAhead: replacement,
+          ...(combinedCapacity && {
+            weeklyCareReader: (async ({ now, weekStart }, report) => {
+              report?.({
+                revision: 'priority-fixture',
+                expiresAt: new Date(+now + HOUR),
+                isCurrent: async () => true,
+              });
+              const rows = [
+                ['pickup-later', '2026-11-20T20:00:00Z'],
+                ['pickup-earlier', '2026-11-20T17:00:00Z'],
+                ['pickup-outside', '2026-11-21T18:00:00Z'],
+                ...(pickupOverflow
+                  ? Array.from(
+                      { length: 6 },
+                      (_, i) => [`extra-pickup-${i}`, '2026-11-20T19:00:00Z'] as const,
+                    )
+                  : []),
+              ] as const;
+              return {
+                status: 'assessed',
+                days:
+                  weekStart !== '2026-11-16'
+                    ? []
+                    : [
+                        ...rows.map(([childId, pickupAt]) => ({
+                          childId,
+                          date: pickupAt.slice(0, 10),
+                          timeZone: DISPLAY_ZONE,
+                          school: 'early-dismissal' as const,
+                          pickupAt,
+                          holidays: [],
+                          camp: 'none' as const,
+                          coverage: 'unverified' as const,
+                          gaps: [],
+                        })),
+                        {
+                          childId: 'protected-care',
+                          date: '2026-11-20',
+                          timeZone: DISPLAY_ZONE,
+                          school: 'early-dismissal',
+                          pickupAt: '2026-11-20T22:00:00Z',
+                          holidays: [],
+                          camp: 'none',
+                          coverage: 'uncovered',
+                          gaps: [{ start: '2026-11-20T22:00:00Z', end: '2026-11-20T23:00:00Z' }],
+                        },
+                      ],
+              };
+            }) satisfies NonNullable<ExecutorDeps['weeklyCareReader']>,
+          }),
           eveningCalendarReader: {
             list: async () => ({ complete: false, events: [] }),
             current: async () => null,
@@ -1994,6 +2075,83 @@ for (const driver of ['postgres', 'firestore'] as const) {
         ]);
         expect(eveningRun, eveningRun.detail).toMatchObject({ outcome: 'done' });
         const eveningSaved = await state.readFresh(eveningTask, combinedKey);
+        if (crowded) {
+          if (!eveningSaved) throw new Error('Missing crowded Evening publication');
+          const calls = vi
+            .mocked(postOwnerNoticeWithDecisionFence)
+            .mock.calls.slice(publicationsBeforeEvening);
+          const submittedWeather = calls.find(([, input]) => input.eveningWeather)?.[1]
+            .eveningWeather;
+          const expectedRain = capacityEvents.slice(
+            0,
+            pickupOverflow ? 0 : combinedCapacity ? 5 : 7,
+          );
+          const expectedOccurrences = expectedRain.map(({ iCalUID, start, end }) =>
+            createHash('sha256')
+              .update(`ical:${iCalUID}\0bounds:instant:${start.dateTime}\0instant:${end.dateTime}`)
+              .digest('hex'),
+          );
+          if (pickupOverflow) expect(submittedWeather).toBeUndefined();
+          expect(submittedWeather?.occurrences.toSorted() ?? []).toEqual(
+            expectedOccurrences.toSorted(),
+          );
+          expect(
+            submittedWeather?.evidence.map(({ occurrence }) => occurrence).toSorted() ?? [],
+          ).toEqual(expectedOccurrences.toSorted());
+          const savedParts = JSON.stringify(eveningSaved.parts);
+          expect(savedParts).not.toContain('Outdoor capacity dry control');
+          expect(savedParts).not.toContain('Outdoor capacity wrong day');
+          for (const entry of capacityEvents)
+            expect(savedParts.includes(entry.summary)).toBe(expectedRain.includes(entry));
+          if (combinedCapacity) {
+            if (pickupOverflow)
+              for (let i = 0; i < 6; i++) expect(savedParts).toContain(`extra-pickup-${i}`);
+            expect(savedParts).toContain('pickup-earlier');
+            expect(savedParts).toContain('pickup-later');
+            expect(savedParts).toContain('protected-care');
+            expect(savedParts).not.toContain('pickup-outside');
+            expect(savedParts).toContain('School form due tomorrow');
+            expect(await state.readFresh(dedicatedTask)).toBeUndefined();
+          }
+          const readWeatherKeys = async () =>
+            state.store
+              ? (
+                  await state.store
+                    .collection('proactiveMoments')
+                    .where('kind', '==', 'weather-impact')
+                    .get()
+                ).docs
+                  .map((doc) => doc.get('momentKey') as string)
+                  .sort()
+              : (
+                  await state.db
+                    .select({ key: proactiveMoments.momentKey })
+                    .from(proactiveMoments)
+                    .where(eq(proactiveMoments.kind, 'weather-impact'))
+                )
+                  .map(({ key }) => key)
+                  .sort();
+          const receiptKeys = expectedOccurrences
+            .map((id) => `weather-impact:evening:2026-11-20:${id}`)
+            .sort();
+          expect(await readWeatherKeys()).toEqual(receiptKeys);
+          expect(await executeTask(synthetic, eveningTask)).toMatchObject({
+            outcome: 'not_claimable',
+          });
+          expect(await state.readFresh(eveningTask, combinedKey)).toEqual(eveningSaved);
+          expect(await readWeatherKeys()).toEqual(receiptKeys);
+          console.info(
+            'D1_EVENING_PRIORITY',
+            JSON.stringify({
+              driver,
+              scenario,
+              eveningTask,
+              messageId: eveningSaved.messageId,
+              occurrences: expectedOccurrences,
+            }),
+          );
+          return;
+        }
         if (replacement) {
           const publications = await Promise.allSettled(
             vi

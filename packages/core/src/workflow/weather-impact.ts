@@ -10,6 +10,11 @@ import {
   TOMORROW_CHECK_SCHEDULE,
   WEATHER_IMPACT_EVENING_SCHEDULE,
 } from '@assistant/persistence';
+import {
+  type EveningPriority,
+  eveningPriority,
+  selectEveningPriorities,
+} from '../proactive/evening-priority.js';
 import { bookingMailTitle } from './booking-disclosure.js';
 import { type BriefingCard, type BriefingListItem, briefingMarkdown } from './briefing-card.js';
 import { canonicalEventIdentity } from './calendar-occurrence-identity.js';
@@ -240,7 +245,12 @@ export async function prepareEveningWeather(
     only: true,
   });
   const scheduleId = payload.scheduleId;
-  return async (skipped: ReadonlySet<string>) => {
+  return async (
+    skipped: ReadonlySet<string>,
+    select: (
+      candidates: readonly EveningPriority[],
+    ) => ReadonlySet<string> = selectEveningPriorities,
+  ) => {
     const { items, evidence } = await currentWeatherImpact(
       reader,
       project,
@@ -250,7 +260,14 @@ export async function prepareEveningWeather(
       agent.timezone,
     );
     const eligibleEvidence = evidence.filter(({ occurrence }) => !skipped.has(occurrence));
-    const authorized = new Set(eligibleEvidence.map(({ occurrence }) => occurrence));
+    const projectedAt = now();
+    const selected = select(
+      eligibleEvidence.map(({ occurrence, eventStartsAt }) =>
+        eveningPriority('weather-impact', occurrence, new Date(eventStartsAt), projectedAt),
+      ),
+    );
+    const selectedEvidence = eligibleEvidence.filter(({ occurrence }) => selected.has(occurrence));
+    const authorized = new Set(selectedEvidence.map(({ occurrence }) => occurrence));
     const remaining = items.filter(({ weatherImpact }) => authorized.has(weatherImpact.occurrence));
     if (
       !remaining.length ||
@@ -284,7 +301,7 @@ export async function prepareEveningWeather(
         tomorrow: targetDay('evening', time, agent.timezone),
         timeZone: agent.timezone,
         occurrences,
-        evidence: eligibleEvidence,
+        evidence: selectedEvidence,
       },
       text: briefingMarkdown(lead, card.sections),
       extraParts: [{ type: 'data-card', data: card }],

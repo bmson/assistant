@@ -13,15 +13,17 @@ import {
   leaveTripMomentKey,
   leaveTripPlaces,
   leaveTripPushKey,
+  MOMENT_HORIZON_HOURS,
   type PulseRepository,
   type SavedPlacesRepository,
+  scoreEligibleMoment,
 } from '@assistant/persistence';
 import { collapseWhitespace, truncateAtBoundary } from '../owner-text.js';
 import type { ProactiveNotifier } from './notify.js';
 import { existingFixedLeaveLeadKeys } from './pulse.js';
 
 const minute = 60_000;
-const horizon = 6 * 60 * minute;
+const horizon = MOMENT_HORIZON_HOURS.interrupt * 60 * minute;
 const lease = 45_000;
 
 export type LeaveTripRouteReader = (input: {
@@ -266,7 +268,15 @@ export async function runLeaveTripWake(
         outcome: null,
       });
     }
-    if (+at >= due + LEAVE_TRIP_TOLERANCE_MS) return finish('missed', 'deadline-missed');
+    // The measured time left to act qualifies this dedicated departure.
+    // Source and preference are confirmed above; admission checks novelty atomically.
+    const score = scoreEligibleMoment('leave-by', {
+      urgency: (due + LEAVE_TRIP_TOLERANCE_MS - +at) / LEAVE_TRIP_TOLERANCE_MS,
+      confidence: 1,
+      novelty: 1,
+      preference: 1,
+    });
+    if (!score) return finish('missed', 'deadline-missed');
     const key = leaveTripMomentKey(agentId, plan);
     const departure = leaveTripLocalTime(leaveBy, plan.departureZone);
     const venueStart = leaveTripLocalTime(event.start, plan.destinationZone);

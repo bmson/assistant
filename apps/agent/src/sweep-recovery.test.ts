@@ -87,7 +87,7 @@ interface Fixture {
   admit: PulseRepository['admitNotice'];
   recoveryCosts(owner: string, asOf: Date): Promise<RecoveryCostPublication[]>;
   removeCostWitness(messageId: string): Promise<void>;
-  seedCalendar(complete: boolean): Promise<void>;
+  seedCalendar(complete: boolean, atCapacity?: boolean): Promise<void>;
   saved(): Promise<{ messages: Array<string | null>; parts: unknown[]; keys: string[] }>;
   close(): Promise<void>;
 }
@@ -179,7 +179,7 @@ function records(agentId: string) {
   return { mail, bookings };
 }
 
-function calendarRecords(agentId: string) {
+function calendarRecords(agentId: string, atCapacity = false) {
   const eventStart = '2026-11-21T15:00:00Z';
   const examples = [
     { eventId: 'moved', summary: 'Training session', kind: 'moved' as const, at: between },
@@ -193,6 +193,15 @@ function calendarRecords(agentId: string) {
       at: between,
     },
   ];
+  if (atCapacity) {
+    for (const [index, minutes] of [110, 105, 100, 30].entries())
+      examples.push({
+        eventId: `extra-${index}`,
+        summary: `Fixture move ${index + 1}`,
+        kind: 'moved',
+        at: new Date(start.getTime() + minutes * 60_000),
+      });
+  }
   const key = (row: (typeof examples)[number]) =>
     `calendar-${row.kind}:fixture-calendar:${row.eventId}${row.kind === 'moved' ? ':' + eventStart : ''}`;
   const snapshots = examples.map(({ eventId, summary }) => ({
@@ -246,7 +255,42 @@ function calendarRecords(agentId: string) {
     sourceAuthenticated: true,
     version: 1,
   };
-  return { snapshots, observations, delivered, source, booking };
+  const lateBookingMail = {
+    ...source,
+    id: randomUUID(),
+    subject: 'Late workshop cancellation',
+    channelMessageId: 'gmail:late-booking',
+    importance: 1,
+    providerReceivedAt: new Date(end.getTime() - 2),
+  };
+  const weakerMail = {
+    ...source,
+    id: randomUUID(),
+    subject: 'Recent important mail',
+    channelMessageId: 'gmail:recent-important',
+    importance: 4,
+    providerReceivedAt: new Date(end.getTime() - 1),
+  };
+  return {
+    snapshots,
+    observations,
+    delivered,
+    mail: atCapacity ? [source, lateBookingMail, weakerMail] : [source],
+    bookings: atCapacity
+      ? [
+          booking,
+          {
+            ...booking,
+            id: randomUUID(),
+            bookingKey: 'late-booking',
+            lifecycle: 'cancelled',
+            dates: [],
+            sourceChannelMessageId: lateBookingMail.channelMessageId,
+            sourceReceivedAt: lateBookingMail.providerReceivedAt,
+          },
+        ]
+      : [booking],
+  };
 }
 
 async function postgres(): Promise<Fixture> {
@@ -291,12 +335,15 @@ async function postgres(): Promise<Fixture> {
       await db.insert(emailIngest).values(mail);
       await db.insert(emailBookingOccurrences).values(bookings);
     },
-    async seedCalendar(complete) {
-      const { snapshots, observations, delivered, source, booking } = calendarRecords(agentId);
+    async seedCalendar(complete, atCapacity) {
+      const { snapshots, observations, delivered, mail, bookings } = calendarRecords(
+        agentId,
+        atCapacity,
+      );
       await db.insert(calendarEventSnapshots).values(snapshots);
       await db.insert(proactiveMoments).values(delivered);
-      await db.insert(emailIngest).values(source);
-      await db.insert(emailBookingOccurrences).values(booking);
+      await db.insert(emailIngest).values(mail);
+      await db.insert(emailBookingOccurrences).values(bookings);
       await recordPostgresCalendarRecovery(db, agentId, null, between, complete, observations);
     },
     async saved() {
@@ -356,13 +403,16 @@ async function firestore(): Promise<Fixture> {
       for (const row of bookings) batch.create(store.doc('emailBookingOccurrences', row.id), row);
       await batch.commit();
     },
-    async seedCalendar(complete) {
-      const { snapshots, observations, delivered, source, booking } = calendarRecords(agentId);
+    async seedCalendar(complete, atCapacity) {
+      const { snapshots, observations, delivered, mail, bookings } = calendarRecords(
+        agentId,
+        atCapacity,
+      );
       const batch = store.db.batch();
       for (const row of snapshots) batch.create(store.doc('calendarEventSnapshots', row.id), row);
       batch.create(store.doc('proactiveMoments', delivered.id), delivered);
-      batch.create(store.doc('emailIngest', source.id), source);
-      batch.create(store.doc('emailBookingOccurrences', booking.id), booking);
+      for (const row of mail) batch.create(store.doc('emailIngest', row.id), row);
+      for (const row of bookings) batch.create(store.doc('emailBookingOccurrences', row.id), row);
       await batch.commit();
       await new FirestorePulseRepository(store).recordCalendarRecovery(
         agentId,
@@ -486,6 +536,38 @@ for (const [driver, fixture] of [
           } finally {
             await f.close();
           }
+        }
+      },
+      90_000,
+    );
+    it.skipIf(driver === 'Firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+      'ranks Calendar, booking and important mail together when recovery reaches capacity',
+      async () => {
+        const f = await fixture();
+        try {
+          await f.seedCalendar(true, true);
+          const first = await f.publish(elapsed);
+          expect(first).toMatchObject({ status: 'persisted' });
+          expect(await f.publish(elapsed)).toEqual({ status: 'already-said' });
+          const { messages } = await f.saved();
+          expect(messages).toHaveLength(1);
+          const lines = messages[0]?.split('\n').filter((line) => line.startsWith('- '));
+          expect(lines).toEqual([
+            '- Calendar move · Fixture move 1',
+            '- Calendar move · Fixture move 2',
+            '- Calendar move · Fixture move 3',
+            expect.stringMatching(/^- Calendar (move · Training session|cancellation · Workshop)$/),
+            expect.stringMatching(/^- Calendar (move · Training session|cancellation · Workshop)$/),
+            '- Booking cancellation · Late workshop cancellation',
+          ]);
+          expect(lines).toEqual(
+            expect.arrayContaining([
+              '- Calendar move · Training session',
+              '- Calendar cancellation · Workshop',
+            ]),
+          );
+        } finally {
+          await f.close();
         }
       },
       90_000,
