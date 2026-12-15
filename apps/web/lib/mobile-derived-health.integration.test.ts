@@ -594,7 +594,10 @@ describe.each(drivers)('G2 canonical consent on %s', (driver) => {
       expect(await read(init)).not.toHaveProperty('suggestLighterDay');
       expect(await enableSuggestion(true)).toBe(true);
       const permitted = await read(init);
-      expect(permitted.suggestLighterDay).toBe(true);
+      expect(permitted).toMatchObject({
+        suggestLighterDay: true,
+        suggestionExpiresAt: '2026-12-02T00:00:00.000Z',
+      });
       const inconsistentSleep = { ...sleepSummary, sleepStartMinute: 390 };
       const reportSleep = (summary: typeof sleepSummary, date = '2026-12-01') =>
         mutation(PUT, 'PUT', init, {
@@ -635,7 +638,9 @@ describe.each(drivers)('G2 canonical consent on %s', (driver) => {
       expect(controlsOnly.status).toBe(200);
       expect(controlsOnly.headers.get('cache-control')).toBe('no-store');
       const privateFields = JSON.stringify(await controlsOnly.json());
-      expect(privateFields).not.toMatch(/suggestLighterDay|asleepMinutes|wakeMinute|"latest"/);
+      expect(privateFields).not.toMatch(
+        /suggestLighterDay|suggestionExpiresAt|asleepMinutes|wakeMinute|"latest"/,
+      );
       if (replacement) expect(await read(replacement)).not.toHaveProperty('suggestLighterDay');
       expect(await enableSuggestion(false)).toBe(true);
       expect(await read(init)).not.toHaveProperty('suggestLighterDay');
@@ -644,6 +649,7 @@ describe.each(drivers)('G2 canonical consent on %s', (driver) => {
       vi.setSystemTime(new Date('2026-12-02T00:00:00.000Z'));
       const nextDay = await read(init);
       expect(nextDay).not.toHaveProperty('suggestLighterDay');
+      expect(nextDay).not.toHaveProperty('suggestionExpiresAt');
       expect(controls(nextDay, 'sleepWake')?.latest).toMatchObject({ summary: sleepSummary });
       // A later arrival can still be viewed privately, but cannot qualify the suggestion.
       vi.setSystemTime(new Date('2026-12-02T06:57:00.001Z'));

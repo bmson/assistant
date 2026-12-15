@@ -3,9 +3,12 @@ import { hasG2DeviceEnrollment, readyG2FirestoreActivation } from '@assistant/co
 import { OwnerAuthRejectedError } from '@assistant/firestore';
 import {
   changeDerivedHealthConsent,
+  civilMidnight,
   healthConsentCommand,
   healthSummaryCommand,
+  nextCivilDay,
   ownerDerivedHealthScope,
+  ownerLocalDay,
   readDerivedHealth,
   writeDerivedHealthSummary,
 } from '@assistant/persistence';
@@ -80,8 +83,25 @@ export async function handleDerivedHealth(request: Request) {
       const value = await repository.transact(
         owner.ownerId,
         (state, generation, shortNightEnabled) => {
-          const read = readDerivedHealth(state, context(generation), shortNightEnabled);
-          if (!controlsOnly) return { result: read };
+          const readContext = context(generation);
+          const read = readDerivedHealth(state, readContext, shortNightEnabled);
+          if (!controlsOnly) {
+            return {
+              result: {
+                ...read,
+                ...(read.suggestLighterDay
+                  ? {
+                      suggestionExpiresAt: new Date(
+                        civilMidnight(
+                          nextCivilDay(ownerLocalDay(readContext.timeZone, readContext.now)),
+                          readContext.timeZone,
+                        ),
+                      ).toISOString(),
+                    }
+                  : {}),
+              },
+            };
+          }
           const { suggestLighterDay: _suggestion, kinds, ...identity } = read;
           return {
             result: {

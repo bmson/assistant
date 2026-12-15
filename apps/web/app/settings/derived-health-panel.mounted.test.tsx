@@ -5,15 +5,19 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { DerivedHealthPanel } from './derived-health-panel';
 
-it('keeps sleep sharing and briefing use separate and confirms withdrawal after a lost response', async () => {
+async function exerciseSuggestionExpiry(identity: 'scope' | 'zone') {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(new Date('2026-12-11T07:59:59.000Z'));
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
   let loseResponse = false;
-  let changedScope = false;
+  let changedIdentity = false;
+  let suggestionExpiresAt = '2026-12-11T08:00:00.000Z';
   let sharing = {
     ownerId: 'synthetic-owner',
     scope: 'synthetic-scope',
+    timeZone: 'America/Los_Angeles',
     revision: null as string | null,
     kinds: [
       {
@@ -31,12 +35,14 @@ it('keeps sleep sharing and briefing use separate and confirms withdrawal after 
       expect(options?.cache).toBe('no-store');
       return Response.json({
         ...sharing,
-        ...(changedScope ? { scope: 'replacement' } : {}),
+        ...(changedIdentity && identity === 'scope' ? { scope: 'replacement' } : {}),
+        ...(changedIdentity && identity === 'zone' ? { timeZone: 'UTC' } : {}),
         kinds: sharing.kinds.map((item) => ({
           ...item,
           latest: { date: '2026-12-10', summary: { kind: 'sleepWake', asleepMinutes: 325 } },
         })),
         suggestLighterDay: true,
+        suggestionExpiresAt,
       });
     }
     const body = JSON.parse(String(options.body));
@@ -89,6 +95,25 @@ it('keeps sleep sharing and briefing use separate and confirms withdrawal after 
     await click('View health summaries');
     expect(container.textContent).toContain('325 min');
     expect(container.textContent).toContain('Consider moving one flexible item');
+    const readsBeforeExpiry = fetch.mock.calls.length;
+    await act(async () => vi.advanceTimersByTime(999));
+    expect(container.textContent).toContain('Consider moving one flexible item');
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(container.textContent).not.toContain('Consider moving one flexible item');
+    expect(container.textContent).toContain('325 min');
+    expect(fetch).toHaveBeenCalledTimes(readsBeforeExpiry);
+    await click('Hide health summaries');
+    await click('View health summaries');
+    expect(container.textContent).not.toContain('Consider moving one flexible item');
+    await click('Hide health summaries');
+    suggestionExpiresAt = '2026-12-12T08:00:00.000Z';
+    await click('View health summaries');
+    expect(container.textContent).toContain('Consider moving one flexible item');
+    vi.setSystemTime(new Date(suggestionExpiresAt));
+    const readsBeforeReturn = fetch.mock.calls.length;
+    await act(async () => window.dispatchEvent(new Event('pageshow')));
+    expect(container.textContent).not.toContain('Consider moving one flexible item');
+    expect(fetch).toHaveBeenCalledTimes(readsBeforeReturn);
     await click('Hide health summaries');
     expect(container.textContent).not.toContain('325 min');
     await click('View health summaries');
@@ -99,7 +124,12 @@ it('keeps sleep sharing and briefing use separate and confirms withdrawal after 
     expect(fetch.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(3);
     expect(container.textContent).not.toContain('325 min');
     await click('Share Sleep & wake');
-    changedScope = true;
+    suggestionExpiresAt = '2026-12-13T08:00:00.000Z';
+    await click('View health summaries');
+    expect(container.textContent).toContain('325 min');
+    expect(container.textContent).not.toContain('Consider moving one flexible item');
+    await click('Hide health summaries');
+    changedIdentity = true;
     await click('View health summaries');
     expect(container.textContent).not.toContain('325 min');
     expect(container.querySelector('[role=status]')?.textContent).toContain('Sharing changed');
@@ -107,5 +137,11 @@ it('keeps sleep sharing and briefing use separate and confirms withdrawal after 
     await act(async () => root.unmount());
     container.remove();
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   }
-});
+}
+
+it.each(['scope', 'zone'] as const)(
+  'expires a private suggestion and rejects a changed %s',
+  exerciseSuggestionExpiry,
+);
