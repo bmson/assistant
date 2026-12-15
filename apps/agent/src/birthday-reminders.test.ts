@@ -502,11 +502,82 @@ for (const driver of ['postgres', 'firestore'] as const) {
             );
           const delivered = { kind: 'gift-ship-by', momentKey, hasSavedNotice: true };
           expect(await readClaims()).toEqual([delivered]);
+          const saved = await read(advanceNotice.id);
+          if (!saved) throw new Error('Missing ranked advance shipping notice');
+          expect(saved.parts).toContainEqual(
+            expect.objectContaining({
+              type: 'data-card',
+              data: expect.objectContaining({ id: momentKey, pulseRatingAvailable: true }),
+            }),
+          );
+          const target = {
+            conversationId: saved.conversationId,
+            messageId: saved.id,
+            cardId: momentKey,
+          };
+          const chat = new FirestoreApplicationChatPersistence(store, agentId);
+          const repository = new FirestorePulseCardRatingRepository(store);
+          const reopen = () =>
+            pulseCardRating(
+              new FirestoreApplicationChatPersistence(store, agentId),
+              new FirestorePulseCardRatingRepository(store),
+              target,
+            );
+          expect(await reopen()).toMatchObject({ receipt: { revision: 0, verdict: null } });
+          const choice = {
+            verdict: 'useful',
+            expectedRevision: 0,
+            operationId: randomUUID(),
+          } as const;
+          const vote = await pulseCardRating(chat, repository, target, choice);
+          expect(vote).toMatchObject({ receipt: { revision: 1, verdict: 'useful' } });
+          expect(await reopen()).toEqual(vote);
+          const operationId = randomUUID();
+          const dismissal = await dismissPulseCard(chat, repository, target, operationId);
+          expect(dismissal).toMatchObject({ operationId });
+          const ratings = firestorePulseCardRatings(store);
+          const asOf = new Date(+now + 1);
+          const checkFeedback = async (available: boolean) => {
+            expect(await reopen()).toEqual(available ? { ...vote, dismissal } : null);
+            const activity = await pulseCardRatingsView(ratings, agentId, asOf);
+            if (!activity) throw new Error('Missing shipping Activity');
+            const label = 'Gift shipping reminders';
+            expect(activity.find((row) => row.label === label)).toEqual(
+              available ? { label, eligible: 1, rated: 1, useful: 1, dismissed: 1 } : undefined,
+            );
+            const preferences = await ratings({
+              agentId,
+              since: now,
+              until: asOf,
+              limit: 100,
+              source: 'morning-stack',
+            });
+            expect(preferences).toEqual(
+              available ? [{ kind: delivered.kind, verdict: choice.verdict }] : [],
+            );
+            if (!available) {
+              expect(await pulseCardRating(chat, repository, target, choice)).toBeNull();
+              expect(await dismissPulseCard(chat, repository, target, operationId)).toBeNull();
+            }
+          };
+          await checkFeedback(true);
           const receiptRef = store.doc('commitmentDigestMentions', receiptId);
-          await receiptRef.update({ messageId: randomUUID() });
-          expect(await readClaims()).toEqual([{ ...delivered, hasSavedNotice: false }]);
-          await receiptRef.update({ messageId: advanceNotice.id });
+          try {
+            await receiptRef.update({ messageId: randomUUID() });
+            expect(await readClaims()).toEqual([{ ...delivered, hasSavedNotice: false }]);
+            await checkFeedback(false);
+          } finally {
+            await receiptRef.update({ messageId: advanceNotice.id });
+          }
           expect(await readClaims()).toEqual([delivered]);
+          await checkFeedback(true);
+          try {
+            await update(decemberBirthday.id, { ownerConfirmed: false });
+            await checkFeedback(false);
+          } finally {
+            await update(decemberBirthday.id, { ownerConfirmed: true });
+          }
+          await checkFeedback(true);
         }
         const replayedAdvance = await brief(advance);
         expect(replayedAdvance.outcome).toEqual({
