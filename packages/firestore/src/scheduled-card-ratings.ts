@@ -553,8 +553,8 @@ export async function readScheduledCardRatings(
     const { cardId, kind } = entry;
     const isOrdinaryCommitment = 'ordinary' in entry;
     const card = binding.cards[index];
+    if (!card || card.cardId !== cardId) return [];
     if (
-      card?.cardId !== cardId ||
       (kind === newsDigestKind && !isCanonicalMorning) ||
       (isOrdinaryCommitment && !liveOrdinary?.has(cardId)) ||
       ('ordinarySource' in entry && !liveSources?.has(cardId)) ||
