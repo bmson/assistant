@@ -22,10 +22,41 @@ type Readback = {
   kinds: Sharing[];
 };
 type PrivateReadback = Omit<Readback, 'kinds'> & {
-  kinds: Array<Sharing & { latest: { date: string; summary: DailyHealthSummary } | null }>;
+  kinds: Array<
+    Sharing & { latest: { date: string; expiresAt: string; summary: DailyHealthSummary } | null }
+  >;
   suggestLighterDay?: true;
   suggestionExpiresAt?: string;
 };
+
+function currentDeadline(value: string | undefined, now: number) {
+  if (typeof value !== 'string') return false;
+  const at = Date.parse(value);
+  // Only accept the API's UTC timestamp, never a normalized impossible date.
+  return at > now && new Date(at).toISOString() === value;
+}
+
+function prunePrivateRead(read: PrivateReadback, now: number): PrivateReadback {
+  const kinds = read.kinds.map((item) =>
+    item.enabled &&
+    item.latest?.summary?.kind === item.kind &&
+    currentDeadline(item.latest.expiresAt, now)
+      ? item
+      : { ...item, latest: null },
+  );
+  const sleep = kinds.find(({ kind }) => kind === 'sleepWake');
+  const showSuggestion =
+    read.suggestLighterDay === true &&
+    sleep?.latest &&
+    sleep.briefingEnabled === true &&
+    currentDeadline(read.suggestionExpiresAt, now);
+  return {
+    ...read,
+    kinds,
+    suggestLighterDay: showSuggestion ? true : undefined,
+    suggestionExpiresAt: showSuggestion ? read.suggestionExpiresAt : undefined,
+  };
+}
 
 function summaryText(summary: DailyHealthSummary) {
   switch (summary.kind) {
@@ -71,19 +102,25 @@ export function DerivedHealthPanel() {
   }, [hideSummaries]);
 
   useEffect(() => {
-    if (!privateRead?.suggestionExpiresAt) return;
-    const expiresAt = Date.parse(privateRead.suggestionExpiresAt);
+    if (!privateRead) return;
+    const deadlines = privateRead.kinds.flatMap(({ latest }) =>
+      latest ? [Date.parse(latest.expiresAt)] : [],
+    );
+    if (privateRead.suggestionExpiresAt)
+      deadlines.push(Date.parse(privateRead.suggestionExpiresAt));
+    if (!deadlines.length) return;
+    const expiresAt = Math.min(...deadlines);
     let timer: ReturnType<typeof setTimeout> | undefined;
     function recheckExpiry() {
       clearTimeout(timer);
-      const remaining = expiresAt - Date.now();
+      const now = Date.now();
+      const remaining = expiresAt - now;
       if (remaining > 0) {
-        timer = setTimeout(recheckExpiry, remaining);
+        // A 30-day retention period exceeds the browser's signed 32-bit timer limit.
+        timer = setTimeout(recheckExpiry, Math.min(remaining, 2_147_483_647));
       } else {
         setPrivateRead((current) =>
-          current && current === privateRead
-            ? { ...current, suggestionExpiresAt: undefined }
-            : current,
+          current && current === privateRead ? prunePrivateRead(current, now) : current,
         );
       }
     }
@@ -177,18 +214,7 @@ export function DerivedHealthPanel() {
           setStatus('Sharing changed. Reload Settings to check the current permission.');
           return;
         }
-        const sleep = fresh.kinds.find(({ kind }) => kind === 'sleepWake');
-        const expiresAt = Date.parse(fresh.suggestionExpiresAt ?? '');
-        const mayRenderSuggestion =
-          fresh.suggestLighterDay === true &&
-          sleep?.enabled &&
-          sleep.briefingEnabled === true &&
-          Number.isFinite(expiresAt) &&
-          expiresAt > Date.now();
-        setPrivateRead({
-          ...fresh,
-          suggestionExpiresAt: mayRenderSuggestion ? fresh.suggestionExpiresAt : undefined,
-        });
+        setPrivateRead(prunePrivateRead(fresh, Date.now()));
       } catch {
         if (!request.signal.aborted) setStatus('Health summaries are unavailable.');
       }
