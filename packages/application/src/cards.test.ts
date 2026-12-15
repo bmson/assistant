@@ -18,7 +18,12 @@ import {
 import type { GeneratedCardRepository } from '@assistant/persistence';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { listSavedCards, requestSavedCardRefresh, savedCardRefreshId } from './cards.js';
+import {
+  dismissSavedCard,
+  listSavedCards,
+  requestSavedCardRefresh,
+  savedCardRefreshId,
+} from './cards.js';
 import { hydrateChatApprovals } from './chat.js';
 
 let db: Db;
@@ -429,6 +434,43 @@ describe('saved card source refresh', () => {
         stale: false,
         refreshState: 'idle',
         spec: { facts: [{ value: 'A123' }, { value: 'Delivered' }] },
+      },
+    });
+  });
+
+  it('keeps a dismissed shipment readable without offering a broken Refresh action', async () => {
+    const card = await save();
+    const message = {
+      id: randomUUID(),
+      role: 'assistant' as const,
+      parts: [{ type: 'data-card' as const, data: card }],
+    };
+    const [active] = await hydrateChatApprovals(db, [message]);
+    expect(active?.parts[0]).toMatchObject({
+      data: {
+        id: card.id,
+        revisionId: card.revisionId,
+        spec: { refreshable: true, actions: [{ type: 'refresh' }] },
+      },
+    });
+
+    expect(await dismissSavedCard(cardRepository, agentId, card.id, card.revisionId)).toBe(true);
+    expect(await listSavedCards(cardRepository, agentId, [card.id])).toEqual([]);
+    expect(
+      await requestSavedCardRefresh(db, agentId, card.id, undefined, randomUUID(), card.revisionId),
+    ).toMatchObject({ ok: false, status: 404 });
+    const [dismissed] = await hydrateChatApprovals(db, [message]);
+    expect(dismissed?.parts[0]).toMatchObject({
+      data: {
+        id: card.id,
+        revisionId: card.revisionId,
+        refreshState: 'idle',
+        spec: {
+          title: 'Order A123',
+          facts: [{ value: 'A123' }, { value: 'In transit' }],
+          refreshable: false,
+          actions: [],
+        },
       },
     });
   });
