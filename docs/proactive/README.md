@@ -277,3 +277,5 @@ For an accepted invitation, a complete two-message Gmail read can identify the i
 F6 compares completed local evaluation directories with `pnpm exec tsx scripts/compare-model-evaluations.ts RUN_DIRECTORY [RUN_DIRECTORY ...]`. The comparator verifies matched settings, complete outcomes and settled attempts. A rate estimate is not a bill.
 
 A Weekly Review recovered on the local shipping deadline suppresses a second Morning copy only when the exact saved item and owner receipt match. A Sunday preview preserves the separate ship-day reminder.
+
+In the debug-only G2 preview, a pending withdrawal pauses sample uploads across restarts. The iPhone checks the same operation against the owner, paired publisher, workspace authority and summary category before resuming. The preview remains limited to synthetic data.
