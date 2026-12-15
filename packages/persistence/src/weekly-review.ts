@@ -125,6 +125,7 @@ export function weeklyReviewPublicationWitness(
     messageId: string;
     kinds: readonly { kind: WeeklySchoolCapacityKind; produced: number; selected: number }[];
   },
+  holidayShippingCandidates?: { messageId: string; produced: 1; momentKey: string },
 ) {
   return {
     type: weeklyReviewPublicationPart,
@@ -136,6 +137,7 @@ export function weeklyReviewPublicationWitness(
       ...(birthdayShippingCandidates && { birthdayShippingCandidates }),
       ...(onCallCandidates && { onCallCandidates }),
       ...(schoolCandidates && { schoolCandidates }),
+      ...(holidayShippingCandidates && { holidayShippingCandidates }),
     },
   };
 }
@@ -256,6 +258,18 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
           capacityHeld: shipping.produced - selectedShipping,
         }
       : undefined;
+  const holiday = lead ? undefined : witness?.holidayShippingCandidates;
+  const holidayShippingCandidates =
+    card.presentation == null &&
+    typeof holiday?.messageId === 'string' &&
+    holiday.messageId &&
+    holiday.produced === 1 &&
+    typeof holiday.momentKey === 'string' &&
+    weeklyLogisticsKindForKey(holiday.momentKey) === 'weekly-holiday-shipping' &&
+    Object.keys(holiday).length === 3 &&
+    weeklyLogisticsRows(parts, task.id).some(({ momentKey }) => momentKey === holiday.momentKey)
+      ? { messageId: holiday.messageId as string, momentKey: holiday.momentKey as string }
+      : undefined;
   // The on-call rows share logistics space with school and Calendar findings.
   // A due renewal can reserve one slot, even when seven findings were eligible.
   const duty = lead ? undefined : witness?.onCallCandidates;
@@ -336,6 +350,7 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
     ...(renewalCandidates && { renewalCandidates }),
     ...(birthdayShippingCandidates && { birthdayShippingCandidates }),
     ...(onCallCandidates && { onCallCandidates }),
+    ...(holidayShippingCandidates && { holidayShippingCandidates }),
     ...(schoolCandidates.length > 0 && {
       schoolCandidates: { messageId: school.messageId as string, kinds: schoolCandidates },
     }),

@@ -1184,6 +1184,12 @@ async function runWeeklyReview(
           if (!destination) throw new Error('Weekly review conversation unavailable');
           assertWriteCurrent(draft, bindings, at);
           if (audit || traceProductRejection) rejectedRenewals = draft.renewals;
+          // A holiday finding exists only for one approved pair. Unlike birthday
+          // shipping, multiple matches are ambiguous, never a capacity hold.
+          const holidayKey =
+            draft.holidayItem && Date.parse(draft.holidayItem.source.cutoff.start) > +at
+              ? draft.logistics.find(({ kind }) => kind === 'weekly-holiday-shipping')?.momentKey
+              : undefined;
           notices.appendNoticeInTransaction(tx, destination, {
             id: next.messageId,
             text,
@@ -1220,6 +1226,9 @@ async function runWeeklyReview(
                         : undefined,
                       draft.schoolCapacity.length
                         ? { messageId: next.messageId, kinds: draft.schoolCapacity }
+                        : undefined,
+                      holidayKey
+                        ? { messageId: next.messageId, produced: 1, momentKey: holidayKey }
                         : undefined,
                     ),
                   ]

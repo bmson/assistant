@@ -250,7 +250,7 @@ Activity reports Apple Push acknowledgments, terminal skips or failures, and unk
 
 Activity also counts one push outcome per saved Morning Briefing, including briefings whose alert opens a shipment card. Older, absent or ambiguous outbox receipts remain unknown. The combined Evening Look-ahead stays in Chat.
 
-On Firestore, Activity verifies birthday shipping, holiday shipping and on-call rows against receipts saved with the Weekly Review. Each row shares the cost of the whole review. Edited, hidden, copied and older unbound rows cannot establish a verified delivery.
+On Firestore, Activity verifies birthday shipping, holiday shipping and on-call rows against receipts saved with the Weekly Review. Each row shares the cost of the whole review. Activity shows holiday shipping counts only for a verified review that recorded one eligible holiday and carrier cutoff pair. Without both the publisher’s count and the saved row receipt, the count stays unavailable. Edited, hidden, copied and older unbound rows cannot establish a verified delivery.
 
 Weekly Review in web Chat also accepts feedback on individual standalone on-call shifts published on Firestore. Reopening a vote or dismissal requires the saved shift and receipt, a completed review, an enabled schedule and unchanged rota access. The short preview window applies at publication. Later feedback checks current access. Rows with additional care details remain outside this control.
 

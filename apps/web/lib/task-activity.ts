@@ -258,6 +258,8 @@ export async function getActivityProactivePublications(asOf: Date) {
       evidence.status === 'fulfilled' ? evidence.value.weekdayRenewalCandidates : null;
     const weeklyBirthdayShippingCandidates =
       evidence.status === 'fulfilled' ? evidence.value.weeklyBirthdayShippingCandidates : null;
+    const weeklyHolidayShippingCandidates =
+      evidence.status === 'fulfilled' ? evidence.value.weeklyHolidayShippingCandidates : null;
     const weeklyOnCallCandidates =
       evidence.status === 'fulfilled' ? evidence.value.weeklyOnCallCandidates : null;
     const weeklySchoolCandidates =
@@ -278,6 +280,7 @@ export async function getActivityProactivePublications(asOf: Date) {
         weekdayRenewalCandidates,
         monthlyRenewalCandidates,
         weeklyBirthdayShippingCandidates,
+        weeklyHolidayShippingCandidates,
         weeklyOnCallCandidates,
         weeklySchoolCandidates,
         weeklyReconnectCandidates,
@@ -309,6 +312,7 @@ export async function getActivityProactivePublications(asOf: Date) {
       weekdayRenewalCandidates,
       monthlyRenewalCandidates,
       weeklyBirthdayShippingCandidates,
+      weeklyHolidayShippingCandidates,
       weeklyOnCallCandidates,
       weeklySchoolCandidates,
       weeklyReconnectCandidates,
@@ -327,6 +331,7 @@ export async function getActivityProactivePublications(asOf: Date) {
       monthlyRenewalCandidates: null,
       weekdayRenewalCandidates: null,
       weeklyBirthdayShippingCandidates: null,
+      weeklyHolidayShippingCandidates: null,
       weeklyOnCallCandidates: null,
       weeklySchoolCandidates: null,
       weeklyReconnectCandidates: null,

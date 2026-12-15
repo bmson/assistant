@@ -22,6 +22,7 @@ import {
   FirestoreOwnerContextRepository,
   FirestoreSettingsRepository,
   firestoreBriefingCostPublications,
+  firestoreBriefingPublicationEvidence,
   firestoreDerivedHealth,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
@@ -453,6 +454,11 @@ async function runHoliday(f: AmbientFixture) {
     await f.fire(WEEKLY_REVIEW_SCHEDULE, at(leadDay - 7, 18)),
     extra,
   );
+  if (f.store) {
+    const read = firestoreBriefingPublicationEvidence(f.store, true);
+    const rejected = await read(f.ownerId, new Date(Date.parse(withoutSelection.at) + 1));
+    expect(rejected.weeklyHolidayShippingCandidates).toBeNull();
+  }
   const selection = await cals.select([
     { id: foreignCalendar, purpose: 'holidays' },
     { id: shippingCalendar, purpose: 'household' },
@@ -483,6 +489,59 @@ async function runHoliday(f: AmbientFixture) {
       shared: 1,
       unknown: 0,
     });
+    const read = firestoreBriefingPublicationEvidence(f.store, true);
+    const counts = async (id = f.ownerId) => (await read(id, asOf)).weeklyHolidayShippingCandidates;
+    const weeklyHolidayShippingCandidates = await counts();
+    expect(weeklyHolidayShippingCandidates).toEqual({ produced: 1, capacityHeld: 0 });
+    expect(await counts(randomUUID())).toBeNull();
+
+    const [saved] = due.messages;
+    if (!saved) throw new Error('Missing holiday shipping review');
+    const receipts = (
+      await f.store.collection('proactiveMoments').where('agentId', '==', f.ownerId).get()
+    ).docs.filter((row) => row.get('kind') === 'weekly-holiday-shipping');
+    expect(receipts).toHaveLength(1);
+    const [receipt] = receipts;
+    if (!receipt) throw new Error('Missing holiday shipping receipt');
+    expect(receipt.get('messageId')).toBe(saved.id);
+    const message = f.store.doc('messages', saved.id);
+    const original = (await message.get()).data();
+    if (!original || !Array.isArray(original.parts)) throw new Error('Missing weekly review parts');
+    const witness = original.parts.find((part) => part.type === 'data-weekly-review-publication');
+    expect(witness?.data?.holidayShippingCandidates).toEqual({
+      messageId: saved.id,
+      produced: 1,
+      momentKey: receipt.get('momentKey'),
+    });
+
+    // A valid delivery alone is not proof of how many candidates the producer selected.
+    try {
+      await receipt.ref.update({ messageId: randomUUID() });
+      expect(await counts()).toBeNull();
+      await receipt.ref.update({ messageId: saved.id });
+      await message.update({
+        parts: original.parts.map((part) =>
+          part === witness
+            ? { ...part, data: { ...part.data, holidayShippingCandidates: null } }
+            : part,
+        ),
+      });
+      expect(await counts()).toBeNull();
+      await message.update({ parts: original.parts, hiddenAt: asOf });
+      expect(await counts()).toBeNull();
+    } finally {
+      await receipt.ref.update({ messageId: saved.id });
+      await message.update({ parts: original.parts, hiddenAt: null });
+    }
+    const copyId = randomUUID();
+    const copy = f.store.doc('messages', copyId);
+    await copy.create({ ...original, id: copyId });
+    try {
+      expect(await counts()).toBeNull();
+    } finally {
+      await copy.delete();
+    }
+    expect(await counts()).toEqual(weeklyHolidayShippingCandidates);
     const output = process.env.H3_WEEKLY_LOGISTICS_EVIDENCE;
     if (output)
       writeFileSync(
@@ -492,6 +551,7 @@ async function runHoliday(f: AmbientFixture) {
             taskId: task.id,
             activity,
             costs,
+            weeklyHolidayShippingCandidates,
           },
           null,
           2,

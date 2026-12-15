@@ -1383,6 +1383,7 @@ it('shows verified grouped closure and weekly capacity holds in Activity', async
       held: { sourceChanged: 1, permission: 0, dailyCap: 0, minGap: 0 },
     },
     weeklyBirthdayShippingCandidates: { produced: 7, capacityHeld: 1 },
+    weeklyHolidayShippingCandidates: { produced: 1, capacityHeld: 0 },
     weeklyOnCallCandidates: { produced: 8, capacityHeld: 3 },
     weeklySchoolCandidates: {
       'school-day-change': { produced: 5, capacityHeld: 2 },
@@ -1417,6 +1418,8 @@ it('shows verified grouped closure and weekly capacity holds in Activity', async
   expect(html).toContain('Weekday T−3 renewal candidates');
   expect(html.replace(/<!-- -->/g, '')).toContain('8 produced · 7 saved · 1 held (section limit)');
   expect(html.replace(/<!-- -->/g, '')).toContain('8 produced · 1 held (section limit)');
+  expect(html).toContain('Weekly holiday shipping');
+  expect(html.replace(/<!-- -->/g, '')).toContain('1 eligible · 1 saved · 0 held');
   expect(html).toContain('Weekly on-call shifts');
   expect(html.replace(/<!-- -->/g, '')).toContain(
     '8 eligible · 5 saved · 3 held (shared weekly limit)',
@@ -1447,6 +1450,7 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
     monthlyRenewalCandidates: null,
     weekdayRenewalCandidates: null,
     weeklyBirthdayShippingCandidates: null,
+    weeklyHolidayShippingCandidates: null,
     weeklyOnCallCandidates: null,
     weeklySchoolCandidates: null,
     weeklyReconnectCandidates: null,
@@ -1456,6 +1460,7 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
   const html = await renderActivityPage();
   expect(html).not.toContain('Sunday renewal candidates');
   expect(html).not.toContain('Weekday T−3 renewal candidates');
+  expect(html).not.toContain('Weekly holiday shipping');
   expect(html).not.toContain('Weekly on-call shifts');
   expect(html).not.toContain('Weekly Review school candidates');
   expect(html).not.toContain('Weekly Reconnect candidates');
