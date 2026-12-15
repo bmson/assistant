@@ -39,6 +39,7 @@ const labels = {
   'rsvp-pending': 'RSVP reminders',
   'weather-impact': 'Weather impact',
   'event-lead': 'Upcoming events',
+  'leave-by': 'Leave-by alerts',
   'mail-action': 'Mail actions',
   'practice-change': 'Practice changes',
   'bill-due': 'Bills due',
