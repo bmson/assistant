@@ -198,6 +198,7 @@ const files = [
   'apps/agent/src/s21-replay.test.ts',
   'apps/agent/src/s20-replay.test.ts',
   'apps/agent/src/s03-replay.test.ts',
+  'apps/agent/src/s06-consent-contract.test.ts',
   'apps/agent/src/h1-ambient-replay.test.ts',
   'apps/agent/src/h1-family-replay.test.ts',
   'apps/agent/src/h1-household-replay.test.ts',

@@ -737,7 +737,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             quietChecks: productContract.quietChecks,
             deliveries: ticks.flatMap((observation) => {
               const publication = observation.weeklyReview ?? observation.briefing;
-              if (!publication?.cards.length) return [];
+              if (!publication?.cards?.length) return [];
               return [
                 {
                   tick: observation.name,

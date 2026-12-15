@@ -1124,14 +1124,31 @@ for (const driver of ['postgres', 'firestore'] as const) {
     async () => {
       const result = await exercise(driver, 'S10', { atCutoff: true });
       expect(result).toMatchObject({ passed: true, matched: 2, delivered: 2, quietViolations: 0 });
-      expect(result?.ticks.find((tick) => tick.name === ticks.morningTravel)?.elapsedMinutes).toBe(
-        62,
-      );
+      const morning = result?.ticks.find((tick) => tick.name === ticks.morningTravel);
+      expect(morning?.elapsedMinutes).toBe(62);
       const out = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
-      if (out)
+      if (out && result) {
         writeFileSync(join(out, `${driver}-household-at-cutoff.json`), JSON.stringify(result), {
           flag: 'wx',
         });
+        writeFileSync(
+          join(out, `${driver}-S10-contract.json`),
+          JSON.stringify({
+            id: 'S10',
+            driver,
+            evidence: {
+              matched: result.matched,
+              delivered: result.delivered,
+              quietViolations: result.quietViolations,
+              morningMinutes: morning?.elapsedMinutes,
+              morningCards: morning?.moments.length,
+              pushCalls: result.ticks.reduce((sum, tick) => sum + tick.pushSinkCalls, 0),
+              retryNotices: result.ticks.find((tick) => tick.name === ticks.retry)?.ownerNotices,
+            },
+          }),
+          { flag: 'wx' },
+        );
+      }
     },
     60_000,
   );
@@ -1141,8 +1158,19 @@ for (const driver of ['postgres', 'firestore'] as const) {
       if (!process.env.ASSISTANT_TEST_TARGET_TOKEN)
         throw new Error('Use a disposable replay target');
       const results = [];
-      for (const scenario of ['S06', 'S07', 'S10'] as const)
-        results.push(await exercise(driver, scenario));
+      for (const scenario of ['S06', 'S07', 'S10'] as const) {
+        const result = await exercise(driver, scenario);
+        if (scenario === 'S06') {
+          // The scheduled replay has no independent coverage authorization.
+          expect(result?.sourceEvidence).toMatchObject({
+            calendarSourcesReopened: true,
+            prohibitedWrites: 0,
+          });
+          expect(result?.delivered).toBe(0);
+          expect(result?.ticks.every((tick) => tick.selected === null)).toBe(true);
+        }
+        results.push(result);
+      }
       const out = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
       if (out)
         writeFileSync(

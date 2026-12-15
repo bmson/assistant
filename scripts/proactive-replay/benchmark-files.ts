@@ -3,6 +3,7 @@ export const replayBenchmarkFiles = [
   'apps/agent/src/proactive-replay.test.ts',
   'apps/agent/src/proactive-replay-score.test.ts',
   'apps/agent/src/s03-replay.test.ts',
+  'apps/agent/src/s06-consent-contract.test.ts',
   'apps/agent/src/h1-ambient-replay.test.ts',
   'apps/agent/src/h1-family-replay.test.ts',
   'apps/agent/src/h1-household-replay.test.ts',
