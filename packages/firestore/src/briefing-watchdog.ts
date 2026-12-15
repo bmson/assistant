@@ -62,22 +62,23 @@ export async function readFirestoreSavedBriefing(
   let message = decodeRecord<Records['messages'] | undefined>(snapshot.data());
   if (message && (typeof message.id !== 'string' || documentKey(message.id) !== snapshot.id))
     return null;
-  if (!snapshot.exists && !expectedMessageId) {
-    // A retry across an upgrade can have a previous randomly keyed copy.
-    const query = store.collection('messages').where('taskId', '==', taskId).limit(51);
-    const legacy = await (tx ? tx.get(query) : query.get());
-    if (legacy.size > 50) throw new Error('Too many messages to verify one briefing publication');
-    const matching = legacy.docs.flatMap((doc) => {
-      const row = decodeRecord<Records['messages']>(doc.data());
-      return typeof row.id === 'string' &&
-        documentKey(row.id) === doc.id &&
-        savedBriefingMatches(row, taskId)
-        ? [row]
-        : [];
-    });
-    if (matching.length > 1) throw new Error('Multiple saved messages for one briefing task');
-    message = matching[0];
-  }
+  if (!snapshot.exists && expectedMessageId) return null;
+
+  // An upgrade can leave a randomly keyed copy alongside the canonical receipt.
+  // Reject ambiguity inside the publication transaction so a retry cannot post again.
+  const query = store.collection('messages').where('taskId', '==', taskId).limit(51);
+  const candidates = await (tx ? tx.get(query) : query.get());
+  if (candidates.size > 50) throw new Error('Too many messages to verify one briefing publication');
+  const matching = candidates.docs.flatMap((doc) => {
+    const row = decodeRecord<Records['messages']>(doc.data());
+    return typeof row.id === 'string' &&
+      documentKey(row.id) === doc.id &&
+      savedBriefingMatches(row, taskId)
+      ? [row]
+      : [];
+  });
+  if (matching.length > 1) throw new Error('Multiple saved messages for one briefing task');
+  if (!snapshot.exists) message = matching[0];
   if (
     !message ||
     typeof message.id !== 'string' ||

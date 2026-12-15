@@ -261,3 +261,5 @@ Activity counts new Firestore Weekly Reviews, three-day renewal briefings, and i
 With household preview enabled, Settings can compare tomorrow’s busy times on demand. It needs a current caregiver coverage grant and the owner’s Work free/busy selection. It reads the two calendars when the owner opens the link. A busy interval does not identify who can help.
 
 H2 checks each scheduled observation against the enrolled cadence before attributing a missed signal. Incomplete, duplicate or off-schedule evidence remains unresolved.
+
+A10 verifies that a saved Morning briefing has one matching message for its task. Recovery stops for review if an older copy and a canonical copy both exist.
