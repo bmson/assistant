@@ -10727,6 +10727,60 @@ extension APIClientRetryTests {
     }
 
     @MainActor
+    func testForegroundReportRecoversOnNextOpenAndThrottlesSuccess() async throws {
+        let model = try await notificationModel()
+        let path = "/api/mobile/v1/activity/foreground"
+        StubURLProtocol.prime([], paths: [
+            path: [
+                .failure(URLError(.notConnectedToInternet)),
+                .success(status: 200, body: Data(#"{"ok":true,"wakeBriefFired":true}"#.utf8)),
+            ],
+        ])
+
+        await model.reportForegroundActivity()
+        XCTAssertEqual(StubURLProtocol.attempts, ["POST"], "Failure must not automatically replay the POST")
+        await model.reportForegroundActivity()
+        XCTAssertEqual(StubURLProtocol.attempts, ["POST", "POST"], "The next foreground can recover")
+        await model.reportForegroundActivity()
+        XCTAssertEqual(StubURLProtocol.urls.map(\.path), [path, path], "A successful report suppresses rapid repeats")
+    }
+
+    @MainActor
+    func testLateForegroundFailureCannotClearReplacementOwnerThrottle() async throws {
+        let model = try await notificationModel()
+        let path = "/api/mobile/v1/activity/foreground"
+        let held = expectation(description: "Original owner foreground POST is pending")
+        StubURLProtocol.prime([], paths: [
+            path: [
+                .held(status: 503, body: Data(), didHold: held),
+                .success(status: 200, body: Data(#"{"ok":true,"wakeBriefFired":false}"#.utf8)),
+            ],
+            "/api/mobile/v1/bootstrap": [
+                .success(status: 200, body: try notificationBootstrap(owner: "replacement-owner")),
+            ],
+            "/api/mobile/v1/overview": [
+                .success(status: 401, body: Data()), .success(status: 401, body: Data()),
+            ],
+        ])
+        defer { StubURLProtocol.retireHeldResponse(path: path, testCaseID: testCaseID) }
+        let original = Task { await model.reportForegroundActivity() }
+        await fulfillment(of: [held], timeout: 5)
+        await model.reportForegroundActivity()
+        XCTAssertEqual(StubURLProtocol.attempts, ["POST"], "Coalesce concurrent foreground events")
+
+        await model.refreshAll(reportFailure: false)
+        XCTAssertEqual(model.bootstrap?.identity.id, "replacement-owner")
+        await model.reportForegroundActivity()
+        XCTAssertEqual(StubURLProtocol.urls.filter { $0.path == path }.count, 2,
+                       "A pending report cannot suppress a different owner's first foreground")
+        StubURLProtocol.releaseHeldResponse(path: path)
+        await original.value
+        await model.reportForegroundActivity()
+        XCTAssertEqual(StubURLProtocol.urls.filter { $0.path == path }.count, 2,
+                       "The late failure cannot undo the replacement owner's successful report")
+    }
+
+    @MainActor
     func testReplacementBootstrapDiscardsItsSpeculativeOverviewAndReadsTheNewOwner() async throws {
         let model = try await notificationModel()
         let oldScope = try XCTUnwrap(model.composerDraftScope)
