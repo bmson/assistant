@@ -5,6 +5,7 @@ import {
   listClosedCommitmentOverview,
   listCommitmentOverview,
 } from '@assistant/application/commitments';
+import { createSettingsFacade } from '@assistant/application/settings';
 import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig } from '@assistant/config';
 import { getAgent } from '@assistant/core/chat';
@@ -25,9 +26,11 @@ import {
 import { exportWorkspaceSnapshot } from '@assistant/db/workspace-migration';
 import {
   createFirestoreExecutionPersistence,
+  createFirestoreSettingsPersistence,
   createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
   firestoreCommitmentClosureCosts,
+  firestoreCommitmentClosurePublicationEvidence,
   firestoreSavedPulseDeliveryClaims,
   getFirestoreClosedCommitmentOverview,
   getFirestoreCommitmentOverview,
@@ -90,7 +93,15 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
     : [];
   if (local) await local.db.insert(contacts).values([contact, ...additionalContacts]);
   if (originalStore) {
-    await originalStore.doc('agents', owner.id).set(encodeRecord(owner));
+    await originalStore.doc('agents', owner.id).set(
+      encodeRecord({
+        ...owner,
+        locale: 'en-US',
+        signature: '',
+        createdAt: now(),
+        updatedAt: now(),
+      }),
+    );
     await originalStore.doc('contacts', randomUUID()).set(encodeRecord(contact));
     for (const person of additionalContacts)
       await originalStore.doc('contacts', person.id).set(encodeRecord(person));
@@ -338,6 +349,17 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
         ),
       open: () =>
         db ? listCommitmentOverview(db) : getFirestoreCommitmentOverview(store!, owner.id, now()),
+      async closureCandidates(asOf: Date, agentId = owner.id) {
+        if (!store) throw new Error('Requires a Firestore installation');
+        return (await firestoreCommitmentClosurePublicationEvidence(store, true)(agentId, asOf))
+          .candidates;
+      },
+      async disableClosureNotice() {
+        if (!store) throw new Error('Requires a Firestore installation');
+        await createSettingsFacade(
+          createFirestoreSettingsPersistence(store, owner.id),
+        ).updatePulseKindSettings(owner.id, { 'commitment-closed': false });
+      },
       async verifyClosureCosts(messageId: string, asOf: Date) {
         if (!store) throw new Error('Requires a Firestore installation');
         const read = firestoreCommitmentClosureCosts(store);
@@ -382,6 +404,15 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
           }
           await ref.update({ parts, hiddenAt: asOf });
           expect(await read(owner.id, asOf)).toEqual([]);
+          const activity = await firestoreCommitmentClosurePublicationEvidence(store, true)(
+            owner.id,
+            asOf,
+          );
+          expect(activity.candidates).toEqual({
+            produced: null,
+            held: null,
+            unresolved: 1,
+          });
         } finally {
           await ref.update({ parts, hiddenAt: null });
         }
@@ -622,6 +653,41 @@ describe('C3 through the scheduled Gmail intake handler', () => {
             untouched,
           );
           expect(await worker.closureNotices()).toEqual(notices);
+          if (driver === 'firestore') {
+            const asOf = new Date(+group.deliveredAt + 1);
+            expect(await worker.closureCandidates(asOf, randomUUID())).toBeNull();
+            expect(await worker.closureCandidates(group.deliveredAt)).toBeNull();
+            expect(await worker.closureCandidates(asOf)).toEqual({
+              produced: 1,
+              held: 0,
+              unresolved: 0,
+            });
+            const quietThread = 'fixture-explicitly-disabled';
+            const quietEarlier = home.stage(body, quietThread, 'Earlier quiet request');
+            const quietParent = home.stage(body, quietThread, 'Latest quiet request');
+            expect(await worker.sweep()).toMatchObject({ status: 200, json: { processed: 2 } });
+            await worker.disableClosureNotice();
+            send(quietThread, quietParent, [quietEarlier, quietParent]);
+            observedAt += 60_000;
+            const quietAsOf = new Date(observedAt + 1);
+            expect(await worker.sweep()).toMatchObject({ status: 200 });
+            expect(await worker.closed()).toHaveLength(4);
+            expect(await worker.closureCandidates(quietAsOf)).toEqual({
+              produced: 2,
+              held: 1,
+              unresolved: 0,
+            });
+            expect(await worker.closureNotices()).toEqual(notices);
+            await home.stop();
+            worker = await home.worker('direct', { momentFramework: true });
+            expect(await worker.sweep()).toMatchObject({ status: 200 });
+            expect(await worker.closureCandidates(quietAsOf)).toEqual({
+              produced: 2,
+              held: 1,
+              unresolved: 0,
+            });
+            expect(await worker.closureNotices()).toEqual(notices);
+          }
           retain(`${driver}-referenced-appointment.json`, {
             notices,
             reply,

@@ -232,6 +232,9 @@ export async function getActivityProactivePublications(asOf: Date) {
     const weeklySchoolCandidates =
       evidence.status === 'fulfilled' ? evidence.value.weeklySchoolCandidates : null;
     const weeklyReconnectCandidates = reconnect.status === 'fulfilled' ? reconnect.value : null;
+    const closureCandidates =
+      evidence.status === 'fulfilled' ? evidence.value.commitmentClosureCandidates : null;
+    const closure = closureCandidates ? { commitmentClosureCandidates: closureCandidates } : {};
     if (claims.status !== 'fulfilled')
       return {
         deliveries: null,
@@ -244,6 +247,7 @@ export async function getActivityProactivePublications(asOf: Date) {
         weeklyOnCallCandidates,
         weeklySchoolCandidates,
         weeklyReconnectCandidates,
+        ...closure,
       };
     const publications = evidence.status === 'fulfilled' ? evidence.value.publications : null;
     const missingKinds = evidence.status === 'fulfilled' ? evidence.value.missingKinds : [];
@@ -272,6 +276,7 @@ export async function getActivityProactivePublications(asOf: Date) {
       weeklyOnCallCandidates,
       weeklySchoolCandidates,
       weeklyReconnectCandidates,
+      ...closure,
       scheduledCoverageUnavailable: publications === null || missingKinds.length > 0,
       missingPublicationKinds: missingKinds,
     };

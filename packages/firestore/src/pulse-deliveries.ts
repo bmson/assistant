@@ -10,7 +10,6 @@ import {
   isTextOnlyProactiveNotice,
   isWeeklyLogisticsKind,
   matchesCommitmentClosedReceipt,
-  type PulseDeliveryClaim,
   publishedPulseNoticeId,
   pulseDeliveryReadLimit,
   pulseDeliveryWindowStart,
@@ -26,7 +25,7 @@ import {
   vehicleServiceKind,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
-import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
+import { privacyErasureGeneration } from './privacy-erasure.js';
 import {
   hasMorningBriefingMessageKey,
   matchesEncodedBriefingMomentId,
@@ -235,11 +234,11 @@ async function readCommitmentClosureEvidence(
   const groups = receipts.docs.flatMap((doc) => {
     const row = decodeRecord<Records['commitmentDigestMentions']>(doc.data());
     return row.agentId === agentId && isCommitmentClosedGroup(row.momentKey)
-      ? [{ row, storedId: doc.id }]
+      ? [{ row, storedId: doc.id, activityGeneration: doc.get('closureActivityGeneration') }]
       : [];
   });
   return Promise.all(
-    groups.map(async ({ row, storedId }) => {
+    groups.map(async ({ row, storedId, activityGeneration }) => {
       const notice =
         typeof row.id === 'string' &&
         storedId === documentKey(row.id) &&
@@ -268,27 +267,99 @@ async function readCommitmentClosureEvidence(
         events: [],
         attempts: [],
       };
-      return { claim, publication };
+      return { claim, publication, activityGeneration };
     }),
   );
 }
 
-export function firestoreCommitmentClosureCosts(store: InstallationStore) {
+async function readCommitmentClosureCandidates(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  start: Date,
+  asOf: Date,
+  generation: string | null,
+  records: Awaited<ReturnType<typeof readCommitmentClosureEvidence>>,
+) {
+  const holds = await tx.get(
+    store
+      .collection('commitments')
+      .where('closureActivityHold.observedAt', '>=', start)
+      .where('closureActivityHold.observedAt', '<', asOf)
+      .select('id', 'agentId', 'status', 'closureActivityHold')
+      .limit(pulseDeliveryReadLimit + 1),
+  );
+  if (holds.size > pulseDeliveryReadLimit) return null;
+  const groups = new Map<string, 'held' | 'saved' | 'unresolved'>();
+  for (const doc of holds.docs) {
+    const id = doc.get('id');
+    const hold = doc.get('closureActivityHold');
+    if (
+      typeof id === 'string' &&
+      doc.id === documentKey(id) &&
+      doc.get('agentId') === agentId &&
+      doc.get('status') === 'resolved' &&
+      typeof hold?.groupKey === 'string' &&
+      isCommitmentClosedGroup(hold.groupKey) &&
+      hold.generation === generation
+    )
+      groups.set(hold.groupKey, 'held');
+  }
+  for (const record of records) {
+    const { momentKey } = record.claim;
+    const status =
+      record.publication &&
+      record.activityGeneration === generation &&
+      groups.get(momentKey) !== 'unresolved'
+        ? 'saved'
+        : 'unresolved';
+    groups.set(momentKey, status);
+  }
+  if (!groups.size) return null;
+  const dispositions = [...groups.values()];
+  const unresolved = dispositions.filter((status) => status === 'unresolved').length;
+  return {
+    produced: unresolved ? null : groups.size,
+    held: unresolved ? null : dispositions.filter((status) => status === 'held').length,
+    unresolved,
+  };
+}
+
+export function firestoreCommitmentClosurePublicationEvidence(
+  store: InstallationStore,
+  includeActivity = false,
+) {
   return (agentId: string, asOf: Date) =>
     store.db.runTransaction(
       async (tx) => {
-        await assertPrivacyErasureInactiveInTransaction(tx, store, agentId);
-        const records = await readCommitmentClosureEvidence(
-          tx,
-          store,
+        const generation = privacyErasureGeneration(
+          await tx.get(store.doc('privacyErasureJobs', agentId)),
           agentId,
-          pulseDeliveryWindowStart(asOf),
-          asOf,
         );
-        return records.flatMap(({ publication }) => (publication ? [publication] : []));
+        const start = pulseDeliveryWindowStart(asOf);
+        const records = await readCommitmentClosureEvidence(tx, store, agentId, start, asOf);
+        return {
+          publications: records.flatMap(({ publication }) => (publication ? [publication] : [])),
+          candidates: includeActivity
+            ? await readCommitmentClosureCandidates(
+                tx,
+                store,
+                agentId,
+                start,
+                asOf,
+                generation,
+                records,
+              ).catch(() => null)
+            : null,
+        };
       },
       { readOnly: true },
     );
+}
+
+export function firestoreCommitmentClosureCosts(store: InstallationStore) {
+  const read = firestoreCommitmentClosurePublicationEvidence(store);
+  return async (agentId: string, asOf: Date) => (await read(agentId, asOf)).publications;
 }
 
 /** The Firestore publisher saves the asked-gap marker and Chat message atomically. */
