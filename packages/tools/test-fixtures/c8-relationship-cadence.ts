@@ -12,6 +12,7 @@ export const cadenceFixtureMailbox = 'assistant@example.test';
 export async function createCadenceFixture(
   driver: 'postgres' | 'firestore',
   targetEnv: NodeJS.ProcessEnv = process.env,
+  additionalNames: readonly string[] = [],
 ) {
   const now = new Date();
   const installationId = `c8-${randomUUID()}`;
@@ -20,21 +21,26 @@ export async function createCadenceFixture(
   let agentId: string = randomUUID();
   let originalEmail: string | null = null;
 
-  const people = ['Avery Quinn', 'Casey Vale', 'Ellis Reed', 'Jules Rowan', 'Robin Shaw'].map(
-    (name, i) => ({
-      id: randomUUID(),
-      name,
-      trust: 'known',
-      identityAuthority: 'owner' as const,
-      emails: [`person-${i}@example.test`],
-      aliases: [],
-      phones: [],
-      relationship: '',
-      notes: '',
-      createdAt: now,
-      updatedAt: now,
-    }),
-  );
+  const people = [
+    'Avery Quinn',
+    'Casey Vale',
+    'Ellis Reed',
+    'Jules Rowan',
+    'Robin Shaw',
+    ...additionalNames,
+  ].map((name, i) => ({
+    id: randomUUID(),
+    name,
+    trust: 'known',
+    identityAuthority: 'owner' as const,
+    emails: [`person-${i}@example.test`],
+    aliases: [],
+    phones: [],
+    relationship: '',
+    notes: '',
+    createdAt: now,
+    updatedAt: now,
+  }));
   const personIds = people.map(({ id }) => id);
   const mailIds: string[] = [];
 
