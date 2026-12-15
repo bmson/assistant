@@ -56,6 +56,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           TEST_DATABASE_URL: isolated.databaseUrl,
           ASSISTANT_TEST_TARGET_TOKEN: isolated.token,
         },
+        ['Jordan Lane'],
       ).catch(async (error) => {
         await isolated?.close();
         throw error;
@@ -113,8 +114,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
             .where(eq(schedules.name, WEEKLY_RECONNECT_SCHEDULE.name));
         }
 
-        const [never, first, second, third, unknown] = people;
-        if (!never || !first || !second || !third || !unknown)
+        const [never, first, second, third, unknown, fourth] = people;
+        if (!never || !first || !second || !third || !unknown || !fourth)
           throw new Error('Missing fictional people');
         const sources = new Map<string, string>();
         for (const [index, person] of people.entries()) {
@@ -123,7 +124,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
             {
               mailbox: cadenceFixtureMailbox,
               sender: person.emails[0] as string,
-              closenessTier: person === first ? 'familiar' : 'close',
+              closenessTier:
+                person === fourth ? 'acquaintance' : person === first ? 'familiar' : 'close',
               reconnectEveryDays: 30,
             },
             null,
@@ -132,7 +134,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
           if (person !== unknown)
             sources.set(
               person.id,
-              await fixture.admitMail(person, new Date(+due - (70 - index) * day)),
+              await fixture.admitMail(
+                person,
+                new Date(+due - (person === fourth ? 71 : 70 - index) * day),
+              ),
             );
         }
         await fixture.admitMail(unknown, new Date(+due - 75 * day), { ingestMode: 'forwarded' });
@@ -178,6 +183,18 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(
           await runDueSchedules(scheduleRepository, zone, { now: new Date(+due - 1) }),
         ).toEqual([]);
+        // Four people are due after the explicit Never and forwarded-mail exclusions.
+        // The least close person has the oldest observation and would win on elapsed days alone.
+        const current = await repository.read(due);
+        expect(current.people.find((person) => person.personId === fourth.id)).toMatchObject({
+          closenessTier: 'acquaintance',
+          reconnectEveryDays: 30,
+          evidence: 'observed',
+          lastObservedContact: {
+            sourceRef: sources.get(fourth.id),
+            occurredAt: new Date(+due - 71 * day).toISOString(),
+          },
+        });
         const task = await taskFor(due);
         expect(await run({ ...task, externalEventId: 'wrong' }, due)).toMatchObject({
           summary: 'Weekly reconnect skipped',
@@ -197,8 +214,18 @@ for (const driver of ['postgres', 'firestore'] as const) {
             message: 'outside_permission',
           },
           suggestions: [
-            { personId: second.id, status: 'pending' },
-            { personId: third.id, status: 'pending' },
+            {
+              personId: second.id,
+              sourceRef: sources.get(second.id),
+              elapsedDays: 68,
+              status: 'pending',
+            },
+            {
+              personId: third.id,
+              sourceRef: sources.get(third.id),
+              elapsedDays: 67,
+              status: 'pending',
+            },
             {
               personId: first.id,
               elapsedDays: 69,
@@ -208,6 +235,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
             },
           ],
         });
+        expect(state.batch?.suggestions.map(({ personId }) => personId)).toEqual([
+          second.id,
+          third.id,
+          first.id,
+        ]);
         await fixture.admitMail(first, new Date(+due + 1));
         expect(await run(task, new Date(+due + 5))).toMatchObject({
           summary: 'Weekly reconnect saved',
@@ -282,6 +314,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
             sourceKind: 'message',
             ownerReported: true,
             occurredAt: '2026-01-23T20:00:00.000Z',
+          },
+          {
+            personId: fourth.id,
+            sourceRef: sources.get(fourth.id),
+            elapsedDays: 78,
+            status: 'pending',
           },
         ]);
         expect((await read()).never).toEqual([never.id, third.id]);
