@@ -10,6 +10,7 @@ import {
   FirestoreScheduleRepository,
   FirestoreSuggestionDecisionRepository,
   firestoreBriefingCostPublications,
+  firestoreBriefingPublicationEvidence,
   suggestionIdFor,
 } from '@assistant/firestore';
 import type { ExecutionPersistence } from '@assistant/persistence';
@@ -21,7 +22,11 @@ import {
 } from '@assistant/persistence';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compactChatMessageParts } from '../../../packages/core/src/chat-card.js';
-import { encodeRecord, type InstallationStore } from '../../../packages/firestore/src/store.js';
+import {
+  decodeRecord,
+  encodeRecord,
+  type InstallationStore,
+} from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { ToolDispatcher } from '../../../packages/tools/src/dispatcher.js';
 import { registerAccountAwareCalendarTools } from '../../../packages/tools/src/google/calendar-connection.js';
@@ -929,6 +934,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
       taskId,
     );
     expect(outcome.outcome, outcome.detail).toBe('done');
+    expect((await store.doc('tasks', taskId).get()).get('status')).toBe('done');
     const messageId = briefingMessageKey(taskId);
     const message = store.doc('messages', messageId);
     const saved = (await message.get()).data();
@@ -978,6 +984,20 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
         costs: proactivePublishingCostsView([], publications).byKind,
       };
     };
+    const activity = firestoreBriefingPublicationEvidence(store, true);
+    const feedback = async () => (await activity(agentId, asOf)).morningSuggestionFeedback;
+    const booking = { kind: 'morning-booking-suggestion', saved: 1, dismissed: 0, unknown: 0 };
+    const cancellation = {
+      kind: 'morning-cancellation-suggestion',
+      saved: 1,
+      dismissed: 0,
+      unknown: 0,
+    };
+    const payments = { kind: 'morning-payment-suggestion', saved: 2, dismissed: 0, unknown: 0 };
+    expect(await feedback()).toEqual([booking, cancellation, payments]);
+    expect(
+      (await firestoreBriefingPublicationEvidence(store)(agentId, asOf)).morningSuggestionFeedback,
+    ).toBeNull();
     const report = await read();
     for (const { label, delivered } of byLabel) {
       expect(report.deliveries).toContainEqual({ label, delivered, recordOnly: 0 });
@@ -996,6 +1016,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     if (typeof paymentId !== 'string' || !paymentRow || !paymentPart)
       throw new Error('Missing attached payment part');
     const expectOnePayment = async () => {
+      expect(await feedback()).toEqual([booking, cancellation, { ...payments, saved: 1 }]);
       expect((await read()).deliveries).toContainEqual({
         label: 'Payment reminder suggestions',
         delivered: 1,
@@ -1022,6 +1043,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     await expectOnePayment();
     await message.update({ parts, hiddenAt: at });
     expect((await read()).deliveries).toEqual([]);
+    expect(await feedback()).toEqual([]);
 
     // The ordinary list is the evidence. It doesn't need the ranked Stack envelope.
     const withoutStack = parts.map((part) => {
@@ -1031,11 +1053,51 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     });
     await message.update({ parts: withoutStack, hiddenAt: null });
     const decisions = new FirestoreSuggestionDecisionRepository(store, agentId);
-    expect(await decisions.decide(paymentId, 'dismissed')).toEqual({ ok: true });
+    const publishedAt = decodeRecord<Date>(saved.createdAt);
+    const decidedAt = new Date(+publishedAt + 1);
+    expect(await decisions.decide(paymentId, 'dismissed', decidedAt)).toEqual({ ok: true });
+    const dismissed = { ...payments, dismissed: 1 };
+    expect(await feedback()).toEqual([booking, cancellation, dismissed]);
+    expect(await decisions.decide(paymentId, 'dismissed', asOf)).toEqual({ ok: true });
+    const siblingId = references
+      .find((ref) => ref !== payment && ref.get('morningPublication.kind') === payments.kind)
+      ?.get('id');
+    if (typeof siblingId !== 'string') throw new Error('Missing sibling payment suggestion');
+    expect(await decisions.decide(siblingId, 'snoozed', decidedAt)).toMatchObject({ ok: true });
+    expect(await feedback()).toEqual([booking, cancellation, dismissed]);
     expect(await read()).toEqual(report);
+
+    // A real dismissal cannot be attributed to a different publication or its sibling.
+    const decided = (await payment.ref.get()).data();
+    if (!decided) throw new Error('Missing saved payment decision');
+    await payment.ref.update({ 'morningPublication.messageId': 'another-message' });
+    await expectOnePayment();
+    await payment.ref.set(decided);
+
+    // Invalid decision evidence leaves the delivery intact, with feedback unknown.
+    for (const mutation of [
+      { updatedAt: new Date(+publishedAt - 1) },
+      { updatedAt: asOf },
+      { updatedAt: new Date(+asOf + 1) },
+      { expiresAt: decidedAt },
+      { updatedAt: null },
+      { acceptedTaskId: randomUUID() },
+    ]) {
+      await payment.ref.update(mutation);
+      try {
+        expect(await feedback()).toEqual([booking, cancellation, { ...payments, unknown: 1 }]);
+        expect(await read()).toEqual(report);
+      } finally {
+        await payment.ref.set(decided);
+      }
+    }
+    await payment.ref.update({ updatedAt: publishedAt });
+    expect(await feedback()).toEqual([booking, cancellation, dismissed]);
+    await payment.ref.set(decided);
     const suggestions = persistence.suggestions;
     if (!suggestions) throw new Error('Missing Firestore suggestion repository');
     expect(await suggestions.supersedeBooking(agentId, bookingKey, asOf)).toBe(1);
+    expect(await feedback()).toEqual([cancellation, dismissed]);
     expect((await read()).deliveries).toEqual(
       report.deliveries?.filter(({ label }) => label !== 'Booking suggestions'),
     );

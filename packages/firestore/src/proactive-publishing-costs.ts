@@ -23,7 +23,11 @@ import {
   readMorningBriefingPhoneOutcomes,
   type SavedMorningMessage,
 } from './morning-briefing-phone-outcomes.js';
-import { savedMorningSuggestionKeys } from './morning-suggestion-publications.js';
+import {
+  type SavedMorningSuggestion,
+  savedMorningSuggestions,
+  summarizeMorningSuggestionFeedback,
+} from './morning-suggestion-publications.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { verifiedMorningCostKeys } from './ranked-morning-deliveries.js';
 import {
@@ -196,6 +200,7 @@ export function firestoreBriefingPublicationEvidence(
           throw new Error('Briefing publication read exceeded its bound');
 
         const morningMessages = new Map<string, SavedMorningMessage | null>();
+        const morningSuggestions = new Map<string, SavedMorningSuggestion[] | null>();
         const weeklyCounts = new Map<string, WeeklyCandidateCounts | null>();
         const weekdayRenewalCounts = new Map<string, WeeklyCandidateCounts | null>();
         const onCallCounts = new Map<string, WeeklyCandidateCounts | null>();
@@ -436,10 +441,36 @@ export function firestoreBriefingPublicationEvidence(
               publication.kind === 'morning-briefing' && publication.canonicalPublication
                 ? await verifiedMorningCostKeys(tx, store, agentId, message)
                 : [];
-            const suggestionKeys =
+            const suggestions =
               publication.kind === 'morning-briefing' && publication.canonicalPublication
-                ? await savedMorningSuggestionKeys(tx, store, agentId, message, task)
+                ? await savedMorningSuggestions(tx, store, agentId, message, task, asOf)
                 : [];
+            if (
+              includeActivityEvidence &&
+              publication.kind === 'morning-briefing' &&
+              task.externalEventId
+            ) {
+              // A duplicate visible briefing for the occurrence, including a
+              // legacy copy, makes the attribution ambiguous. Keep costs separate.
+              const envelopes = Array.isArray(message.parts)
+                ? message.parts.filter(
+                    (part) => part?.type === 'data-card' && part.data?.kind === 'briefing',
+                  )
+                : [];
+              morningSuggestions.set(
+                task.externalEventId,
+                !morningSuggestions.has(task.externalEventId) &&
+                  publication.taskDone &&
+                  publication.canonicalPublication &&
+                  message.hiddenAt == null &&
+                  (message.channelMessageId == null || message.channelMessageId === message.id) &&
+                  envelopes.length === 1 &&
+                  envelopes[0]?.data?.review == null &&
+                  envelopes[0]?.data?.presentation == null
+                  ? suggestions
+                  : null,
+              );
+            }
             const eveningEvidence =
               publication.kind === 'evening-look-ahead'
                 ? eveningNoModelDispatchEvidence(message.parts, task.id, task.externalEventId)
@@ -451,7 +482,7 @@ export function firestoreBriefingPublicationEvidence(
                 ...publication.cardKeys.filter((key) => !key.startsWith('conference-heads-up:')),
                 ...eveningWeatherKeys,
                 ...conferenceKeys,
-                ...suggestionKeys,
+                ...suggestions.map(({ key }) => key),
               ],
               noModelDispatch: publication.noModelDispatch || eveningEvidence === 'verified',
             };
@@ -465,22 +496,26 @@ export function firestoreBriefingPublicationEvidence(
               : readFirestorePublicationCosts(tx, store, costPublication);
           }),
         );
-        const morningPhoneOutcomes = includeActivityEvidence
-          ? await assertPrivacyErasureInactiveInTransaction(tx, store, agentId)
-              .then(() =>
-                readMorningBriefingPhoneOutcomes(
-                  tx,
-                  store,
-                  agentId,
-                  morningMessages.values(),
-                  asOf,
-                ),
-              )
-              .catch(() => null)
+        const activityAllowed =
+          includeActivityEvidence &&
+          (await assertPrivacyErasureInactiveInTransaction(tx, store, agentId)
+            .then(() => true)
+            .catch(() => false));
+        const morningPhoneOutcomes = activityAllowed
+          ? await readMorningBriefingPhoneOutcomes(
+              tx,
+              store,
+              agentId,
+              morningMessages.values(),
+              asOf,
+            ).catch(() => null)
           : null;
         return {
           publications: result.filter((entry) => entry !== null),
           morningPhoneOutcomes,
+          morningSuggestionFeedback: activityAllowed
+            ? summarizeMorningSuggestionFeedback(morningSuggestions.values())
+            : null,
           weeklyRenewalCandidates: sumWeeklyCandidates(weeklyCounts),
           weekdayRenewalCandidates: sumWeeklyCandidates(weekdayRenewalCounts),
           weeklyBirthdayShippingCandidates: sumWeeklyCandidates(shippingCounts),

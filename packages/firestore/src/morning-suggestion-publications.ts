@@ -118,14 +118,58 @@ export function morningSuggestionPublicationBindings(
   });
 }
 
+export type SavedMorningSuggestion = {
+  key: string;
+  kind: MorningSuggestionKind;
+  dismissed: boolean | null;
+};
+
+// The publication binding above requires a pending suggestion. A ledger-only
+// suggestion created in the dismissed state can never establish feedback here.
+function dismissal(row: SuggestionRecord, publishedAt: Date, asOf: Date) {
+  if (row.status !== 'dismissed') return false;
+  return row.acceptedTaskId == null &&
+    row.updatedAt instanceof Date &&
+    row.updatedAt >= publishedAt &&
+    row.updatedAt < asOf &&
+    row.updatedAt < row.expiresAt
+    ? true
+    : null;
+}
+
+export function summarizeMorningSuggestionFeedback(
+  publications: Iterable<readonly SavedMorningSuggestion[] | null>,
+) {
+  const counts = new Map<
+    MorningSuggestionKind,
+    {
+      kind: MorningSuggestionKind;
+      saved: number;
+      dismissed: number;
+      unknown: number;
+    }
+  >();
+  for (const suggestions of publications) {
+    for (const { kind, dismissed } of suggestions ?? []) {
+      const row = counts.get(kind) ?? { kind, saved: 0, dismissed: 0, unknown: 0 };
+      row.saved++;
+      if (dismissed === null) row.unknown++;
+      else if (dismissed) row.dismissed++;
+      counts.set(kind, row);
+    }
+  }
+  return [...counts.values()].sort((a, b) => a.kind.localeCompare(b.kind));
+}
+
 /** The caller already verified visibility and ownership of the canonical Morning publication. */
-export async function savedMorningSuggestionKeys(
+export async function savedMorningSuggestions(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
   message: Records['messages'],
   task: Records['tasks'],
-) {
+  asOf: Date,
+): Promise<SavedMorningSuggestion[]> {
   if (
     !isScheduledMorningStackActivityTask(task) ||
     message.id !== briefingMessageKey(task.id) ||
@@ -155,7 +199,13 @@ export async function savedMorningSuggestionKeys(
         conversationId: message.conversationId,
         at: message.createdAt,
       }) === binding.kind
-      ? [`${binding.kind}:${part.suggestionId}`]
+      ? [
+          {
+            key: `${binding.kind}:${part.suggestionId}`,
+            kind: binding.kind,
+            dismissed: dismissal(row, message.createdAt, asOf),
+          },
+        ]
       : [];
   });
 }
