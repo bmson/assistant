@@ -3,12 +3,10 @@ import {
   briefingCostPublication,
   briefingCostReadLimit,
   eveningNoModelDispatchEvidence,
-  eveningWeatherMomentKey,
   type ProactiveCostPublication,
   pulseDeliveryWindowStart,
   type ReadBriefingCostPublications,
   type Records,
-  savedEveningWeatherOccurrences,
   savedWeeklyReviewEvidence,
   type WeeklySchoolCapacityKind,
   weeklyLogisticsKindForKey,
@@ -28,6 +26,7 @@ import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js'
 import { verifiedMorningCostKeys } from './ranked-morning-deliveries.js';
 import {
   savedEveningConferenceKeys,
+  savedEveningWeatherKeys,
   savedWeeklyLogisticsKeys,
   savedWeeklyVehicleServiceKeys,
   standaloneWeatherDay,
@@ -36,12 +35,7 @@ import {
   savedSchoolPublicationClaims,
   savedWeeklySchoolRatingRows,
 } from './school-lead-ratings.js';
-import {
-  decodeRecord,
-  documentKey,
-  type InstallationStore,
-  proactiveMomentDocumentId,
-} from './store.js';
+import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 import { savedWeeklyRenewalRatingCards } from './weekly-renewal-ratings.js';
 
 type WeeklyCandidateCounts = { produced: number; capacityHeld: number };
@@ -59,44 +53,6 @@ function sumWeeklyCandidates(
         { produced: 0, capacityHeld: 0 },
       )
     : null;
-}
-
-async function savedEveningWeatherKeys(
-  tx: Transaction,
-  store: InstallationStore,
-  agentId: string,
-  message: Records['messages'],
-  taskId: string,
-  day: string,
-) {
-  if (!(message.createdAt instanceof Date)) return [];
-  const keys = savedEveningWeatherOccurrences(taskId, message)
-    .filter((occurrence) => /^[a-f0-9]{64}$/.test(occurrence))
-    .map((occurrence) => eveningWeatherMomentKey(day, occurrence));
-  if (keys.length > briefingCostReadLimit)
-    throw new Error('Evening weather receipt read exceeded its bound');
-  if (!keys.length) return [];
-
-  const refs = keys.map((key) =>
-    store.doc('proactiveMoments', proactiveMomentDocumentId(agentId, key)),
-  );
-  const snapshots = await tx.getAll(...refs);
-  return keys.filter((key, index) => {
-    const snapshot = snapshots[index];
-    const receipt = decodeRecord<Records['proactiveMoments'] | undefined>(snapshot?.data());
-    if (!snapshot?.exists || !receipt) return false;
-    const id = proactiveMomentDocumentId(agentId, key);
-    return (
-      snapshot.id === documentKey(id) &&
-      (receipt.id === snapshot.id || receipt.id === id) &&
-      receipt.agentId === agentId &&
-      receipt.kind === 'weather-impact' &&
-      receipt.momentKey === key &&
-      (receipt.messageId == null || receipt.messageId === message.id) &&
-      receipt.deliveredAt instanceof Date &&
-      +receipt.deliveredAt === +message.createdAt
-    );
-  });
 }
 
 export function firestoreBriefingCostPublications(
@@ -344,6 +300,7 @@ export function firestoreBriefingPublicationEvidence(
                 message,
                 task.id,
                 standaloneDay,
+                'allow-legacy',
               );
               if (!cardKeys.length) return null;
               return readFirestorePublicationCosts(tx, store, {
@@ -380,6 +337,7 @@ export function firestoreBriefingPublicationEvidence(
                     publication.publicationKey.slice(
                       `evening-look-ahead:combined:${agentId}:`.length,
                     ),
+                    'allow-legacy',
                   )
                 : [];
             const conferenceKeys =

@@ -1,6 +1,8 @@
-import { horizonUrgency, scoreEligibleMoment } from '@assistant/persistence';
-
-const EVENING_OPTIONAL_FINDINGS_LIMIT = 7;
+import {
+  EVENING_OPTIONAL_FINDINGS_LIMIT,
+  horizonUrgency,
+  scoreEligibleMoment,
+} from '@assistant/persistence';
 
 export interface EveningPriority {
   key: string;
@@ -26,12 +28,19 @@ export function eveningPriority(
   };
 }
 
-export function selectEveningPriorities(
-  candidates: readonly EveningPriority[],
-): ReadonlySet<string> {
+export function rankEveningPriorities(candidates: readonly EveningPriority[]) {
   const ranked = [...candidates]
     .filter(({ score }) => score > 0)
     .sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
   const distinct = new Set(ranked.map(({ key }) => key));
-  return new Set([...distinct].slice(0, EVENING_OPTIONAL_FINDINGS_LIMIT));
+  return {
+    produced: distinct.size,
+    selected: new Set([...distinct].slice(0, EVENING_OPTIONAL_FINDINGS_LIMIT)),
+  };
+}
+
+export function selectEveningPriorities(
+  candidates: readonly EveningPriority[],
+): ReadonlySet<string> {
+  return rankEveningPriorities(candidates).selected;
 }

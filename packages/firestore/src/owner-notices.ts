@@ -27,8 +27,10 @@ import {
   briefingSchoolPickupIsCurrent,
   commitmentDigestMomentKey,
   commitmentDueMomentKey,
+  EVENING_OPTIONAL_FINDINGS_LIMIT,
   EVENING_WEATHER_RECEIPT_TASK_LIMIT,
   earlyBriefingGrant,
+  eveningActivityEvidence,
   eveningDelivery,
   eveningPublicationIsCurrent,
   eveningPublicationKey,
@@ -2053,6 +2055,41 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           eveningWeatherProof ? [cardId] : [],
         ),
       );
+      const produced = weather?.standaloneCandidates;
+      if (
+        standaloneWeatherTask &&
+        !standaloneWeatherTask.parentTaskId &&
+        !standaloneWeatherTask.conversationId &&
+        !standaloneWeatherTask.archivedAt &&
+        weather &&
+        produced !== undefined &&
+        weatherClaims.length > 0 &&
+        weatherClaims.length === Math.min(EVENING_OPTIONAL_FINDINGS_LIMIT, produced) &&
+        weatherRatingIds.size === weatherClaims.length &&
+        weatherClaims.every(({ key }) => weatherRatingIds.has(key))
+      ) {
+        // Save the final selection totals with the same occurrence claims, never on a retry alone.
+        const activity = eveningActivityEvidence.safeParse({
+          version: 1,
+          recordedAt: publicationNow,
+          targetDay: weather.tomorrow,
+          outcome: 'saved',
+          privacyGeneration: currentGeneration,
+          counts: [
+            {
+              kind: 'weather-impact',
+              produced,
+              sectionLimitHeld: produced - weatherClaims.length,
+              sourceChangedHeld: 0,
+            },
+          ],
+        });
+        if (activity.success)
+          tx.update(
+            this.store.doc('tasks', standaloneWeatherTask.id),
+            encodeRecord({ eveningActivity: activity.data }),
+          );
+      }
       for (const { key: momentKey, ref } of weatherClaims) {
         tx.create(
           ref,

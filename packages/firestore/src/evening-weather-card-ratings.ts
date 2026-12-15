@@ -166,6 +166,7 @@ export function savedEveningWeatherRatingRows(
   message: Records['messages'],
   agentId: string,
   task: Records['tasks'],
+  requireEveryRow = false,
 ) {
   if (!Array.isArray(message.parts) || !message.taskId) return [];
   const standaloneTask = message.id === briefingMessageKey(task.id) ? task : undefined;
@@ -182,6 +183,7 @@ export function savedEveningWeatherRatingRows(
   if (
     !Array.isArray(ids) ||
     !ids.length ||
+    (requireEveryRow && ids.length !== envelope.rows.length) ||
     ids.length > briefingCostReadLimit ||
     new Set(ids).size !== ids.length
   )

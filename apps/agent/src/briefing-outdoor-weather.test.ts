@@ -2186,6 +2186,71 @@ for (const driver of ['postgres', 'firestore'] as const) {
           });
           expect(await state.readFresh(eveningTask, combinedKey)).toEqual(eveningSaved);
           expect(await readWeatherKeys()).toEqual(receiptKeys);
+          if (scenario === 'standalone priority capacity' && state.store) {
+            const store = state.store;
+            const task = store.doc('tasks', eveningTask);
+            const message = store.doc('messages', eveningSaved.messageId);
+            const [firstKey] = receiptKeys;
+            if (!firstKey) throw new Error('Missing saved Evening rain key');
+            const receipt = store.doc(
+              'proactiveMoments',
+              proactiveMomentDocumentId(agentId, firstKey),
+            );
+            const originalReceipt = (await receipt.get()).data();
+            if (!originalReceipt || originalReceipt.messageId !== eveningSaved.messageId)
+              throw new Error('Missing exact Evening rain receipt');
+            const counts = {
+              kind: 'weather-impact',
+              produced: 8,
+              sectionLimitHeld: 1,
+              sourceChangedHeld: 0,
+            };
+            const expected = {
+              version: 1,
+              recordedAt: evening,
+              targetDay: '2026-11-20',
+              outcome: 'saved',
+              privacyGeneration: null,
+              counts: [counts],
+            };
+            const originalActivity = (await task.get()).get('eveningActivity');
+            expect(decodeRecord(originalActivity)).toEqual(expected);
+            expect(
+              (await store.doc('tasks', siblingTask.id).get()).get('eveningActivity'),
+            ).toBeUndefined();
+            const readActivity = (asOf = new Date(+evening + 1)) =>
+              readFirestoreEveningActivity(store, agentId, asOf);
+            expect(await readActivity()).toEqual([expected]);
+            expect(await readActivity(evening)).toEqual([]);
+            expect(await readActivity(new Date(+evening + 24 * HOUR))).toEqual([expected]);
+            expect(await readActivity(new Date(+evening + 24 * HOUR + 1))).toEqual([]);
+            try {
+              await message.update({ hiddenAt: evening });
+              expect(await readActivity()).toEqual([]);
+              await message.update({ hiddenAt: null });
+              await receipt.update({ messageId: randomUUID() });
+              expect(await readActivity()).toEqual([]);
+              const { messageId: _messageId, ...unbound } = originalReceipt;
+              await receipt.set(unbound);
+              expect(await readActivity()).toEqual([]);
+              await receipt.set(originalReceipt);
+              expect(await readActivity()).toEqual([expected]);
+              // Valid count fields still have to reconcile with the seven saved occurrences.
+              await task.update({ 'eveningActivity.counts': [{ ...counts, sectionLimitHeld: 0 }] });
+              expect(await readActivity()).toEqual([]);
+              await task.update({
+                eveningActivity: { ...originalActivity, privacyGeneration: randomUUID() },
+              });
+              expect(await readActivity()).toEqual([]);
+            } finally {
+              await task.update({ eveningActivity: originalActivity });
+              await receipt.set(originalReceipt);
+              await message.update({ hiddenAt: null });
+            }
+            expect(await readActivity()).toEqual([expected]);
+            expect(await state.readFresh(eveningTask)).toEqual(eveningSaved);
+            expect(await readWeatherKeys()).toEqual(receiptKeys);
+          }
           console.info(
             'D1_EVENING_PRIORITY',
             JSON.stringify({
@@ -2452,6 +2517,24 @@ for (const driver of ['postgres', 'firestore'] as const) {
             };
           };
           const metrics = await readPublicationMetrics();
+          if (scenario === 'standalone weather feedback')
+            expect(metrics.candidates).toEqual([
+              {
+                version: 1,
+                recordedAt: evening,
+                targetDay: '2026-11-20',
+                outcome: 'saved',
+                privacyGeneration: null,
+                counts: [
+                  {
+                    kind: 'weather-impact',
+                    produced: 2,
+                    sectionLimitHeld: 0,
+                    sourceChangedHeld: 0,
+                  },
+                ],
+              },
+            ]);
           expect(metrics.publications.filter((row) => row.messageId === messageId)).toHaveLength(1);
           expect(metrics.costs.byKind).toContainEqual({
             label: 'Weather impact',
