@@ -425,6 +425,11 @@ describe('E3 scheduled weekly review', () => {
               shared: 6,
               unknown: 0,
             });
+            expect(verified.costs.sharedWithoutDispatch).toContainEqual({
+              label: 'Birthday shipping leads',
+              covered: 6,
+              saved: 6,
+            });
             expect(verified.costs.weeklyReviews).toMatchObject({
               saved: 1,
               known: 1,
@@ -481,6 +486,9 @@ describe('E3 scheduled weekly review', () => {
                 };
               });
               await canonical.update({ parts: changedParts });
+              expect(
+                (await read()).costs.sharedWithoutDispatch.map((row) => row.label),
+              ).not.toContain('Birthday shipping leads');
               expect((await read()).weeklyBirthdayShippingCandidates).toBeNull();
               expect((await read()).deliveries).toContainEqual({
                 label: 'Birthday shipping leads',
@@ -488,6 +496,9 @@ describe('E3 scheduled weekly review', () => {
                 recordOnly: 6,
               });
               await canonical.update({ parts: originalParts, hiddenAt: now });
+              expect(
+                (await read()).costs.sharedWithoutDispatch.map((row) => row.label),
+              ).not.toContain('Birthday shipping leads');
               expect((await read()).weeklyBirthdayShippingCandidates).toBeNull();
               expect((await read()).deliveries).toContainEqual({
                 label: 'Birthday shipping leads',

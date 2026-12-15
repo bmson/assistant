@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   addMicros,
   briefingCostReadLimit,
@@ -16,7 +17,7 @@ export function publicationModelCost(publication: PublicationModelCostEvidence) 
   if (events.length > briefingCostReadLimit || attempts.length > briefingCostReadLimit)
     throw new Error('Briefing cost read exceeded its bound');
 
-  const eventIds = new Set<string>();
+  const eventsById = new Map<string, (typeof events)[number]>();
   const settled = new Set<string>();
   let reportedMicros = 0;
   let estimatedMicros = 0;
@@ -25,8 +26,12 @@ export function publicationModelCost(publication: PublicationModelCostEvidence) 
   const attemptsById = new Map(attempts.map((attempt) => [attempt.id, attempt]));
   if (attemptsById.size !== attempts.length) throw new Error('Duplicate Briefing cost reservation');
   for (const event of events) {
-    if (eventIds.has(event.id)) continue;
-    eventIds.add(event.id);
+    const previous = eventsById.get(event.id);
+    if (previous) {
+      if (!isDeepStrictEqual(previous, event)) throw new Error('Conflicting cost event');
+      continue;
+    }
+    eventsById.set(event.id, event);
     if (event.reservationId) {
       if (settled.has(event.reservationId)) throw new Error('Conflicting Briefing cost settlement');
       if (attemptsById.get(event.reservationId)?.status !== 'reconciled') {
@@ -87,6 +92,7 @@ export function proactivePublishingCostsView(
     ...savedScheduledCardClaims(publications),
   ]);
   const byOccurrence = new Map<string, Map<string, ProactivePublishingCostEvidence>>();
+  const conflicts = new Set<string>();
   const taskBindings = new Map<string, Set<string>>();
   const childParents = new Map<string, Set<string>>();
   for (const publication of publications) {
@@ -97,7 +103,9 @@ export function proactivePublishingCostsView(
       publication.kind === 'generated-email-card' ? publication.cardId : null,
     ]);
     const candidates = byOccurrence.get(publicationKey) ?? new Map();
-    candidates.set(binding, publication);
+    const previous = candidates.get(binding);
+    if (previous && !isDeepStrictEqual(previous, publication)) conflicts.add(publicationKey);
+    else candidates.set(binding, publication);
     byOccurrence.set(publicationKey, candidates);
     if (taskId) {
       const taskPublications = taskBindings.get(taskId) ?? new Set();
@@ -155,6 +163,7 @@ export function proactivePublishingCostsView(
     'commitment-closed': commitmentClosed,
   };
   const sharedKeys = new Set<string>();
+  const withoutDispatch = new Set<string>();
   for (const candidates of byOccurrence.values()) {
     const [publication] = candidates.values();
     if (!publication) continue;
@@ -163,6 +172,7 @@ export function proactivePublishingCostsView(
     if (
       !publication.canonicalPublication ||
       candidates.size !== 1 ||
+      conflicts.has(publication.publicationKey) ||
       (publication.taskId !== null && taskBindings.get(publication.taskId)?.size !== 1)
     ) {
       totals.unknown++;
@@ -184,7 +194,14 @@ export function proactivePublishingCostsView(
     }
     if (cost.known) {
       totals.known++;
-      if (cost.provenZero) totals.provenZero++;
+      if (cost.provenZero) {
+        totals.provenZero++;
+        // Only the publisher's no-call evidence carries through to a verified saved
+        // child. A priced call (even one billed at zero) cannot establish this.
+        for (const card of savedScheduledCardClaims([publication])) {
+          if (sharedKeys.has(card.momentKey)) withoutDispatch.add(card.momentKey);
+        }
+      }
       totals.reportedMicros = addMicros(totals.reportedMicros, cost.reportedMicros);
       totals.estimatedMicros = addMicros(totals.estimatedMicros, cost.estimatedMicros);
     } else {
@@ -201,6 +218,7 @@ export function proactivePublishingCostsView(
   }
 
   const byKind = new Map<string, { saved: number; shared: number; unknown: number }>();
+  const coveredByKind = new Map<string, number>();
   const distinctPublicationKinds = new Set([
     'evening-weather',
     'application-confirmation-result',
@@ -228,8 +246,11 @@ export function proactivePublishingCostsView(
     count.saved++;
     if (sharedKeys.has(claim.momentKey)) count.shared++;
     else count.unknown++;
+    if (withoutDispatch.has(claim.momentKey))
+      coveredByKind.set(label, (coveredByKind.get(label) ?? 0) + 1);
     byKind.set(label, count);
   }
+  const sortedKinds = [...byKind].sort(([left], [right]) => left.localeCompare(right));
   return {
     briefing,
     evening,
@@ -246,8 +267,10 @@ export function proactivePublishingCostsView(
     watchdog,
     leaveBy,
     commitmentClosed,
-    byKind: [...byKind.entries()]
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([label, count]) => ({ label, ...count })),
+    byKind: sortedKinds.map(([label, count]) => ({ label, ...count })),
+    sharedWithoutDispatch: sortedKinds.flatMap(([label, { saved }]) => {
+      const covered = coveredByKind.get(label);
+      return covered ? [{ label, covered, saved }] : [];
+    }),
   };
 }
