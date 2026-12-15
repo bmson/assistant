@@ -1,4 +1,5 @@
 import {
+  type BriefingCostPublication,
   briefingCostMessageReadLimit,
   briefingCostPublication,
   briefingCostReadLimit,
@@ -32,6 +33,8 @@ import {
   standaloneWeatherDay,
 } from './saved-scheduled-card-receipts.js';
 import {
+  leadScheduleId,
+  savedSchoolLeadCostEvidence,
   savedSchoolPublicationClaims,
   savedWeeklySchoolRatingRows,
 } from './school-lead-ratings.js';
@@ -53,6 +56,53 @@ function sumWeeklyCandidates(
         { produced: 0, capacityHeld: 0 },
       )
     : null;
+}
+
+type SchoolLead = NonNullable<Awaited<ReturnType<typeof savedSchoolLeadCostEvidence>>>;
+
+// One schedule execution can save a two-week lead and a separate three-day
+// reminder. Verify them independently and read the task ledger only once.
+async function schoolCareCosts(
+  tx: Transaction,
+  store: InstallationStore,
+  leads: readonly SchoolLead[],
+): Promise<BriefingCostPublication[]> {
+  const byTask = new Map<string, SchoolLead[]>();
+  for (const lead of leads) {
+    const group = byTask.get(lead.taskId) ?? [];
+    group.push(lead);
+    byTask.set(lead.taskId, group);
+  }
+  const publications = await Promise.all(
+    [...byTask.values()].map(async (group) => {
+      group.sort((a, b) => b.leadDays - a.leadDays);
+      const [first] = group;
+      if (!first || new Set(group.map(({ leadDays }) => leadDays)).size !== group.length)
+        return null;
+      const cardKeys = group.flatMap((lead) => lead.cardKeys);
+      if (new Set(cardKeys).size !== cardKeys.length) return null;
+      const publication = {
+        kind: 'school-care-lead' as const,
+        publicationKey: `school-care-lead:${first.occurrenceId}`,
+        messageId: first.messageId,
+        taskId: first.taskId,
+        cardKeys,
+        canonicalPublication: true,
+        noModelDispatch: true,
+        taskDone: true,
+      };
+      const costs = await readFirestorePublicationCosts(tx, store, publication).catch(() => ({
+        ...publication,
+        costEvidenceUnavailable: true as const,
+        events: [],
+        attempts: [],
+      }));
+      // A deterministic writer never reserves a model call, even one released
+      // before dispatch. A contradictory ledger leaves the amount unknown.
+      return costs.attempts.length ? { ...costs, costEvidenceUnavailable: true as const } : costs;
+    }),
+  );
+  return publications.filter((publication) => publication !== null);
 }
 
 export function firestoreBriefingCostPublications(
@@ -125,6 +175,12 @@ export function firestoreBriefingPublicationEvidence(
         };
         const shippingCounts = new Map<string, WeeklyCandidateCounts | null>();
         const holidayCounts = new Map<string, WeeklyCandidateCounts | null>();
+        const schoolLeads: SchoolLead[] = [];
+        let privacy: Promise<boolean> | undefined;
+        const privacyAllowsRead = () =>
+          (privacy ??= assertPrivacyErasureInactiveInTransaction(tx, store, agentId)
+            .then(() => true)
+            .catch(() => false));
         const result = await Promise.all(
           candidates.map(async (message) => {
             const [chat, taskDoc] = await tx.getAll(
@@ -140,6 +196,13 @@ export function firestoreBriefingPublicationEvidence(
               return null;
             const task = decodeRecord<Records['tasks']>(taskDoc.data());
             if (task.id !== message.taskId || task.agentId !== agentId) return null;
+            if (leadScheduleId(task)) {
+              if (await privacyAllowsRead()) {
+                const lead = await savedSchoolLeadCostEvidence(tx, store, agentId, message, task);
+                if (lead) schoolLeads.push(lead);
+              }
+              return null;
+            }
             const weekly = savedWeeklyReviewEvidence(message.parts, task);
             if (weekly && message.createdAt instanceof Date) {
               const names = weekly.renewalKeys.map((key) => weeklyRenewalReceiptName(agentId, key));
@@ -433,11 +496,7 @@ export function firestoreBriefingPublicationEvidence(
             seen.add(key);
           }
         }
-        const activityAllowed =
-          includeActivityEvidence &&
-          (await assertPrivacyErasureInactiveInTransaction(tx, store, agentId)
-            .then(() => true)
-            .catch(() => false));
+        const activityAllowed = includeActivityEvidence && (await privacyAllowsRead());
         const morningPhoneOutcomes = activityAllowed
           ? await readMorningBriefingPhoneOutcomes(
               tx,
@@ -448,7 +507,10 @@ export function firestoreBriefingPublicationEvidence(
             ).catch(() => null)
           : null;
         return {
-          publications: result.filter((entry) => entry !== null),
+          publications: [
+            ...result.filter((entry) => entry !== null),
+            ...(await schoolCareCosts(tx, store, schoolLeads)),
+          ],
           morningPhoneOutcomes,
           morningSuggestionFeedback: activityAllowed
             ? summarizeMorningSuggestionFeedback(morningSuggestions.values())

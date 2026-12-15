@@ -567,6 +567,63 @@ it('counts only uniquely linked scheduled cards whose complete publisher made no
     expect(proactivePublishingCostsView([], rows).sharedWithoutDispatch).toEqual([]);
 });
 
+it('counts one school care task and requires independent delivery and uncontradicted cost evidence', () => {
+  const gap = {
+    kind: 'break-coverage',
+    momentKey: `break-coverage:${'a'.repeat(64)}`,
+    hasSavedNotice: true,
+  };
+  const closure = {
+    kind: 'school-day-change',
+    momentKey: `school-closure:${'b'.repeat(64)}`,
+    hasSavedNotice: true,
+  };
+  const lead: BriefingCostPublication = {
+    ...publication,
+    kind: 'school-care-lead',
+    publicationKey: 'school-care-lead:schedule:school:2026-11-09T16:00:00.000Z',
+    cardKeys: [gap.momentKey, closure.momentKey],
+    noModelDispatch: true,
+  };
+  expect(proactivePublishingCostsView([], [lead])).toMatchObject({
+    byKind: [],
+    sharedWithoutDispatch: [],
+  });
+  expect(proactivePublishingCostsView([gap, gap, closure], [lead, { ...lead }])).toMatchObject({
+    schoolCareLeads: { saved: 1, known: 1, provenZero: 1, unknown: 0 },
+    weeklyReviews: { saved: 0 },
+    byKind: [
+      { label: 'School break coverage', saved: 1, shared: 1, unknown: 0 },
+      { label: 'School closure leads', saved: 1, shared: 1, unknown: 0 },
+    ],
+    sharedWithoutDispatch: [
+      { label: 'School break coverage', saved: 1, covered: 1 },
+      { label: 'School closure leads', saved: 1, covered: 1 },
+    ],
+  });
+  const zeroEvent = {
+    id: 'reported-zero',
+    reservationId: null,
+    usd: '0.000000',
+    evidence: { basis: 'provider_reported' as const },
+  };
+  for (const rows of [
+    [{ ...lead, events: [zeroEvent] }],
+    [{ ...lead, attempts: [{ id: 'unsettled', status: 'reserved', attemptStartedAt: null }] }],
+    [{ ...lead, costEvidenceUnavailable: true as const }],
+    [{ ...lead, taskDone: false }],
+    [lead, { ...lead, noModelDispatch: false }],
+    [{ ...lead, noModelDispatch: false }, lead],
+    [lead, { ...lead, messageId: 'other' }],
+    [lead, { ...lead, publicationKey: 'school-care-lead:other', messageId: 'other' }],
+  ]) {
+    const costs = proactivePublishingCostsView([gap, closure], rows);
+    expect(costs.schoolCareLeads).toMatchObject({ known: 0, provenZero: 0 });
+    expect(costs.schoolCareLeads.unknown).toBeGreaterThan(0);
+    expect(costs.sharedWithoutDispatch).toEqual([]);
+  }
+});
+
 it('joins only verified ranked commitments to one publisher and never creates a delivery', () => {
   const key = 'commitment-due:fixture:2027-01-22T20:00:00.000Z';
   const due = { kind: 'commitment-due', momentKey: key, hasSavedNotice: true };

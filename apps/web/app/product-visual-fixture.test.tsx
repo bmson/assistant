@@ -1525,6 +1525,61 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
   expect(html).not.toContain('0 saved Chat deliveries');
 });
 
+it('shows the school care task once and leaves older cards unpriced in Activity', async () => {
+  state.path = '/tasks';
+  state.empty = false;
+  state.firestore = true;
+  const { proactivePublishingCostsView } = await vi.importActual<
+    typeof import('@assistant/application/tasks')
+  >('@assistant/application/tasks');
+  const { getActivityProactivePublications } = await import('@/lib/task-activity');
+  const gap = `break-coverage:${'a'.repeat(64)}`;
+  const closure = `school-closure:${'b'.repeat(64)}`;
+  const publishingCosts = proactivePublishingCostsView(
+    [
+      { kind: 'break-coverage', momentKey: gap, hasSavedNotice: true },
+      { kind: 'school-day-change', momentKey: closure, hasSavedNotice: true },
+      {
+        kind: 'school-day-change',
+        momentKey: `school-closure:${'c'.repeat(64)}`,
+        hasSavedNotice: true,
+      },
+    ],
+    [
+      {
+        kind: 'school-care-lead',
+        publicationKey: 'school-care-lead:schedule:school:2026-11-09T16:00:00.000Z',
+        taskId: 'care-task',
+        messageId: 'care-message',
+        cardKeys: [gap, closure],
+        canonicalPublication: true,
+        taskDone: true,
+        noModelDispatch: true,
+        events: [],
+        attempts: [],
+      },
+    ],
+  );
+  vi.mocked(getActivityProactivePublications).mockResolvedValueOnce({
+    ...unavailablePublications,
+    deliveries: { delivered: 3, recordOnly: 0, byKind: [] },
+    scheduledCoverageUnavailable: false,
+    missingPublicationKinds: [],
+    publishingCosts,
+  });
+  const html = (await renderActivityPage()).replaceAll('<!-- -->', '');
+  expect(html).toContain(
+    'School care briefings</th><td>1</td><td>1</td><td>0</td><td>0</td><td>$0.000000</td>',
+  );
+  expect(html).toContain(
+    'School closure leads</th><td>2</td><td>0</td><td>1</td><td>1</td><td>—</td>',
+  );
+  expect(html).toContain('School closure leads · 1 of 2 saved');
+  expect(html).toContain('School break coverage · 1 of 1 saved');
+  expect(html).toContain('Known school care briefing totals');
+  expect(html).not.toContain(gap);
+});
+
 it('renders proven zero and separately retains curiosity questions without task evidence', async () => {
   const { proactivePublishingCostsView } = await vi.importActual<
     typeof import('@assistant/application/tasks')

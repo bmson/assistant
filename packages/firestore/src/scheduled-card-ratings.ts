@@ -99,6 +99,7 @@ export type ScheduledCardRatings = {
   taskId: string;
   deliveredAt: Date;
   cards: ScheduledRating[];
+  schoolCarePublicationDigest?: string;
   weeklyRenewalGrant?: { scheduleId: string; revision: string };
 };
 
