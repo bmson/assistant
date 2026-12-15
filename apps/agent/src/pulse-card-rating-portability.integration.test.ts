@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { dismissPulseCard } from '@assistant/application/chat';
 import {
   assertPostgresInstallationOwner,
   createPostgresApplicationChatPersistence,
@@ -241,6 +242,55 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       expect((await destination.doc('proactiveMoments', legacyMomentId).get()).exists).toBe(true);
       const pgChat = createPostgresApplicationChatPersistence(source.db);
       const fsChat = new FirestoreApplicationChatPersistence(destination, agentId);
+      const dismissId = randomUUID();
+      const dismiss = () =>
+        dismissPulseCard(
+          fsChat,
+          new FirestorePulseCardRatingRepository(destination),
+          target,
+          dismissId,
+        );
+      expect(await dismissPulseCard(fsChat, restored, target, 'invalid')).toBeNull();
+      expect(await restored.dismiss({ ...target, agentId: randomUUID() }, dismissId)).toBeNull();
+      expect(
+        await restored.dismiss({ ...target, cardId: 'event-lead:unrelated' }, dismissId),
+      ).toBeNull();
+      const conversation = destination.doc('conversations', target.conversationId);
+      await conversation.update({ channel: 'email' });
+      try {
+        expect(await dismiss()).toBeNull();
+      } finally {
+        await conversation.update({ channel: 'chat' });
+      }
+      const [savedDismissal, replayed] = await Promise.all([dismiss(), dismiss()]);
+      if (!savedDismissal) throw new Error('Missing explicit Firestore dismissal');
+      expect(savedDismissal.operationId).toBe(dismissId);
+      expect(replayed).toEqual(savedDismissal);
+      expect(await restored.dismiss(target, randomUUID())).toEqual(savedDismissal);
+      expect(await restored.rating(target)).toMatchObject({
+        dismissal: savedDismissal,
+        receipt: { revision: 3, verdict: 'useful' },
+      });
+      const later = new Date(+savedDismissal.dismissedAt + 1);
+      const activity = firestorePulseCardRatings(destination);
+      expect(await activity({ ...range, until: savedDismissal.dismissedAt })).toEqual([
+        { kind: 'event-lead', verdict: null },
+      ]);
+      expect(await activity({ ...range, until: later })).toEqual([
+        { kind: 'event-lead', verdict: null, dismissed: true },
+      ]);
+      expect(await activity({ ...range, until: later, source: 'pulse' })).toEqual([]);
+      const ref = destination.doc('pulseCardRatings', target.messageId);
+      const original = (await ref.get()).get('dismissal');
+      await ref.update({ 'dismissal.cardId': 'event-lead:elsewhere' });
+      try {
+        expect(await dismiss()).toBeNull();
+        expect(await activity({ ...range, until: later })).toEqual([
+          { kind: 'event-lead', verdict: null, dismissed: null },
+        ]);
+      } finally {
+        await ref.update({ dismissal: original });
+      }
       for (const chat of [pgChat, fsChat])
         await chat.setMessageHidden(agentId, target.conversationId, target.messageId, true);
       const changed = {
@@ -251,6 +301,8 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       };
       expect(await sourceRatings.rating(target, changed)).toBeNull();
       expect(await restored.rating(target, changed)).toBeNull();
+      expect(await dismiss()).toBeNull();
+      expect(await activity({ ...range, until: later })).toEqual([]);
       // Activity only reports ratings bound to a currently visible saved card.
       expect(await postgresPulseCardRatings(source.db)(range)).toEqual([]);
       expect(await firestorePulseCardRatings(destination)(range)).toEqual([]);

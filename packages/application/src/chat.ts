@@ -55,6 +55,7 @@ import {
   projectEmailApproval,
   pulseMailSource,
   savedPulseMailResolution,
+  validDismissalOperation,
   watchDashboardMessageText,
 } from '@assistant/persistence';
 import type { UIMessage } from 'ai';
@@ -312,14 +313,12 @@ export async function pulseMailCard(
   return { state, confirmed, ...(operationReceipt ? { operationReceipt } : {}) };
 }
 
-export async function pulseCardRating(
-  store: ChatStore,
+function validPulseTarget(
   repository: PulseCardRatingRepository,
   target: Omit<PulseCardRatingTarget, 'agentId'>,
-  choice?: PulseCardRatingChoice,
 ) {
   const messageId = target?.messageId;
-  if (
+  return !(
     !target ||
     typeof target.conversationId !== 'string' ||
     !UUID_RE.test(target.conversationId) ||
@@ -330,7 +329,38 @@ export async function pulseCardRating(
       !(repository.supportsRankedBriefings && isCombinedEveningRatingMessageId(messageId))) ||
     typeof target.cardId !== 'string' ||
     !target.cardId ||
-    target.cardId.length > 4096 ||
+    target.cardId.length > 4096
+  );
+}
+
+export async function dismissPulseCard(
+  store: ChatStore,
+  repository: PulseCardRatingRepository,
+  target: Omit<PulseCardRatingTarget, 'agentId'>,
+  operationId: string,
+) {
+  if (
+    !repository.dismiss ||
+    !validPulseTarget(repository, target) ||
+    !validDismissalOperation(operationId)
+  )
+    return null;
+  const { id: agentId } = await chatPersistence(store).resolveAgent();
+  const { conversationId, messageId, cardId } = target;
+  return repository.dismiss(
+    { agentId, conversationId, messageId, cardId },
+    operationId.toLowerCase(),
+  );
+}
+
+export async function pulseCardRating(
+  store: ChatStore,
+  repository: PulseCardRatingRepository,
+  target: Omit<PulseCardRatingTarget, 'agentId'>,
+  choice?: PulseCardRatingChoice,
+) {
+  if (
+    !validPulseTarget(repository, target) ||
     (choice !== undefined &&
       (!choice ||
         !isPulseCardVerdict(choice.verdict) ||

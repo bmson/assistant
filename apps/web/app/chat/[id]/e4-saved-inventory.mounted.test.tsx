@@ -4,12 +4,13 @@ import { join } from 'node:path';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import { pulseCardRatingAction } from '../pulse-rating-actions';
+import { dismissPulseCardAction, pulseCardRatingAction } from '../pulse-rating-actions';
 import { type InlineSuggestionPart, SuggestionCard } from './inline-suggestion';
 import { ResponseCards, responseCardPayloads } from './response-card';
 import { standaloneResponseCards } from './suggestion-context';
 
 vi.mock('../pulse-rating-actions', () => ({
+  dismissPulseCardAction: vi.fn(),
   pulseCardRatingAction: vi.fn(async () => ({
     receipt: { revision: 0, verdict: null },
     conflict: false,
@@ -269,12 +270,20 @@ it('shows feedback only on an enabled catch-up card and reopens its saved rating
   const rate = vi.mocked(pulseCardRatingAction);
   rate.mockClear();
   let saved = false;
+  let dismissal: { operationId: string; dismissedAt: Date } | undefined;
+  const dismiss = vi.mocked(dismissPulseCardAction);
+  dismiss.mockImplementation(async (target, operationId) => {
+    expect(target).toEqual({ conversationId, messageId, cardId });
+    dismissal = { operationId, dismissedAt: new Date() };
+    throw new Error('Lost acknowledgement');
+  });
   rate.mockImplementation(async (target, choice) => {
     expect(target).toEqual({ conversationId, messageId, cardId });
     if (choice) saved = true;
     return {
       conflict: false,
       receipt: { revision: saved ? 1 : 0, verdict: saved ? 'useful' : null },
+      ...(dismissal && { dismissal }),
     };
   });
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -323,6 +332,25 @@ it('shows feedback only on an enabled catch-up card and reopens its saved rating
     await act(async () => root.render(null));
     await render(true);
     expect(element.querySelector('button[aria-pressed="true"]')?.textContent).toBe('Useful');
+    const click = async (label: string) => {
+      const target = [...element.querySelectorAll('button')].find(
+        (button) => button.textContent === label,
+      );
+      if (!target) throw new Error(`Missing ${label}`);
+      await act(async () => target.click());
+    };
+    expect(dismiss).not.toHaveBeenCalled();
+    await click('Dismiss card');
+    expect(element.textContent).toContain('Card dismissed in Chat');
+    expect(element.textContent).not.toContain('Scheduled checks resumed');
+    await act(async () => root.render(null));
+    await render(true);
+    expect(element.textContent).toContain('Card dismissed in Chat');
+    await click('Show card');
+    expect(element.textContent).toContain('Scheduled checks resumed');
+    expect(element.querySelector('button[aria-pressed="true"]')?.textContent).toBe('Useful');
+    await click('Hide card');
+    expect(dismiss).toHaveBeenCalledOnce();
     expect(rate.mock.calls.filter(([, choice]) => choice)).toHaveLength(1);
   } finally {
     await act(async () => root.unmount());

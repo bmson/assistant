@@ -100,7 +100,7 @@ import { DeliveryNotice } from './delivery-notice';
 import { type CardRefreshAttempt, cardIsRefreshing } from './generated-card-state';
 import { InvitationRsvp } from './invitation-rsvp';
 import { NewsStoryFeedback } from './news-story-feedback';
-import { PulseCardRating } from './pulse-card-rating';
+import { DismissiblePulseCard, PulseCardRating } from './pulse-card-rating';
 import { PulseMailActions } from './pulse-mail-actions';
 import { ReminderOccurrenceCard } from './reminder-occurrence-card';
 import { RouteCard } from './route-card';
@@ -786,39 +786,41 @@ function BriefingList({
               : cardId || ratingId || `${str(item.meta)}-${str(item.title)}`;
             return (
               <li key={rowKey} className="flex items-baseline gap-2 text-sm">
-                <div className="min-w-0 flex-1">
-                  <span className="text-strong">{str(item.title)}</span>
-                  {str(item.detail) ? (
-                    <span className="block text-xs text-muted [overflow-wrap:anywhere]">
-                      {str(item.detail)}
+                <DismissiblePulseCard key={JSON.stringify([conversationId, messageId, ratingId])}>
+                  <div className="min-w-0 flex-1">
+                    <span className="text-strong">{str(item.title)}</span>
+                    {str(item.detail) ? (
+                      <span className="block text-xs text-muted [overflow-wrap:anywhere]">
+                        {str(item.detail)}
+                      </span>
+                    ) : null}
+                    {sourceMessageLink(item.source, sourceMailLabel(rec(item.source)?.label))}
+                    {briefingInvitationAction(item, conversationId, messageId)}
+                    {conversationId && messageId && cardId ? (
+                      <CommitmentCardAction
+                        key={JSON.stringify([conversationId, messageId, cardId])}
+                        conversationId={conversationId}
+                        messageId={messageId}
+                        cardId={cardId}
+                        timeZone={timeZone}
+                      />
+                    ) : null}
+                    {conversationId && messageId && ratingId ? (
+                      <PulseCardRating
+                        key={JSON.stringify(['rating', conversationId, messageId, ratingId])}
+                        conversationId={conversationId}
+                        messageId={messageId}
+                        cardId={ratingId}
+                        reasoned
+                      />
+                    ) : null}
+                  </div>
+                  {str(item.meta) ? (
+                    <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted">
+                      {str(item.meta)}
                     </span>
                   ) : null}
-                  {sourceMessageLink(item.source, sourceMailLabel(rec(item.source)?.label))}
-                  {briefingInvitationAction(item, conversationId, messageId)}
-                  {conversationId && messageId && cardId ? (
-                    <CommitmentCardAction
-                      key={JSON.stringify([conversationId, messageId, cardId])}
-                      conversationId={conversationId}
-                      messageId={messageId}
-                      cardId={cardId}
-                      timeZone={timeZone}
-                    />
-                  ) : null}
-                  {conversationId && messageId && ratingId ? (
-                    <PulseCardRating
-                      key={JSON.stringify(['rating', conversationId, messageId, ratingId])}
-                      conversationId={conversationId}
-                      messageId={messageId}
-                      cardId={ratingId}
-                      reasoned
-                    />
-                  ) : null}
-                </div>
-                {str(item.meta) ? (
-                  <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted">
-                    {str(item.meta)}
-                  </span>
-                ) : null}
+                </DismissiblePulseCard>
               </li>
             );
           })}
@@ -1265,76 +1267,81 @@ function BriefingCard({
       : undefined;
   const schoolLeadId = str(data.id);
   return (
-    <CardShell
-      icon={Sun}
-      label={[data.review === 'weekly' ? 'Weekly review' : 'Briefing', str(data.date)]
-        .filter(Boolean)
-        .join(' · ')}
-    >
-      {str(data.lead) ? (
-        <p className="text-sm font-medium text-strong text-pretty">{str(data.lead)}</p>
-      ) : null}
-      <HouseholdCalendarLink
-        value={data.householdCalendarLink}
-        use="briefing"
-        timeZone={timeZone}
-      />
-      <div className="mt-3 flex flex-col gap-3.5 border-t border-edge/60 pt-3">
-        {sections.map((section, index) => {
-          const key = `${str(section.type)}-${index}`;
-          switch (str(section.type)) {
-            case 'agenda':
-              return (
-                <BriefingAgenda
-                  key={key}
-                  section={section}
-                  timeZone={timeZone}
-                  cardTimeZone={str(data.timeZone)}
-                />
-              );
-            case 'news':
-              return (
-                <BriefingNews
-                  key={key}
-                  section={section}
-                  conversationId={conversationId}
-                  messageId={messageId}
-                  ratingId={newsRatingId}
-                />
-              );
-            case 'weather':
-              return <BriefingWeather key={key} section={section} />;
-            default:
-              return (
-                <BriefingList
-                  key={key}
-                  section={section}
-                  conversationId={conversationId}
-                  messageId={messageId}
-                  timeZone={timeZone}
-                  commitmentRatingIds={commitmentRatingIds}
-                  renewalRatingIds={renewalRatingIds}
-                  weeklySchoolRatingIds={weeklySchoolRatingIds}
-                  morningSourceRatingIds={morningSourceRatingIds}
-                  eveningWeatherRatingIds={eveningWeatherRatingIds}
-                />
-              );
-          }
-        })}
-      </div>
-      {conversationId &&
-      messageId &&
-      data.pulseRatingAvailable === true &&
-      /^(school-closure|break-coverage):[a-f0-9]{64}$/.test(schoolLeadId) ? (
-        <PulseCardRating
-          key={JSON.stringify(['rating', conversationId, messageId, schoolLeadId])}
-          conversationId={conversationId}
-          messageId={messageId}
-          cardId={schoolLeadId}
-          reasoned
+    <DismissiblePulseCard key={JSON.stringify([conversationId, messageId, schoolLeadId])}>
+      <CardShell
+        icon={Sun}
+        label={[data.review === 'weekly' ? 'Weekly review' : 'Briefing', str(data.date)]
+          .filter(Boolean)
+          .join(' · ')}
+      >
+        {str(data.lead) ? (
+          <p className="text-sm font-medium text-strong text-pretty">{str(data.lead)}</p>
+        ) : null}
+        <HouseholdCalendarLink
+          value={data.householdCalendarLink}
+          use="briefing"
+          timeZone={timeZone}
         />
-      ) : null}
-    </CardShell>
+        <div className="mt-3 flex flex-col gap-3.5 border-t border-edge/60 pt-3">
+          {sections.map((section, index) => {
+            const key = `${str(section.type)}-${index}`;
+            switch (str(section.type)) {
+              case 'agenda':
+                return (
+                  <BriefingAgenda
+                    key={key}
+                    section={section}
+                    timeZone={timeZone}
+                    cardTimeZone={str(data.timeZone)}
+                  />
+                );
+              case 'news':
+                return (
+                  <DismissiblePulseCard
+                    key={JSON.stringify([key, conversationId, messageId, newsRatingId])}
+                  >
+                    <BriefingNews
+                      section={section}
+                      conversationId={conversationId}
+                      messageId={messageId}
+                      ratingId={newsRatingId}
+                    />
+                  </DismissiblePulseCard>
+                );
+              case 'weather':
+                return <BriefingWeather key={key} section={section} />;
+              default:
+                return (
+                  <BriefingList
+                    key={key}
+                    section={section}
+                    conversationId={conversationId}
+                    messageId={messageId}
+                    timeZone={timeZone}
+                    commitmentRatingIds={commitmentRatingIds}
+                    renewalRatingIds={renewalRatingIds}
+                    weeklySchoolRatingIds={weeklySchoolRatingIds}
+                    morningSourceRatingIds={morningSourceRatingIds}
+                    eveningWeatherRatingIds={eveningWeatherRatingIds}
+                  />
+                );
+            }
+          })}
+        </div>
+        {conversationId &&
+        messageId &&
+        data.pulseRatingAvailable === true &&
+        /^(school-closure|break-coverage):[a-f0-9]{64}$/.test(schoolLeadId) ? (
+          <PulseCardRating
+            key={JSON.stringify(['rating', conversationId, messageId, schoolLeadId])}
+            conversationId={conversationId}
+            messageId={messageId}
+            cardId={schoolLeadId}
+            reasoned
+          />
+        ) : null}
+      </CardShell>
+    </DismissiblePulseCard>
   );
 }
 
@@ -3726,8 +3733,8 @@ function ResponseCardView({
           feedback={shipment ? null : feedback}
         />
       );
-      if (conversationId && messageId && rec(data.commitmentAction)) {
-        return (
+      const content =
+        conversationId && messageId && rec(data.commitmentAction) ? (
           <>
             {alert}
             <CommitmentCardAction
@@ -3738,21 +3745,26 @@ function ResponseCardView({
               timeZone={timeZone}
             />
           </>
+        ) : shipment && conversationId && messageId ? (
+          <DeliveryNotice
+            key={JSON.stringify([conversationId, messageId, id])}
+            conversationId={conversationId}
+            messageId={messageId}
+            cardId={id}
+            title={str(data.title)}
+            feedback={feedback}
+          >
+            {alert}
+          </DeliveryNotice>
+        ) : (
+          alert
         );
-      }
-      return shipment && conversationId && messageId ? (
-        <DeliveryNotice
-          key={JSON.stringify([conversationId, messageId, id])}
-          conversationId={conversationId}
-          messageId={messageId}
-          cardId={id}
-          title={str(data.title)}
-          feedback={feedback}
-        >
-          {alert}
-        </DeliveryNotice>
+      return feedback ? (
+        <DismissiblePulseCard key={JSON.stringify([conversationId, messageId, id])}>
+          {content}
+        </DismissiblePulseCard>
       ) : (
-        alert
+        content
       );
     }
     case 'generated-card':

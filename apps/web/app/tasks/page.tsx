@@ -674,7 +674,8 @@ export default async function TasksPage({
               <p className="mt-1 text-sm text-muted">
                 Cards delivered in the last 24 hours. Unrated cards are included in eligible
                 deliveries. Older cards and publications without a rating control are outside this
-                cohort.
+                cohort. Dismissals count explicit actions in web Chat. A dismissed card can also
+                have a rating.
               </p>
               <div className="mt-3 overflow-x-auto">
                 <table className="w-full text-left text-sm tabular-nums">
@@ -686,10 +687,11 @@ export default async function TasksPage({
                       <th scope="col">Useful</th>
                       <th scope="col">Not useful</th>
                       <th scope="col">Useful rate</th>
+                      <th scope="col">Dismissed in Chat</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {pulseCardRatings.map(({ label, eligible, rated, useful }) => (
+                    {pulseCardRatings.map(({ label, eligible, rated, useful, dismissed }) => (
                       <tr key={label}>
                         <th scope="row" className="py-1 font-medium">
                           {label}
@@ -699,6 +701,7 @@ export default async function TasksPage({
                         <td>{useful}</td>
                         <td>{rated - useful}</td>
                         <td>{eligible > 0 ? `${Math.round((useful / eligible) * 100)}%` : '—'}</td>
+                        <td>{dismissed === null ? 'Unavailable' : (dismissed ?? 0)}</td>
                       </tr>
                     ))}
                   </tbody>

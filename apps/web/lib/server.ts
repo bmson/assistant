@@ -89,7 +89,12 @@ import {
 } from '@assistant/application';
 import { readAuditInvestigation } from '@assistant/application/audit-investigation';
 import type { CallsPorts } from '@assistant/application/calls';
-import { pulseCardRating, pulseMailCard, pulseMailFeedback } from '@assistant/application/chat';
+import {
+  dismissPulseCard,
+  pulseCardRating,
+  pulseMailCard,
+  pulseMailFeedback,
+} from '@assistant/application/chat';
 import type { GoalInput } from '@assistant/application/goals';
 import { createGoogleCalendarConnectionService } from '@assistant/application/google-calendar-connection';
 import { createGoogleHouseholdCalendarService } from '@assistant/application/google-household-calendar';
@@ -1606,6 +1611,8 @@ function createFirestoreChatApplication() {
       messageId: string,
       choice?: Parameters<typeof pulseMailCard>[4],
     ) => pulseMailCard(chat, getEmailObligationRepository(), conversationId, messageId, choice),
+    dismissPulseCard: (target: Parameters<typeof dismissPulseCard>[2], operationId: string) =>
+      dismissPulseCard(chat, new FirestorePulseCardRatingRepository(store), target, operationId),
     pulseCardRating: (
       target: Parameters<typeof pulseCardRating>[2],
       choice?: Parameters<typeof pulseCardRating>[3],

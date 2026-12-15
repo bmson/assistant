@@ -8,9 +8,41 @@ import type {
   PulseMailFeedbackReason,
   PulseMailFeedbackReceipt,
 } from '@assistant/persistence';
-import { useEffect, useRef, useState } from 'react';
-import { pulseCardRatingAction } from '../pulse-rating-actions';
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
+import { dismissPulseCardAction, pulseCardRatingAction } from '../pulse-rating-actions';
 import { reasonLabels } from './pulse-mail-actions';
+
+const CardDismissal = createContext<((explicit: boolean) => void) | null>(null);
+
+/** Keep the saved source and its actions available on demand, including after a reload. */
+export function DismissiblePulseCard({ children }: { children: ReactNode }) {
+  const [view, setView] = useState<'normal' | 'dismissed' | 'revealed'>('normal');
+  const collapse = useCallback((explicit: boolean) => {
+    setView((current) => (explicit || current === 'normal' ? 'dismissed' : current));
+  }, []);
+  if (view === 'dismissed')
+    return (
+      <div className="flex items-center gap-3 text-sm text-muted">
+        <span role="status">Card dismissed in Chat</span>
+        <button
+          type="button"
+          className="min-h-11 px-2 text-accent underline"
+          onClick={() => setView('revealed')}
+        >
+          Show card
+        </button>
+      </div>
+    );
+  return <CardDismissal.Provider value={collapse}>{children}</CardDismissal.Provider>;
+}
 
 const choices = [
   ['useful', 'Useful'],
@@ -24,6 +56,9 @@ export function PulseCardRating({
   reasoned,
   question = 'Was this card useful?',
 }: Omit<PulseCardRatingTarget, 'agentId'> & { reasoned: boolean; question?: string }) {
+  const collapse = useContext(CardDismissal);
+  const [dismissed, setDismissed] = useState(false);
+  const dismissId = useRef<string | undefined>(undefined);
   const [receipt, setReceipt] = useState<PulseCardRatingReceipt>();
   const [feedback, setFeedback] = useState<PulseMailFeedbackReceipt>();
   const [editing, setEditing] = useState(false);
@@ -38,6 +73,10 @@ export function PulseCardRating({
     void pulseCardRatingAction({ conversationId, messageId, cardId }).then(
       (result) => {
         if (active && result) {
+          if (result.dismissal) {
+            setDismissed(true);
+            collapse?.(false);
+          }
           setReceipt(result.receipt);
           setFeedback(result.feedback);
         }
@@ -49,7 +88,38 @@ export function PulseCardRating({
     return () => {
       active = false;
     };
-  }, [conversationId, messageId, cardId]);
+  }, [conversationId, messageId, cardId, collapse]);
+
+  async function dismiss() {
+    if (!collapse || !receipt || inFlight.current) return;
+    if (dismissed) return collapse(true);
+    const target = { conversationId, messageId, cardId };
+    const operationId = dismissId.current ?? crypto.randomUUID();
+    dismissId.current = operationId;
+    inFlight.current = true;
+    setPending(true);
+    setStatus('');
+    try {
+      const saved = await dismissPulseCardAction(target, operationId).catch(
+        async () => (await pulseCardRatingAction(target).catch(() => null))?.dismissal,
+      );
+      if (saved?.operationId === operationId) {
+        collapse(true);
+      } else if (saved) {
+        // An independent dismissal already won. Check the current saved state.
+        const read = await pulseCardRatingAction(target);
+        if (read?.dismissal?.operationId === saved.operationId) collapse(true);
+        else setStatus('Could not confirm dismissal. Reopen the card to check.');
+      } else {
+        setStatus('Could not confirm dismissal. Reopen the card or try again.');
+      }
+    } catch {
+      setStatus('Could not confirm dismissal. Reopen the card to check.');
+    } finally {
+      inFlight.current = false;
+      setPending(false);
+    }
+  }
 
   async function save(verdict: PulseCardVerdict, selectedReason?: PulseMailFeedbackReason) {
     if (!receipt || inFlight.current) return;
@@ -127,6 +197,17 @@ export function PulseCardRating({
             </button>
           ))}
         </fieldset>
+      ) : null}
+      {receipt && collapse && !editing ? (
+        <button
+          type="button"
+          disabled={pending}
+          className="min-h-11 text-sm text-muted underline disabled:opacity-60"
+          title="Collapse this card in Chat. Reminders and ratings stay the same."
+          onClick={() => void dismiss()}
+        >
+          {dismissed ? 'Hide card' : 'Dismiss card'}
+        </button>
       ) : null}
       {editing ? (
         <fieldset disabled={pending} className="mt-2 flex flex-wrap items-center gap-2">

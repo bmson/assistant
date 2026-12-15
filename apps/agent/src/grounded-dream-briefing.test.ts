@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { getChatConversationView, pulseCardRating } from '@assistant/application/chat';
+import {
+  dismissPulseCard,
+  getChatConversationView,
+  pulseCardRating,
+} from '@assistant/application/chat';
 import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import { profileMemoryCommands } from '@assistant/application/profile';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
@@ -1587,6 +1591,36 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               { kind: 'change-digest', verdict: null },
               { kind: 'change-digest', verdict: 'not_useful' },
             ]);
+            const dismissId = randomUUID();
+            const dismiss = () =>
+              dismissPulseCard(
+                chat,
+                new FirestorePulseCardRatingRepository(store),
+                target,
+                dismissId,
+              );
+            const dismissal = await dismiss();
+            if (!dismissal) throw new Error('Missing Calendar card dismissal');
+            expect(dismissal.operationId).toBe(dismissId);
+            expect(await dismiss()).toEqual(dismissal);
+            expect(await pulseCardRating(chat, repository, target, choice)).toEqual({
+              ...rating,
+              dismissal,
+            });
+            expect(
+              await pulseCardRating(chat, repository, { ...target, cardId: neighbor.id }),
+            ).toEqual({
+              receipt: { verdict: null, revision: 0 },
+              conflict: false,
+            });
+            const activity = await pulseCardRatingsView(
+              firestorePulseCardRatings(store),
+              agentId,
+              new Date(+clock + 1),
+            );
+            expect(activity).toContainEqual(
+              expect.objectContaining({ eligible: 2, rated: 1, useful: 0, dismissed: 1 }),
+            );
             for (const key of changeKeys)
               expect(
                 (
@@ -1778,6 +1812,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             expect(withdrawn.receipt).toBeNull();
             expect(await pulseCardRating(chat, repository, target)).toBeNull();
             expect(await pulseCardRating(chat, repository, target, choice)).toBeNull();
+            expect(await dismiss()).toBeNull();
             expect(JSON.stringify(await viewSaved()) ?? '').not.toMatch(
               /Example class|Example practice|New fixture hall/,
             );
