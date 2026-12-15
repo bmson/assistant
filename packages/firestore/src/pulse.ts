@@ -680,6 +680,18 @@ export class FirestorePulseRepository implements PulseRepository {
           input.now,
         );
         if (!calendar) return { status: 'stale-source' };
+        // A move can cross into the interrupt window just after Morning
+        // saved that same revision. Read its exact claim inside admission.
+        const digestKey = calendar.witness.digestKey;
+        const morning = await tx.get(
+          this.store.doc('commitmentDigestMentions', momentReceiptId(input.agentId, digestKey)),
+        );
+        if (morning.exists) {
+          assertOwnedIdentity(morning, input.agentId);
+          if (morning.get('momentKey') !== digestKey)
+            throw new Error('Calendar digest receipt identity collision');
+          return { status: 'already-said' };
+        }
         const aliases = calendar.keys.filter((key) => key !== input.moment.key);
         if (aliases.length) {
           const prior = await tx.get(
