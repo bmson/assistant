@@ -133,13 +133,12 @@ export function prepareScheduledCardRatings(
   const sourceMarkers = new Set<number>();
   const embeddedSourceIds: string[] = [];
   const sources = (sourceEnvelope?.rows ?? []).flatMap(({ cardId, kind, standalone, row }) => {
-    const proof = sourceProofs?.get(cardId);
+    let proof = sourceProofs?.get(cardId);
     if (proof?.kind !== kind) return [];
     if ('birthdayStage' in proof) {
       const rowRevision = birthdayRowRevision(row);
       if (!rowRevision) return [];
-      embeddedSourceIds.push(cardId);
-      return [{ cardId, morningSourceProof: { ...proof, rowRevision } }];
+      proof = { ...proof, rowRevision };
     }
     if (standalone) sourceMarkers.add(standalone.index);
     else embeddedSourceIds.push(cardId);

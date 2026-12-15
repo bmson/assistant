@@ -204,28 +204,12 @@ export function birthdayRowRevision(row: Row) {
     .digest('hex');
 }
 
-// Ship-day, preparation and wishes have separate receipt fields on the same occasion.
-// Validate the original delivery day even when feedback is given later.
-async function currentBirthdayRow(
+async function readBirthdaySource(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
-  message: Records['messages'],
-  row: SavedRow,
-  proof: BirthdayRowProof,
-  ownerTimeZone: string,
+  contactId: string,
 ) {
-  const { contactId, birthdayStage, timeZone, rowRevision } = proof;
-  if (
-    !rowRevision ||
-    rowRevision !== birthdayRowRevision(row.row) ||
-    typeof contactId !== 'string' ||
-    !contactId ||
-    timeZone !== ownerTimeZone ||
-    !(message.createdAt instanceof Date) ||
-    (birthdayStage !== 'ship' && birthdayStage !== 'prepare' && birthdayStage !== 'wish')
-  )
-    return null;
   const [contact, page] = await Promise.all([
     tx.get(store.doc('contacts', contactId)),
     tx.get(
@@ -250,6 +234,34 @@ async function currentBirthdayRow(
     return null;
   const occasion = decodeRecord<Records['occasions']>(source.data());
   if (!occasion.id || source.id !== store.doc('occasions', occasion.id).id) return null;
+  return { occasion, name };
+}
+
+// Ship-day, preparation and wishes have separate receipt fields on the same occasion.
+// Validate the original delivery day even when feedback is given later.
+async function currentBirthdayRow(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: Records['messages'],
+  row: SavedRow,
+  proof: BirthdayRowProof,
+  ownerTimeZone: string,
+) {
+  const { contactId, birthdayStage, timeZone, rowRevision } = proof;
+  if (
+    !rowRevision ||
+    rowRevision !== birthdayRowRevision(row.row) ||
+    typeof contactId !== 'string' ||
+    !contactId ||
+    timeZone !== ownerTimeZone ||
+    !(message.createdAt instanceof Date) ||
+    (birthdayStage !== 'ship' && birthdayStage !== 'prepare' && birthdayStage !== 'wish')
+  )
+    return null;
+  const source = await readBirthdaySource(tx, store, agentId, contactId);
+  if (!source) return null;
+  const { occasion, name } = source;
   const current = birthdayReminders([occasion], name, message.createdAt, timeZone).find(
     (reminder) => reminder.stage === birthdayStage,
   );
@@ -400,32 +412,18 @@ export async function liveMorningSourceRatingKeys(
         birthdayStackLeadMomentKey(reminder) !== cardId
       )
         return null;
-      const [contact, occasions] = await Promise.all([
-        tx.get(store.doc('contacts', reminder.contactId)),
-        tx.get(
-          store
-            .collection('occasions')
-            .where('agentId', '==', agentId)
-            .where('contactId', '==', reminder.contactId)
-            .where('kind', '==', 'birthday')
-            .where('quarantined', '==', false)
-            .limit(2),
-        ),
-      ]);
-      const name = contact.get('name');
-      const contactOwner = contact.get('agentId');
-      const current =
-        contact.get('id') === reminder.contactId &&
-        (contactOwner === undefined || contactOwner === agentId) &&
-        typeof name === 'string' &&
-        birthdayReminderIsCurrent(
+      const source = await readBirthdaySource(tx, store, agentId, reminder.contactId);
+      if (
+        !source ||
+        !birthdayReminderIsCurrent(
           reminder,
-          occasions.docs.map((doc) => decodeRecord<Records['occasions']>(doc.data())),
-          name,
+          [source.occasion],
+          source.name,
           message.createdAt,
           timeZone,
-        );
-      if (!current) return null;
+        )
+      )
+        return null;
       if (proof.kind === 'gift-ship-by') return cardId;
       if (!proof.gift || !sameBirthdayGiftTarget(birthdayGiftOrderTarget(reminder), proof.gift))
         return null;
