@@ -310,6 +310,8 @@ A10 verifies that a saved Morning briefing has one matching message for its task
 
 On Firestore, Activity counts school closure leads only when the visible scheduled card still matches its saved binding and delivery receipt. A successful scheduler run alone earns no delivery credit.
 
+H3 counts a completed school care job once in Activity and Costs, even if it saved both a two-week lead and a three-day reminder. Each card needs its own delivery receipt. New Firestore jobs can show zero publishing cost when the saved evidence confirms no model dispatch. An unfinished job, missing evidence or a conflicting model record leaves the cost unknown.
+
 D7 supports a local field check with `pnpm exec tsx packages/application/scripts/ofx-gateway.ts diagnose FILE`. It prints only a status and missing field names. A positive result establishes field presence alone. Payroll admission still requires the verified source and owner selection.
 
 Household driving excludes private appointments when showing choices and when rechecking an approved plan. A saved destination does not override a later privacy change.
