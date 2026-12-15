@@ -35,7 +35,7 @@ export function useSuggestionRatings(
   channelMessageId: string | undefined,
   parts: InlineSuggestionPart[],
 ) {
-  const [votes, setVotes] = useState(() => new Map<string, Verdict | null>());
+  const [votes, setVotes] = useState<Map<string, Verdict | null> | null>(null);
   const [readFailed, setReadFailed] = useState(false);
   const reading = useRef(false);
   const [saving, setSaving] = useState<string | null>(null);
@@ -68,7 +68,7 @@ export function useSuggestionRatings(
       !conversationId ||
       !messageId ||
       writing.current ||
-      (failed !== suggestionId && votes.get(suggestionId) === verdict)
+      (failed !== suggestionId && votes?.get(suggestionId) === verdict)
     )
       return;
     writing.current = true;
@@ -101,7 +101,14 @@ export function useSuggestionRatings(
     counts.set(suggestionId, (counts.get(suggestionId) ?? 0) + 1);
 
   function controls({ suggestionId, summary }: InlineSuggestionPart) {
-    const current = votes.get(suggestionId);
+    // A watch suggestion can be the last row in Chat. Reserve the rating line while
+    // verifying it so late controls do not open underneath the floating composer.
+    if (!votes && !readFailed && conversationId && eligible && uuid.test(messageId)) {
+      return (
+        <p className="mt-2 flex min-h-[44px] items-center text-sm text-muted">Checking ratings…</p>
+      );
+    }
+    const current = votes?.get(suggestionId);
     if (current === undefined || counts.get(suggestionId) !== 1) return null;
     return (
       <fieldset

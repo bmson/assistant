@@ -95,6 +95,19 @@ function mountChat(id: string, parts: unknown[], channelMessageId?: string, role
   );
 }
 
+it('reserves the last watch row while checking the receipt and removes it when unverified', async () => {
+  const message = '00000000-0000-4000-8000-000000000006';
+  const channel = 'watch-suggest:00000000-0000-4000-8000-000000000007';
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof readSuggestionRatings>>>();
+  read.mockReturnValueOnce(pending.promise);
+  await mountChat(message, [part], channel);
+  expect(container.textContent).toContain('Checking ratings…');
+  expect(container.querySelector('[aria-pressed]')).toBeNull();
+  await act(async () => pending.resolve([]));
+  expect(container.textContent).not.toContain('Checking ratings…');
+  expect(container.querySelector('[aria-pressed]')).toBeNull();
+});
+
 it('reads an exact watch channel only, confirms its vote on reopen and keeps dismissal separate', async () => {
   const message = '00000000-0000-4000-8000-000000000006';
   const channel = 'watch-suggest:00000000-0000-4000-8000-000000000007';
