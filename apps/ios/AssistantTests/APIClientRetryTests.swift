@@ -10050,6 +10050,69 @@ extension APIClientRetryTests {
     }
 
     @MainActor
+    func testOnlyAttentionCategoryCanDispatchInlineApprovalDecisions() async throws {
+        let center = UNUserNotificationCenter.current()
+        let previousDelegate = center.delegate
+        let manager = NotificationManager(center: center)
+        defer { center.delegate = previousDelegate }
+        let owner = notificationOwner
+        let approvalID = notificationSideID
+        let payload: [AnyHashable: Any] = [
+            "route": "approvals", "agentId": owner, "approvalId": approvalID,
+        ]
+        var decisions: [String] = []
+        manager.approvalDecisionHandler = { id, decision, ownerID in
+            XCTAssertEqual(id, approvalID)
+            XCTAssertEqual(ownerID, owner)
+            decisions.append(decision)
+            return true
+        }
+        let otherCategories = [
+            "", NotificationManager.updateCategory, NotificationManager.approvalReviewCategory,
+            NotificationManager.shipmentCategory, NotificationManager.commitmentCategory,
+            NotificationManager.snoozableCommitmentCategory, NotificationManager.mailObligationCategory,
+            NotificationManager.reminderOccurrenceCategory, NotificationManager.reminderFollowUpCategory,
+            NotificationManager.invoiceSnoozeCategory, NotificationManager.pulseReviewCategory,
+        ]
+        for action in [NotificationManager.approveAction, NotificationManager.denyAction] {
+            for category in otherCategories {
+                await manager.handleResponse(actionIdentifier: action, userInfo: payload, category: category)
+                XCTAssertNil(manager.pendingDestination, category)
+            }
+            for requiredKey in ["agentId", "approvalId", "route"] {
+                var incomplete = payload
+                incomplete.removeValue(forKey: requiredKey)
+                await manager.handleResponse(
+                    actionIdentifier: action, userInfo: incomplete, category: NotificationManager.attentionCategory
+                )
+                XCTAssertNil(manager.pendingDestination, requiredKey)
+            }
+        }
+        for action in [UNNotificationDismissActionIdentifier, "UNKNOWN_SYNTHETIC_ACTION"] {
+            await manager.handleResponse(
+                actionIdentifier: action, userInfo: payload, category: NotificationManager.updateCategory
+            )
+            XCTAssertNil(manager.pendingDestination)
+        }
+        XCTAssertTrue(decisions.isEmpty)
+
+        for action in [NotificationManager.approveAction, NotificationManager.denyAction] {
+            await manager.handleResponse(
+                actionIdentifier: action, userInfo: payload, category: NotificationManager.attentionCategory
+            )
+            XCTAssertNil(manager.pendingDestination)
+        }
+        XCTAssertEqual(decisions, ["approved", "denied"])
+
+        await manager.handleResponse(
+            actionIdentifier: UNNotificationDefaultActionIdentifier,
+            userInfo: ["route": "chat", "agentId": owner], category: NotificationManager.updateCategory
+        )
+        XCTAssertEqual(manager.pendingDestination?.route, .chat)
+        XCTAssertEqual(decisions, ["approved", "denied"])
+    }
+
+    @MainActor
     func testTargetlessPushesKeepTheirSignedInDestinations() async throws {
         let model = try await notificationModel()
         let owner = ["agentId": notificationOwner]
