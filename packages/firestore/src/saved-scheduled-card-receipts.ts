@@ -112,19 +112,38 @@ function matchesWeeklyDecision(value: unknown, week: string, messageId: string):
   }
 }
 
-/** Vehicle-only reviews still carry the ordinary Weekly Review publication witness. */
-export async function savedWeeklyVehicleServiceKeys(
+export async function matchesSavedWeeklyDecision(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
   message: Records['messages'],
   publicationKey: string,
 ) {
-  if (!Array.isArray(message.parts) || !(message.createdAt instanceof Date)) return [];
+  const name = `weekly-review-v1:${agentId}`;
+  const cursor = await tx.get(store.doc('maintenanceCursors', name));
+  const decision = decodeRecord<Records['maintenanceCursors'] | undefined>(cursor.data());
+  return (
+    decision?.name === name &&
+    decision.updatedAt instanceof Date &&
+    +decision.updatedAt === +message.createdAt &&
+    matchesWeeklyDecision(decision.cursor, publicationKey.slice(-10), message.id)
+  );
+}
+
+/** Vehicle-only reviews still carry the ordinary Weekly Review publication witness. */
+export async function savedWeeklyVehicleServiceReceipts(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: Records['messages'],
+  publicationKey: string,
+) {
+  const empty = { keys: [], exact: false };
+  if (!Array.isArray(message.parts) || !(message.createdAt instanceof Date)) return empty;
   const cards = message.parts.filter(
     (part) => part?.type === 'data-card' && isWeeklyVehicleServiceKey(part.data?.id),
   );
-  if (!cards.length || cards.length > briefingCostReadLimit) return [];
+  if (!cards.length || cards.length > briefingCostReadLimit) return empty;
   const keys = cards.flatMap(({ data }) =>
     data.kind === 'status' &&
     typeof data.title === 'string' &&
@@ -133,24 +152,16 @@ export async function savedWeeklyVehicleServiceKeys(
       ? [data.id as string]
       : [],
   );
-  if (!keys.length) return [];
+  if (!keys.length) return empty;
   const ids = keys.map((key) => proactiveMomentDocumentId(agentId, key));
   const snapshots = await tx.getAll(...ids.map((id) => store.doc('proactiveMoments', id)));
   const receipts = snapshots.map((snapshot) =>
     decodeRecord<Records['proactiveMoments'] | undefined>(snapshot.data()),
   );
-  let legacyCursorMatches = false;
-  if (receipts.some((receipt) => receipt && receipt.messageId === undefined)) {
-    const name = `weekly-review-v1:${agentId}`;
-    const cursor = await tx.get(store.doc('maintenanceCursors', name));
-    const decision = decodeRecord<Records['maintenanceCursors'] | undefined>(cursor.data());
-    legacyCursorMatches =
-      decision?.name === name &&
-      decision.updatedAt instanceof Date &&
-      +decision.updatedAt === +message.createdAt &&
-      matchesWeeklyDecision(decision.cursor, publicationKey.slice(-10), message.id);
-  }
-  return keys.filter((key, index) => {
+  const legacy = receipts.some((receipt) => receipt && receipt.messageId === undefined);
+  const legacyCursorMatches =
+    legacy && (await matchesSavedWeeklyDecision(tx, store, agentId, message, publicationKey));
+  const delivered = keys.filter((key, index) => {
     const receipt = receipts[index];
     return (
       !!receipt &&
@@ -163,6 +174,9 @@ export async function savedWeeklyVehicleServiceKeys(
       (receipt.messageId === message.id || (receipt.messageId === undefined && legacyCursorMatches))
     );
   });
+  // The cursor fallback preserves historical delivery and cost attribution.
+  // A new capacity count requires an exact receipt for every selected card.
+  return { keys: delivered, exact: !legacy && delivered.length === cards.length };
 }
 
 /** Each published logistics row has a separate, opaque receipt tied to this message. */

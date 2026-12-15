@@ -13,6 +13,10 @@ import {
   catchUpCandidateWitness,
   momentReceiptId,
   pulseDeliveryReadLimit,
+  WEEKLY_REVIEW_SCHEDULE,
+  weeklyRenewalReceiptName,
+  weeklyRenewalSectionTitle,
+  weeklyVehicleCandidateLimit,
 } from '@assistant/persistence';
 import { Timestamp } from '@google-cloud/firestore';
 import { NextRequest } from 'next/server';
@@ -492,6 +496,118 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
       missingPublicationKinds: ['Scheduled reminders'],
     });
     expect(await activity.getActivityReminderPhoneOutcomes(asOf)).toBeNull();
+  });
+
+  it('reports fully held vehicle reminders only for the saved weekly decision and occupied slots', async () => {
+    const createdAt = new Date('2026-12-14T02:00:00Z');
+    const asOf = new Date(+createdAt + 1);
+    const id = randomUUID();
+    const messageId = randomUUID();
+    const conversationId = randomUUID();
+    const scheduleId = randomUUID();
+    const occurrenceId = `schedule:${scheduleId}:${createdAt.toISOString()}`;
+    const week = '2026-12-14';
+    const name = `weekly-review-v1:${agentId}`;
+    const renewalKey = `renewal:weekly-t3:${'a'.repeat(64)}`;
+    const receiptName = weeklyRenewalReceiptName(agentId, renewalKey);
+    const message = store.doc('messages', messageId);
+    const task = store.doc('tasks', id);
+    const chat = store.doc('conversations', conversationId);
+    const cursor = store.doc('maintenanceCursors', name);
+    const renewal = store.doc('maintenanceCursors', receiptName);
+    const parts = (size = 6, produced = 2) => [
+      {
+        type: 'data-card',
+        data: {
+          kind: 'briefing',
+          review: 'weekly',
+          id: `${name}:${week}`,
+          timeZone: 'America/Los_Angeles',
+          sections: [
+            {
+              type: 'attention',
+              title: 'Week-ahead logistics',
+              items: Array.from({ length: size }, (_, i) => ({
+                title: `Synthetic conflict ${i}`,
+                detail: 'Review both commitments.',
+              })),
+            },
+            {
+              type: 'upcoming',
+              title: weeklyRenewalSectionTitle,
+              items: [{ title: 'Synthetic renewal' }],
+            },
+          ],
+        },
+      },
+      {
+        type: 'data-weekly-review-publication',
+        data: {
+          taskId: id,
+          occurrenceId,
+          renewalKeys: [renewalKey],
+          vehicleCandidates: { messageId, produced, selected: 0 },
+        },
+      },
+    ];
+    const read = () => activity.getActivityProactivePublications(asOf);
+    const unavailable = async () => expect((await read()).weeklyVehicleCandidates).toBeNull();
+    const decision = { name, updatedAt: createdAt, cursor: JSON.stringify({ week, messageId }) };
+    try {
+      await chat.create({ id: conversationId, agentId, channel: 'chat' });
+      await task.create({
+        id,
+        agentId,
+        type: 'scheduled',
+        trust: 'assistant',
+        status: 'done',
+        externalEventId: occurrenceId,
+        trigger: {
+          source: 'schedule',
+          externalEventId: occurrenceId,
+          payload: {
+            scheduleId,
+            schedule: WEEKLY_REVIEW_SCHEDULE.name,
+            job: WEEKLY_REVIEW_SCHEDULE.taskTemplate.job,
+            occurrenceId,
+          },
+        },
+      });
+      await message.create({
+        id: messageId,
+        conversationId,
+        taskId: id,
+        origin: 'assistant',
+        role: 'assistant',
+        createdAt,
+        parts: parts(),
+      });
+      await unavailable();
+      await cursor.create(decision);
+      await unavailable();
+      await renewal.create({ name: receiptName, updatedAt: createdAt, cursor: messageId });
+      const report = await read();
+      expect(report.weeklyVehicleCandidates).toEqual({ produced: 2, capacityHeld: 2 });
+      expect(report.deliveries?.byKind.map((row) => row.label)).not.toContain(
+        'Vehicle maintenance',
+      );
+      await cursor.update({ cursor: JSON.stringify({ week, messageId: randomUUID() }) });
+      await unavailable();
+      await cursor.set(decision);
+      for (const changed of [
+        parts(5),
+        parts(8),
+        parts(6, weeklyVehicleCandidateLimit + 1),
+        parts(6, 1.5),
+      ]) {
+        await message.update({ parts: changed });
+        await unavailable();
+      }
+      await message.update({ parts: parts() });
+      expect((await read()).weeklyVehicleCandidates).toEqual({ produced: 2, capacityHeld: 2 });
+    } finally {
+      await Promise.all([message, task, chat, cursor, renewal].map((ref) => ref.delete()));
+    }
   });
 
   it('pages equal-time and nanosecond audit entries without loss or repeats', async () => {

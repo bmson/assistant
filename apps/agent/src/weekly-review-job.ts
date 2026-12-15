@@ -103,6 +103,7 @@ import {
   firestoreVehicleCards,
   serviceCard,
   sqlVehicleCards,
+  VehicleActivityReadFailed,
   vehicleMoment,
   vehicleMomentId,
 } from './weekly-vehicle-service.js';
@@ -981,8 +982,10 @@ async function runWeeklyReview(
       draft.birthdays.some(({ source }) => source.due < day)
     )
       throw new WeeklyReviewEvidenceExpired();
+    return day;
   }
 
+  let includeVehicleActivity = checkVehicle;
   let auditOperationFailed = false;
   let auditWritesQueued = false;
   const writeWasRejected = (error: unknown) =>
@@ -998,13 +1001,22 @@ async function runWeeklyReview(
       traceProductRejection: boolean,
     ) => Promise<T>,
   ) {
-    const run = (includeAudit: boolean, traceProductRejection = false) =>
-      firestore.db.runTransaction((tx) => {
-        auditOperationFailed = false;
-        auditWritesQueued = false;
-        rejectedRenewals = [];
-        return operation(tx, includeAudit, traceProductRejection);
-      });
+    const run = async (includeAudit: boolean, traceProductRejection = false) => {
+      const attempt = () =>
+        firestore.db.runTransaction((tx) => {
+          auditOperationFailed = false;
+          auditWritesQueued = false;
+          rejectedRenewals = [];
+          return operation(tx, includeAudit, traceProductRejection);
+        });
+      try {
+        return await attempt();
+      } catch (error) {
+        if (!(error instanceof VehicleActivityReadFailed) || !includeVehicleActivity) throw error;
+        includeVehicleActivity = false;
+        return attempt();
+      }
+    };
     return run(true).catch((error: unknown) => {
       const rejectedWithAuditWrites = auditWritesQueued && writeWasRejected(error);
       if (!auditOperationFailed && !rejectedWithAuditWrites) throw error;
@@ -1135,9 +1147,17 @@ async function runWeeklyReview(
           shipping,
           renewals,
         );
-        const service = !checkVehicle
-          ? []
-          : await firestoreVehicleCards(store, tx, agentId, clock(), candidate.vehicleCapacity);
+        const vehicleAt = checkVehicle ? clock() : null;
+        const { cards: service, produced: vehicleProduced } = vehicleAt
+          ? await firestoreVehicleCards(
+              store,
+              tx,
+              agentId,
+              vehicleAt,
+              candidate.vehicleCapacity,
+              includeVehicleActivity && ownerLocalDay(timeZone, vehicleAt) === scheduledReviewDay,
+            )
+          : { cards: [], produced: undefined };
         const notices = new FirestoreOwnerNoticeRepository(store, agentId);
         const destination =
           candidate.decision.messageId || service.length
@@ -1182,7 +1202,7 @@ async function runWeeklyReview(
         if (!next.messageId && !draft.complete) return null;
         if (next.messageId) {
           if (!destination) throw new Error('Weekly review conversation unavailable');
-          assertWriteCurrent(draft, bindings, at);
+          const writeDay = assertWriteCurrent(draft, bindings, at);
           if (audit || traceProductRejection) rejectedRenewals = draft.renewals;
           // A holiday finding exists only for one approved pair. Unlike birthday
           // shipping, multiple matches are ambiguous, never a capacity hold.
@@ -1203,33 +1223,52 @@ async function runWeeklyReview(
                       task.id,
                       occurrenceId,
                       draft.renewals.map(({ key }) => key),
-                      draft.renewals.length > 0
-                        ? { messageId: next.messageId, produced: draft.renewalCandidatesProduced }
-                        : undefined,
-                      fullReview &&
-                        draft.birthdays.length > 0 &&
-                        ownerLocalDay(timeZone, shippingObservedAt) ===
-                          ownerLocalDay(timeZone, clock())
-                        ? {
-                            messageId: next.messageId,
-                            produced: draft.birthdayShippingCandidatesProduced,
-                          }
-                        : undefined,
-                      fullReview && draft.onCallProduced > 0
-                        ? {
-                            messageId: next.messageId,
-                            produced: draft.onCallProduced,
-                            selected: draft.logistics.filter(
-                              ({ kind }) => kind === 'weekly-on-call',
-                            ).length,
-                          }
-                        : undefined,
-                      draft.schoolCapacity.length
-                        ? { messageId: next.messageId, kinds: draft.schoolCapacity }
-                        : undefined,
-                      holidayKey
-                        ? { messageId: next.messageId, produced: 1, momentKey: holidayKey }
-                        : undefined,
+                      {
+                        renewalCandidates:
+                          draft.renewals.length > 0
+                            ? {
+                                messageId: next.messageId,
+                                produced: draft.renewalCandidatesProduced,
+                              }
+                            : undefined,
+                        birthdayShippingCandidates:
+                          fullReview &&
+                          draft.birthdays.length > 0 &&
+                          ownerLocalDay(timeZone, shippingObservedAt) ===
+                            ownerLocalDay(timeZone, clock())
+                            ? {
+                                messageId: next.messageId,
+                                produced: draft.birthdayShippingCandidatesProduced,
+                              }
+                            : undefined,
+                        onCallCandidates:
+                          fullReview && draft.onCallProduced > 0
+                            ? {
+                                messageId: next.messageId,
+                                produced: draft.onCallProduced,
+                                selected: draft.logistics.filter(
+                                  ({ kind }) => kind === 'weekly-on-call',
+                                ).length,
+                              }
+                            : undefined,
+                        schoolCandidates: draft.schoolCapacity.length
+                          ? { messageId: next.messageId, kinds: draft.schoolCapacity }
+                          : undefined,
+                        holidayShippingCandidates: holidayKey
+                          ? { messageId: next.messageId, produced: 1, momentKey: holidayKey }
+                          : undefined,
+                        vehicleCandidates:
+                          vehicleProduced &&
+                          ownerLocalDay(timeZone, at) === scheduledReviewDay &&
+                          writeDay === scheduledReviewDay &&
+                          vehicle.length === Math.min(vehicleProduced, draft.vehicleCapacity)
+                            ? {
+                                messageId: next.messageId,
+                                produced: vehicleProduced,
+                                selected: vehicle.length,
+                              }
+                            : undefined,
+                      },
                     ),
                   ]
                 : []),

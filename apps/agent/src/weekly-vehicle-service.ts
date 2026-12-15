@@ -9,13 +9,14 @@ import {
   proactiveMoments,
   signals,
 } from '@assistant/db';
-import { decodeRecord, type InstallationStore } from '@assistant/firestore';
+import { decodeRecord, documentKey, type InstallationStore } from '@assistant/firestore';
 import {
   emailIngestReadable,
   parseSignal,
   type Records,
   type VehicleServiceSignal,
   vehicleServiceFromMail,
+  weeklyVehicleCandidateLimit,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
 import { and, eq, lte } from 'drizzle-orm';
@@ -219,21 +220,32 @@ async function readFirestoreSource(
   if (!row) return false;
   const ingest = decodeRecord<Source>(row.data());
   const kind = ingest.admittedSourceKind;
-  if (kind !== 'message' && kind !== 'automated_source') return false;
+  if (
+    (kind !== 'message' && kind !== 'automated_source') ||
+    !ingest.id ||
+    row.id !== documentKey(ingest.id) ||
+    !ingest.providerMessageId ||
+    ingest.channelMessageId !== `gmail:${ingest.providerMessageId}`
+  )
+    return false;
   const source = await tx.get(
     store.doc(kind === 'message' ? 'messages' : 'emailObserverSources', sourceId),
   );
-  if (!source.exists || source.get('channelMessageId') !== ingest.channelMessageId) return false;
-  const conversationId = source.get('conversationId');
-  const owner =
-    kind === 'message'
-      ? typeof conversationId === 'string' &&
-        (await tx.get(store.doc('conversations', conversationId))).get('agentId')
-      : source.get('agentId');
+  if (
+    source.get('id') !== sourceId ||
+    source.get('channelMessageId') !== ingest.channelMessageId ||
+    source.get('hiddenAt') != null
+  )
+    return false;
+  if (kind === 'message') {
+    const conversationId = source.get('conversationId');
+    if (typeof conversationId !== 'string' || !conversationId) return false;
+    const conversation = await tx.get(store.doc('conversations', conversationId));
+    if (conversation.get('id') !== conversationId || conversation.get('agentId') !== signal.agentId)
+      return false;
+  } else if (source.get('agentId') !== signal.agentId) return false;
   const body = source.get(kind === 'message' ? 'text' : 'body');
-  return (
-    owner === signal.agentId && typeof body === 'string' && sourceMatches(signal, ingest, body)
-  );
+  return typeof body === 'string' && sourceMatches(signal, ingest, body);
 }
 
 async function eligibleCandidates(
@@ -288,38 +300,79 @@ export function vehicleMomentId(agentId: string, key: string) {
     .digest('hex')}`;
 }
 
+// A failed optional read must abort this transaction before any notice is queued.
+// The publisher can then repeat its normal selection in a fresh transaction.
+export class VehicleActivityReadFailed extends Error {}
+
 export async function firestoreVehicleCards(
   store: InstallationStore,
   tx: Transaction,
   agentId: string,
   at: Date,
   wanted: number,
-) {
-  if (wanted <= 0) return [];
-  const rows = await tx.get(
-    store
+  includeActivity: boolean,
+): Promise<{ cards: Candidate[]; produced?: number }> {
+  const cards: Candidate[] = [];
+  if (!wanted && !includeActivity) return { cards };
+  const verify = async (candidate: Candidate) => {
+    const prior = await tx.get(
+      store.doc('proactiveMoments', vehicleMomentId(agentId, candidate.key)),
+    );
+    return (
+      !prior.exists &&
+      (
+        await Promise.all(candidate.sources.map((source) => readFirestoreSource(store, tx, source)))
+      ).every(Boolean)
+    );
+  };
+  try {
+    const query = store
       .collection('signals')
       .where('agentId', '==', agentId)
       .where('kind', '==', 'vehicle-service')
-      .where('at', '<=', at.toISOString()),
-  );
-  return eligibleCandidates(
-    rows.docs.map((doc) => decodeRecord(doc.data())),
-    wanted,
-    async (candidate) => {
-      const prior = await tx.get(
-        store.doc('proactiveMoments', vehicleMomentId(agentId, candidate.key)),
-      );
-      return (
-        !prior.exists &&
-        (
-          await Promise.all(
-            candidate.sources.map((source) => readFirestoreSource(store, tx, source)),
-          )
-        ).every(Boolean)
-      );
-    },
-  );
+      .where('at', '<=', at.toISOString());
+    // Selection still needs the full history to rule out later revisions. When
+    // there is no slot, the query is optional and must never scan without a bound.
+    const rows = await tx.get(wanted ? query : query.limit(weeklyVehicleCandidateLimit + 1));
+    const count = includeActivity && rows.size <= weeklyVehicleCandidateLimit;
+    if (!wanted && !count) return { cards };
+    const events: VehicleServiceSignal[] = [];
+    const invalidCycles = new Set<string>();
+    for (const doc of rows.docs) {
+      try {
+        const event = parseSignal(decodeRecord(doc.data()));
+        if (event.kind === 'vehicle-service' && documentKey(event.id) === doc.id) {
+          events.push(event);
+          continue;
+        }
+      } catch {
+        // An invalid revision cannot expose an earlier reminder in the same cycle.
+      }
+      const cycle = doc.get('cycleIdentity');
+      if (typeof cycle !== 'string' || !/^[a-f0-9]{64}$/u.test(cycle)) return { cards };
+      invalidCycles.add(cycle);
+    }
+    const candidates = cycleCards(
+      events.filter(({ cycleIdentity }) => !invalidCycles.has(cycleIdentity)),
+    );
+    let index = 0;
+    while (cards.length < wanted && index < candidates.length) {
+      const candidate = candidates[index++];
+      if (candidate && (await verify(candidate))) cards.push(candidate);
+    }
+    if (!count || invalidCycles.size) return { cards };
+    // Every cycle has disjoint source rows. The signal bound therefore also
+    // bounds the number of extra source checks, even for missed appointments.
+    let produced = cards.length;
+    for (; index < candidates.length; index += 10) {
+      const verified = await Promise.all(candidates.slice(index, index + 10).map(verify));
+      produced += verified.filter(Boolean).length;
+    }
+    return { cards, produced };
+  } catch (error) {
+    if (cards.length >= wanted && includeActivity) throw new VehicleActivityReadFailed();
+    throw error;
+  }
 }
 
 export function serviceCard(candidate: Candidate) {
