@@ -309,8 +309,17 @@ describe.each(drivers)('G2 canonical consent on %s', (driver) => {
         loadRaw = async () => (await ref.get()).get('state') ?? null;
         readGeneralStores = () =>
           Promise.all(
-            ['messages', 'memories', 'toolCache', 'modelCalls'].map(
-              async (name) => (await store.collection(name).get()).size,
+            [
+              'messages',
+              'memories',
+              'toolCache',
+              'modelCalls',
+              'tasks',
+              'notificationOutbox',
+              'proactivePings',
+              'proactiveMoments',
+            ].map(async (name) =>
+              (await store.collection(name).get()).docs.map((doc) => [doc.id, doc.data()]),
             ),
           );
 
@@ -570,7 +579,8 @@ describe.each(drivers)('G2 canonical consent on %s', (driver) => {
         asleepMinutes: 325,
         wakeMinute: 402,
       };
-      vi.setSystemTime(new Date('2026-12-01T06:55:00.000Z'));
+      // The private suggestion accepts receipt at the inclusive 15-minute wake boundary.
+      vi.setSystemTime(new Date('2026-12-01T06:57:00.000Z'));
       expect(
         (
           await mutation(PUT, 'PUT', init, {
@@ -586,11 +596,11 @@ describe.each(drivers)('G2 canonical consent on %s', (driver) => {
       const permitted = await read(init);
       expect(permitted.suggestLighterDay).toBe(true);
       const inconsistentSleep = { ...sleepSummary, sleepStartMinute: 390 };
-      const reportSleep = (summary: typeof sleepSummary) =>
+      const reportSleep = (summary: typeof sleepSummary, date = '2026-12-01') =>
         mutation(PUT, 'PUT', init, {
           ...identity,
           revision: sleepGrant?.revision,
-          date: '2026-12-01',
+          date,
           summary,
         });
       expect((await reportSleep(inconsistentSleep)).status).toBe(200);
@@ -602,7 +612,25 @@ describe.each(drivers)('G2 canonical consent on %s', (driver) => {
       });
       expect(await loadRaw()).toEqual(persistedBeforeRead);
       expect((await reportSleep(sleepSummary)).status).toBe(200);
-      expect((await read(init)).suggestLighterDay).toBe(true);
+      const eligibleEpisode = await loadRaw();
+      expect((eligibleEpisode as DerivedHealthRecord).summaries).toEqual([
+        expect.objectContaining({
+          date: '2026-12-01',
+          receivedAt: '2026-12-01T06:57:00.000Z',
+          summary: sleepSummary,
+        }),
+      ]);
+      const deliveryBefore = await readGeneralStores();
+      // Fresh private reads show one stable suggestion without publishing a delivery.
+      expect(await read(init)).toEqual(permitted);
+      vi.setSystemTime(new Date('2026-12-01T07:00:00.000Z'));
+      expect((await reportSleep(sleepSummary)).status).toBe(200);
+      expect(await read(init)).toEqual(permitted);
+      vi.setSystemTime(new Date('2026-12-01T23:59:59.999Z'));
+      expect(await read(init)).toEqual(permitted);
+      expect(await loadRaw()).toEqual(eligibleEpisode);
+      expect(await readGeneralStores()).toEqual(deliveryBefore);
+
       const controlsOnly = await GET(new Request(`${url}?view=controls`, init));
       expect(controlsOnly.status).toBe(200);
       expect(controlsOnly.headers.get('cache-control')).toBe('no-store');
@@ -612,6 +640,22 @@ describe.each(drivers)('G2 canonical consent on %s', (driver) => {
       expect(await enableSuggestion(false)).toBe(true);
       expect(await read(init)).not.toHaveProperty('suggestLighterDay');
       expect(await enableSuggestion(true)).toBe(true);
+      expect(await read(init)).toEqual(permitted);
+      vi.setSystemTime(new Date('2026-12-02T00:00:00.000Z'));
+      const nextDay = await read(init);
+      expect(nextDay).not.toHaveProperty('suggestLighterDay');
+      expect(controls(nextDay, 'sleepWake')?.latest).toMatchObject({ summary: sleepSummary });
+      // A later arrival can still be viewed privately, but cannot qualify the suggestion.
+      vi.setSystemTime(new Date('2026-12-02T06:57:00.001Z'));
+      expect((await reportSleep(sleepSummary, '2026-12-02')).status).toBe(200);
+      const late = await read(init);
+      expect(late).not.toHaveProperty('suggestLighterDay');
+      expect(controls(late, 'sleepWake')?.latest).toMatchObject({
+        date: '2026-12-02',
+        summary: sleepSummary,
+      });
+      expect(await read(init)).toEqual(late);
+      expect(await readGeneralStores()).toEqual(deliveryBefore);
       const accepted = controls(permitted, 'sleepWake');
       expect(accepted?.latest).toMatchObject({ summary: sleepSummary });
       expect(accepted?.latest).not.toHaveProperty('receivedAt');
