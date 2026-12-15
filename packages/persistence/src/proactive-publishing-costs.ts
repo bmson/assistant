@@ -153,7 +153,12 @@ export function hasLeaveByNoModelDispatchWitness(
   );
 }
 
+export type CommitmentClosureCostPublication = Omit<RecoveryCostPublication, 'kind'> & {
+  kind: 'commitment-closed';
+};
+
 export type ProactivePublishingCostEvidence =
+  | CommitmentClosureCostPublication
   | LeaveByCostPublication
   | ProactiveCostPublication
   | RecoveryCostPublication

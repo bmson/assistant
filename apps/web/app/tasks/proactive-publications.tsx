@@ -61,6 +61,11 @@ export function ProactivePublishingCosts({
           ...publishingCosts.leaveBy,
         },
         {
+          label: 'Completed email follow-ups',
+          summary: 'follow-up closure notice',
+          ...publishingCosts.commitmentClosed,
+        },
+        {
           label: 'Watchdog alerts',
           summary: 'watchdog alert',
           ...publishingCosts.watchdog,
@@ -99,6 +104,12 @@ export function ProactivePublishingCosts({
             {publishingCosts.leaveBy.saved > 0 &&
               ' Leave-by costs cover the alert text only. Maps and phone delivery are excluded.'}
           </p>
+          {publishingCosts.commitmentClosed.saved > 0 ? (
+            <p className="mt-1 text-sm text-muted">
+              Follow-up costs cover the closure notice only. They exclude mail analysis and reply
+              drafting.
+            </p>
+          ) : null}
           {missingKinds.map((kind) => (
             <p key={kind} className="mt-1 text-sm text-muted">
               {kind} publishing cost data is unavailable.

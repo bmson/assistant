@@ -320,7 +320,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
             notices.appendNoticeInTransaction(tx, destination, {
               id: notice.messageId,
               text: notice.text,
-              extraParts: [notice.card],
+              extraParts: [notice.card, notice.costWitness],
               now,
             });
           }

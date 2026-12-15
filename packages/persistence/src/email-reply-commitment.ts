@@ -267,6 +267,12 @@ export function settledReplyNotice(input: SentReplySettlement, now: Date, enable
     key,
     receiptKey: `${key}:${input.binding.commitmentId}`,
     messageId: pulseNoticeMessageId(input.binding.agentId, key),
+    // Only this fixed notice is composed without a model. This says nothing about
+    // extracting the original commitment or drafting the owner's reply.
+    costWitness: {
+      type: 'data-closure-no-model-dispatch',
+      data: { momentKey: key, publishedAtMs: +now },
+    },
     text,
     card: {
       type: 'data-card',

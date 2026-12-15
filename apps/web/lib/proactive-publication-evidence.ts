@@ -1,5 +1,6 @@
 import {
   firestoreBriefingPublicationEvidence,
+  firestoreCommitmentClosureCosts,
   firestoreGeneratedMailCardCostPublications,
   type InstallationStore,
 } from '@assistant/firestore';
@@ -15,7 +16,7 @@ export async function readFirestoreProactivePublicationEvidence(
   surface: 'activity' | 'costs',
 ) {
   const includeEmailCardCosts = surface === 'costs';
-  const [briefings, reminders, pulse, curiosity, applicationResults, emailCards] =
+  const [briefings, reminders, pulse, curiosity, applicationResults, emailCards, closure] =
     await Promise.allSettled([
       firestoreBriefingPublicationEvidence(store, surface === 'activity')(agentId, asOf),
       firestoreReminderCostPublications(store, agentId, asOf),
@@ -23,6 +24,7 @@ export async function readFirestoreProactivePublicationEvidence(
       firestoreCuriosityCostPublications(store, agentId, asOf),
       firestoreApplicationNoticeCostPublications(store, agentId, asOf),
       includeEmailCardCosts ? firestoreGeneratedMailCardCostPublications(store, agentId, asOf) : [],
+      firestoreCommitmentClosureCosts(store)(agentId, asOf),
     ]);
   const missingKinds: string[] = [];
   if (briefings.status === 'rejected') missingKinds.push('Briefings');
@@ -32,11 +34,12 @@ export async function readFirestoreProactivePublicationEvidence(
   if (curiosity.status === 'rejected') missingKinds.push('Curiosity questions');
   if (applicationResults.status === 'rejected')
     missingKinds.push('Application confirmation results');
+  if (closure.status === 'rejected') missingKinds.push('Completed email follow-ups');
   if (emailCards.status === 'rejected') missingKinds.push('Generated email cards');
   return {
     missingKinds,
     publications:
-      missingKinds.length === (includeEmailCardCosts ? 6 : 5)
+      missingKinds.length === (includeEmailCardCosts ? 7 : 6)
         ? null
         : [
             ...(briefings.status === 'fulfilled' ? briefings.value.publications : []),
@@ -44,6 +47,7 @@ export async function readFirestoreProactivePublicationEvidence(
             ...(pulse.status === 'fulfilled' ? pulse.value.publications : []),
             ...(curiosity.status === 'fulfilled' ? curiosity.value : []),
             ...(applicationResults.status === 'fulfilled' ? applicationResults.value : []),
+            ...(closure.status === 'fulfilled' ? closure.value : []),
             ...(emailCards.status === 'fulfilled' ? emailCards.value : []),
           ],
     pulseClaims: pulse.status === 'fulfilled' ? pulse.value.claims : [],
