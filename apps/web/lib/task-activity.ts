@@ -250,6 +250,13 @@ export async function getActivityProactivePublications(asOf: Date) {
             ...counts,
           })) ?? null)
         : null;
+    const morningSuggestionFeedback =
+      evidence.status === 'fulfilled'
+        ? (evidence.value.morningSuggestionFeedback?.map(({ kind, ...counts }) => ({
+            label: proactiveKindLabel(kind),
+            ...counts,
+          })) ?? null)
+        : null;
     const morningPhoneOutcomes =
       evidence.status === 'fulfilled' ? evidence.value.morningPhoneOutcomes : null;
     const weeklyRenewalCandidates =
@@ -275,6 +282,7 @@ export async function getActivityProactivePublications(asOf: Date) {
         deliveries: null,
         publishingCosts: null,
         pulsePhoneOutcomes,
+        morningSuggestionFeedback,
         morningPhoneOutcomes,
         weeklyRenewalCandidates,
         weekdayRenewalCandidates,
@@ -307,6 +315,7 @@ export async function getActivityProactivePublications(asOf: Date) {
       deliveries,
       publishingCosts,
       pulsePhoneOutcomes,
+      morningSuggestionFeedback,
       morningPhoneOutcomes,
       weeklyRenewalCandidates,
       weekdayRenewalCandidates,
@@ -326,6 +335,7 @@ export async function getActivityProactivePublications(asOf: Date) {
       deliveries: null,
       publishingCosts: null,
       pulsePhoneOutcomes: null,
+      morningSuggestionFeedback: null,
       morningPhoneOutcomes: null,
       weeklyRenewalCandidates: null,
       monthlyRenewalCandidates: null,

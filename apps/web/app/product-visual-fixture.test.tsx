@@ -604,6 +604,13 @@ vi.mock('@/lib/task-activity', () => ({
   listTaskActivity: async () => data().activity,
   getActivityProactivePublications: vi.fn(async () => ({
     publishingCosts: null,
+    morningSuggestionFeedback: state.empty
+      ? []
+      : [
+          { label: 'Booking suggestions', saved: 1, dismissed: 1, unknown: 0 },
+          { label: 'Payment reminder suggestions', saved: 2, dismissed: 1, unknown: 1 },
+          { label: 'Booking cancellation suggestions', saved: 1, dismissed: 0, unknown: 0 },
+        ],
     morningPhoneOutcomes: state.empty
       ? { saved: 0, acknowledged: 0, skipped: 0, failed: 0, unknown: 0 }
       : { saved: 3, acknowledged: 1, skipped: 1, failed: 0, unknown: 1 },
@@ -1366,6 +1373,9 @@ it('shows verified grouped closure and weekly capacity holds in Activity', async
     publishingCosts: null,
     pulsePhoneOutcomes: null,
     morningPhoneOutcomes: null,
+    morningSuggestionFeedback: [
+      { label: 'Booking suggestions', saved: 0, dismissed: 0, unknown: 0 },
+    ],
     weeklyRenewalCandidates: { produced: 8, capacityHeld: 1 },
     commitmentClosureCandidates: { produced: 2, held: 1, unresolved: 0 },
     catchUpCandidates: {
@@ -1399,6 +1409,7 @@ it('shows verified grouped closure and weekly capacity holds in Activity', async
   });
   const html = await renderActivityPage();
   expect(html.replaceAll('<!-- -->', '')).toContain('11 candidates · 6 saved in catch-up digests');
+  expect(html).not.toContain('Morning Briefing suggestion dismissals');
   expect(html).toContain('2 held (digest limit)');
   expect(html).toContain('1 held (matching Calendar change)');
   expect(html.replace(/<!-- -->/g, '').replace(/\s+/g, ' ')).toContain(
@@ -1446,6 +1457,7 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
     publishingCosts: null,
     pulsePhoneOutcomes: null,
     morningPhoneOutcomes: null,
+    morningSuggestionFeedback: null,
     weeklyRenewalCandidates: null,
     monthlyRenewalCandidates: null,
     weekdayRenewalCandidates: null,
@@ -1465,6 +1477,7 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
   expect(html).not.toContain('Weekly Review school candidates');
   expect(html).not.toContain('Weekly Reconnect candidates');
   expect(html).toContain('Pulse delivery counts are unavailable.');
+  expect(html).not.toContain('Morning Briefing suggestion dismissals');
   expect(html).toContain('Morning Briefing push results are unavailable.');
   expect(html).not.toContain('0 saved Chat deliveries');
 });
@@ -1655,6 +1668,11 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   expect(text).toContain('Booking suggestions · 1 delivered');
   expect(text).toContain('Payment reminder suggestions · 2 delivered');
   expect(text).toContain('Booking cancellation suggestions · 1 delivered');
+  expect(text).toContain('Morning Briefing suggestion dismissals');
+  expect(text).toContain('Suggestions saved in Morning Briefings in the last 24 hours.');
+  expect(text).toContain('Booking suggestions · 1 saved · 1 dismissed</li>');
+  expect(text).toContain('Payment reminder suggestions · 2 saved · 1 dismissed · 1 unknown');
+  expect(text).toContain('Booking cancellation suggestions · 1 saved · 0 dismissed</li>');
   expect(text).toContain('Email watch suggestions');
   expect(text).toContain('1 acknowledged by Apple Push · 1 skipped at send time · 1 unknown');
   expect(text).toContain('3 produced · 2 delivered in Chat · 1 dismissed');
