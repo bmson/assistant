@@ -299,3 +299,5 @@ G2 uses a generic title for Calendar conflict pushes, including retries from pre
 F6 checks the run, model, case and repeat for each evaluation reservation. The terminal marker binds the exact results file to that run. Older evidence without those fields cannot qualify for a verified comparison.
 
 A1 verifies a delayed cost receipt racing estimated settlement and duplicate retries. The emulator retained one corrected cost event and preserved an unrelated hold.
+
+D4 requires the morning travel card, saved publication and watchdog receipt to name the same message. A receipt copied from the earlier travel warning no longer earns delivery credit.
