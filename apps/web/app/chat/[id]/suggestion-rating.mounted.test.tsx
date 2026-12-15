@@ -5,8 +5,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   decideSuggestionInline,
-  rateMorningSuggestion,
-  readMorningSuggestionRatings,
+  rateSuggestionInline,
+  readSuggestionRatings,
   snoozeSuggestionInline,
 } from '@/app/suggestions/actions';
 import { ChatLog } from './chat-log';
@@ -15,8 +15,8 @@ import { type InlineSuggestionPart, SuggestionCard } from './inline-suggestion';
 vi.mock('@/app/suggestions/actions', () => ({
   decideSuggestionInline: vi.fn(),
   snoozeSuggestionInline: vi.fn(),
-  readMorningSuggestionRatings: vi.fn(),
-  rateMorningSuggestion: vi.fn(),
+  readSuggestionRatings: vi.fn(),
+  rateSuggestionInline: vi.fn(),
 }));
 vi.mock('@/app/cards/actions', () => ({ refreshSavedCardInline: vi.fn() }));
 vi.mock('@/app/tasks/actions', () => ({ cancelTask: vi.fn(), raiseTaskBudgetAndRetry: vi.fn() }));
@@ -44,8 +44,8 @@ const dismissed: InlineSuggestionPart = {
   summary: 'Review a payment?',
   status: 'dismissed',
 };
-const read = vi.mocked(readMorningSuggestionRatings);
-const rate = vi.mocked(rateMorningSuggestion);
+const read = vi.mocked(readSuggestionRatings);
+const rate = vi.mocked(rateSuggestionInline);
 let container: HTMLDivElement;
 let root: Root;
 
@@ -76,6 +76,65 @@ function mount(message = messageId, parts = [part], conversation = conversationI
   );
 }
 
+function mountChat(id: string, parts: unknown[], channelMessageId?: string, role = 'assistant') {
+  return act(async () =>
+    root.render(
+      <ChatLog
+        log={[{ id, role, metadata: { channelMessageId }, parts }] as unknown as UIMessage[]}
+        conversationId={conversationId}
+        busy={false}
+        streaming={false}
+        notificationMode
+        agentTimezone="UTC"
+        renderedNow={new Date('2030-04-01T07:00:00Z')}
+        initialMessageIds={new Set([id])}
+        onSend={vi.fn()}
+        onRunForReal={vi.fn()}
+      />,
+    ),
+  );
+}
+
+it('reads an exact watch channel only, confirms its vote on reopen and keeps dismissal separate', async () => {
+  const message = '00000000-0000-4000-8000-000000000006';
+  const channel = 'watch-suggest:00000000-0000-4000-8000-000000000007';
+  const parts = [{ type: 'text', text: 'One more thing from a watch.' }, dismissed];
+  const watch = { conversationId, messageId: message };
+  const saved = { suggestionId: secondId, verdict: 'not_useful' as const };
+  read
+    .mockResolvedValueOnce([{ suggestionId: secondId, verdict: null }])
+    .mockResolvedValueOnce([saved])
+    .mockResolvedValue([]);
+  rate.mockResolvedValueOnce(saved).mockResolvedValueOnce(null);
+  await mountChat(message, parts);
+  await mountChat(message, parts, 'chat-reply:ordinary');
+  await mountChat(message, parts, channel.slice(0, -1));
+  await mountChat(message, parts, channel, 'user');
+  await mountChat(message, [...parts, part], channel);
+  await mountChat('invalid', parts, channel);
+  expect(read).not.toHaveBeenCalled();
+  expect(container.querySelector('[aria-pressed]')).toBeNull();
+  await mountChat(message, parts, channel);
+  const receipt = container.querySelector('details');
+  if (!receipt) throw new Error('Missing watch decision');
+  receipt.open = true;
+  await act(async () => button('Not useful', receipt).click());
+  expect(rate.mock.calls).toEqual([[{ ...watch, ...saved }]]);
+  expect(button('Not useful').getAttribute('aria-pressed')).toBe('true');
+  await mountChat(message, parts);
+  expect(container.querySelector('[aria-pressed]')).toBeNull();
+  await mountChat(message, parts, channel);
+  expect(button('Not useful').getAttribute('aria-pressed')).toBe('true');
+  await act(async () => button('Useful').click());
+  expect(container.querySelector('[aria-pressed]')).toBeNull();
+  await mountChat(message, parts, 'watch-suggest:00000000-0000-4000-8000-000000000008');
+  expect(read.mock.calls).toEqual([[watch], [watch], [watch]]);
+  expect(container.querySelector('[aria-pressed]')).toBeNull();
+  expect(container.textContent).toContain('Dismissed');
+  expect(decideSuggestionInline).not.toHaveBeenCalled();
+  expect(snoozeSuggestionInline).not.toHaveBeenCalled();
+});
+
 it('reads once for the briefing and lets the owner revise votes independently of decisions and receipts', async () => {
   read.mockResolvedValue([
     { suggestionId, verdict: null },
@@ -83,26 +142,7 @@ it('reads once for the briefing and lets the owner revise votes independently of
   ]);
   rate.mockImplementation(async ({ suggestionId, verdict }) => ({ suggestionId, verdict }));
   const unrelated = { ...part, suggestionId: '00000000-0000-5000-8000-000000000005' };
-  await act(async () =>
-    root.render(
-      <ChatLog
-        log={
-          [
-            { id: messageId, role: 'assistant', parts: [part, dismissed, unrelated] },
-          ] as unknown as UIMessage[]
-        }
-        conversationId={conversationId}
-        busy={false}
-        streaming={false}
-        notificationMode
-        agentTimezone="UTC"
-        renderedNow={new Date('2030-04-01T07:00:00Z')}
-        initialMessageIds={new Set([messageId])}
-        onSend={vi.fn()}
-        onRunForReal={vi.fn()}
-      />,
-    ),
-  );
+  await mountChat(messageId, [part, dismissed, unrelated]);
   expect(read.mock.calls).toEqual([[target]]);
   expect(container.querySelectorAll('[aria-pressed]')).toHaveLength(4);
   const receipt = container.querySelector('details');
@@ -165,9 +205,8 @@ it('hides controls for absent or hidden targets and withdraws them when verifica
 });
 
 it('ignores late reads and writes after moving to another publication or conversation', async () => {
-  const staleRead =
-    Promise.withResolvers<Awaited<ReturnType<typeof readMorningSuggestionRatings>>>();
-  const staleWrite = Promise.withResolvers<Awaited<ReturnType<typeof rateMorningSuggestion>>>();
+  const staleRead = Promise.withResolvers<Awaited<ReturnType<typeof readSuggestionRatings>>>();
+  const staleWrite = Promise.withResolvers<Awaited<ReturnType<typeof rateSuggestionInline>>>();
   read.mockReturnValueOnce(staleRead.promise).mockResolvedValue([{ suggestionId, verdict: null }]);
   rate.mockReturnValueOnce(staleWrite.promise);
   await mount();

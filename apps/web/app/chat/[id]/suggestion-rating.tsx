@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { rateMorningSuggestion, readMorningSuggestionRatings } from '@/app/suggestions/actions';
+import { rateSuggestionInline, readSuggestionRatings } from '@/app/suggestions/actions';
 import { focusRing } from '@/lib/ui';
 import type { InlineSuggestionPart } from './inline-suggestion';
 
@@ -11,10 +11,28 @@ const choices = [
 ] as const;
 type Verdict = (typeof choices)[number][0];
 
+// Ordinary Chat replies also have UUIDs. Avoid a lookup unless the saved channel
+// identifies a watch delivery. The server independently verifies the publication.
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+function watchCandidate(
+  messageId: string,
+  channel: string | undefined,
+  parts: InlineSuggestionPart[],
+) {
+  return (
+    uuid.test(messageId) &&
+    channel?.startsWith('watch-suggest:') &&
+    uuid.test(channel.slice('watch-suggest:'.length)) &&
+    parts.length === 1 &&
+    uuid.test(parts[0]?.suggestionId ?? '')
+  );
+}
+
 // The keyed parent owns this state across decisions, including the switch to a collapsed receipt.
-export function useMorningSuggestionRatings(
+export function useSuggestionRatings(
   conversationId: string | undefined,
   messageId: string | undefined,
+  channelMessageId: string | undefined,
   parts: InlineSuggestionPart[],
 ) {
   const [votes, setVotes] = useState(() => new Map<string, Verdict | null>());
@@ -24,19 +42,22 @@ export function useMorningSuggestionRatings(
   const [failed, setFailed] = useState<string | null>(null);
   const writing = useRef(false);
 
+  const eligible =
+    messageId &&
+    (messageId.startsWith('briefing:') || watchCandidate(messageId, channelMessageId, parts));
   const load = useCallback(async () => {
-    if (!conversationId || !messageId?.startsWith('briefing:') || reading.current) return;
+    if (!conversationId || !messageId || !eligible || reading.current) return;
     reading.current = true;
     setReadFailed(false);
     try {
-      const rows = await readMorningSuggestionRatings({ conversationId, messageId });
+      const rows = await readSuggestionRatings({ conversationId, messageId });
       setVotes(new Map(rows.map(({ suggestionId, verdict }) => [suggestionId, verdict])));
     } catch {
       setReadFailed(true);
     } finally {
       reading.current = false;
     }
-  }, [conversationId, messageId]);
+  }, [conversationId, messageId, eligible]);
 
   useEffect(() => {
     void load();
@@ -54,7 +75,7 @@ export function useMorningSuggestionRatings(
     setSaving(suggestionId);
     setFailed(null);
     try {
-      const saved = await rateMorningSuggestion({
+      const saved = await rateSuggestionInline({
         conversationId,
         messageId,
         suggestionId,

@@ -5,6 +5,7 @@ import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import {
   FirestoreMorningSuggestionRatingRepository,
   FirestoreSuggestionDecisionRepository,
+  FirestoreWatchSuggestionRatingRepository,
 } from '@assistant/firestore';
 import { suggestionUuid } from '@assistant/persistence';
 import { revalidatePath } from 'next/cache';
@@ -59,20 +60,25 @@ export async function snoozeSuggestionInline(
     : { ok: false, error: result.reason };
 }
 
-const morningMessage = z.strictObject({
-  conversationId: z.string().regex(suggestionUuid),
+const ratingTarget = z.strictObject({
+  // A watch without its original Chat can use the deterministic Notifications conversation.
+  conversationId: z
+    .string()
+    .refine((id) => suggestionUuid.test(id) || /^watch-notifications:[a-f0-9]{64}$/u.test(id)),
   messageId: z
     .string()
     .refine(
-      (id) => id.startsWith('briefing:') && suggestionUuid.test(id.slice('briefing:'.length)),
+      (id) =>
+        suggestionUuid.test(id) ||
+        (id.startsWith('briefing:') && suggestionUuid.test(id.slice('briefing:'.length))),
     ),
 });
-const morningVote = morningMessage.extend({
+const ratingChoice = ratingTarget.extend({
   suggestionId: z.string().regex(suggestionUuid),
   verdict: z.enum(['useful', 'not_useful']),
 });
 
-function morningRatings() {
+function suggestionRatings(messageId: string) {
   const config = loadConfig();
   if (
     config.PERSISTENCE_DRIVER !== 'firestore' ||
@@ -82,23 +88,23 @@ function morningRatings() {
     return null;
   if (validateAgentPersistenceConfig(config).length)
     throw new Error('Suggestion ratings unavailable');
-  return new FirestoreMorningSuggestionRatingRepository(
-    getFirestoreInstallationStore(),
-    config.FIRESTORE_AGENT_ID,
-  );
+  const Repository = messageId.startsWith('briefing:')
+    ? FirestoreMorningSuggestionRatingRepository
+    : FirestoreWatchSuggestionRatingRepository;
+  return new Repository(getFirestoreInstallationStore(), config.FIRESTORE_AGENT_ID);
 }
 
-export async function readMorningSuggestionRatings(target: z.infer<typeof morningMessage>) {
+export async function readSuggestionRatings(target: z.infer<typeof ratingTarget>) {
   await requireOwner();
-  const parsed = morningMessage.safeParse(target);
+  const parsed = ratingTarget.safeParse(target);
   if (!parsed.success) return [];
-  return morningRatings()?.read(parsed.data) ?? [];
+  return suggestionRatings(parsed.data.messageId)?.read(parsed.data) ?? [];
 }
 
 // A rating records only the owner's opinion. It never goes through the decision dispatcher.
-export async function rateMorningSuggestion(choice: z.infer<typeof morningVote>) {
+export async function rateSuggestionInline(choice: z.infer<typeof ratingChoice>) {
   await requireOwner();
-  const parsed = morningVote.safeParse(choice);
+  const parsed = ratingChoice.safeParse(choice);
   if (!parsed.success) return null;
-  return morningRatings()?.rate(parsed.data) ?? null;
+  return suggestionRatings(parsed.data.messageId)?.rate(parsed.data) ?? null;
 }

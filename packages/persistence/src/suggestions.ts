@@ -15,17 +15,20 @@ export function isMorningSuggestionKind(kind: unknown): kind is MorningSuggestio
   return morningSuggestionKinds.some((candidate) => candidate === kind);
 }
 
-export type MorningSuggestionRatingTarget = { conversationId: string; messageId: string };
-export type MorningSuggestionVote = { suggestionId: string; verdict: PulseCardVerdict };
-export type MorningSuggestionRating = { suggestionId: string; verdict: PulseCardVerdict | null };
+export type SuggestionRatingTarget = { conversationId: string; messageId: string };
+export type SuggestionVote = { suggestionId: string; verdict: PulseCardVerdict };
+export type SuggestionRating = { suggestionId: string; verdict: PulseCardVerdict | null };
 
 /** An opinion on a saved proposal never accepts, snoozes, or dismisses it. */
-export interface MorningSuggestionRatingRepository {
-  read(target: MorningSuggestionRatingTarget): Promise<MorningSuggestionRating[]>;
-  rate(
-    choice: MorningSuggestionRatingTarget & MorningSuggestionVote,
-  ): Promise<MorningSuggestionVote | null>;
+export interface SuggestionRatingRepository {
+  read(target: SuggestionRatingTarget): Promise<SuggestionRating[]>;
+  rate(choice: SuggestionRatingTarget & SuggestionVote): Promise<SuggestionVote | null>;
 }
+
+export type MorningSuggestionRatingTarget = SuggestionRatingTarget;
+export type MorningSuggestionVote = SuggestionVote;
+export type MorningSuggestionRating = SuggestionRating;
+export type MorningSuggestionRatingRepository = SuggestionRatingRepository;
 
 export interface BookingCancellationBinding {
   /** Exact provider event selected from the owner's primary calendar. */

@@ -7,12 +7,12 @@ import { decideSuggestionInline, snoozeSuggestionInline } from '@/app/suggestion
 import { focusRing } from '@/lib/ui';
 import { ActionButton } from '@/lib/ui-client';
 import { DecisionActions, DecisionCard, DecisionReceipt, DecisionReceipts } from './decision-card';
-import { useMorningSuggestionRatings } from './morning-suggestion-rating';
 import {
   SuggestionContextContent,
   suggestionContext,
   suggestionWakeLabel,
 } from './suggestion-context';
+import { useSuggestionRatings } from './suggestion-rating';
 
 import {
   acceptedSuggestionLabel,
@@ -53,6 +53,7 @@ interface SuggestionCardProps {
   timeZone?: string;
   conversationId?: string;
   messageId?: string;
+  channelMessageId?: string;
 }
 
 export function SuggestionCard(props: SuggestionCardProps) {
@@ -61,13 +62,20 @@ export function SuggestionCard(props: SuggestionCardProps) {
   const key = JSON.stringify([
     props.conversationId,
     props.messageId,
+    props.channelMessageId,
     props.parts.map((part) => part.suggestionId),
   ]);
   return <SuggestionCardBody key={key} {...props} />;
 }
 
-function SuggestionCardBody({ parts, timeZone, conversationId, messageId }: SuggestionCardProps) {
-  const ratings = useMorningSuggestionRatings(conversationId, messageId, parts);
+function SuggestionCardBody({
+  parts,
+  timeZone,
+  conversationId,
+  messageId,
+  channelMessageId,
+}: SuggestionCardProps) {
+  const ratings = useSuggestionRatings(conversationId, messageId, channelMessageId, parts);
   const [resolved, setResolved] = useState<Record<string, SuggestionResolution>>({});
   const [taskIds, setTaskIds] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
