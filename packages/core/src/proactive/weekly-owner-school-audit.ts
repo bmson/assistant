@@ -63,13 +63,17 @@ export function reduceOwnerSchoolWeek(
     }
     const dispositions = observed.filter(({ verdict }) => verdict !== 'attempt');
     const attempts = observed.filter(({ verdict }) => verdict === 'attempt');
+    const completes = (
+      attempt: (typeof attempts)[number],
+      disposition: (typeof dispositions)[number],
+    ) => disposition.attempt === attempt.attempt && disposition.at >= attempt.at;
     const fullyWitnessed = (phase: 'morning' | 'evening') => {
       const begun = attempts.filter((entry) => entry.phase === phase);
       const completed = dispositions.filter((entry) => entry.phase === phase);
       return (
         begun.length > 0 &&
-        begun.every((attempt) => completed.some((entry) => entry.attempt === attempt.attempt)) &&
-        completed.every((entry) => begun.some((attempt) => entry.attempt === attempt.attempt))
+        begun.every((attempt) => completed.some((entry) => completes(attempt, entry))) &&
+        completed.every((entry) => begun.some((attempt) => completes(attempt, entry)))
       );
     };
     const both = fullyWitnessed('morning') && fullyWitnessed('evening');
