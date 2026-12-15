@@ -82,6 +82,7 @@ import {
   securityIncidentIdentity,
   securityIncidentMailboxHash,
   sentReplyResolution,
+  settledReplyCandidate,
   settledReplyNotice,
   vehicleServiceFromMail,
 } from '@assistant/persistence';
@@ -309,19 +310,24 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
         const disabled =
           preferenceOwned &&
           isPulseKindDisabled('commitment-closed', false, prefs.get('disabledPulseKinds'));
-        const notice = preferenceOwned ? settledReplyNotice(input, now, true) : null;
+        const notice = preferenceOwned && !disabled ? settledReplyNotice(input, now, true) : null;
+        const held = disabled ? settledReplyCandidate(input, now, false) : null;
+        if (held && !held.score) {
+          const group = await tx.get(
+            this.store.doc('commitmentDigestMentions', momentReceiptId(agentId, held.key)),
+          );
+          if (!group.exists)
+            closureActivityHold = {
+              groupKey: held.key,
+              observedAt: now,
+              generation: input.expectedPrivacyGeneration,
+            };
+        }
         if (notice) {
           const group = await tx.get(
             this.store.doc('commitmentDigestMentions', momentReceiptId(agentId, notice.key)),
           );
-          if (disabled && !group.exists) {
-            closureActivityHold = {
-              groupKey: notice.key,
-              observedAt: now,
-              generation: input.expectedPrivacyGeneration,
-            };
-          }
-          if (!disabled && !group.exists) {
+          if (!group.exists) {
             const notices = new FirestoreOwnerNoticeRepository(this.store, agentId);
             const destination = await notices.prepareNoticeInTransaction(
               tx,
@@ -338,7 +344,7 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
           const deliveredKeys = group.exists
             ? [notice.receiptKey]
             : [notice.key, notice.receiptKey];
-          for (const momentKey of disabled ? [] : deliveredKeys) {
+          for (const momentKey of deliveredKeys) {
             const id = momentReceiptId(agentId, momentKey);
             tx.create(
               this.store.doc('commitmentDigestMentions', id),

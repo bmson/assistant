@@ -1415,6 +1415,7 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
     weeklyOnCallCandidates: null,
     weeklySchoolCandidates: null,
     weeklyReconnectCandidates: null,
+    commitmentClosureCandidates: null,
   });
   const html = await renderActivityPage();
   expect(html).not.toContain('Sunday renewal candidates');

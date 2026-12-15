@@ -286,24 +286,29 @@ async function readCommitmentClosureCandidates(
       .collection('commitments')
       .where('closureActivityHold.observedAt', '>=', start)
       .where('closureActivityHold.observedAt', '<', asOf)
-      .select('id', 'agentId', 'status', 'closureActivityHold')
+      .select('id', 'agentId', 'status', 'resolvedAt', 'closureActivityHold')
       .limit(pulseDeliveryReadLimit + 1),
   );
   if (holds.size > pulseDeliveryReadLimit) return null;
   const groups = new Map<string, 'held' | 'saved' | 'unresolved'>();
   for (const doc of holds.docs) {
+    if (doc.get('agentId') !== agentId) continue;
     const id = doc.get('id');
     const hold = doc.get('closureActivityHold');
+    if (hold?.generation !== generation && typeof hold?.generation === 'string') continue;
+    // Don't report only the saved groups when a current owner's hold cannot be verified.
     if (
-      typeof id === 'string' &&
-      doc.id === documentKey(id) &&
-      doc.get('agentId') === agentId &&
-      doc.get('status') === 'resolved' &&
-      typeof hold?.groupKey === 'string' &&
-      isCommitmentClosedGroup(hold.groupKey) &&
-      hold.generation === generation
+      typeof id !== 'string' ||
+      !id ||
+      doc.id !== documentKey(id) ||
+      doc.get('status') !== 'resolved' ||
+      !doc.get('resolvedAt')?.isEqual(hold?.observedAt) ||
+      typeof hold?.groupKey !== 'string' ||
+      !isCommitmentClosedGroup(hold.groupKey) ||
+      hold.generation !== generation
     )
-      groups.set(hold.groupKey, 'held');
+      return null;
+    groups.set(hold.groupKey, 'held');
   }
   for (const record of records) {
     const { momentKey } = record.claim;

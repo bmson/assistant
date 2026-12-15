@@ -234,7 +234,7 @@ export function sentReplyResolution(input: SentReplySettlement, now: Date) {
  * Several matching obligations from one sent response share one quiet message. Each original
  * commitment keeps its own digest receipt. No mailbox text or participant identifier enters it.
  */
-export function settledReplyNotice(input: SentReplySettlement, now: Date, enabled: boolean) {
+export function settledReplyCandidate(input: SentReplySettlement, now: Date, enabled: boolean) {
   const at = input.closureNoticeSentAt?.getTime();
   if (
     at === undefined ||
@@ -249,7 +249,6 @@ export function settledReplyNotice(input: SentReplySettlement, now: Date, enable
     novelty: 1,
     preference: enabled ? 1 : 0,
   });
-  if (!score) return null;
   const group = createHash('sha256')
     .update(
       JSON.stringify([
@@ -261,7 +260,13 @@ export function settledReplyNotice(input: SentReplySettlement, now: Date, enable
       ]),
     )
     .digest('hex');
-  const key = `commitment-closed:${group}`;
+  return { key: `commitment-closed:${group}`, score };
+}
+
+export function settledReplyNotice(input: SentReplySettlement, now: Date, enabled: boolean) {
+  const candidate = settledReplyCandidate(input, now, enabled);
+  if (!candidate?.score) return null;
+  const { key } = candidate;
   const text = 'Your sent reply closed the matching tracked email work.';
   return {
     key,

@@ -354,6 +354,28 @@ async function installation(driver: 'postgres' | 'firestore', withWatches = fals
         return (await firestoreCommitmentClosurePublicationEvidence(store, true)(agentId, asOf))
           .candidates;
       },
+      async checkDamagedClosureHold(asOf: Date) {
+        if (!store) throw new Error('Requires Firestore');
+        const records = await store
+          .collection('commitments')
+          .where('closureActivityHold.observedAt', '<', asOf)
+          .get();
+        expect(records.size).toBe(2);
+        const doc = records.docs[0];
+        if (!doc) throw new Error('Missing held group');
+        const { ref } = doc;
+        await ref.update({ 'closureActivityHold.groupKey': 'invalid' });
+        try {
+          const view = await firestoreCommitmentClosurePublicationEvidence(store, true)(
+            owner.id,
+            asOf,
+          );
+          expect(view.candidates).toBeNull();
+          expect(view.publications).toHaveLength(1);
+        } finally {
+          await ref.update({ closureActivityHold: doc.get('closureActivityHold') });
+        }
+      },
       async disableClosureNotice() {
         if (!store) throw new Error('Requires a Firestore installation');
         await createSettingsFacade(
@@ -672,6 +694,7 @@ describe('C3 through the scheduled Gmail intake handler', () => {
             const quietAsOf = new Date(observedAt + 1);
             expect(await worker.sweep()).toMatchObject({ status: 200 });
             expect(await worker.closed()).toHaveLength(4);
+            await worker.checkDamagedClosureHold(quietAsOf);
             expect(await worker.closureCandidates(quietAsOf)).toEqual({
               produced: 2,
               held: 1,
