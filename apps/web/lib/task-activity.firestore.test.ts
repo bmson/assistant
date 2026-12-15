@@ -12,6 +12,7 @@ import {
   briefingCostReadLimit,
   catchUpCandidateWitness,
   momentReceiptId,
+  pulseDeliveryReadLimit,
 } from '@assistant/persistence';
 import { Timestamp } from '@google-cloud/firestore';
 import { NextRequest } from 'next/server';
@@ -195,6 +196,17 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
       expect(partial.pulseClaims).toEqual([pulse]);
       expect(partial.missingKinds).toContain('Morning cards');
       expect(partial.publications).not.toBeNull();
+      const full = Array.from({ length: pulseDeliveryReadLimit }, (_, index) => ({
+        ...saved,
+        momentKey: `ship-day-${index}`,
+      }));
+      morning.mockResolvedValueOnce(full.slice(1)).mockResolvedValueOnce(full);
+      const atLimit = await read(store, agentId, asOf, 'costs');
+      expect(atLimit.pulseClaims).toHaveLength(pulseDeliveryReadLimit);
+      const overflow = await read(store, agentId, asOf, 'costs');
+      expect(overflow.pulseClaims).toEqual([pulse]);
+      expect(overflow.missingKinds).toContain('Morning cards');
+      expect(overflow.publications).toEqual(costs.publications);
     } finally {
       reader.mockRestore();
     }

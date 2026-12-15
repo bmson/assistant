@@ -10,6 +10,8 @@ import { firestoreCuriosityCostPublications } from '@assistant/firestore/curiosi
 import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
 import { firestoreReminderCostPublications } from '@assistant/firestore/reminder-cost-publications';
 
+import { pulseDeliveryReadLimit, savedScheduledCardClaims } from '@assistant/persistence';
+
 export async function readFirestoreProactivePublicationEvidence(
   store: InstallationStore,
   agentId: string,
@@ -38,11 +40,8 @@ export async function readFirestoreProactivePublicationEvidence(
     missingKinds.push('Application confirmation results');
   if (closure.status === 'rejected') missingKinds.push('Completed email follow-ups');
   if (emailCards.status === 'rejected') missingKinds.push('Generated email cards');
-  const allPublicationsMissing = missingKinds.length === (includeEmailCardCosts ? 7 : 6);
-  if (morning.status === 'rejected') missingKinds.push('Morning cards');
-  return {
-    missingKinds,
-    publications: allPublicationsMissing
+  const publications =
+    missingKinds.length === (includeEmailCardCosts ? 7 : 6)
       ? null
       : [
           ...(briefings.status === 'fulfilled' ? briefings.value.publications : []),
@@ -52,11 +51,22 @@ export async function readFirestoreProactivePublicationEvidence(
           ...(applicationResults.status === 'fulfilled' ? applicationResults.value : []),
           ...(closure.status === 'fulfilled' ? closure.value.publications : []),
           ...(emailCards.status === 'fulfilled' ? emailCards.value : []),
-        ],
-    pulseClaims: [
-      ...(pulse.status === 'fulfilled' ? pulse.value.claims : []),
-      ...(morning.status === 'fulfilled' ? morning.value : []),
-    ],
+        ];
+  const pulseClaims = pulse.status === 'fulfilled' ? pulse.value.claims : [];
+  // The cost view bounds the whole cohort before deduplication. Omit a failed
+  // or oversized supplement in full so it cannot hide standalone publications.
+  const missingMorning =
+    morning.status === 'rejected' ||
+    (morning.value.length > 0 &&
+      pulseClaims.length +
+        morning.value.length +
+        savedScheduledCardClaims(publications ?? []).length >
+        pulseDeliveryReadLimit);
+  if (missingMorning) missingKinds.push('Morning cards');
+  return {
+    missingKinds,
+    publications,
+    pulseClaims: missingMorning ? pulseClaims : [...pulseClaims, ...morning.value],
     commitmentClosureCandidates: closure.status === 'fulfilled' ? closure.value.candidates : null,
     weeklyRenewalCandidates:
       briefings.status === 'fulfilled' ? briefings.value.weeklyRenewalCandidates : null,
