@@ -251,7 +251,7 @@ describe('push navigation identity', () => {
     );
   });
 
-  it('keeps a conflict push out of APNs storage and expires a retry at overlap start', async () => {
+  it('uses a generic conflict push title for new alerts and retries until overlap start', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const now = Date.parse('2027-02-10T15:00:00Z');
@@ -260,8 +260,9 @@ describe('push navigation identity', () => {
       const { deps: base, send, rows } = channel();
       const deps = { ...base, admitAmbientSleepWindow: async () => ({ deliver: true }) };
       const agentId = '00000000-0000-4000-8000-000000000004';
-      deps.owner = async () => ({ id: agentId, name: 'Fixture Owner' });
-      const cardId = 'calendar-conflict:' + 'a'.repeat(64);
+      const privateOwnerName = 'Fictional Owner Q7';
+      deps.owner = async () => ({ id: agentId, name: privateOwnerName });
+      const cardId = `calendar-conflict:${'a'.repeat(64)}`;
       const messageId = pulseNoticeMessageId(agentId, cardId);
       const input = {
         urgency: 'ambient' as const,
@@ -276,24 +277,57 @@ describe('push navigation identity', () => {
           calendarConflict: { cardId, cutoffAt },
         },
       };
-      send.mockResolvedValueOnce({
-        ok: false,
+      const retryableRejection = {
+        ok: false as const,
         status: 503,
         unregistered: false,
         reason: 'FixtureBusy',
-      });
+      };
+      const data = {
+        route: 'chat',
+        agentId,
+        conversationId,
+        messageId,
+        messageKind: 'pulse-review',
+      };
+      const payload = {
+        title: 'Assistant',
+        body: input.text,
+        category: 'ASSISTANT_PULSE_REVIEW',
+        data,
+        urgency: 'ambient',
+        calendarConflictCutoffAt: cutoffAt,
+      };
+      const request = {
+        title: payload.title,
+        body: payload.body,
+        category: payload.category,
+        data,
+        token: 'synthetic',
+        environment: 'sandbox',
+        retryBeforeDispatch: false,
+        expiresAt: 0,
+      };
+
+      send.mockResolvedValueOnce(retryableRejection);
       await notifyOwnerByPush(deps, input);
-      expect(send).toHaveBeenCalledWith(
-        expect.objectContaining({
-          category: 'ASSISTANT_PULSE_REVIEW',
-          expiresAt: 0,
-          data: { route: 'chat', agentId, conversationId, messageId, messageKind: 'pulse-review' },
-        }),
-      );
+      expect(send).toHaveBeenNthCalledWith(1, request);
+      const [saved] = rows;
+      if (!saved) throw new Error('Missing conflict push outbox leg');
+      const [key, row] = saved;
+      expect(row.payload).toEqual(payload);
+
+      // Simulate an existing retry row written before titles were made generic.
+      rows.set(key, { ...row, payload: { ...payload, title: privateOwnerName } });
+      send.mockResolvedValueOnce(retryableRejection);
+      vi.setSystemTime(now + 30_000);
+      expect(await drainPushNotificationOutbox(deps)).toBe(1);
+      expect(send).toHaveBeenNthCalledWith(2, request);
+
       vi.setSystemTime(cutoffAt);
       expect(await drainPushNotificationOutbox(deps)).toBe(1);
-      expect([...rows.values()][0]).toMatchObject({ status: 'skipped', retryable: false });
-      expect(send).toHaveBeenCalledTimes(1);
+      expect(rows.get(key)).toMatchObject({ status: 'skipped', retryable: false });
+      expect(send).toHaveBeenCalledTimes(2);
       expect((await notifyOwnerByPush(deps, input)).legs).toEqual([
         {
           channel: 'push',
@@ -301,7 +335,7 @@ describe('push navigation identity', () => {
           reason: 'calendar-conflict-target-invalid-or-expired',
         },
       ]);
-      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }

@@ -378,7 +378,8 @@ async function sendPushOutboxLeg(
       ...(ambient ? { retryBeforeDispatch: false } : {}),
       token: device.token,
       environment: device.environment,
-      title: privateNotice ? 'Assistant' : alert.title,
+      // Older Calendar conflict rows may still carry the owner's name.
+      title: privateNotice || conflictCutoff !== undefined ? 'Assistant' : alert.title,
       body: healthCanary ? HEALTH_CANARY_PUSH_TEXT : watchdog ? WATCHDOG_BODY : alert.body,
       category: privateNotice ? UPDATE_CATEGORY : omitSnooze ? COMMITMENT_CATEGORY : alert.category,
       // The outbox owns retries so each attempt uses a fresh policy decision.
@@ -677,7 +678,7 @@ export async function notifyOwnerByPush(
         input.text,
       ),
     {
-      title: answerReady || leaveTrip || privateNotice ? 'Assistant' : agent.name,
+      title: answerReady || leaveTrip || privateNotice || conflict ? 'Assistant' : agent.name,
       body: healthCanary
         ? HEALTH_CANARY_PUSH_TEXT
         : watchdog
