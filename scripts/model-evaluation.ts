@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type {
   CostAttemptMetadata,
@@ -950,7 +951,15 @@ type ReservationEvidenceReceipt = {
   missing: string[];
   truncated: boolean;
 };
+interface EvaluationOutcomeBinding {
+  runId: string;
+  model: string;
+  case: string;
+  repeat: number;
+}
+
 export type EvaluationReservationReceipt = {
+  outcome?: EvaluationOutcomeBinding;
   reservationId: string | null;
   estimatedUsd: number | null;
   status: 'held' | 'dispatching' | 'unknown' | 'reconciled' | 'released_ceiling' | 'missing';
@@ -1141,7 +1150,12 @@ export class EvaluationLedger implements CostRepository {
   readonly entries: { usd: number; basis: string }[] = [];
   /** Effective router modes for every provider dispatch, including failed calls. */
   readonly reasoningAttempts: CostAttemptMetadata['reasoning'][] = [];
+  private readonly outcomeContext = new AsyncLocalStorage<Readonly<EvaluationOutcomeBinding>>();
   private reservationIds: string[] = [];
+
+  withOutcome<T>(outcome: EvaluationOutcomeBinding, evaluate: () => T): T {
+    return this.outcomeContext.run({ ...outcome }, evaluate);
+  }
   private holds = new Map<string, number>();
   private attempts = new Map<string, CostAttemptMetadata>();
   private reservationArchive = new Map<string, StoredReservationReceipt>();
@@ -1258,7 +1272,9 @@ export class EvaluationLedger implements CostRepository {
     this.holds.set(reservationId, input.estimatedUsd);
     this.reservationIds.push(reservationId);
     if (this.reservationArchive.size < MAX_ARCHIVED_RESERVATIONS) {
+      const outcome = this.outcomeContext.getStore();
       this.reservationArchive.set(reservationId, {
+        ...(outcome ? { outcome: { ...outcome } } : {}),
         reservationId,
         estimatedUsd: input.estimatedUsd,
         status: 'held',

@@ -30,6 +30,7 @@ const corpus = z
   .min(1)
   .max(100);
 const metadata = z.object({
+  runId: z.uuid(),
   mode: z.literal('live'),
   status: z.literal('prepared'),
   startedAt: z.iso.datetime(),
@@ -68,6 +69,12 @@ const receipt = z
     missing: empty,
     truncated: z.literal(false),
     complete: z.literal(true),
+    outcome: z.object({
+      runId: z.uuid(),
+      model: label,
+      case: label,
+      repeat: z.number().int().positive(),
+    }),
     reservationId: label,
     status: z.literal('reconciled'),
     reconciledUsd: usd,
@@ -152,6 +159,8 @@ const results = metadata.extend({
   ),
 });
 const completion = z.object({
+  runId: z.uuid(),
+  resultsSha256: digest,
   status: z.literal('complete'),
   completedAt: z.iso.datetime(),
   accountingReceiptCoverageComplete: z.literal(true),
@@ -165,20 +174,24 @@ function requireEvidence(condition: unknown, message: string): asserts condition
 
 async function readRun(directory: string) {
   const read = (path: string) => readFile(resolve(directory, path), 'utf8');
-  const [planText, resultsText, completionText, corpusText, catalogText] = await Promise.all([
+  const [planText, resultsBytes, completionText, corpusText, catalogText] = await Promise.all([
     read('run.json'),
-    read('results.json'),
+    readFile(resolve(directory, 'results.json')),
     read('completion.json'),
     read('corpus.json'),
     read('catalog.json'),
   ]);
   const run = metadata.parse(JSON.parse(planText));
-  const result = results.parse(JSON.parse(resultsText));
+  const result = results.parse(JSON.parse(resultsBytes.toString('utf8')));
   const terminal = completion.parse(JSON.parse(completionText));
-  const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+  const sha256 = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
   requireEvidence(
     isDeepStrictEqual(run, metadata.parse(result)),
     'Result metadata differs from run plan',
+  );
+  requireEvidence(
+    terminal.runId === run.runId && terminal.resultsSha256 === sha256(resultsBytes),
+    'Invalid completion binding to run and exact results bytes',
   );
   requireEvidence(
     run.corpusSha256 === sha256(corpusText) && run.catalogSha256 === sha256(catalogText),
@@ -244,6 +257,13 @@ async function readRun(directory: string) {
 
     const entries = row.accountingReceipts.receipts.map((item, index) => {
       const { attempt, evidence } = item;
+      requireEvidence(
+        item.outcome.runId === run.runId &&
+          item.outcome.model === row.model &&
+          item.outcome.case === row.case &&
+          item.outcome.repeat === row.repeat,
+        'Invalid settled attempt outcome binding',
+      );
       const request = JSON.stringify([evidence.provider, evidence.endpoint, evidence.requestId]);
       const reported = evidence.basis === 'provider_reported';
       requireEvidence(
@@ -299,8 +319,15 @@ async function readRun(directory: string) {
       ),
     'Run ledger does not reconcile to attributed attempts',
   );
-  const { models, startedAt: _startedAt, ...match } = run;
-  return { match, models, cases: expectedCases, rows: result.results, requests: [...seenRequests] };
+  const { runId, models, startedAt: _startedAt, ...match } = run;
+  return {
+    runId,
+    match,
+    models,
+    cases: expectedCases,
+    rows: result.results,
+    requests: [...seenRequests],
+  };
 }
 
 export async function compareModelEvaluationDirectories(directories: readonly string[]) {
@@ -314,6 +341,10 @@ export async function compareModelEvaluationDirectories(directories: readonly st
     'Runs must match corpus, catalog, source and settings',
   );
   const runs = [first, ...rest];
+  requireEvidence(
+    new Set(runs.map((run) => run.runId)).size === runs.length,
+    'Duplicate evaluation run ID',
+  );
   const models = runs.flatMap((run) => run.models);
   requireEvidence(
     models.length >= 2 && new Set(models).size === models.length,
