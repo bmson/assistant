@@ -29,6 +29,7 @@ import {
   firestoreBriefingCostPublications,
   firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
+  firestoreSavedRankedMorningClaims,
 } from '@assistant/firestore';
 import {
   DAILY_BRIEFING,
@@ -96,10 +97,16 @@ async function checkOrdinaryBirthdayFeedback(
   const readClaims = firestoreSavedPulseDeliveryClaims(store);
   const readPublications = firestoreBriefingCostPublications(store);
   const checkAttribution = async (state: 'verified' | 'invalid-row' | 'invalid-message') => {
-    const [claims, publications] = await Promise.all([
+    const [claims, publications, morning] = await Promise.all([
       readClaims(agentId, asOf),
       readPublications(agentId, asOf),
+      firestoreSavedRankedMorningClaims(store)(agentId, asOf),
     ]);
+    for (const { kind } of rows) {
+      expect(morning.filter((claim) => claim.kind === kind)).toEqual(
+        claims.filter((claim) => claim.kind === kind),
+      );
+    }
     const parents = publications.filter((publication) => publication.messageId === saved.id);
     const keys = parents.flatMap((parent) => parent.verifiedMorningKeys ?? []);
     if (state !== 'verified') {
@@ -119,7 +126,7 @@ async function checkOrdinaryBirthdayFeedback(
     expect(claims.filter(({ momentKey }) => momentKey === row.cardId)).toEqual([
       { kind, momentKey: row.cardId, hasSavedNotice: true },
     ]);
-    const costs = proactivePublishingCostsView(claims, parents);
+    const costs = proactivePublishingCostsView(morning, parents);
     expect(costs.briefing.saved).toBe(1);
     expect(costs.byKind).toContainEqual({ label, saved: 1, shared: 1, unknown: 0 });
   };
