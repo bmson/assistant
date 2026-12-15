@@ -102,6 +102,7 @@ export function weeklyRenewalMomentKey(
 
 export const weeklyRenewalRatingKind = 'weekly-renewal-reminder';
 export const weeklyRenewalSectionLimit = 7;
+export const weeklyBirthdayShippingSectionLimit = 6;
 export const weeklyRenewalSectionTitle = 'Renewing in three days';
 export const vehicleServiceKind = 'vehicle-service';
 
@@ -115,10 +116,17 @@ export function weeklyReviewPublicationWitness(
   occurrenceId: string,
   renewalKeys: readonly string[],
   renewalCandidates?: { messageId: string; produced: number },
+  birthdayShippingCandidates?: { messageId: string; produced: number },
 ) {
   return {
     type: weeklyReviewPublicationPart,
-    data: { taskId, occurrenceId, renewalKeys, ...(renewalCandidates && { renewalCandidates }) },
+    data: {
+      taskId,
+      occurrenceId,
+      renewalKeys,
+      ...(renewalCandidates && { renewalCandidates }),
+      ...(birthdayShippingCandidates && { birthdayShippingCandidates }),
+    },
   };
 }
 
@@ -213,17 +221,48 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
     keys.length === Math.min(produced, weeklyRenewalSectionLimit)
       ? { messageId: candidate.messageId as string, produced, capacityHeld: produced - keys.length }
       : undefined;
+  const shipping = lead ? undefined : witness?.birthdayShippingCandidates;
+  const shippingSections = shipping
+    ? card.sections.filter(
+        (section: { title?: string } | null) => section?.title === 'Birthday shipping',
+      )
+    : [];
+  const shippingSection = shippingSections[0];
+  const selectedShipping =
+    shippingSections.length === 1 &&
+    shippingSection?.type === 'upcoming' &&
+    Array.isArray(shippingSection.items)
+      ? shippingSection.items.length
+      : 0;
+  const birthdayShippingCandidates =
+    typeof shipping?.messageId === 'string' &&
+    shipping.messageId &&
+    typeof shipping.produced === 'number' &&
+    Number.isSafeInteger(shipping.produced) &&
+    selectedShipping > 0 &&
+    selectedShipping === Math.min(shipping.produced, weeklyBirthdayShippingSectionLimit)
+      ? {
+          messageId: shipping.messageId,
+          produced: shipping.produced,
+          capacityHeld: shipping.produced - selectedShipping,
+        }
+      : undefined;
   return {
     kind: lead ? ('weekly-renewal-lead' as const) : ('weekly-review' as const),
     publicationKey,
     scheduleId: payload.scheduleId,
     renewalKeys: keys,
     ...(renewalCandidates && { renewalCandidates }),
+    ...(birthdayShippingCandidates && { birthdayShippingCandidates }),
   };
 }
 
 const weeklyLogisticsSections = {
-  'weekly-birthday-shipping': { title: 'Birthday shipping', type: 'upcoming', limit: 6 },
+  'weekly-birthday-shipping': {
+    title: 'Birthday shipping',
+    type: 'upcoming',
+    limit: weeklyBirthdayShippingSectionLimit,
+  },
   'weekly-holiday-shipping': { title: 'Holiday shipping', type: 'upcoming', limit: 1 },
   'weekly-on-call': { title: 'Week-ahead logistics', type: 'attention', limit: 7 },
 } as const;
