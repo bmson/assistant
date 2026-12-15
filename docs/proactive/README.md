@@ -199,7 +199,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar](g4-household-consent.md) and [Mail](g4-household-mail.md) consent |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | Weekly audit and ranked miss stages. Authorized operating week remains open  |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Activity tracks explicit web Chat dismissals separately from votes.        |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Activity tracks explicit web Chat dismissals separately from votes.    |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
 
 Morning can surface a short-notice RSVP three days before its deadline, even within the first 48 hours. A saved email response is offered only while its invitation, mailbox and reply window remain valid. Without a verified response channel the reminder links to the original invitation for instructions. Weekly reconnects rank due contacts using saved closeness, overdue days and the evidence for each contact. Scheduled RSS uses verified feed freshness within the existing interest and preference order. Saved searches keep their separate rules.
