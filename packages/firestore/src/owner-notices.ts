@@ -121,6 +121,7 @@ import {
 import {
   type OrdinaryCommitmentRatingProof,
   prepareScheduledCardRatings,
+  type ScheduledCardRatings,
 } from './scheduled-card-ratings.js';
 import { readFirestoreSchoolDeadlines } from './school-deadline-briefing.js';
 import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
@@ -144,6 +145,10 @@ import {
   firestoreSchoolPickupCurrent,
   firestoreWeeklyCareCurrent,
 } from './weekly-care-plans.js';
+import {
+  prepareWeeklyOnCallRatings,
+  type WeeklyOnCallRatingPublication,
+} from './weekly-on-call-ratings.js';
 import {
   prepareWeeklyRenewalCardRatings,
   type WeeklyRenewalRatingPublication,
@@ -375,6 +380,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       extraParts: readonly unknown[];
       now: Date;
       weeklyRenewalRating?: WeeklyRenewalRatingPublication;
+      weeklyOnCallRating?: WeeklyOnCallRatingPublication;
       weeklyBirthdayShippingRating?: {
         task: Records['tasks'];
         sourceRevisions: ReadonlyMap<string, string>;
@@ -434,16 +440,28 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           input.weeklyBirthdayShippingRating,
         )
       : null;
-    const ratings =
-      shipping && weeklyRatings?.binding.source === 'weekly-review'
-        ? {
-            parts: shipping.parts,
-            binding: {
-              ...weeklyRatings.binding,
-              cards: [...weeklyRatings.binding.cards, ...shipping.binding.cards],
-            },
-          }
-        : (weeklyRatings ?? shipping);
+    const onCall = input.weeklyOnCallRating
+      ? prepareWeeklyOnCallRatings(
+          this.agentId,
+          input.id,
+          shipping?.parts ?? weeklyRatings?.parts ?? input.extraParts,
+          input.now,
+          input.weeklyOnCallRating,
+        )
+      : null;
+    let ratings: { binding: ScheduledCardRatings; parts: unknown[] } | null = weeklyRatings;
+    for (const group of [shipping, onCall]) {
+      if (!group) continue;
+      if (!ratings) ratings = group;
+      else if (ratings.binding.source === 'weekly-review')
+        ratings = {
+          parts: group.parts,
+          binding: {
+            ...ratings.binding,
+            cards: [...ratings.binding.cards, ...group.binding.cards],
+          },
+        };
+    }
     if (ratings)
       tx.create(this.store.doc('pulseCardRatings', input.id), encodeRecord(ratings.binding));
     const textPart = input.textPart ?? input.text;

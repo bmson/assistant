@@ -39,12 +39,19 @@ export type SchoolLeadRatingCandidate = {
 export type SchoolLeadRatingProof = SchoolLeadRatingCandidate & { contentRevision: string };
 export type WeeklySchoolRatingCandidate = SchoolLeadRatingCandidate & { index: number };
 
-type SchoolRow = { title?: unknown; detail?: unknown; weeklySchoolRatingId?: unknown };
+type SchoolRow = {
+  title?: unknown;
+  detail?: unknown;
+  weeklySchoolRatingId?: unknown;
+  weeklyOnCallRatingId?: unknown;
+  source?: unknown;
+};
 type SchoolPart = {
   type?: unknown;
   data?: {
     id?: unknown;
     kind?: unknown;
+    presentation?: unknown;
     date?: unknown;
     timeZone?: unknown;
     sections?: { type?: unknown; title?: unknown; items?: SchoolRow[] }[];
@@ -130,7 +137,7 @@ export function hasWeeklySchoolPublicationRows(parts: readonly unknown[]) {
   );
 }
 
-function weeklySchoolSection(parts: readonly unknown[], task: Records['tasks']) {
+export function weeklyLogisticsSection(parts: readonly unknown[], task: Records['tasks']) {
   if (task.parentTaskId || task.conversationId) return null;
   const evidence = savedWeeklyReviewEvidence(parts, task);
   if (evidence?.kind !== 'weekly-review') return null;
@@ -164,7 +171,7 @@ export function prepareWeeklySchoolCardRatings(
   candidates: readonly WeeklySchoolRatingCandidate[],
 ) {
   if (task.agentId !== agentId || candidates.length > 7) return null;
-  const section = weeklySchoolSection(parts, task);
+  const section = weeklyLogisticsSection(parts, task);
   if (!section) return null;
   const byIndex = new Map(candidates.map((candidate) => [candidate.index, candidate]));
   if (
@@ -219,7 +226,7 @@ export function prepareWeeklySchoolCardRatings(
 
 export function savedWeeklySchoolRatingRows(parts: unknown, task: Records['tasks']) {
   if (!Array.isArray(parts)) return null;
-  const section = weeklySchoolSection(parts, task);
+  const section = weeklyLogisticsSection(parts, task);
   if (!section) return null;
   const candidates = section.rows.flatMap((row) =>
     row?.weeklySchoolRatingId == null ? [] : [row],

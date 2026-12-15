@@ -252,6 +252,8 @@ Activity also counts one push outcome per saved Morning Briefing, including brie
 
 On Firestore, Activity verifies birthday shipping, holiday shipping and on-call rows against receipts saved with the Weekly Review. Each row shares the cost of the whole review. Edited, hidden, copied and older unbound rows cannot establish a verified delivery.
 
+Weekly Review in web Chat also accepts feedback on individual standalone on-call shifts published on Firestore. Reopening a vote or dismissal requires the saved shift and receipt, a completed review, an enabled schedule and unchanged rota access. The short preview window applies at publication. Later feedback checks current access. Rows with additional care details remain outside this control.
+
 The signed-in Firestore owner can also see counts of verified paycheck and unusual-charge notices saved in the last 24 hours for the current grant. The counts exclude prior grants and disappear when permission is withdrawn. Activity displays incomplete or unavailable evidence separately and omits amounts and transaction details.
 
 Activity counts a saved Weekly Review vehicle-maintenance card and a saved Evening travel conflict under their own kinds when the exact publication receipts match. Costs links each card to its parent review or look-ahead and shows shared publishing cost evidence.

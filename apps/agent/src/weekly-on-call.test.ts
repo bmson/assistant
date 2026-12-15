@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { dismissPulseCard, pulseCardRating } from '@assistant/application/chat';
 import { createGoogleHouseholdCalendarService } from '@assistant/application/google-household-calendar';
+import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import { createSchoolRhythmService } from '@assistant/application/school-rhythm';
 import {
   proactivePublishingCostsView,
@@ -28,9 +30,11 @@ import {
   createFirestoreSchoolRhythmRepository,
   createFirestoreWeeklyCarePlanRepository,
   FirestoreApplicationChatPersistence,
+  FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
   firestoreBriefingCostPublications,
   firestoreBriefingPublicationEvidence,
+  firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
@@ -39,6 +43,7 @@ import {
   savedScheduledPublicationClaims,
   WEEKLY_REVIEW_SCHEDULE,
   type WeeklyCarePlanInput,
+  weeklyLogisticsRows,
 } from '@assistant/persistence';
 import { GoogleClient } from '@assistant/tools/modules/google';
 import { eq, inArray, like } from 'drizzle-orm';
@@ -274,15 +279,16 @@ async function fixtureFor(time: { now: Date }, store?: Store, sql?: Sql) {
       'child',
     ),
   ).toBe(true);
-  const clearRota = async () => {
+  const selectRota = async (onCallCalendarId: string | null) => {
     const prior = await connection.getHousehold?.(ownerId);
     if (!prior?.household) throw new Error('Expected household settings');
     await rotaService.saveOnCall?.(ownerId, {
       connectionId,
       revision: prior.household.revision,
-      onCallCalendarId: null,
+      onCallCalendarId,
     });
   };
+  const clearRota = () => selectRota(null);
   const schoolRepository = sql
     ? createPostgresSchoolRhythmRepository(sql.db)
     : store && createFirestoreSchoolRhythmRepository(store);
@@ -623,6 +629,7 @@ async function fixtureFor(time: { now: Date }, store?: Store, sql?: Sql) {
     admit,
     arm,
     clearRota,
+    reselectRota: () => selectRota(rotaId),
     executor,
     prepareSchedules,
     readback,
@@ -755,6 +762,157 @@ for (const driver of ['postgres', 'firestore'] as const) {
       writeReplayEvidence(driver, [scoreReplayCase(onCallReplayCase, ticks, facts)], 'on-call');
     });
     if (driver === 'firestore') {
+      it('binds Weekly Review votes and dismissals to the saved on-call shift and current rota', async () => {
+        await withFixture(driver, '2026-11-21T20:00:00Z', async (f) => {
+          const store = f.store;
+          if (!store) throw new Error('Missing test store');
+          f.source.overflow = true;
+          await f.prepareSchedules();
+          const task = await f.admit(firstSunday);
+          expect(await f.execute(task.id)).toMatchObject({ outcome: 'done' });
+          const { messages } = await f.readback(task.id);
+          expect(messages).toHaveLength(1);
+          const [saved] = messages;
+          if (!saved) throw new Error('Missing Weekly Review');
+          const message = store.doc('messages', saved.id);
+          const parts = (await message.get()).get('parts') as {
+            type: string;
+            data?: {
+              kind?: string;
+              sections?: {
+                title: string;
+                items: { title: string; weeklyOnCallRatingId?: string }[];
+              }[];
+            };
+          }[];
+          const items = parts
+            .find((part) => part.type === 'data-card' && part.data?.kind === 'briefing')
+            ?.data?.sections?.find((section) => section.title === 'Week-ahead logistics')?.items;
+          if (!items) throw new Error('Missing logistics rows');
+          const rows = weeklyLogisticsRows(parts, task.id).filter(
+            ({ kind }) => kind === 'weekly-on-call',
+          );
+          const shifts = rows.filter(
+            ({ index }) => items[index]?.title === 'Secondary on-call duty',
+          );
+          const school = rows.filter(
+            ({ index }) => items[index]?.title !== 'Secondary on-call duty',
+          );
+          expect(shifts).toHaveLength(5);
+          expect(school).toHaveLength(2);
+          for (const row of shifts)
+            expect(items[row.index]?.weeklyOnCallRatingId).toBe(row.momentKey);
+          for (const row of school) expect(items[row.index]?.weeklyOnCallRatingId).toBeUndefined();
+          const [first, second] = shifts;
+          const [other] = school;
+          if (!first || !second || !other) throw new Error('Missing mixed Weekly Review rows');
+          const chat = new FirestoreApplicationChatPersistence(store, f.ownerId);
+          const rating = new FirestorePulseCardRatingRepository(store);
+          const target = {
+            conversationId: saved.conversationId,
+            messageId: saved.id,
+            cardId: first.momentKey,
+          };
+          const sibling = { ...target, cardId: second.momentKey };
+          const useful = {
+            verdict: 'useful',
+            operationId: randomUUID(),
+            expectedRevision: 0,
+          } as const;
+          const vote = await pulseCardRating(chat, rating, target, useful);
+          expect(vote).toMatchObject({ receipt: { verdict: 'useful', revision: 1 } });
+          expect(await pulseCardRating(chat, rating, target, useful)).toEqual(vote);
+          const operationId = randomUUID();
+          const dismissal = await dismissPulseCard(chat, rating, sibling, operationId);
+          expect(dismissal).toMatchObject({ operationId });
+          expect(await dismissPulseCard(chat, rating, sibling, operationId)).toEqual(dismissal);
+          const reopened = new FirestorePulseCardRatingRepository(store);
+          expect(await pulseCardRating(chat, reopened, sibling)).toMatchObject({
+            receipt: { verdict: null, revision: 0 },
+            dismissal,
+          });
+          expect(await pulseCardRating(chat, reopened, target)).toEqual(vote);
+          expect(await rating.rating({ ...target, agentId: randomUUID() }, useful)).toBeNull();
+          const nonShift = { ...target, cardId: other.momentKey };
+          expect(await pulseCardRating(chat, rating, nonShift, useful)).toBeNull();
+          expect(await dismissPulseCard(chat, rating, nonShift, randomUUID())).toBeNull();
+          const activity = async () => {
+            const rows = await pulseCardRatingsView(
+              firestorePulseCardRatings(store),
+              f.ownerId,
+              new Date(+f.clock() + 1),
+            );
+            if (!rows) throw new Error('Missing Activity feedback');
+            return rows.find(({ label }) => label === 'On-call duty');
+          };
+          const expected = {
+            label: 'On-call duty',
+            eligible: 5,
+            rated: 1,
+            useful: 1,
+            dismissed: 1,
+          };
+          expect(await activity()).toEqual(expected);
+          const binding = store.doc('pulseCardRatings', saved.id);
+          const original = (await binding.get()).get('cards');
+          expect(JSON.stringify(original)).not.toContain(rotaId);
+          const expectUnavailable = async () => {
+            expect(await pulseCardRating(chat, rating, target)).toBeNull();
+            expect(await pulseCardRating(chat, rating, sibling, useful)).toBeNull();
+            expect(await dismissPulseCard(chat, rating, target, randomUUID())).toBeNull();
+            expect(await activity()).toBeUndefined();
+            expect((await binding.get()).get('cards')).toEqual(original);
+          };
+          // Copy the rated shift over a sibling without changing the original row's key.
+          const copied = (await message.get()).get('parts') as typeof parts;
+          const logistics = copied
+            .find((part) => part.data?.kind === 'briefing')
+            ?.data?.sections?.find((section) => section.title === 'Week-ahead logistics')?.items;
+          const rated = logistics?.[first.index];
+          if (!logistics || !rated) throw new Error('Missing saved duty');
+          logistics[second.index] = rated;
+          await message.update({ parts: copied });
+          try {
+            expect(await pulseCardRating(chat, rating, sibling, useful)).toBeNull();
+            expect(await dismissPulseCard(chat, rating, sibling, randomUUID())).toBeNull();
+            expect((await binding.get()).get('cards')).toEqual(original);
+          } finally {
+            await message.update({ parts });
+          }
+          const schedule = await new FirestoreScheduleRepository(store).getByName(
+            f.ownerId,
+            WEEKLY_REVIEW_SCHEDULE.name,
+          );
+          if (!schedule?.enabled) throw new Error('Missing enabled Weekly Review');
+          const scheduleRef = store.doc('schedules', schedule.id);
+          await scheduleRef.update({ enabled: false });
+          try {
+            await expectUnavailable();
+          } finally {
+            await scheduleRef.update({ enabled: true });
+          }
+          expect(await activity()).toEqual(expected);
+          // The one-minute preview limit applies when publishing. The owner may
+          // reopen the saved feedback later while the same rota remains authorized.
+          const published = f.clock();
+          for (const elapsed of [60_000, 3_600_000]) {
+            f.setClock(new Date(+published + elapsed));
+            const reader = new FirestorePulseCardRatingRepository(store);
+            expect(await pulseCardRating(chat, reader, target)).toEqual(vote);
+            expect(await pulseCardRating(chat, reader, sibling)).toMatchObject({ dismissal });
+            expect(await activity()).toEqual(expected);
+          }
+          await f.clearRota();
+          expect(await f.hasRotaGrant()).toBe(false);
+          await expectUnavailable();
+          // Selecting the same calendar again does not restore its prior revision.
+          await f.reselectRota();
+          expect(await f.hasRotaGrant()).toBe(true);
+          await expectUnavailable();
+          expect(f.pushCalls()).toBe(0);
+        });
+      }, 60000);
+
       it('counts unique on-call shifts held by the weekly limit once and requires the saved receipts', async () => {
         await withFixture(driver, '2026-11-21T20:00:00Z', async (f) => {
           const store = f.store;
