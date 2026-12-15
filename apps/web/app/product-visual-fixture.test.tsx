@@ -1680,7 +1680,14 @@ it('keeps a billed review whole alongside a verified model-free Pulse card', asy
       events:
         i === 0
           ? []
-          : [{ id: 'cost', usd: '0.003000', evidence: { basis: 'provider_reported' as const } }],
+          : [
+              {
+                id: 'cost',
+                reservationId: null,
+                usd: '0.003000',
+                evidence: { basis: 'provider_reported' as const },
+              },
+            ],
       attempts: [],
     })),
   );

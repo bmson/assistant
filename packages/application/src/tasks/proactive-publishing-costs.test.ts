@@ -681,7 +681,14 @@ it('attributes a model-free Pulse job only to its verified saved moment and leav
     noModelDispatch: false,
     verifiedPulseKind: undefined,
     cardKeys: [second.momentKey],
-    events: [{ id: 'billed', usd: '0.002400', evidence: { basis: 'token_rate' as const } }],
+    events: [
+      {
+        id: 'billed',
+        reservationId: null,
+        usd: '0.002400',
+        evidence: { basis: 'token_rate' as const },
+      },
+    ],
   };
   expect(proactivePublishingCostsView([saved, saved, second], [pulse, pulse, paid])).toMatchObject({
     pulseExecutions: { saved: 2, known: 2, provenZero: 1, estimatedMicros: 2400 },
