@@ -1706,7 +1706,7 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   );
   expect(html).not.toContain('Another check may have delivered the card');
   expect(html).toContain('Morning Stack candidates');
-  expect(html).toContain(
+  expect(html.replaceAll('<!-- -->', '')).toContain(
     'Delivery expected today · 5 produced · 2 held (prior receipt) · 2 no longer eligible at publication',
   );
   expect(html.replaceAll('<!-- -->', '')).toContain(
