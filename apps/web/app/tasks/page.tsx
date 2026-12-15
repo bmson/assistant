@@ -285,14 +285,17 @@ export default async function TasksPage({
             {pulseCandidates ? (
               <>
                 <p className="mt-1 text-sm text-muted">
-                  Unique candidates from recorded checks in the last 24 hours. Holds show the last
-                  recorded reason before publication. Another check may have delivered the card.
+                  Each candidate is counted once across checks in the last 24 hours. A saved card
+                  takes precedence over earlier holds. Unresolved means the check did not record a
+                  final decision.
                 </p>
                 {pulseCandidates.length ? (
                   <ul className="mt-3 grid gap-1 text-sm text-strong sm:grid-cols-2">
-                    {pulseCandidates.map(({ label, produced, held }) => (
+                    {pulseCandidates.map(({ label, produced, held, invalid, unresolved }) => (
                       <li key={label}>
                         {label} · {produced} produced
+                        {invalid > 0 ? <span> · {invalid} invalid</span> : null}
+                        {unresolved > 0 ? <span> · {unresolved} unresolved</span> : null}
                         {held.map(({ label: reason, count }) => (
                           <span key={reason}>
                             {' '}

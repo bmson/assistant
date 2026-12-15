@@ -161,7 +161,12 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
     const write = async (
       recordedAt: string,
       hold: 'another-pulse-card' | 'daily-cap' | 'kind-disabled' | null,
-      options: { owner?: string; name?: string; key?: string } = {},
+      options: {
+        owner?: string;
+        name?: string;
+        key?: string;
+        outcome?: 'saved' | 'invalid' | 'already-said';
+      } = {},
     ) => {
       const id = randomUUID();
       const occurrence = `schedule:${scheduleId}:${recordedAt}`;
@@ -186,7 +191,14 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
         pulseActivity: {
           version: 1,
           recordedAt: new Date(recordedAt),
-          candidates: [{ key: options.key ?? key, kind: 'bill-due', hold }],
+          candidates: [
+            {
+              key: options.key ?? key,
+              kind: 'bill-due',
+              hold,
+              ...(options.outcome && { outcome: options.outcome }),
+            },
+          ],
         },
       });
       return id;
@@ -195,6 +207,11 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
       write('2026-09-20T00:00:00Z', 'daily-cap'),
       write('2026-09-20T13:00:00Z', 'kind-disabled'),
       write('2026-09-20T14:00:00Z', null),
+      write('2026-09-20T16:00:00Z', 'kind-disabled', { key: 'e'.repeat(64) }),
+      write('2026-09-20T17:00:00Z', null, { key: 'f'.repeat(64), outcome: 'invalid' }),
+      write('2026-09-20T18:00:00Z', 'daily-cap', { key: '1'.repeat(64) }),
+      write('2026-09-20T19:00:00Z', null, { key: '1'.repeat(64), outcome: 'saved' }),
+      write('2026-09-20T20:00:00Z', null, { key: '2'.repeat(64), outcome: 'already-said' }),
       write('2026-09-20T15:00:00Z', 'another-pulse-card', { key: 'd'.repeat(64) }),
       write('2026-09-21T00:00:00Z', 'daily-cap', { key: 'a'.repeat(64) }),
       write('2026-09-20T12:00:00Z', 'daily-cap', { name: 'unrelated', key: 'b'.repeat(64) }),
@@ -204,11 +221,10 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
       expect(await activity.getActivityPulseCandidates(asOf)).toEqual([
         {
           label: 'Bills due',
-          produced: 2,
-          held: [
-            { label: 'Kind turned off', count: 1 },
-            { label: 'Another Pulse card was saved', count: 1 },
-          ],
+          produced: 5,
+          invalid: 1,
+          unresolved: 2,
+          held: [{ label: 'Kind turned off', count: 1 }],
         },
       ]);
     } finally {
