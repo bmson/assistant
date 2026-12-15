@@ -8,6 +8,7 @@ import {
   type PulseCandidateObservation,
   type PulseDeliveryClaim,
   pulseDeliveryReadLimit,
+  type RankedMorningCandidateCount,
   type ReadSavedPulseDeliveryClaims,
 } from '@assistant/persistence';
 
@@ -77,9 +78,17 @@ export function proactiveKindLabel(kind: string): string {
 }
 
 export function morningStackCandidateActivityView(checks: readonly MorningStackCandidateCounts[]) {
-  const totals = new Map<MorningStackActivityKind, MorningStackCandidateCounts[number]>();
+  const totals = new Map<MorningStackActivityKind, RankedMorningCandidateCount>();
+  const news = new Map<'feed' | 'query', { produced: number; authorityHeld: number }>();
   for (const counts of checks) {
     for (const row of counts) {
+      if (row.kind === 'news-digest') {
+        const total = news.get(row.source) ?? { produced: 0, authorityHeld: 0 };
+        total.produced += row.produced;
+        total.authorityHeld += row.authorityHeld;
+        news.set(row.source, total);
+        continue;
+      }
       const total = totals.get(row.kind) ?? {
         kind: row.kind,
         produced: 0,
@@ -92,9 +101,19 @@ export function morningStackCandidateActivityView(checks: readonly MorningStackC
       totals.set(row.kind, total);
     }
   }
-  return [...totals.values()]
-    .map(({ kind, ...counts }) => ({ label: proactiveKindLabel(kind), ...counts }))
-    .sort((left, right) => left.label.localeCompare(right.label));
+  return [
+    ...[...totals.values()].map(({ kind, ...counts }) => ({
+      label: proactiveKindLabel(kind),
+      ...counts,
+      authorityHeld: 0,
+    })),
+    ...[...news.entries()].map(([source, counts]) => ({
+      label: source === 'feed' ? 'Personal news from feed' : 'Personal news from saved search',
+      capacityHeld: 0,
+      scoreHeld: 0,
+      ...counts,
+    })),
+  ].sort((left, right) => left.label.localeCompare(right.label));
 }
 
 export function eveningCandidateActivityView(checks: readonly EveningActivityEvidence[]) {

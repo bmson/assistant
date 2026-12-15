@@ -21,13 +21,13 @@ import {
   type MorningCalendarChange,
   type MorningCalendarFinding,
   type MorningStackActivityKind,
-  type MorningStackCandidateCounts,
   morningBirthdayKey,
   morningCalendarBirthdayKey,
   morningGiftIdeaKey,
   morningGiftThanksKey,
   morningPromiseRevision,
   ownerLocalDay,
+  type RankedMorningCandidateCount,
   type Records,
   type SchoolDeadlineCandidate,
   schoolDeadlineMomentKey,
@@ -811,7 +811,7 @@ export function selectMorningStack(input: {
     if (!previous || (input.rankingV2 && previous.score <= 0 && candidate.score > 0))
       candidates.set(id, candidate);
   }
-  const counts = new Map<MorningStackActivityKind, MorningStackCandidateCounts[number]>();
+  const counts = new Map<MorningStackActivityKind, RankedMorningCandidateCount>();
   for (const [id, candidate] of candidates) {
     const kind = candidate.activityKind;
     const row = counts.get(kind) ?? { kind, produced: 0, capacityHeld: 0, scoreHeld: 0 };

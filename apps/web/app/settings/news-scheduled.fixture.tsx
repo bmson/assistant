@@ -879,11 +879,23 @@ export async function qualifyScheduledNews(input: {
     await resetSource();
     router.mockClear();
     notify.mockClear();
+    const checkSearchActivity = async (createdAt: Date, authorityHeld: 0 | 1) => {
+      if (!store) return;
+      const checks = await firestore.readFirestoreMorningStackActivity(
+        store,
+        agentId,
+        new Date(+createdAt + 1),
+      );
+      expect(
+        checks.flatMap(({ counts }) => counts.filter(({ kind }) => kind === 'news-digest')),
+      ).toEqual([{ kind: 'news-digest', source: 'query', produced: 1, authorityHeld }]);
+    };
     const positiveId = await scheduleDue(11);
     fixture.get.mockResolvedValueOnce(feedResponse(rss()));
     expect(await executeAgentTask(deps, positiveId)).toMatchObject({ outcome: 'done' });
     const positive = await openSaved(positiveId, 'Opted-in query after empty RSS');
     await readCheckpoint(positiveId, { kind: 'delivered', messageId: positive.receipt.messageId });
+    await checkSearchActivity(positive.receipt.createdAt, 0);
     expect(positive.stories).toEqual([
       {
         title: eligible.title,
@@ -901,6 +913,7 @@ export async function qualifyScheduledNews(input: {
     const fetchesBeforeRetry = transport.mock.calls.length;
     await loseLease(positiveId, 'pending');
     expect(await executeAgentTask(deps, positiveId)).toMatchObject({ outcome: 'done' });
+    await checkSearchActivity(positive.receipt.createdAt, 0);
     expect(await openSaved(positiveId)).toEqual(positive);
     expect(transport).toHaveBeenCalledTimes(fetchesBeforeRetry);
     expect(providerCalls()).toEqual(afterEligibleRead);
@@ -956,6 +969,7 @@ export async function qualifyScheduledNews(input: {
     };
     expect(await executeAgentTask(deps, revokeId)).toMatchObject({ outcome: 'done' });
     const withdrawn = await openSaved(revokeId, 'Query withdrawn after evidence read');
+    await checkSearchActivity(withdrawn.receipt.createdAt, 1);
     expect(withdrawn.stories).toEqual([]);
     expect(await readNewsMetrics(revokeId, withdrawn.receipt)).toEqual({
       delivery: undefined,

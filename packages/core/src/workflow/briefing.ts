@@ -2658,6 +2658,20 @@ async function composeBriefing(
     // Bind news to the renewed lease. It stays outside model input and the
     // decision to alert the owner's phone.
     let news = await readNews?.()?.catch(() => null);
+    const newsSource = morningStack && news ? (news.fence.source ?? 'feed') : undefined;
+    let newsAuthorityHeld = false;
+    const activityWithNews = (counts: MorningStackCandidateCounts): MorningStackCandidateCounts =>
+      newsSource
+        ? [
+            ...counts,
+            {
+              kind: 'news-digest',
+              source: newsSource,
+              produced: 1,
+              authorityHeld: newsAuthorityHeld ? 1 : 0,
+            },
+          ]
+        : counts;
     if (!news && !hasBriefingContent(claimedSecurity.length)) {
       result.outcome = quietOutcome;
       return result;
@@ -3094,7 +3108,10 @@ async function composeBriefing(
           : []),
       ],
       ...(morningStack
-        ? { morningStackCount: stack.cards.length, morningStackActivity: stack.activity }
+        ? {
+            morningStackCount: stack.cards.length,
+            morningStackActivity: activityWithNews(stack.activity),
+          }
         : {}),
     });
     let card = buildCard();
@@ -3538,7 +3555,10 @@ async function composeBriefing(
         return { ...result, deferredUntil: early.dueAt };
       }
 
-      if (publication.inactiveNewsBriefing) news = null;
+      if (publication.inactiveNewsBriefing) {
+        newsAuthorityHeld ||= news !== null && news !== undefined;
+        news = null;
+      }
       for (const occurrence of publication.inactiveWeatherOccurrences ?? []) {
         excludedWeather.add(occurrence);
       }
@@ -3625,6 +3645,7 @@ async function composeBriefing(
       result.securityIncidents = claimedSecurity.length;
       stack = selectStack();
       if (!news && !hasBriefingContent(claimedSecurity.length)) {
+        if (newsAuthorityHeld) result.morningStackActivity = activityWithNews(stack.activity);
         result.outcome = quietOutcome;
         await settleSecurity(
           'unknown',
@@ -3668,6 +3689,7 @@ async function composeBriefing(
         : stack.cards.length;
     if (publicationReceipt.replayed)
       result.morningStackActivity = publicationReceipt.morningStackActivity;
+    else if (morningStack) result.morningStackActivity = activityWithNews(stack.activity);
     if (publicationReceipt.messageId)
       result.outcome = { kind: 'delivered', messageId: publicationReceipt.messageId };
     // A household coverage review belongs in the scheduled stack. An independently

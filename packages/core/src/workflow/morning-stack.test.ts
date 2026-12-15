@@ -50,6 +50,21 @@ it('replays unique candidate counts across the seven-card limit without exposing
   expect(savedMorningStackActivity(parts.slice(0, -1), 'task')).toBeUndefined();
   expect(savedMorningStackActivity([...parts, envelope], 'task')).toBeUndefined();
   expect(savedMorningStackActivity([...parts.slice(0, -1), parts[1]], 'task')).toBeUndefined();
+  const news = { kind: 'news-digest', source: 'query', produced: 1, authorityHeld: 0 };
+  const withNews = {
+    ...data,
+    morningStackActivity: [...stack.activity, news],
+    sections: [{ type: 'news', items: [{ source: 'query', title: 'Synthetic result' }] }],
+  };
+  expect(
+    savedMorningStackActivity([{ ...envelope, data: withNews }, ...stack.cards], 'task'),
+  ).toEqual([...stack.activity, news]);
+  expect(
+    savedMorningStackActivity(
+      [{ ...envelope, data: { ...withNews, sections: [] } }, ...stack.cards],
+      'task',
+    ),
+  ).toEqual(stack.activity);
 
   for (const weight of [0, -1, 1.1, Number.NaN, Number.POSITIVE_INFINITY]) {
     const held = selectMorningStack({

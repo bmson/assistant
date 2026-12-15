@@ -382,11 +382,30 @@ export function savedMorningStackActivity(parts: unknown, taskId: string) {
   const envelope = parts[stack.firstCardIndex - 1];
   const counts = morningStackCandidateCounts.safeParse(envelope?.data?.morningStackActivity);
   if (!counts.success) return undefined;
-  const selected = counts.data.reduce(
+  const ranked = counts.data.filter((row) => row.kind !== 'news-digest');
+  const selected = ranked.reduce(
     (total, row) => total + row.produced - row.capacityHeld - row.scoreHeld,
     0,
   );
-  return selected === envelope.data.morningStackCount ? counts.data : undefined;
+  if (selected !== envelope.data.morningStackCount) return undefined;
+  const news = counts.data.find((row) => row.kind === 'news-digest');
+  if (!news) return ranked;
+  if (!Array.isArray(stack.sections)) return ranked;
+  const sections = stack.sections.filter((section) => section?.type === 'news');
+  if (news.authorityHeld) return sections.length === 0 ? counts.data : ranked;
+  const items: unknown = sections[0]?.items;
+  return sections.length === 1 &&
+    Array.isArray(items) &&
+    items.length > 0 &&
+    items.length <= 5 &&
+    items.every(
+      (item) =>
+        typeof item?.title === 'string' &&
+        item.title.trim() &&
+        item.source === (news.source === 'query' ? 'query' : undefined),
+    )
+    ? counts.data
+    : ranked;
 }
 
 export function briefingCursorName(agentId: string, scheduleId: string) {

@@ -4,10 +4,40 @@ import {
   pulseDeliveryReadLimit,
 } from '@assistant/persistence';
 import { expect, it } from 'vitest';
-import { pulseCandidateActivityView, savedPulseDeliveriesView } from './pulse-deliveries.js';
+import {
+  morningStackCandidateActivityView,
+  pulseCandidateActivityView,
+  savedPulseDeliveriesView,
+} from './pulse-deliveries.js';
 
 const now = new Date('2026-12-03T12:00:00Z');
 const upcoming = { momentKey: 'event-lead:test', kind: 'event-lead', hasSavedNotice: true };
+
+it('groups verified Morning News candidates by source without creating zero rows', () => {
+  expect(morningStackCandidateActivityView([[]])).toEqual([]);
+  expect(
+    morningStackCandidateActivityView([
+      [{ kind: 'news-digest', source: 'query', produced: 1, authorityHeld: 1 }],
+      [{ kind: 'news-digest', source: 'feed', produced: 1, authorityHeld: 0 }],
+      [{ kind: 'news-digest', source: 'query', produced: 1, authorityHeld: 0 }],
+    ]),
+  ).toEqual([
+    {
+      label: 'Personal news from feed',
+      produced: 1,
+      authorityHeld: 0,
+      capacityHeld: 0,
+      scoreHeld: 0,
+    },
+    {
+      label: 'Personal news from saved search',
+      produced: 2,
+      authorityHeld: 1,
+      capacityHeld: 0,
+      scoreHeld: 0,
+    },
+  ]);
+});
 
 it('counts exact Pulse dispositions and excludes duplicates and legacy unverified holds', () => {
   const candidate = (
