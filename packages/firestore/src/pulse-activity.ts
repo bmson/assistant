@@ -42,7 +42,7 @@ export function readFirestoreLeaveTripActivity(
         history.entries.map(async ({ momentKey, recordedAtMs, disposition }) => {
           if (recordedAtMs < start || recordedAtMs >= +asOf) return null;
           const recordedAt = new Date(recordedAtMs);
-          const candidate = { key: momentReceiptId(agentId, momentKey), kind: 'leave-by' };
+          const candidate = { key: momentReceiptId(agentId, momentKey), kind: 'leave-by' as const };
           if (disposition !== 'saved')
             return {
               version: 1 as const,
