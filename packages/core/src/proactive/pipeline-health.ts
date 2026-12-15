@@ -23,9 +23,9 @@ import {
   count,
   desc,
   eq,
+  gt,
   gte,
   inArray,
-  isNotNull,
   isNull,
   lt,
   lte,
@@ -119,11 +119,11 @@ export async function sqlMailHealthCounts(
       inArray(emailIngest.category, EMAIL_EXTRACTION_ALWAYS_ELIGIBLE),
     ),
   );
-  const intake24h = and(
-    eligible,
-    gte(emailIngest.createdAt, since24h),
-    lte(emailIngest.createdAt, until),
-  );
+  // The mail cutoff is inclusive for both arrival and completion. Work
+  // completed after this observation was still pending at the cutoff.
+  const arrived = and(eq(emailIngest.agentId, agentId), lte(emailIngest.createdAt, until));
+  const pending = or(isNull(emailIngest.extractedAt), gt(emailIngest.extractedAt, until));
+  const intake24h = and(eligible, gte(emailIngest.createdAt, since24h));
   const [mail, latest, completed] = await Promise.all([
     db
       .select({
@@ -134,12 +134,12 @@ export async function sqlMailHealthCounts(
           ),
         mailEligibleIntake24h: sql<number>`count(*) filter (where ${intake24h})`.mapWith(Number),
         eligiblePastGrace:
-          sql<number>`count(*) filter (where ${and(intake24h, lt(emailIngest.createdAt, since6h), isNull(emailIngest.extractedAt))})`.mapWith(
+          sql<number>`count(*) filter (where ${and(intake24h, lt(emailIngest.createdAt, since6h), pending)})`.mapWith(
             Number,
           ),
         mailScored7d: sql<number>`count(*) filter (where ${readable})`.mapWith(Number),
         mailProcessed7d:
-          sql<number>`count(*) filter (where ${and(readable, isNotNull(emailIngest.extractedAt))})`.mapWith(
+          sql<number>`count(*) filter (where ${and(readable, lte(emailIngest.extractedAt, until))})`.mapWith(
             Number,
           ),
         mailAwaitingAdmissionOver6h7d:
@@ -166,16 +166,16 @@ export async function sqlMailHealthCounts(
           )}
         )`,
         mailPendingOver6h7d:
-          sql<number>`count(*) filter (where ${and(eligible, isNull(emailIngest.extractedAt), lt(emailIngest.createdAt, since6h))})`.mapWith(
+          sql<number>`count(*) filter (where ${and(eligible, pending, lt(emailIngest.createdAt, since6h))})`.mapWith(
             Number,
           ),
       })
       .from(emailIngest)
-      .where(and(eq(emailIngest.agentId, agentId), gte(emailIngest.createdAt, since7d))),
+      .where(and(arrived, gte(emailIngest.createdAt, since7d))),
     db
       .select({ createdAt: emailIngest.createdAt })
       .from(emailIngest)
-      .where(and(eq(emailIngest.agentId, agentId), emailIngestReadableSql()))
+      .where(and(arrived, readable))
       .orderBy(desc(emailIngest.createdAt))
       .limit(1),
     db
@@ -183,7 +183,7 @@ export async function sqlMailHealthCounts(
       .from(emailIngest)
       .where(
         and(
-          eq(emailIngest.agentId, agentId),
+          arrived,
           eligible,
           gte(emailIngest.extractedAt, since24h),
           lte(emailIngest.extractedAt, until),

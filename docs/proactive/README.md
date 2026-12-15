@@ -139,7 +139,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | A8  | Truthful "Needs you" count; archive needs_attention in Firestore       | 1     | M    | —          | done (matching inbox counts and Firestore attention archival)                |
 | A9  | Firestore parity for every route the phone calls                       | 1     | M    | —          | done (iPhone route and method contract)                                      |
 | A10 | Retire `morning-brief` in Firestore                                    | 0     | S    | —          | in review                                                                    |
-| A11 | Email pipeline: verify #910, census, stall alert                       | 0     | M    | —          | in review (both mail modes, census and stall alerts)                         |
+| A11 | Email pipeline: verify #910, census, stall alert                       | 0     | M    | —          | Both mail modes and stall alerts. Daily observation remains open             |
 | A12 | Isolate QA from production; purge QA data                              | 1     | M    | —          | in review (disposable smoke and synthetic cleanup preview)                   |
 | A13 | Owner time zone in every card                                          | 0     | S    | —          | Owner-zone clocks with a saved-card iPhone fixture.                          |
 | A14 | Brief calendar answers                                                 | 1     | M    | —          | in review (inline iPhone calendar sync)                                      |
@@ -154,7 +154,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | B6  | Weather at each outdoor event's place and time                         | 1     | S    | B5         | Per-event hourly weather on agendas and briefings, in review                 |
 | B7  | News profile and feeds; public reads without approval                  | 4     | M    | —          | open                                                                         |
 | B8  | HealthKit sleep and activity (opt-in)                                  | 4     | L    | G2         | open · [phone-only slice](b8-phone-health.md)                                |
-| B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | partial: owner Gmail sync (OAuth grant, push, scoring); tools next           |
+| B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | Mail health respects the cutoff. Daily owner checks remain open              |
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | anniversary reader bridge and operator admission in review                   |
 | C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (typed mail notices, gift arrivals and Security intake)            |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | in progress (appointment and bounded sent-reply closure)                     |
@@ -201,6 +201,8 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | Weekly audit and ranked miss stages. Authorized operating week remains open  |
 | H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Activity tracks explicit web Chat dismissals separately from votes.    |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
+
+The A11 and B9 mail health reports count arrivals and extractions through the observation time. An eligible message older than six hours still counts as pending if its extraction finished later. A recent completion of an older arrival counts toward the 24-hour extraction total. These rolling counts alone cannot establish daily coverage.
 
 Morning can surface a short-notice RSVP three days before its deadline, even within the first 48 hours. A saved email response is offered only while its invitation, mailbox and reply window remain valid. Without a verified response channel the reminder links to the original invitation for instructions. Weekly reconnects rank due contacts using saved closeness, overdue days and the evidence for each contact. Scheduled RSS uses verified feed freshness within the existing interest and preference order. Saved searches keep their separate rules.
 
