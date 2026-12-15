@@ -252,6 +252,8 @@ Activity counts school-break care gap cards when their owner-scoped receipts mat
 
 Ranked Calendar birthdays count from the exact scheduled briefing when their saved Calendar source matches the card ID. Their model cost is shared with the briefing.
 
+With disposable test stores, `pnpm test:f2` runs the owner Chat regression suite for reminders, Calendar history, household lookups, watches, digests and saved changes. Use the PostgreSQL test environment for one run and add the Firestore emulator for the other. When privacy filtering removes an entire reminder reply, Chat can confirm the action without repeating the title only for a matching successful operation in the current task.
+
 For Sunday Weekly Reviews on Firestore, Activity shows how many eligible renewals remained after withdrawal and prior delivery checks, and how many exceeded the section limit. Counts require a visible review with matching receipts for every saved renewal. A missing count does not establish zero activity.
 
 Activity counts new Firestore Weekly Reviews, three-day renewal briefings, and individual renewal reminders. Each reminder needs a receipt that names the exact saved notice. Costs keeps the publication and its reminders separate and verifies no model dispatch against the task ledger. Older weekly notices without the publication evidence are outside these totals.

@@ -1,6 +1,7 @@
 import {
   CALENDAR_CHANGE_HISTORY_TOOL,
   calendarChangeHistoryResult,
+  normalizeReminderText,
   sameCalendarOccurrence,
 } from '@assistant/persistence';
 import { stripBackgroundNoticeEcho } from '../chat-card.js';
@@ -1321,6 +1322,50 @@ const CALENDAR_PRIVATE_READS = new Set([...CALENDAR_EVENT_READS, 'calendar.avail
 
 function currentSuccessfulEvidence(evidence: ActionEvidence[]): ActionEvidence[] {
   return evidence.filter((item) => item.fromCurrentTask !== false && successful(item));
+}
+
+function reminderMutationRequest(text: string) {
+  if (/\b(?:cancel|remove|delete|stop)\b[^.\n]{0,80}\breminder\b/i.test(text))
+    return 'reminder_cancel';
+  if (/\bremind me\b|\b(?:create|schedule|set|add)\b[^.\n]{0,80}\breminder\b/i.test(text))
+    return 'reminder_create';
+}
+
+export function isDirectReminderMutationRequest(text: string): boolean {
+  const request = text.trim().replace(/^(?:(?:please|can you|could you|would you)\s+)*/i, '');
+  return (
+    /^(?:remind me|create|schedule|set|add|cancel|remove|delete|stop)\b/i.test(request) &&
+    Boolean(reminderMutationRequest(request))
+  );
+}
+
+/** Preserve a verified acknowledgement when privacy projection removes its details. */
+export function redactedReminderAcknowledgement(
+  request: string,
+  evidence: readonly ActionEvidence[],
+  quotedTarget = '',
+): string | undefined {
+  const kind = reminderMutationRequest(request);
+  if (!kind) return;
+  const mutations = evidence.filter(
+    (row) =>
+      row.fromCurrentTask !== false &&
+      (row.toolName === 'reminder.create' || row.toolName === 'reminder.cancel'),
+  );
+  if (mutations.length !== 1 || !supports(kind, mutations)) return;
+  const result = record(mutations[0]?.result);
+  if (
+    typeof result?.reminderId !== 'string' ||
+    !result.reminderId ||
+    typeof result.text !== 'string' ||
+    (kind === 'reminder_create' && (result.created !== true || result.enabled !== true))
+  )
+    return;
+  const title = normalizeReminderText(result.text);
+  if (!title) return;
+  const namedInRequest = ` ${normalizeReminderText(request)} `.includes(` ${title} `);
+  if (!namedInRequest && normalizeReminderText(quotedTarget) !== title) return;
+  return kind === 'reminder_create' ? 'I scheduled the reminder.' : 'I cancelled the reminder.';
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -5572,15 +5617,7 @@ export function enforceResponseContract(
   const claimed = claimedKinds(text);
   // Short receipts and pronouns still claim the requested effect. Do not let
   // "Done" or "I removed it" hide a false/ambiguous cancellation result.
-  const reminderRequest = /\b(?:cancel|remove|delete|stop)\b[^.\n]{0,80}\breminder\b/i.test(
-    opts?.requestText ?? '',
-  )
-    ? 'reminder_cancel'
-    : /\bremind me\b|\b(?:create|schedule|set|add)\b[^.\n]{0,80}\breminder\b/i.test(
-          opts?.requestText ?? '',
-        )
-      ? 'reminder_create'
-      : undefined;
+  const reminderRequest = reminderMutationRequest(opts?.requestText ?? '');
   if (
     reminderRequest &&
     (/^(?:done|all set|saved|scheduled|cancelled|canceled|removed|deleted)\b/i.test(text.trim()) ||
