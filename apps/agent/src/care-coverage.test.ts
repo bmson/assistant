@@ -2211,6 +2211,40 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               const key = createHash('sha256')
                 .update(JSON.stringify(['school-closure', childId, friday]))
                 .digest('hex');
+              const claims = firestoreSavedPulseDeliveryClaims(actualStore);
+              const asOf = new Date(+message.createdAt + 1);
+              const closureClaims = async (agentId = ownerId) =>
+                (await claims(agentId, asOf)).filter(({ kind }) => kind === 'school-day-change');
+              const expected = [
+                {
+                  momentKey: `school-closure:${key}`,
+                  kind: 'school-day-change',
+                  hasSavedNotice: true,
+                },
+              ];
+              expect(await closureClaims()).toEqual(expected);
+              expect(await closureClaims(randomUUID())).toEqual([]);
+              expect((await savedPulseDeliveriesView(claims, ownerId, asOf)).byKind).toContainEqual(
+                {
+                  label: 'School closure leads',
+                  delivered: 1,
+                  recordOnly: 0,
+                },
+              );
+              const receiptRef = actualStore.doc(
+                'maintenanceCursors',
+                `school-care-delivery:${ownerId}:${key}`,
+              );
+              const wrongKey = createHash('sha256')
+                .update(JSON.stringify(['school-closure', childId, thursday]))
+                .digest('hex');
+              await receiptRef.update({ name: `school-care-delivery:${ownerId}:${wrongKey}` });
+              try {
+                expect(await closureClaims()).toEqual([]);
+              } finally {
+                await receiptRef.update({ name: `school-care-delivery:${ownerId}:${key}` });
+              }
+              expect(await closureClaims()).toEqual(expected);
               const rating = new FirestorePulseCardRatingRepository(actualStore);
               expect(
                 await rating.rating({
@@ -2556,6 +2590,29 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               messageId: weeklyMessage.id,
               cardId: `break-coverage:${fridayGapKey}`,
             };
+            const claims = firestoreSavedPulseDeliveryClaims(actualStore);
+            const asOf = new Date(+weeklyMessage.createdAt + 1);
+            const coverage = async () =>
+              (await claims(ownerId, asOf)).filter(({ kind }) => kind === 'break-coverage');
+            const expectedCoverage = [
+              { momentKey: target.cardId, kind: 'break-coverage', hasSavedNotice: true },
+            ];
+            expect(await coverage()).toEqual(expectedCoverage);
+            const messageRef = actualStore.doc('messages', weeklyMessage.id);
+            const original = (await messageRef.get()).data();
+            if (!original) throw new Error('Missing saved Weekly Review');
+            const copyId = randomUUID();
+            const copyRef = actualStore.doc('messages', copyId);
+            await copyRef.create({ ...original, id: copyId });
+            try {
+              expect(await coverage()).toEqual(expectedCoverage);
+              await messageRef.update({ hiddenAt: asOf });
+              expect(await coverage()).toEqual([]);
+            } finally {
+              await messageRef.set(original);
+              await copyRef.delete();
+            }
+            expect(await coverage()).toEqual(expectedCoverage);
             const choice = {
               verdict: 'not_useful',
               expectedRevision: 0,

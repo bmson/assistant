@@ -115,6 +115,21 @@ function revisionFor(raw: unknown) {
 
 const weeklySchoolTitle = 'Week-ahead logistics';
 
+export function hasWeeklySchoolPublicationRows(parts: readonly unknown[]) {
+  return (parts as readonly (SchoolPart | null)[]).some(
+    (part) =>
+      part?.type === 'data-card' &&
+      part.data?.kind === 'briefing' &&
+      Array.isArray(part.data.sections) &&
+      part.data.sections.some(
+        (section) =>
+          section?.title === weeklySchoolTitle &&
+          Array.isArray(section.items) &&
+          section.items.some((row) => typeof row?.weeklySchoolRatingId === 'string'),
+      ),
+  );
+}
+
 function weeklySchoolSection(parts: readonly unknown[], task: Records['tasks']) {
   if (task.parentTaskId || task.conversationId) return null;
   const evidence = savedWeeklyReviewEvidence(parts, task);
@@ -398,7 +413,7 @@ export function liveSchoolLeadRatingKeys(
 }
 
 /** Verify a historical delivery against the binding saved with the visible card. */
-export async function savedSchoolClosureLeadClaims(
+export async function savedSchoolPublicationClaims(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
@@ -410,7 +425,6 @@ export async function savedSchoolClosureLeadClaims(
     !message.taskId ||
     !(message.createdAt instanceof Date) ||
     !Array.isArray(parts) ||
-    !cards.length ||
     cards.length > 32
   )
     return [];
@@ -424,9 +438,7 @@ export async function savedSchoolClosureLeadClaims(
     task?.id !== message.taskId ||
     task.agentId !== agentId ||
     task.status !== 'done' ||
-    !leadScheduleId(task) ||
-    binding?.source !== 'school-care-lead' ||
-    binding.agentId !== agentId ||
+    binding?.agentId !== agentId ||
     binding.messageId !== message.id ||
     binding.taskId !== task.id ||
     !(binding.deliveredAt instanceof Date) ||
@@ -435,11 +447,19 @@ export async function savedSchoolClosureLeadClaims(
     binding.cards.length > 32
   )
     return [];
-  const candidates = cards.flatMap(({ cardId, index, kind, available }) => {
-    if (!available || kind !== 'school-day-change') return [];
+  const weekly =
+    binding.source === 'weekly-review' ? savedWeeklySchoolRatingRows(parts, task) : null;
+  const rows =
+    binding.source === 'school-care-lead' && leadScheduleId(task)
+      ? cards.map(({ cardId, kind, index }) => ({
+          cardId,
+          kind,
+          contentRevision: revisionFor(parts[index]),
+        }))
+      : (weekly?.rows ?? []);
+  const candidates = rows.flatMap(({ cardId, kind, contentRevision }) => {
     const matches = binding.cards.filter((card) => card?.cardId === cardId);
     const proof = matches[0]?.schoolLeadProof;
-    const contentRevision = revisionFor(parts[index]);
     return matches.length === 1 &&
       proof?.cardId === cardId &&
       proof.school?.ownerId === agentId &&
@@ -449,7 +469,7 @@ export async function savedSchoolClosureLeadClaims(
           {
             cardId,
             kind,
-            name: schoolCareDeliveryReceiptName(agentId, cardId.slice('school-closure:'.length)),
+            name: schoolCareDeliveryReceiptName(agentId, cardId.slice(cardId.indexOf(':') + 1)),
           },
         ]
       : [];
