@@ -1020,15 +1020,64 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             const readClaims = firestoreSavedPulseDeliveryClaims(store);
             const asOf = new Date(+clock + 1);
             const report = async () => {
-              const publications = (await read(agentId, asOf)).filter(({ taskId }) => taskId === first.task.id);
-              const claims = (await readClaims(agentId, asOf)).filter(({ momentKey }) => momentKey === firstKey);
-              return { publications, claims, costs: proactivePublishingCostsView(claims, publications) };
+              const publications = (await read(agentId, asOf)).filter(
+                ({ taskId }) => taskId === first.task.id,
+              );
+              const claims = (await readClaims(agentId, asOf)).filter(
+                ({ momentKey }) => momentKey === firstKey,
+              );
+              return {
+                publications,
+                claims,
+                costs: proactivePublishingCostsView(claims, publications),
+              };
             };
             const { publications, claims, costs } = await report();
-            expect(claims).toContainEqual({kind:'commitment-due',momentKey:firstKey,hasSavedNotice:true});
+            expect(claims).toContainEqual({
+              kind: 'commitment-due',
+              momentKey: firstKey,
+              hasSavedNotice: true,
+            });
             expect(publications).toHaveLength(1);
-            console.log('H3_MORNING_ORIGINAL', JSON.stringify({ publications, costs:costs.byKind }));
-            expect(costs.byKind).toContainEqual({ label:'Commitments due', saved:1, shared:1, unknown:0 });
+            expect(publications[0]?.rankedCommitmentKeys).toEqual([firstKey]);
+            expect(costs.sharedWithoutDispatch).toEqual([]);
+            const message = store.doc('messages', first.receipt.messageId);
+            const parts = await partsFor(first.receipt.messageId);
+            if (!Array.isArray(parts)) throw new Error('Missing ranked commitment parts');
+            const part = parts.find((part) => part?.data?.id === morningPart?.id);
+            if (!part) throw new Error('Missing ranked commitment');
+            const ref = (
+              await store.collection('proactiveMoments').where('momentKey', '==', firstKey).get()
+            ).docs[0]?.ref;
+            const deliveredAt = (await billLedger(firstKey))[0]?.deliveredAt;
+            if (!ref || !deliveredAt) throw new Error('Missing exact delivery time');
+            try {
+              await ref.update({ deliveredAt: new Date(+deliveredAt + 1) });
+              expect((await report()).publications[0]?.rankedCommitmentKeys).toBeUndefined();
+              await ref.update({ deliveredAt });
+              await message.update(encodeRecord({ parts: [...parts, part] }));
+              expect((await report()).publications[0]?.rankedCommitmentKeys).toBeUndefined();
+              await message.update(
+                encodeRecord({
+                  parts: parts.map((p) =>
+                    p === part ? { ...p, data: { ...p.data, dueAt: clock.toISOString() } } : p,
+                  ),
+                }),
+              );
+              expect((await report()).publications[0]?.rankedCommitmentKeys).toBeUndefined();
+              await message.update(encodeRecord({ parts, hiddenAt: clock }));
+              expect((await report()).publications).toEqual([]);
+            } finally {
+              await ref.update({ deliveredAt });
+              await message.update(encodeRecord({ parts, hiddenAt: null }));
+            }
+            expect((await report()).costs.byKind).toEqual(costs.byKind);
+            expect(costs.byKind).toContainEqual({
+              label: 'Commitments due',
+              saved: 1,
+              shared: 1,
+              unknown: 0,
+            });
           }
 
           // The next daily occurrence may publish the revised promise. The old
@@ -1053,6 +1102,18 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           expect(await billLedger(invoiceKey)).toHaveLength(1);
           expect(await billLedger(firstKey)).toHaveLength(1);
           expect(await billLedger(nextKey)).toHaveLength(1);
+          if (store) {
+            const publications = await firestoreBriefingCostPublications(store)(
+              agentId,
+              new Date(+clock + 1),
+            );
+            expect(
+              publications.find((row) => row.taskId === first.task.id)?.rankedCommitmentKeys,
+            ).toEqual([firstKey]);
+            expect(
+              publications.find((row) => row.taskId === next.task.id)?.rankedCommitmentKeys,
+            ).toEqual([nextKey]);
+          }
           console.log(
             'D14_SHARED_MORNING_READBACK',
             JSON.stringify({

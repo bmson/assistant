@@ -25,6 +25,7 @@ import {
 } from './morning-briefing-phone-outcomes.js';
 import { savedMorningSuggestionKeys } from './morning-suggestion-publications.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
+import { rankedCommitmentCostKeys } from './ranked-morning-deliveries.js';
 import {
   savedEveningConferenceKeys,
   savedWeeklyLogisticsKeys,
@@ -414,6 +415,10 @@ export function firestoreBriefingPublicationEvidence(
                     publication.publicationKey,
                   )
                 : [];
+            const rankedCommitmentKeys =
+              publication.kind === 'morning-briefing' && publication.canonicalPublication
+                ? await rankedCommitmentCostKeys(tx, store, agentId, message)
+                : [];
             const suggestionKeys =
               publication.kind === 'morning-briefing' && publication.canonicalPublication
                 ? await savedMorningSuggestionKeys(tx, store, agentId, message, task)
@@ -424,6 +429,7 @@ export function firestoreBriefingPublicationEvidence(
                 : 'missing';
             const costPublication = {
               ...publication,
+              ...(rankedCommitmentKeys.length ? { rankedCommitmentKeys } : {}),
               cardKeys: [
                 ...publication.cardKeys.filter((key) => !key.startsWith('conference-heads-up:')),
                 ...eveningWeatherKeys,

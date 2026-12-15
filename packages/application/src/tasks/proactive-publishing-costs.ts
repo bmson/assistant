@@ -81,6 +81,17 @@ export function publicationModelCost(publication: PublicationModelCostEvidence) 
   };
 }
 
+function publishingChildKeys(publication: ProactivePublishingCostEvidence) {
+  // Never associate an unrelated direct Pulse notice just because its ID
+  // appears in a briefing. The repository verifies ranked commitments.
+  if (publication.kind !== 'morning-briefing' && publication.kind !== 'evening-look-ahead')
+    return publication.cardKeys;
+  return [
+    ...publication.cardKeys.filter((key) => !key.startsWith('commitment-due:')),
+    ...(publication.kind === 'morning-briefing' ? (publication.rankedCommitmentKeys ?? []) : []),
+  ];
+}
+
 export function proactivePublishingCostsView(
   claims: readonly PulseDeliveryClaim[],
   publications: readonly ProactivePublishingCostEvidence[],
@@ -112,7 +123,7 @@ export function proactivePublishingCostsView(
       taskPublications.add(JSON.stringify([publicationKey, messageId]));
       taskBindings.set(taskId, taskPublications);
     }
-    for (const cardKey of publication.cardKeys) {
+    for (const cardKey of publishingChildKeys(publication)) {
       const parents = childParents.get(cardKey) ?? new Set();
       parents.add(publicationKey);
       childParents.set(cardKey, parents);
@@ -178,7 +189,7 @@ export function proactivePublishingCostsView(
       totals.unknown++;
       continue;
     }
-    for (const cardKey of publication.cardKeys) {
+    for (const cardKey of publishingChildKeys(publication)) {
       if (childParents.get(cardKey)?.size === 1) sharedKeys.add(cardKey);
     }
     if (publication.costEvidenceUnavailable) {
@@ -198,6 +209,11 @@ export function proactivePublishingCostsView(
         totals.provenZero++;
         // Only the publisher's no-call evidence carries through to a verified saved
         // child. A priced call (even one billed at zero) cannot establish this.
+        if (publication.kind === 'morning-briefing') {
+          for (const key of publication.rankedCommitmentKeys ?? []) {
+            if (sharedKeys.has(key)) withoutDispatch.add(key);
+          }
+        }
         for (const card of savedScheduledCardClaims([publication])) {
           if (sharedKeys.has(card.momentKey)) withoutDispatch.add(card.momentKey);
         }
