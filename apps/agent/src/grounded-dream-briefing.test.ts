@@ -1103,13 +1103,16 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           expect(await billLedger(firstKey)).toHaveLength(1);
           expect(await billLedger(nextKey)).toHaveLength(1);
           if (store) {
-            const publications = await firestoreBriefingCostPublications(store)(
-              agentId,
-              new Date(+clock + 1),
+            // The two briefs are exactly 24 hours apart. At the next read the
+            // earlier publication has left the half-open Activity window.
+            const read = firestoreBriefingCostPublications(store);
+            const publications = await read(agentId, new Date(+clock + 1));
+            expect(publications.some((row) => row.taskId === first.task.id)).toBe(false);
+            const prior = await read(agentId, clock);
+            expect(prior.find((row) => row.taskId === first.task.id)?.rankedCommitmentKeys).toEqual(
+              [firstKey],
             );
-            expect(
-              publications.find((row) => row.taskId === first.task.id)?.rankedCommitmentKeys,
-            ).toEqual([firstKey]);
+            expect(prior.some((row) => row.taskId === next.task.id)).toBe(false);
             expect(
               publications.find((row) => row.taskId === next.task.id)?.rankedCommitmentKeys,
             ).toEqual([nextKey]);
