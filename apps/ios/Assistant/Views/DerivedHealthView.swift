@@ -117,8 +117,25 @@ struct DerivedHealthSummary: Codable, Equatable {
 struct DerivedHealthRead: Decodable {
     struct Entry: Decodable {
         let date: String
-        let expiresAt: String
+        let expiresAt: Date?
         let summary: DerivedHealthSummary
+
+        private enum CodingKeys: String, CodingKey { case date, expiresAt, summary }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            date = try values.decode(String.self, forKey: .date)
+            summary = try values.decode(DerivedHealthSummary.self, forKey: .summary)
+            // The server emits UTC ISO strings with milliseconds. A bad deadline
+            // invalidates just this summary, never another kind's consent controls.
+            let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+            if let wire = try? values.decode(String.self, forKey: .expiresAt),
+               let deadline = try? format.parse(wire), format.format(deadline) == wire {
+                expiresAt = deadline
+            } else {
+                expiresAt = nil
+            }
+        }
     }
 
     struct Kind: Decodable, Identifiable {
@@ -126,7 +143,7 @@ struct DerivedHealthRead: Decodable {
         let enabled: Bool
         let operationId: String?
         let revision: String?
-        let latest: Entry?
+        var latest: Entry?
         let briefingEnabled: Bool?
         var id: DerivedHealthKind { kind }
     }
@@ -135,9 +152,26 @@ struct DerivedHealthRead: Decodable {
     let scope: String
     let timeZone: String
     let revision: String?
-    let kinds: [Kind]
+    private(set) var kinds: [Kind]
     let suggestLighterDay: Bool?
     let suggestionExpiresAt: String?
+
+    var nextSummaryExpiry: Date? {
+        kinds.compactMap { $0.latest?.expiresAt }.min()
+    }
+
+    func retainingCurrentSummaries(at now: Date) -> Self {
+        var result = self
+        for index in kinds.indices {
+            let item = kinds[index]
+            guard item.enabled, let latest = item.latest, latest.summary.kind == item.kind,
+                  let deadline = latest.expiresAt, now < deadline else {
+                result.kinds[index].latest = nil
+                continue
+            }
+        }
+        return result
+    }
 
     func command(kind: DerivedHealthKind, enabled: Bool, operation: String,
                  cancelling: String?, briefingEnabled: Bool? = nil) -> DerivedHealthConsent {
@@ -249,7 +283,7 @@ struct DerivedHealthView: View {
     private var currentReadback: DerivedHealthRead? {
         guard let readback, let readbackScope,
               model.derivedHealthWithdrawalScope(for: readback) == readbackScope else { return nil }
-        return readback
+        return readback.retainingCurrentSummaries(at: .now)
     }
 
     private func hasPendingChange(_ kind: DerivedHealthKind) -> Bool {
@@ -267,7 +301,7 @@ struct DerivedHealthView: View {
                         Section {
                             Text(status(for: item))
                                 .accessibilityIdentifier("health-status-\(item.kind.rawValue)")
-                            if !hasPendingChange(item.kind), let entry = item.latest {
+                            if scenePhase == .active, !hasPendingChange(item.kind), let entry = item.latest {
                                 Text(entry.date).foregroundStyle(.secondary)
                                 ForEach(entry.summary.displayValues, id: \.self) { Text($0) }
                             }
@@ -325,7 +359,20 @@ struct DerivedHealthView: View {
         .navigationTitle("Health summaries")
         .refreshable { await refresh() }
         .task { await refresh() }
+        .task(id: readback?.nextSummaryExpiry) {
+            guard let deadline = readback?.nextSummaryExpiry else { return }
+            while deadline > .now {
+                do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) }
+                catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            discardExpiredSummaries()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            discardExpiredSummaries()
+        }
         .onChange(of: scenePhase) { _, phase in
+            discardExpiredSummaries()
             advice = nil
             if phase == .active { Task { await refresh() } }
             else { requestVersion += 1 }
@@ -350,6 +397,10 @@ struct DerivedHealthView: View {
         } message: { kind in
             Text("\(kind.disclosure) Sample summaries stay on your assistant server for up to 30 days. You can stop sharing anytime.")
         }
+    }
+
+    private func discardExpiredSummaries() {
+        readback = readback?.retainingCurrentSummaries(at: .now)
     }
 
     private func status(for item: DerivedHealthRead.Kind) -> String {
@@ -398,7 +449,7 @@ struct DerivedHealthView: View {
         }
         withdrawalsPending = unresolved
         readbackScope = scope
-        readback = fresh
+        readback = fresh.retainingCurrentSummaries(at: .now)
     }
 
     private func change(_ kind: DerivedHealthKind, enabled: Bool, briefingEnabled: Bool? = nil) async {

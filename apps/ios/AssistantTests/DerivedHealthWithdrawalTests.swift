@@ -87,6 +87,61 @@ final class DerivedHealthWithdrawalTests: XCTestCase {
     }
 }
 
+final class DerivedHealthSummaryExpiryTests: XCTestCase {
+    private let expiry = Date(timeIntervalSince1970: 1_797_062_400)
+    private let timestamp = "2026-12-12T08:00:00.000Z"
+
+    func testExpiresEachSummaryAtItsDeadlineAndRetainsConsentAfterResume() throws {
+        let before = expiry.addingTimeInterval(-0.001)
+        var read = try summaries(deadline: timestamp).retainingCurrentSummaries(at: before)
+        XCTAssertEqual(read.nextSummaryExpiry, expiry)
+        XCTAssertEqual(read.kinds.first?.latest?.summary.count, 0)
+        read = read.retainingCurrentSummaries(at: expiry)
+        XCTAssertNil(read.kinds.first?.latest)
+        XCTAssertEqual(read.kinds.first?.enabled, true)
+        XCTAssertEqual(read.kinds.first?.revision, "steps-grant")
+        XCTAssertEqual(read.kinds.last?.latest?.summary.minutes, 54)
+        XCTAssertEqual(read.nextSummaryExpiry, expiry.addingTimeInterval(86_400))
+        XCTAssertNil(read.retainingCurrentSummaries(at: before).kinds.first?.latest)
+        let restored = read.retainingCurrentSummaries(at: expiry.addingTimeInterval(86_401))
+        XCTAssertTrue(restored.kinds.allSatisfy { $0.latest == nil && $0.enabled })
+        XCTAssertNil(restored.nextSummaryExpiry)
+    }
+
+    func testInvalidOrWithdrawnSummaryCannotHideAnotherKind() throws {
+        let before = expiry.addingTimeInterval(-1)
+        for value in [nil, NSNull(), 0, "invalid", "2027-02-30T08:00:00.000Z"] as [Any?] {
+            let read = try summaries(deadline: value).retainingCurrentSummaries(at: before)
+            XCTAssertNil(read.kinds.first?.latest)
+            XCTAssertEqual(read.kinds.last?.latest?.summary.count, 2)
+        }
+        let off = try summaries(deadline: timestamp, enabled: false)
+        XCTAssertNil(off.retainingCurrentSummaries(at: before).kinds.first?.latest)
+        let mismatch = try summaries(deadline: timestamp, summaryKind: "workouts")
+        XCTAssertNil(mismatch.retainingCurrentSummaries(at: before).kinds.first?.latest)
+    }
+
+    private func summaries(deadline: Any?, enabled: Bool = true, summaryKind: String = "steps") throws -> DerivedHealthRead {
+        var first: [String: Any] = [
+            "date": "2026-11-12", "summary": ["kind": summaryKind, "count": 0] as [String: Any],
+        ]
+        if let deadline { first["expiresAt"] = deadline }
+        let second: [String: Any] = [
+            "date": "2026-11-13", "expiresAt": "2026-12-13T08:00:00.000Z",
+            "summary": ["kind": "workouts", "count": 2, "minutes": 54] as [String: Any],
+        ]
+        let kinds: [[String: Any]] = [
+            ["kind": "steps", "enabled": enabled, "revision": "steps-grant", "latest": first],
+            ["kind": "workouts", "enabled": true, "revision": "workouts-grant", "latest": second],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: [
+            "ownerId": "fictional-owner", "scope": "fictional-scope",
+            "timeZone": "America/Los_Angeles", "kinds": kinds,
+        ] as [String: Any])
+        return try JSONDecoder().decode(DerivedHealthRead.self, from: data)
+    }
+}
+
 final class DerivedHealthSuggestionTests: XCTestCase {
     // Midnight in the enrolled owner zone (America/Los_Angeles).
     private let wireDeadline = "2026-12-12T08:00:00.000Z"
