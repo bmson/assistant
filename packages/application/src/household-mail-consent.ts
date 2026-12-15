@@ -440,11 +440,13 @@ export function createHouseholdMailConsentService({
       const id = labelId.parse(selected);
       const approvedUse = householdSchoolMailUse.parse(use);
       await verifyLabel(record, participant, id);
+      const grant = schoolGrant(participant);
+      const forms = grant?.labelId === id && grant.use === approvedUse ? grant.forms : [];
       await save(record, {
         ...record,
         participant: {
           ...participant,
-          schoolSharing: { labelId: id, audience, use: approvedUse, forms: [] },
+          schoolSharing: { labelId: id, audience, use: approvedUse, forms },
         },
       });
     },
