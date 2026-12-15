@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import {
   CARE_LEAD_SCHEDULE,
-  checksumV3,
   type ConfirmedCareFence,
+  checksumV3,
   confirmedCareFence,
   isCareLeadSchedule,
   isWeeklyReviewSchedule,
