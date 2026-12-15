@@ -2,6 +2,8 @@ import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { dismissPulseCard, pulseCardRating } from '@assistant/application/chat';
+import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import { updateSavedPlace } from '@assistant/application/saved-places';
 import {
   proactivePublishingCostsView,
@@ -19,11 +21,14 @@ import {
 } from '@assistant/db';
 import {
   createFirestoreSavedPlacesRepository,
+  FirestoreApplicationChatPersistence,
   FirestoreOwnerContextRepository,
+  FirestorePulseCardRatingRepository,
   FirestoreSettingsRepository,
   firestoreBriefingCostPublications,
   firestoreBriefingPublicationEvidence,
   firestoreDerivedHealth,
+  firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
@@ -36,6 +41,7 @@ import {
   TOMORROW_CHECK_SCHEDULE,
   timelySleepSummary,
   WEEKLY_REVIEW_SCHEDULE,
+  weeklyLogisticsRows,
   writeDerivedHealthSummary,
 } from '@assistant/persistence';
 import { expect, it, vi } from 'vitest';
@@ -468,7 +474,9 @@ async function runHoliday(f: AmbientFixture) {
   const due = await f.observe(task, extra);
   const cursor = await f.readCursor('weekly-review-v1:' + f.ownerId);
   const repeat = await f.repeat(task, extra);
+  const providerReads = read.mock.calls.length;
   if (f.store) {
+    const store = f.store;
     const asOf = new Date(Date.parse(due.at) + 1);
     const publications = await firestoreBriefingCostPublications(f.store)(f.ownerId, asOf);
     const claims = await firestoreSavedPulseDeliveryClaims(f.store)(f.ownerId, asOf);
@@ -514,11 +522,97 @@ async function runHoliday(f: AmbientFixture) {
       momentKey: receipt.get('momentKey'),
     });
 
+    const [lead] = weeklyLogisticsRows(original.parts, task.id).filter(
+      ({ kind }) => kind === 'weekly-holiday-shipping',
+    );
+    if (!lead) throw new Error('Missing saved holiday shipping row');
+    expect(lead.momentKey).toBe(receipt.get('momentKey'));
+    type ShippingRow = {
+      weeklyHolidayShippingRatingId?: string;
+      source?: { holiday: { eventId: string }; cutoff: { eventId: string } } | null;
+    };
+    const holidayRow = (
+      parts: {
+        type: string;
+        data?: { kind?: string; sections?: { title: string; items: ShippingRow[] }[] };
+      }[],
+    ) => {
+      const row = parts
+        .find((part) => part.type === 'data-card' && part.data?.kind === 'briefing')
+        ?.data?.sections?.find((section) => section.title === 'Holiday shipping')?.items[
+        lead.index
+      ];
+      if (!row) throw new Error('Missing holiday shipping row');
+      return row;
+    };
+    expect(holidayRow(original.parts).weeklyHolidayShippingRatingId).toBe(lead.momentKey);
+    const target = {
+      conversationId: saved.conversationId,
+      messageId: saved.id,
+      cardId: lead.momentKey,
+    };
+    const chat = new FirestoreApplicationChatPersistence(store, f.ownerId);
+    const rating = new FirestorePulseCardRatingRepository(store);
+    const feedback = async () => {
+      const rows = await pulseCardRatingsView(firestorePulseCardRatings(store), f.ownerId, asOf);
+      if (!rows) throw new Error('Missing Activity feedback');
+      return rows.find(({ label }) => label === 'Holiday shipping leads');
+    };
+    const useful = { verdict: 'useful', operationId: randomUUID(), expectedRevision: 0 } as const;
+    const vote = await pulseCardRating(chat, rating, target, useful);
+    expect(vote).toMatchObject({ receipt: { verdict: 'useful', revision: 1 } });
+    expect(await pulseCardRating(chat, rating, target, useful)).toEqual(vote);
+    const voted = { label: 'Holiday shipping leads', eligible: 1, rated: 1, useful: 1 };
+    expect(await feedback()).toEqual(voted);
+    const operationId = randomUUID();
+    const dismissal = await dismissPulseCard(chat, rating, target, operationId);
+    expect(dismissal).toMatchObject({ operationId });
+    expect(await dismissPulseCard(chat, rating, target, operationId)).toEqual(dismissal);
+    const reopened = () =>
+      pulseCardRating(
+        new FirestoreApplicationChatPersistence(store, f.ownerId),
+        new FirestorePulseCardRatingRepository(store),
+        target,
+      );
+    expect(await reopened()).toEqual({ ...vote, dismissal });
+    const expected = { ...voted, dismissed: 1 };
+    expect(await feedback()).toEqual(expected);
+    expect(
+      await firestorePulseCardRatings(store)({
+        agentId: f.ownerId,
+        since: new Date(+asOf - DAY),
+        until: asOf,
+        limit: 100,
+      }),
+    ).toContainEqual({ kind: 'weekly-holiday-shipping', verdict: 'useful', dismissed: true });
+    const otherOwner = { ...target, agentId: randomUUID() };
+    expect(await rating.rating(otherOwner, useful)).toBeNull();
+    expect(await rating.dismiss(otherOwner, randomUUID())).toBeNull();
+    const binding = store.doc('pulseCardRatings', saved.id);
+    const cards = (await binding.get()).get('cards');
+    const expectUnavailable = async () => {
+      expect(await reopened()).toBeNull();
+      expect(await pulseCardRating(chat, rating, target, useful)).toBeNull();
+      expect(await dismissPulseCard(chat, rating, target, randomUUID())).toBeNull();
+      expect(await feedback()).toBeUndefined();
+      expect((await binding.get()).get('cards')).toEqual(cards);
+    };
+
     // A valid delivery alone is not proof of how many candidates the producer selected.
     try {
       await receipt.ref.update({ messageId: randomUUID() });
       expect(await counts()).toBeNull();
+      await expectUnavailable();
       await receipt.ref.update({ messageId: saved.id });
+      const changed = (await message.get()).get('parts');
+      const row = holidayRow(changed);
+      if (!row.source) throw new Error('Missing carrier cutoff');
+      row.source.cutoff.eventId = 'different-cutoff';
+      await message.update({ parts: changed });
+      await expectUnavailable();
+      row.source = null;
+      await message.update({ parts: changed });
+      await expectUnavailable();
       await message.update({
         parts: original.parts.map((part) =>
           part === witness
@@ -529,6 +623,7 @@ async function runHoliday(f: AmbientFixture) {
       expect(await counts()).toBeNull();
       await message.update({ parts: original.parts, hiddenAt: asOf });
       expect(await counts()).toBeNull();
+      await expectUnavailable();
     } finally {
       await receipt.ref.update({ messageId: saved.id });
       await message.update({ parts: original.parts, hiddenAt: null });
@@ -542,6 +637,35 @@ async function runHoliday(f: AmbientFixture) {
       await copy.delete();
     }
     expect(await counts()).toEqual(weeklyHolidayShippingCandidates);
+    const scheduleRef = store.doc('schedules', schedule.id);
+    const choices = store.doc('googleHouseholdCalendarChoices', f.ownerId);
+    const connection = store.doc('googleCalendarConnections', f.ownerId);
+    const originalChoices = (await choices.get()).data();
+    const originalConnection = (await connection.get()).data();
+    if (!originalChoices || !originalConnection) throw new Error('Missing saved Calendar grant');
+    try {
+      await scheduleRef.update({ enabled: false });
+      await expectUnavailable();
+      await scheduleRef.update({ enabled: true });
+      expect(await reopened()).toEqual({ ...vote, dismissal });
+      await cals.select([
+        { id: foreignCalendar, purpose: 'holidays' },
+        { id: shippingCalendar, purpose: 'ignore' },
+      ]);
+      await expectUnavailable();
+      // Reauthorizing the same pair does not restore its publication revision.
+      await cals.select(selection.choices);
+      await expectUnavailable();
+    } finally {
+      await scheduleRef.update({ enabled: true });
+      await choices.set(originalChoices);
+      await connection.set(originalConnection);
+    }
+    expect(await reopened()).toEqual({ ...vote, dismissal });
+    const holidayFeedback = await feedback();
+    expect(holidayFeedback).toEqual(expected);
+    expect(await counts()).toEqual(weeklyHolidayShippingCandidates);
+    expect((await message.get()).get('parts')).toEqual(original.parts);
     const output = process.env.H3_WEEKLY_LOGISTICS_EVIDENCE;
     if (output)
       writeFileSync(
@@ -552,12 +676,14 @@ async function runHoliday(f: AmbientFixture) {
             activity,
             costs,
             weeklyHolidayShippingCandidates,
+            holidayFeedback,
           },
           null,
           2,
         ),
       );
   }
+  expect(read).toHaveBeenCalledTimes(providerReads);
   const lead = at(leadDay, 0);
   expect(+at(dayZero + 13, 0) - +lead).toBe(21 * DAY);
   return scoreReplayCase(

@@ -146,6 +146,10 @@ import {
   firestoreWeeklyCareCurrent,
 } from './weekly-care-plans.js';
 import {
+  prepareWeeklyHolidayShippingRatings,
+  type WeeklyHolidayShippingRatingPublication,
+} from './weekly-holiday-shipping-ratings.js';
+import {
   prepareWeeklyOnCallRatings,
   type WeeklyOnCallRatingPublication,
 } from './weekly-on-call-ratings.js';
@@ -381,6 +385,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       now: Date;
       weeklyRenewalRating?: WeeklyRenewalRatingPublication;
       weeklyOnCallRating?: WeeklyOnCallRatingPublication;
+      weeklyHolidayShippingRating?: WeeklyHolidayShippingRatingPublication;
       weeklyBirthdayShippingRating?: {
         task: Records['tasks'];
         sourceRevisions: ReadonlyMap<string, string>;
@@ -449,8 +454,17 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           input.weeklyOnCallRating,
         )
       : null;
+    const holiday = input.weeklyHolidayShippingRating
+      ? prepareWeeklyHolidayShippingRatings(
+          this.agentId,
+          input.id,
+          onCall?.parts ?? shipping?.parts ?? weeklyRatings?.parts ?? input.extraParts,
+          input.now,
+          input.weeklyHolidayShippingRating,
+        )
+      : null;
     let ratings: { binding: ScheduledCardRatings; parts: unknown[] } | null = weeklyRatings;
-    for (const group of [shipping, onCall]) {
+    for (const group of [shipping, onCall, holiday]) {
       if (!group) continue;
       if (!ratings) ratings = group;
       else if (ratings.binding.source === 'weekly-review')

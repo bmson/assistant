@@ -60,6 +60,10 @@ import {
   savedWeeklyBirthdayShippingRatingRows,
 } from './weekly-birthday-shipping-ratings.js';
 import {
+  liveWeeklyHolidayShippingRatingKeys,
+  savedWeeklyHolidayShippingRatingRows,
+} from './weekly-holiday-shipping-ratings.js';
+import {
   liveWeeklyOnCallRatingKeys,
   savedWeeklyOnCallRatingRows,
 } from './weekly-on-call-ratings.js';
@@ -79,6 +83,7 @@ type ScheduledRating = PulseCardRatingState & {
   weeklyRenewalSource?: WeeklyRenewalRatingSource;
   weeklyBirthdayShippingRevision?: string;
   weeklyOnCallProof?: string;
+  weeklyHolidayShippingProof?: string;
   eveningWeatherProof?: EveningWeatherRatingProof;
   eveningTravelGrantId?: string;
   schoolLeadProof?: SchoolLeadRatingProof;
@@ -373,6 +378,10 @@ export async function readScheduledCardRatings(
     binding.source === 'weekly-review'
       ? savedWeeklyBirthdayShippingRatingRows(message.parts, task)
       : null;
+  const weeklyHoliday =
+    binding.source === 'weekly-review'
+      ? savedWeeklyHolidayShippingRatingRows(message.parts, task, message.id)
+      : null;
   const weeklyOnCall =
     binding.source === 'weekly-review'
       ? savedWeeklyOnCallRatingRows(message.parts, task, message.id)
@@ -388,6 +397,7 @@ export async function readScheduledCardRatings(
     ...(weeklySchool?.rows ?? []).map((entry) => ({ ...entry, weeklySchool: true as const })),
     ...(weeklyShipping?.rows ?? []).map((entry) => ({ ...entry, weeklyShipping: true as const })),
     ...(weeklyOnCall?.rows ?? []).map((entry) => ({ ...entry, weeklyOnCall: true as const })),
+    ...(weeklyHoliday?.rows ?? []).map((entry) => ({ ...entry, weeklyHoliday: true as const })),
     ...weather.map(({ cardId }) => ({
       cardId,
       kind: 'weather-impact',
@@ -427,6 +437,17 @@ export async function readScheduledCardRatings(
       )
     : null;
 
+  const liveWeeklyHoliday = weeklyHoliday
+    ? await liveWeeklyHolidayShippingRatingKeys(
+        tx,
+        store,
+        agentId,
+        message,
+        task,
+        weeklyHoliday,
+        binding,
+      )
+    : null;
   const liveWeeklyOnCall = weeklyOnCall
     ? await liveWeeklyOnCallRatingKeys(tx, store, agentId, message, task, weeklyOnCall, binding)
     : null;
@@ -578,6 +599,7 @@ export async function readScheduledCardRatings(
       ('weeklySchool' in entry && !liveWeeklySchool?.has(cardId)) ||
       ('weeklyShipping' in entry && !liveWeeklyShipping?.has(cardId)) ||
       ('weeklyOnCall' in entry && !liveWeeklyOnCall?.has(cardId)) ||
+      ('weeklyHoliday' in entry && !liveWeeklyHoliday?.has(cardId)) ||
       (binding.source === 'school-care-lead' && !liveSchoolLeads?.has(cardId)) ||
       (kind === 'change-digest' && !liveChanges.has(cardId)) ||
       (kind === 'conflict-proposal' && !savedConflicts.has(cardId)) ||

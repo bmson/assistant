@@ -1259,6 +1259,16 @@ async function runWeeklyReview(
                   },
                 }
               : {}),
+            ...(holidayKey && initialHolidayAuthority && !lead
+              ? {
+                  weeklyHolidayShippingRating: {
+                    task,
+                    cardId: holidayKey,
+                    connection: initialHolidayAuthority.connection,
+                    revision: initialHolidayAuthority.revision,
+                  },
+                }
+              : {}),
             ...(rotaReceipt && draft.onCallRatingKeys.length
               ? {
                   weeklyOnCallRating: {

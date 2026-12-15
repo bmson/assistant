@@ -329,6 +329,7 @@ export const scheduledRatingKinds: ReadonlySet<string> = new Set([
   weeklyRenewalRatingKind,
   monthlyRenewalRatingKind,
   'weekly-birthday-shipping',
+  'weekly-holiday-shipping',
   'weekly-on-call',
 ]);
 
