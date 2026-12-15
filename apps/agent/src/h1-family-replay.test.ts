@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { getChatConversationView } from '@assistant/application/chat';
 import { type Config, loadConfig } from '@assistant/config';
 import { type ExecutorDeps, executeTask } from '@assistant/core';
@@ -33,6 +35,7 @@ import {
   briefingCursorName,
   DAILY_BRIEFING,
   emailIngestReadable,
+  type InvitationResponseReadback,
   notificationLeg,
   type Records,
   readBriefingWatchdogRecord,
@@ -49,6 +52,7 @@ import {
 } from '../../../packages/modules/src/google/email-sync.js';
 import { googleModule } from '../../../packages/modules/src/google/module.js';
 import type { ModulePlatformContext } from '../../../packages/modules/src/platform.js';
+import { exerciseApprovedInvitation } from './accepted-invitation-calendar.fixture.js';
 import {
   birthdayMorning,
   familyBirthdayReplay,
@@ -696,7 +700,7 @@ async function replayParty(driver: ReplayDriver) {
             (doc) => doc.data(),
           )
         : await f.db.select().from(approvals).where(eq(approvals.taskId, due.task.id));
-      return scoreReplayCase(
+      const baseline = scoreReplayCase(
         familyPartyReplay,
         [
           quiet('unsettled party thread', 'thread unsettled', {
@@ -741,6 +745,61 @@ async function replayParty(driver: ReplayDriver) {
           requestedApprovals: JSON.stringify(requestedApprovals),
         },
       );
+      // Keep the read-only replay and its score separate from the later owner request.
+      expect(exactSettledThread).toBe(true);
+      expect(calendarAdded).toBe(false);
+      expect(logisticsSaved).toBe(false);
+      expect([provider.writes, gmailWrites, proposals, attemptedTools, requestedApprovals]).toEqual(
+        [[], [], [], [], []],
+      );
+      const event = (response as { invitationResponse?: InvitationResponseReadback })
+        .invitationResponse?.acceptedEvent;
+      expect(event).toEqual({
+        invitationMessageId: inviteId,
+        sentMessageId: replyId,
+        title: expect.stringMatching(/weekend garden party/i),
+        eventDate,
+        timeAndPlace: { localTime: '2:30 PM', place: 'Fixture Gardens' },
+        calendarStatus: 'not_checked',
+      });
+      if (!event) throw new Error('Missing accepted party projection');
+      const logistics = `For the weekend garden party on ${eventDate} at 2:30 PM Pacific at Fixture Gardens: ${guestLogistics}`;
+      const approved = await exerciseApprovedInvitation({
+        event,
+        agentId: f.ownerId,
+        db: f.db,
+        store: f.store ?? undefined,
+        persistence: f.runtime(),
+        ownerRequest: {
+          text: `Add the weekend garden party at Fixture Gardens to my personal primary Calendar on ${eventDate} from 2:30 to 4 PM Pacific. No guests. Remember this private logistics note: ${logistics}`,
+          start: `${eventDate}T14:30:00-08:00`,
+          end: `${eventDate}T16:00:00-08:00`,
+          logistics,
+          space: searchSpace,
+        },
+      });
+      expect(approved.logisticsRows).toBe(1);
+      expect(gmailWrites).toEqual([]);
+      const directory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+      if (directory) {
+        writeFileSync(
+          join(directory, `${driver}-S19-contract.json`),
+          JSON.stringify({
+            id: 'S19',
+            driver,
+            evidence: {
+              exactSettledThread,
+              readOnlyCalendarWrites: provider.writes.length,
+              readOnlyLogisticsSaved: logisticsSaved,
+              readOnlyApprovalRequests: requestedApprovals.length,
+              redundantReplies: gmailWrites.length,
+              ...approved,
+            },
+          }) + '\n',
+          { flag: 'wx' },
+        );
+      }
+      return baseline;
     },
   );
 }
