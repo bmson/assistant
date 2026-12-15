@@ -35,7 +35,9 @@ elif phase == 'noticing':
     result_name = 'Noticing.xcresult'
     scope = 'synthetic Noticing status and daily alert limit controls'
     qualification = 'synthetic Noticing status and daily alert limit smoke; no physical-device or live push acceptance'
-    build_seconds, test_seconds, allowance = 480, 150, '120'
+    # Allow both journeys (180s and 120s) plus runner startup and teardown.
+    # Compilation, tests and result reads share the 14-minute phase deadline.
+    build_seconds, test_seconds, allowance = 480, 360, '180'
 else:
     evidence_name = 'native-controls'
     expected_methods = [
