@@ -25,6 +25,7 @@ import type {
   ReadPulsePhoneHoldClaims,
 } from '@assistant/persistence';
 import {
+  commitmentClosedKind,
   isPingSuppression,
   isPulseCardVerdict,
   isPulseRatingKind,
@@ -282,10 +283,9 @@ export async function pulseCardRatingsView(
     });
     if (rows.length > PULSE_DELIVERY_READ_LIMIT) return null;
     const counts = new Map(
-      [...new Set([...pulseRatingKinds, ...scheduledRatingKinds])].map((kind) => [
-        kind,
-        { eligible: 0, rated: 0, useful: 0 },
-      ]),
+      [...new Set([...pulseRatingKinds, ...scheduledRatingKinds, commitmentClosedKind])].map(
+        (kind) => [kind, { eligible: 0, rated: 0, useful: 0 }],
+      ),
     );
     const dismissals = new Map<string, number | null>();
     for (const row of rows) {
@@ -293,7 +293,9 @@ export async function pulseCardRatingsView(
       else if (row.dismissed && dismissals.get(row.kind) !== null)
         dismissals.set(row.kind, (dismissals.get(row.kind) ?? 0) + 1);
       if (
-        (!isPulseRatingKind(row.kind) && !scheduledRatingKinds.has(row.kind)) ||
+        (!isPulseRatingKind(row.kind) &&
+          !scheduledRatingKinds.has(row.kind) &&
+          row.kind !== commitmentClosedKind) ||
         (row.verdict !== null && !isPulseCardVerdict(row.verdict))
       )
         return null;

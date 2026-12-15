@@ -87,6 +87,7 @@ import {
   vehicleServiceFromMail,
 } from '@assistant/persistence';
 import { FieldPath, type Transaction } from '@google-cloud/firestore';
+import type { CommitmentClosureRating } from './commitment-closure-rating.js';
 import { conversationDocument } from './conversation-document.js';
 import { firestoreEmailIngestId } from './email-ingest-id.js';
 import { findFirestoreGiftContact } from './gift-arrival-source.js';
@@ -334,12 +335,30 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
               undefined,
               'notifications',
             );
-            notices.appendNoticeInTransaction(tx, destination, {
+            const message = notices.appendNoticeInTransaction(tx, destination, {
               id: notice.messageId,
               text: notice.text,
-              extraParts: [notice.card, notice.costWitness],
+              extraParts: [
+                { ...notice.card, data: { ...notice.card.data, pulseRatingAvailable: true } },
+                notice.costWitness,
+              ],
               now,
             });
+            tx.create(
+              this.store.doc('pulseCardRatings', message.id),
+              encodeRecord({
+                source: 'commitment-closed',
+                agentId,
+                conversationId: message.conversationId,
+                messageId: message.id,
+                cardId: notice.key,
+                deliveredAt: now,
+                verdict: null,
+                revision: 0,
+                operationId: null,
+                ratedAt: null,
+              } satisfies CommitmentClosureRating),
+            );
           }
           const deliveredKeys = group.exists
             ? [notice.receiptKey]
