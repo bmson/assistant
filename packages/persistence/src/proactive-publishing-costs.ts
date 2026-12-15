@@ -10,6 +10,7 @@ import { newsDigestKind, newsDigestMomentKey, savedMorningNewsSection } from './
 import { isWatchdogOutageDeliveryKey, WATCHDOG_OUTAGE_TEXT } from './notification-delivery.js';
 import { savedMorningStackParts } from './notifications.js';
 import { morningCalendarBirthdayKey, morningCalendarBirthdayKind } from './occasion-reminders.js';
+import { schoolCareRatingKind } from './pulse-card-rating.js';
 import {
   hasPulseNoticeCard,
   type PulseDeliveryClaim,
@@ -359,7 +360,7 @@ export function savedScheduledCardClaims(
           : kind === 'weekly-review'
             ? isWeeklyVehicleServiceKey(momentKey)
               ? vehicleServiceKind
-              : weeklyLogisticsKindForKey(momentKey)
+              : (weeklyLogisticsKindForKey(momentKey) ?? schoolCareRatingKind(momentKey))
             : undefined;
         return childKind ? [{ kind: childKind, momentKey, hasSavedNotice: true }] : [];
       });

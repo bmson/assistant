@@ -269,33 +269,33 @@ export function firestoreBriefingPublicationEvidence(
                   : [];
               const duty = weekly.onCallCandidates;
               const school = weekly.schoolCandidates;
-              if (
-                includeActivityEvidence &&
+              // Shared job costs follow the saved row receipts even on reviews
+              // that predate the optional capacity counts.
+              const visible =
+                weekly.kind === 'weekly-review' &&
                 task.status === 'done' &&
                 !task.parentTaskId &&
-                !task.conversationId &&
-                school?.messageId === message.id
-              ) {
-                const visible = savedWeeklySchoolRatingRows(message.parts, task);
-                if (visible) {
-                  const saved = visible.rows.length
-                    ? await savedSchoolPublicationClaims(tx, store, agentId, message, [])
-                    : [];
-                  for (const row of school.kinds) {
-                    const selected = row.produced - row.capacityHeld;
-                    if (
-                      visible.rows.filter(({ kind }) => kind === row.kind).length !== selected ||
-                      saved.filter(({ kind }) => kind === row.kind).length !== selected
-                    )
-                      continue;
-                    const counts = schoolCounts[row.kind];
-                    counts.set(
-                      weekly.publicationKey,
-                      counts.has(weekly.publicationKey)
-                        ? null
-                        : { produced: row.produced, capacityHeld: row.capacityHeld },
-                    );
-                  }
+                !task.conversationId
+                  ? savedWeeklySchoolRatingRows(message.parts, task)
+                  : null;
+              const saved = visible?.rows.length
+                ? await savedSchoolPublicationClaims(tx, store, agentId, message, [])
+                : [];
+              if (includeActivityEvidence && visible && school?.messageId === message.id) {
+                for (const row of school.kinds) {
+                  const selected = row.produced - row.capacityHeld;
+                  if (
+                    visible.rows.filter(({ kind }) => kind === row.kind).length !== selected ||
+                    saved.filter(({ kind }) => kind === row.kind).length !== selected
+                  )
+                    continue;
+                  const counts = schoolCounts[row.kind];
+                  counts.set(
+                    weekly.publicationKey,
+                    counts.has(weekly.publicationKey)
+                      ? null
+                      : { produced: row.produced, capacityHeld: row.capacityHeld },
+                  );
                 }
               }
               if (
@@ -339,7 +339,12 @@ export function firestoreBriefingPublicationEvidence(
                 publicationKey: weekly.publicationKey,
                 messageId: message.id,
                 taskId: task.id,
-                cardKeys: [...renewalKeys, ...vehicleKeys, ...logisticsKeys],
+                cardKeys: [
+                  ...renewalKeys,
+                  ...vehicleKeys,
+                  ...logisticsKeys,
+                  ...saved.map(({ momentKey }) => momentKey),
+                ],
                 canonicalPublication: true,
                 noModelDispatch: true,
                 taskDone: task.status === 'done',
