@@ -916,6 +916,9 @@ describe('monthly and weekly renewals through the scheduler', () => {
             for (let index = 0; index < 8; index++)
               tuesdayMail.push(await admit(`SYN-TUESDAY-CAPACITY-${index}`, '2026-01-30'));
           const early = await weeklyTask('2026-01-28T02:00:00Z', supplementalName);
+          // Tuesday stays eligible after 18:00 local. A late publication can
+          // share the rolling Activity window with Wednesday's on-time one.
+          if (store) now = new Date('2026-01-28T03:00:00Z');
           const tuesdayCandidates = store
             ? (
                 await firestoreWeeklyRenewals(store, { agentId, timeZone }, grantKey, now)
@@ -1032,7 +1035,79 @@ describe('monthly and weekly renewals through the scheduler', () => {
             expect(await readWeekly(early.id)).toEqual([]);
           }
           const exact = await weeklyTask('2026-01-29T02:00:00Z', supplementalName);
-          expect(await executeWeekly(exact)).toMatchObject({ outcome: 'done' });
+          if (store) {
+            const read = () =>
+              firestoreBriefingPublicationEvidence(store, true)(agentId, new Date(+now + 1));
+            const readBeforeCompletion = vi.fn(read);
+            const execution = executorDeps(deps, clock);
+            const reviewJob = execution.weeklyReviewJob;
+            if (!reviewJob) throw new Error('Missing scheduled review job');
+            expect(
+              await executeTask(
+                {
+                  ...execution,
+                  weeklyReviewJob: async (task) => {
+                    const outcome = await reviewJob(task);
+                    await readBeforeCompletion();
+                    return outcome;
+                  },
+                },
+                exact.id,
+                exact.queueGeneration,
+              ),
+            ).toMatchObject({ outcome: 'done', detail: 'Weekly review saved' });
+            expect(readBeforeCompletion).toHaveBeenCalledTimes(1);
+            const during = await readBeforeCompletion.mock.results[0]?.value;
+            if (!during) throw new Error('Missing Activity read before task completion');
+            expect(during.publications).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({
+                  taskId: early.id,
+                  taskDone: true,
+                  cardKeys: expect.arrayContaining(
+                    tuesdayCandidates.slice(0, 7).map(({ key }) => key),
+                  ),
+                }),
+                expect.objectContaining({
+                  taskId: exact.id,
+                  taskDone: false,
+                  cardKeys: [expect.any(String), expect.any(String)],
+                }),
+              ]),
+            );
+            expect(during.weekdayRenewalCandidates).toBeNull();
+            expect((await read()).weekdayRenewalCandidates).toEqual({
+              produced: 10,
+              capacityHeld: 1,
+            });
+            const [saved] = await readWeekly(exact.id);
+            if (!saved || !Array.isArray(saved.parts)) throw new Error('Missing Wednesday notice');
+            const parts = saved.parts;
+            const ref = store.doc('messages', saved.id);
+            // The pre-capacity publisher wrote the same notice and receipts
+            // without this optional witness.
+            await ref.update({
+              parts: parts.map((part) => {
+                if (part?.type !== 'data-weekly-review-publication') return part;
+                const { renewalCandidates: _capacity, ...data } = part.data;
+                return { ...part, data };
+              }),
+            });
+            try {
+              const legacy = await read();
+              expect(legacy.weekdayRenewalCandidates).toBeNull();
+              expect(
+                legacy.publications.find(({ messageId }) => messageId === saved.id),
+              ).toMatchObject({
+                taskDone: true,
+                cardKeys: [expect.any(String), expect.any(String)],
+              });
+            } finally {
+              await ref.update({ parts });
+            }
+          } else {
+            expect(await executeWeekly(exact)).toMatchObject({ outcome: 'done' });
+          }
           const [weekday] = await readWeekly(exact.id);
           expect(renewalLinks(weekday?.parts).sort()).toEqual(
             [weekdayMail, ...(neighborMail ? [neighborMail] : [])]
