@@ -169,6 +169,7 @@ export default async function TasksPage({
   const weeklyRenewalCandidates = proactivePublications?.weeklyRenewalCandidates;
   const weeklyBirthdayShippingCandidates = proactivePublications?.weeklyBirthdayShippingCandidates;
   const weeklyOnCallCandidates = proactivePublications?.weeklyOnCallCandidates;
+  const weeklySchoolCandidates = proactivePublications?.weeklySchoolCandidates;
   const weeklyReconnectCandidates = proactivePublications?.weeklyReconnectCandidates;
   const pulsePhoneOutcomes = proactivePublications?.pulsePhoneOutcomes ?? null;
   const morningPhoneOutcomes = proactivePublications?.morningPhoneOutcomes ?? null;
@@ -443,6 +444,33 @@ export default async function TasksPage({
                   No verified Weekly Reconnect candidate counts in the last 24 hours.
                 </p>
               )}
+            </section>
+          ) : null}
+          {showFirestoreActivity ? (
+            <section
+              aria-labelledby="weekly-school-candidates"
+              className="mt-4 border-t border-edge pt-4"
+            >
+              <h3 id="weekly-school-candidates" className="font-semibold text-strong">
+                Weekly Review school candidates
+              </h3>
+              {(
+                [
+                  ['school-day-change', 'School closures'],
+                  ['break-coverage', 'School break care gaps'],
+                ] as const
+              ).map(([kind, label]) => {
+                const counts = weeklySchoolCandidates?.[kind];
+                return (
+                  <p key={kind} className="mt-1 text-sm text-muted">
+                    {label}
+                    {' · '}
+                    {counts
+                      ? `${counts.produced} produced · ${counts.produced - counts.capacityHeld} saved · ${counts.capacityHeld} held (shared weekly limit)`
+                      : 'No verified counts in the last 24 hours.'}
+                  </p>
+                );
+              })}
             </section>
           ) : null}
           <section aria-labelledby="pulse-phone-holds" className="mt-4 border-t border-edge pt-4">

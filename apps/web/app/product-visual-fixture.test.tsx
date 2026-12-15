@@ -1342,9 +1342,19 @@ it('shows verified Sunday renewal capacity holds in Activity', async () => {
     weeklyRenewalCandidates: { produced: 8, capacityHeld: 1 },
     weeklyBirthdayShippingCandidates: { produced: 7, capacityHeld: 1 },
     weeklyOnCallCandidates: { produced: 8, capacityHeld: 3 },
+    weeklySchoolCandidates: {
+      'school-day-change': { produced: 5, capacityHeld: 2 },
+      'break-coverage': null,
+    },
     weeklyReconnectCandidates: { produced: 4, saved: 3, capacityHeld: 1 },
   });
   const html = await renderActivityPage();
+  expect(html.replace(/<!-- -->/g, '')).toContain(
+    'School closures · 5 produced · 3 saved · 2 held (shared weekly limit)',
+  );
+  expect(html.replace(/<!-- -->/g, '')).toContain(
+    'School break care gaps · No verified counts in the last 24 hours.',
+  );
   expect(html).toContain('Weekly renewal candidates');
   expect(html.replace(/<!-- -->/g, '')).toContain('8 produced · 1 held (section limit)');
   expect(html).toContain('Weekly on-call shifts');

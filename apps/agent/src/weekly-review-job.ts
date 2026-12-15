@@ -58,6 +58,7 @@ import {
   type Records,
   schoolBreakCoverageKind,
   schoolCareDeliveryReceiptName,
+  schoolCareRatingKind,
   scoreEligibleMoment,
   WEEKLY_RENEWAL_LEAD_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
@@ -756,7 +757,43 @@ async function runWeeklyReview(
     const items = [...new Map(fresh.map((finding) => [finding.key, finding])).values()].filter(
       ({ key }) => !seen.has(key) && !received.has(key),
     );
+    const schoolCandidatesFor = (findings: readonly Finding[]) =>
+      !renewalOnly && care
+        ? findings.flatMap(({ key, childId, closure, careGap, rotaBound }, index) => {
+            if ((!closure && !careGap) || !childId) return [];
+            const school = care.schoolAuthorities?.find((source) => source.childId === childId);
+            const plan = !staleCare.has(childId)
+              ? care.carePlanFences?.find((source) => source.childId === childId)
+              : undefined;
+            const caregiver =
+              plan && care.caregiverFences?.find((source) => source.childId === childId);
+            const onCall =
+              rotaBound && verifiedRota && rotaReceipt
+                ? { binding: rotaReceipt.binding, expiresAt: rotaReceipt.expiresAt }
+                : undefined;
+            if (!school || (careGap && (!plan || (rotaBound && !onCall)))) return [];
+            return [
+              {
+                index,
+                cardId: `${closure ? 'school-closure' : schoolBreakCoverageKind}:${key}`,
+                school,
+                ...(plan ? { plan } : {}),
+                ...(caregiver ? { caregiver: caregiver.source } : {}),
+                ...(onCall ? { onCall } : {}),
+                expiresAt: care.expiresAt,
+              },
+            ];
+          })
+        : [];
     const onCallProduced = items.filter(({ onCall }) => onCall).length;
+    const eligibleSchool = fullReview && store ? schoolCandidatesFor(items) : [];
+    const schoolProduced = (['school-day-change', schoolBreakCoverageKind] as const).map(
+      (kind) => ({
+        kind,
+        produced: eligibleSchool.filter(({ cardId }) => schoolCareRatingKind(cardId) === kind)
+          .length,
+      }),
+    );
     if (!lead && items.length > weeklyReviewItemLimit) {
       items.sort((a, b) => weeklyCarePriority(b, at) - weeklyCarePriority(a, at));
       items.splice(weeklyReviewItemLimit);
@@ -860,38 +897,25 @@ async function runWeeklyReview(
           }))
         : [card]
     ).map((data) => ({ type: 'data-card', data }));
-    const schoolLeadCandidates =
-      !renewalOnly && care
-        ? items.flatMap(({ key, childId, closure, careGap, rotaBound }, index) => {
-            if ((!closure && !careGap) || !childId) return [];
-            const school = care.schoolAuthorities?.find((source) => source.childId === childId);
-            const plan = !staleCare.has(childId)
-              ? care.carePlanFences?.find((source) => source.childId === childId)
-              : undefined;
-            const caregiver =
-              plan && care.caregiverFences?.find((source) => source.childId === childId);
-            const onCall =
-              rotaBound && verifiedRota && rotaReceipt
-                ? { binding: rotaReceipt.binding, expiresAt: rotaReceipt.expiresAt }
-                : undefined;
-            if (!school || (careGap && (!plan || (rotaBound && !onCall)))) return [];
-            return [
-              {
-                index,
-                cardId: `${closure ? 'school-closure' : schoolBreakCoverageKind}:${key}`,
-                school,
-                ...(plan ? { plan } : {}),
-                ...(caregiver ? { caregiver: caregiver.source } : {}),
-                ...(onCall ? { onCall } : {}),
-                expiresAt: care.expiresAt,
-              },
-            ];
-          })
-        : [];
+    const schoolLeadCandidates = schoolCandidatesFor(items);
+    const schoolCapacity = schoolProduced.flatMap(({ kind, produced }) =>
+      produced
+        ? [
+            {
+              kind,
+              produced,
+              selected: schoolLeadCandidates.filter(
+                ({ cardId }) => schoolCareRatingKind(cardId) === kind,
+              ).length,
+            },
+          ]
+        : [],
+    );
     return {
       birthdays,
       birthdayShippingCandidatesProduced: eligibleShipping.length,
       onCallProduced,
+      schoolCapacity,
       logistics:
         fullReview && store
           ? weeklyLogisticsRows(parts, task.id).filter(
@@ -1187,6 +1211,9 @@ async function runWeeklyReview(
                               ({ kind }) => kind === 'weekly-on-call',
                             ).length,
                           }
+                        : undefined,
+                      draft.schoolCapacity.length
+                        ? { messageId: next.messageId, kinds: draft.schoolCapacity }
                         : undefined,
                     ),
                   ]
