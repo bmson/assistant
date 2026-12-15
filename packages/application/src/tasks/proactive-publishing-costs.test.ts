@@ -3,6 +3,7 @@ import {
   briefingCostPublication,
   DAILY_BRIEFING,
   morningCalendarBirthdayKey,
+  pulseDeliveryReadLimit,
   savedScheduledPublicationClaims,
   TOMORROW_CHECK_SCHEDULE,
 } from '@assistant/persistence';
@@ -796,4 +797,50 @@ it('shares mixed Morning costs only with independently delivered occurrences and
       sharedWithoutDispatch: [],
     });
   }
+});
+
+it('joins bounded saved and scheduled cost claims without double-counting a Weekly child', () => {
+  const momentKey = `vehicle-service:${'a'.repeat(64)}`;
+  const weekly: BriefingCostPublication = {
+    ...publication,
+    kind: 'weekly-review',
+    publicationKey: 'weekly-review:fixture',
+    cardKeys: [momentKey],
+    noModelDispatch: true,
+  };
+  const vehicle = { kind: 'vehicle-service', momentKey, hasSavedNotice: true };
+  const ordinary = Array.from({ length: pulseDeliveryReadLimit - 1 }, (_, i) => ({
+    kind: 'event-lead',
+    momentKey: `event-lead:${i}`,
+    hasSavedNotice: true,
+  }));
+  for (const hasSavedNotice of [false, true]) {
+    const report = proactivePublishingCostsView(
+      [...ordinary, { ...vehicle, hasSavedNotice }],
+      [weekly],
+    );
+    expect(report.weeklyReviews).toMatchObject({ saved: 1, known: 1, provenZero: 1 });
+    expect(report.byKind).toEqual([
+      { label: 'Upcoming events', saved: ordinary.length, shared: 0, unknown: ordinary.length },
+      { label: 'Vehicle maintenance', saved: 1, shared: 1, unknown: 0 },
+    ]);
+    expect(report.sharedWithoutDispatch).toEqual([
+      { label: 'Vehicle maintenance', saved: 1, covered: 1 },
+    ]);
+  }
+  expect(() =>
+    proactivePublishingCostsView([...ordinary, { ...vehicle, kind: 'mail-action' }], [weekly]),
+  ).toThrow('Conflicting Pulse kinds');
+  expect(() =>
+    proactivePublishingCostsView([...ordinary, { ...vehicle, momentKey: 'another' }], [weekly]),
+  ).toThrow('exceeded its bound');
+  expect(() =>
+    proactivePublishingCostsView(Array(pulseDeliveryReadLimit + 1).fill(vehicle), [weekly]),
+  ).toThrow('exceeded its bound');
+  expect(() =>
+    proactivePublishingCostsView(
+      [vehicle],
+      [{ ...weekly, cardKeys: Array(pulseDeliveryReadLimit + 1).fill(momentKey) }],
+    ),
+  ).toThrow('exceeded its bound');
 });
