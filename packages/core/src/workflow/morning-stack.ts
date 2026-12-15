@@ -248,7 +248,10 @@ function birthdayMoment(
 export function invitationReminderDisplay(item: InvitationReminder) {
   return {
     title: item.title,
-    detail: 'RSVP requested · no confirmed response on record',
+    detail:
+      item.emailReply || item.providerRsvp
+        ? 'RSVP requested · no confirmed response on record'
+        : 'RSVP requested · Check the invitation for how to respond.',
     ...(item.emailReply ? { invitationEmailReply: item.emailReply } : {}),
     ...(item.providerRsvp ? { invitationProviderRsvp: item.providerRsvp } : {}),
     ...(item.deadline ? { meta: `Reply by ${item.deadline}` } : {}),

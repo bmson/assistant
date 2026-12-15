@@ -37,21 +37,20 @@ export async function invitationRsvpTarget(
   return { anchor, current, sync };
 }
 
-export async function currentInvitationRsvpDraft(
+async function eligibleEmailSubject(
   ports: Ports,
   agentId: string,
-  input: InvitationRsvpRequest,
+  scope: InvitationRsvpScope,
+  target: NonNullable<Awaited<ReturnType<typeof invitationRsvpTarget>>>,
   now: Date,
 ) {
-  const target = await invitationRsvpTarget(ports, agentId, input.scope);
-  if (!target || target.anchor.channel !== 'email') return null;
   const { current, sync } = target;
   const signal = current.invitation;
   const owner = await ports.executionContext.getAgent(agentId);
   if (
     !owner ||
     !current.emailReplySubject ||
-    signal.id !== input.scope.signalId ||
+    signal.id !== scope.signalId ||
     signal.responseStatus !== 'awaiting' ||
     signal.reply ||
     !signal.requestsRsvp ||
@@ -77,6 +76,21 @@ export async function currentInvitationRsvpDraft(
     ? current.emailReplySubject
     : `Re: ${current.emailReplySubject}`;
   if (subject.length > 200 || /[\r\n]/u.test(subject)) return null;
+  return subject;
+}
+
+export async function currentInvitationRsvpDraft(
+  ports: Ports,
+  agentId: string,
+  input: InvitationRsvpRequest,
+  now: Date,
+) {
+  const target = await invitationRsvpTarget(ports, agentId, input.scope);
+  if (!target || target.anchor.channel !== 'email') return null;
+  const subject = await eligibleEmailSubject(ports, agentId, input.scope, target, now);
+  if (!subject) return null;
+  const { current } = target;
+  const signal = current.invitation;
   return {
     source: {
       mailbox: signal.recipient,
@@ -159,10 +173,7 @@ export async function readInvitationRsvp(
   if (!task)
     return {
       status:
-        emailAuthorized &&
-        target.current.emailReplySubject &&
-        signal.id === scope.signalId &&
-        signal.responseStatus === 'awaiting'
+        emailAuthorized && (await eligibleEmailSubject(ports, agentId, scope, target, new Date()))
           ? 'available'
           : 'unavailable',
       organizer: signal.organizer,
