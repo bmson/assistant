@@ -326,7 +326,10 @@ export class FirestoreScheduleRepository
         template?.type !== 'scheduled' ||
         template.job !== 'briefing.compose' ||
         template.budgetUsdLimit !== '0.10' ||
-        Object.keys(template).some((key) => !['type', 'job', 'budgetUsdLimit'].includes(key)) ||
+        // Owner re-enable stamps watchdog metadata without changing the briefing job.
+        Object.keys(template).some(
+          (key) => !['type', 'job', 'budgetUsdLimit', 'briefingWatchdogActivatedAt'].includes(key),
+        ) ||
         (replacementKey?.exists &&
           (replacementKey.get('scheduleId') !== daily.id ||
             replacementKey.get('agentId') !== agentId ||

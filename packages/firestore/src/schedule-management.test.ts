@@ -86,6 +86,52 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore schedule manage
     expect(await schedules.getByName('owner', 'morning-brief')).toMatchObject({ enabled: true });
   });
 
+  it.each(['reactivated', 'paused', 'owner-edited legacy'] as const)(
+    'reseeds and reconciles twice with briefing choice: %s',
+    async (choice) => {
+      const { morning, daily } = await seedRetirementPair();
+      expect(await schedules.setOwnerEnabled('owner', daily.id, false)).toBe(true);
+      if (choice !== 'paused') {
+        expect(await schedules.setOwnerEnabled('owner', daily.id, true)).toBe(true);
+      }
+      if (choice === 'owner-edited legacy') {
+        await store.doc('schedules', morning.id).update({
+          'taskTemplate.instruction': 'Owner-written briefing.',
+        });
+      }
+      const priorDaily = await schedules.getByName('owner', daily.name);
+      const priorMorning = await schedules.getByName('owner', morning.name);
+      if (choice !== 'paused') {
+        expect(priorDaily?.taskTemplate).toMatchObject({
+          ...dailyTemplate,
+          briefingWatchdogActivatedAt: expect.any(String),
+        });
+      }
+
+      const retirement = [];
+      for (const pass of [1, 2]) {
+        const seeded = await seedRetirementPair();
+        expect(seeded.daily.id).toBe(daily.id);
+        expect(seeded.morning.id).toBe(morning.id);
+        retirement.push(await schedules.retireDefaultMorningBrief('owner'));
+        expect(await schedules.getByName('owner', daily.name)).toEqual(priorDaily);
+        const legacy = await schedules.getByName('owner', morning.name);
+        if (choice === 'reactivated') {
+          expect(legacy, `pass ${pass}`).toMatchObject({
+            id: morning.id,
+            enabled: false,
+            seedReviewRequired: true,
+            nextRunAt: morning.nextRunAt,
+            taskTemplate: legacyTemplate,
+          });
+        } else {
+          expect(legacy, `pass ${pass}`).toEqual(priorMorning);
+        }
+      }
+      expect(retirement).toEqual(choice === 'reactivated' ? [1, 0] : [0, 0]);
+    },
+  );
+
   it.each([
     'inactive',
     'paused',
@@ -94,6 +140,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore schedule manage
     'custom',
     'duplicate',
     'wrong-job',
+    'custom-replacement',
     'wrong-owner',
     'paused-replacement',
     'identity-conflict',
@@ -123,6 +170,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore schedule manage
         break;
       case 'wrong-job':
         await dailyRef.update({ 'taskTemplate.job': 'pulse.check' });
+        break;
+      case 'custom-replacement':
+        await dailyRef.update({ 'taskTemplate.instruction': 'Owner-written replacement.' });
         break;
       case 'wrong-owner':
         await dailyRef.update({ agentId: 'foreign' });
