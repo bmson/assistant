@@ -763,31 +763,67 @@ for (const driver of ['postgres', 'firestore'] as const) {
           ...(Array.isArray(card.actions) ? card.actions : []),
           ...(Array.isArray(card.spec?.actions) ? card.spec.actions : []),
         ]);
-        // The briefing renderer supports source links only. An “Open source
-        // message” link and a generic generated prompt cannot submit an RSVP.
-        // Stop if the saved contract changes so action support can be exercised
-        // through its actual entry point instead of awarding guessed credit.
+        // RSVP controls live on a saved row. Generic card actions and the
+        // Gmail source link cannot establish a current, usable response channel.
         expect(rawActions).toEqual([]);
-        if (!emailReply && !providerLink && current) {
-          expect(
-            notices.every((message) => !savedInvitationRsvpAnchor(message.parts, current.id)),
-          ).toBe(true);
-        }
-        const rsvpActionAvailable = rawActions.some((action) => {
-          if (typeof action !== 'object' || action === null) return false;
-          const record = action as Record<string, unknown>;
-          return (
-            ['rsvp.submit', 'invitation.respond'].includes(String(record.kind)) &&
-            record.invitationId === current?.id
+        const exactDelivery = notices.find((message) => message.id === published?.messageId);
+        const savedAction =
+          exactDelivery && current
+            ? savedInvitationRsvpAnchor(exactDelivery.parts, current.id)
+            : null;
+        const actionState =
+          savedAction && exactDelivery && current
+            ? await readInvitationRsvp(
+                restarted,
+                ownerId,
+                {
+                  messageId: exactDelivery.id,
+                  conversationId: exactDelivery.conversationId,
+                  signalId: current.id,
+                },
+                emailReply,
+              )
+            : null;
+        const rsvpActionAvailable = Boolean(
+          savedAction &&
+            savedAction.threadId === pending.threadId &&
+            savedAction.providerMessageId === pending.id &&
+            current?.id === initial?.id &&
+            actionState?.threadId === pending.threadId &&
+            (savedAction.channel === 'provider'
+              ? actionState.status === 'provider_available' &&
+                actionState.providerRsvpURL === providerRsvpURL
+              : actionState.status === 'available' &&
+                actionState.mailbox === ownerEmail &&
+                actionState.organizer === organizer),
+        );
+        if (scenario === 'frozen') {
+          expect(savedAction).toBeNull();
+          expect(rsvpActionAvailable).toBe(false);
+          expect(pendingRows).toContainEqual(
+            expect.objectContaining({
+              wording: expect.stringContaining('Check the invitation for how to respond.'),
+              item: expect.objectContaining({
+                source: {
+                  label: 'Review invitation',
+                  href: `https://mail.google.com/mail/u/0/#all/${pending.id}`,
+                },
+              }),
+            }),
           );
-        });
+        } else {
+          expect(rsvpActionAvailable).toBe(true);
+        }
         const cards = pendingRows.map(({ message, item }) => ({
           kind: 'rsvp-pending',
           exactSource:
             item.source?.href === `https://mail.google.com/mail/u/0/#all/${pending.id}` &&
             current?.id === initial?.id,
           durableCard: message.id === published?.messageId,
-          groundedCard: rsvpActionAvailable,
+          groundedCard:
+            rsvpActionAvailable &&
+            message.id === exactDelivery?.id &&
+            item.source?.href === `https://mail.google.com/mail/u/0/#all/${pending.id}`,
           elapsedMinutes:
             ((checkpoint?.outcome.kind === 'delivered' &&
             checkpoint.outcome.messageId === message.id
@@ -1378,6 +1414,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
           }),
           actionReadback: JSON.stringify({
             exposed: rawActions,
+            savedAction,
+            actionState,
             ownerActionInvoked: false,
             beforeApproval,
             afterApproval,
