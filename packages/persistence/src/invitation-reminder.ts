@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { emailIngestReadable } from './email-ingest-readiness.js';
 import { completeSenderLines } from './email-provenance-text.js';
 import { type InvitationSignal, invitationProviderSource } from './invitation-signal.js';
-import { momentReceiptId } from './moment-framework.js';
+import { momentReceiptId } from './moment-receipt.js';
 import { ownerLocalDay } from './nudge-policy.js';
 import type { Records } from './records.js';
 

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { momentReceiptId } from './moment-framework.js';
+import { momentReceiptId } from './moment-receipt.js';
 import type { Records } from './records.js';
 import { RENEWAL_DIGEST_MESSAGE_PART } from './renewal-schedule.js';
 
