@@ -5,7 +5,6 @@ import {
   parseCalendarHouseholdDay,
   parseCalendarHouseholdItem,
 } from './calendar-household-day.js';
-
 import { type CalendarRosterContact, calendarSourceSubject } from './calendar-subject.js';
 
 describe('household Calendar source attribution', () => {
@@ -13,7 +12,7 @@ describe('household Calendar source attribution', () => {
     {
       id: 'short',
       name: 'Rae',
-      aliases: [],
+      aliases: ['rae', 'ＲＡＥ'],
       emails: ['rae@example.test'],
       relationship: '',
       identityAuthority: 'owner',
@@ -29,12 +28,12 @@ describe('household Calendar source attribution', () => {
       trust: 'known',
     },
   ];
-  const resolve = (title: string, attendees: string[], optedIn = true) =>
+  const resolve = (title: string, attendees: string[], optedIn = true, roster = contacts) =>
     calendarSourceSubject({
       title,
       attendees,
-      contacts,
-      roles: optedIn ? contacts.map(({ id }) => ({ contactId: id, role: 'child' })) : [],
+      contacts: roster,
+      roles: optedIn ? roster.map(({ id }) => ({ contactId: id, role: 'child' })) : [],
       choice: {
         id: 'family',
         purpose: 'household',
@@ -54,6 +53,47 @@ describe('household Calendar source attribution', () => {
       expect(resolve(title, ['junior@example.test'])).toEqual({ state: 'conflict' });
     },
   );
+
+  it('deduplicates normalized aliases per person and preserves cross-contact ambiguity', () => {
+    expect(resolve('RAE — rehearsal', [])).toEqual({
+      state: 'attributed',
+      people: [{ id: 'short', label: 'Rae' }],
+      basis: ['title_prefix'],
+    });
+    const duplicate: CalendarRosterContact = {
+      id: 'different',
+      name: 'Rae',
+      aliases: ['ＲＡＥ'],
+      emails: [],
+      relationship: '',
+      identityAuthority: 'owner',
+      trust: 'known',
+    };
+    expect(
+      resolve('RAE — rehearsal', ['rae@example.test'], true, [...contacts, duplicate]),
+    ).toEqual({ state: 'conflict' });
+  });
+
+  it.each([
+    ['separator count', ': rehearsal'.repeat(80)],
+    ['title length', ` — ${'x'.repeat(5000)}`],
+  ])('abstains when title analysis exceeds its %s budget', (_limit, suffix) => {
+    const title = `Rae${suffix}`;
+    expect(resolve(title, [])).toEqual({ state: 'unknown' });
+    expect(resolve(title, ['rae@example.test'])).toEqual({ state: 'unknown' });
+  });
+
+  it('still checks later separators in ordinary titles', () => {
+    const alias = `Rae${': Junior'.repeat(20)}`;
+    const roster = contacts.map((contact) =>
+      contact.id === 'long'
+        ? { ...contact, aliases: [...(contact.aliases ?? []), alias] }
+        : contact,
+    );
+    expect(resolve(`${alias} — recital`, ['rae@example.test'], true, roster)).toEqual({
+      state: 'conflict',
+    });
+  });
 
   it('uses exact, opted-in attendee evidence when the title supplies no claim', () => {
     expect(resolve('Rehearsal — warm-up', [' JUNIOR@example.test '])).toEqual({
