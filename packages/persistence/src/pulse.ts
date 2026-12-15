@@ -329,6 +329,7 @@ export async function prepareRenewalDigestNotice(
   timeZone: string,
   history: readonly { momentKey: string; summary: string }[],
   recheck: (fences: readonly PulseRenewalFence[]) => Promise<PulseRenewalCheck>,
+  observeCandidates?: (produced: number) => void,
 ) {
   if (input.moment.key !== renewalDigestMomentKey(timeZone, input.now))
     return { status: 'stale-source' as const };
@@ -345,6 +346,8 @@ export async function prepareRenewalDigestNotice(
   );
   if (!unseen.length) return { status: 'already-said' as const };
   const result = await recheck(unseen.map(({ fence }) => fence));
+  if (result.status === 'permission-revoked' || result.current.length === unseen.length)
+    observeCandidates?.(unseen.length);
   if (result.status === 'permission-revoked') return result;
   const items = unseen.filter((_, index) => result.current[index] === true);
   if (!items.length) return { status: 'stale-source' as const };

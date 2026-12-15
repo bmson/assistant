@@ -27,6 +27,7 @@ import {
   leaveTripSupersedesFixedLead,
   mergeCalendarRecovery,
   momentReceiptId,
+  monthlyRenewalTaskDueAt,
   PULSE_BILL_DISCOVERY_LIMIT,
   PULSE_TRIP_BOOKING_SCAN_LIMIT,
   PULSE_TRIP_PROPOSAL_HISTORY_LIMIT,
@@ -796,6 +797,38 @@ export class FirestorePulseRepository implements PulseRepository {
         publishedTrip = publishedLeaveTrip(leaveTrip, input.leaveTripSource, randomUUID());
       }
       let renewalWitness: ReturnType<typeof renewalNoModelDispatchWitness> | undefined;
+      let monthlyDecision:
+        | {
+            task: DocumentReference;
+            lockedUntil: Date;
+            occurrenceId: string;
+            produced: number;
+            current: number;
+          }
+        | undefined;
+      const recordMonthlyDecision = (
+        disposition: 'saved' | 'stale-source' | 'permission-revoked' | 'daily-cap' | 'min-gap',
+      ) => {
+        if (!monthlyDecision || !(monthlyDecision.lockedUntil > this.store.now())) return;
+        const { task, occurrenceId, produced, current } = monthlyDecision;
+        tx.update(task, {
+          monthlyRenewalActivity: {
+            version: 1,
+            recordedAt: input.now,
+            occurrenceId,
+            momentKey: input.moment.key,
+            messageId: disposition === 'saved' ? messageId : null,
+            produced,
+            saved: disposition === 'saved' ? current : 0,
+            held: {
+              sourceChanged: disposition === 'permission-revoked' ? 0 : produced - current,
+              permission: disposition === 'permission-revoked' ? produced : 0,
+              dailyCap: disposition === 'daily-cap' ? current : 0,
+              minGap: disposition === 'min-gap' ? current : 0,
+            },
+          },
+        });
+      };
       let monthlyRatings: ReturnType<typeof prepareMonthlyRenewalRatings> = null;
       let resolutionPart: ReturnType<typeof pulseMailResolutionPart> = null;
       let notice = input.notice;
@@ -817,6 +850,7 @@ export class FirestorePulseRepository implements PulseRepository {
             .limit(RENEWAL_LEDGER_LIMIT + 1),
         );
         if (history.size > RENEWAL_LEDGER_LIMIT) throw new Error('Renewal ledger exceeded bound');
+        let produced: number | undefined;
         const batch = await prepareRenewalDigestNotice(
           { ...input, renewalDigest: input.renewalDigest },
           timeZone,
@@ -828,12 +862,17 @@ export class FirestorePulseRepository implements PulseRepository {
             return { momentKey, summary };
           }),
           (fences) => recheckRenewal(tx, { agentId: input.agentId, timeZone }, fences, input.now),
+          (count) => {
+            produced = count;
+          },
         );
-        if (batch.status !== 'ready') return batch;
-        notice = batch.notice;
-        summary = batch.summary;
         const execution = this.renewalExecution;
-        if (execution && input.taskId === execution.taskId && input.moment.kind === 'renewal') {
+        if (
+          execution &&
+          input.taskId === execution.taskId &&
+          input.moment.kind === 'renewal' &&
+          (batch.status === 'ready' || produced)
+        ) {
           const task = await tx.get(this.store.doc('tasks', execution.taskId));
           const lockedUntil = decodeRecord<{ lockedUntil?: Date }>(task.data() ?? {}).lockedUntil;
           if (
@@ -847,19 +886,37 @@ export class FirestorePulseRepository implements PulseRepository {
             lockedUntil instanceof Date &&
             lockedUntil > this.store.now()
           ) {
-            monthlyRatings = prepareMonthlyRenewalRatings(
-              decodeRecord<Records['tasks']>(task.data()),
-              messageId,
-              input.now,
-              batch.items,
-            );
-            if (execution.noModelDispatch !== false)
-              renewalWitness = renewalNoModelDispatchWitness(
-                execution.taskId,
-                execution.occurrenceId,
+            const scheduled = decodeRecord<Records['tasks']>(task.data());
+            if (produced && monthlyRenewalTaskDueAt(scheduled))
+              monthlyDecision = {
+                task: task.ref,
+                lockedUntil,
+                occurrenceId: execution.occurrenceId,
+                produced,
+                current: batch.status === 'ready' ? batch.items.length : 0,
+              };
+            if (batch.status === 'ready') {
+              monthlyRatings = prepareMonthlyRenewalRatings(
+                scheduled,
+                messageId,
+                input.now,
+                batch.items,
               );
+              if (execution.noModelDispatch !== false)
+                renewalWitness = renewalNoModelDispatchWitness(
+                  execution.taskId,
+                  execution.occurrenceId,
+                );
+            }
           }
         }
+        if (batch.status !== 'ready') {
+          if (batch.status === 'stale-source' || batch.status === 'permission-revoked')
+            recordMonthlyDecision(batch.status);
+          return batch;
+        }
+        notice = batch.notice;
+        summary = batch.summary;
       }
       if (input.bookingSource) {
         const source = input.bookingSource;
@@ -1011,7 +1068,10 @@ export class FirestorePulseRepository implements PulseRepository {
           input.pacing.dailyCap,
           (prefs.exists ? (prefs.get('ambientDailyCap') ?? null) : null) as number | null,
         );
-        if (dailyCap === 0) return { status: 'daily-cap' };
+        if (dailyCap === 0) {
+          recordMonthlyDecision('daily-cap');
+          return { status: 'daily-cap' };
+        }
         const used = await tx.get(
           this.store
             .collection('proactiveMoments')
@@ -1020,7 +1080,10 @@ export class FirestorePulseRepository implements PulseRepository {
             .limit(dailyCap)
             .count(),
         );
-        if (used.data().count >= dailyCap) return { status: 'daily-cap' };
+        if (used.data().count >= dailyCap) {
+          recordMonthlyDecision('daily-cap');
+          return { status: 'daily-cap' };
+        }
         const recent = await tx.get(
           this.store
             .collection('proactiveMoments')
@@ -1028,7 +1091,10 @@ export class FirestorePulseRepository implements PulseRepository {
             .where('deliveredAt', '>=', input.pacing.gapSince)
             .limit(1),
         );
-        if (!recent.empty) return { status: 'min-gap' };
+        if (!recent.empty) {
+          recordMonthlyDecision('min-gap');
+          return { status: 'min-gap' };
+        }
       }
 
       const existingMessage = await tx.get(messageRef);
@@ -1118,6 +1184,7 @@ export class FirestorePulseRepository implements PulseRepository {
         deliveredAt: input.now,
       };
       // No transaction reads or external work follow this point.
+      recordMonthlyDecision('saved');
       tx.set(coordinationRef, {
         agentId: input.agentId,
         momentId: id,

@@ -37,6 +37,7 @@ import {
   firestoreSavedPulseDeliveryClaims,
   firestoreScheduledSuggestionDismissals,
   readFirestoreEveningActivity,
+  readFirestoreMonthlyRenewalActivity,
   readFirestoreMorningStackActivity,
   readFirestorePulseActivity,
   readFirestoreWatchSuggestionActivity,
@@ -207,11 +208,14 @@ export async function getActivityProactivePublications(asOf: Date) {
   try {
     const store = getFirestoreInstallationStore();
     const { id } = await getAgentIdentity();
-    const [claims, evidence, reconnect] = await Promise.allSettled([
+    const [claims, evidence, reconnect, monthlyRenewals] = await Promise.allSettled([
       firestoreSavedPulseDeliveryClaims(store)(id, asOf),
       readFirestoreProactivePublicationEvidence(store, id, asOf, 'activity'),
       readFirestoreWeeklyReconnectCandidates(store, id, asOf),
+      readFirestoreMonthlyRenewalActivity(store, id, asOf),
     ]);
+    const monthlyRenewalCandidates =
+      monthlyRenewals.status === 'fulfilled' ? monthlyRenewals.value : null;
     const pulsePhoneOutcomes =
       evidence.status === 'fulfilled'
         ? (evidence.value.pulsePhoneOutcomes?.map(({ kind, ...counts }) => ({
@@ -242,6 +246,7 @@ export async function getActivityProactivePublications(asOf: Date) {
         morningPhoneOutcomes,
         weeklyRenewalCandidates,
         weekdayRenewalCandidates,
+        monthlyRenewalCandidates,
         weeklyBirthdayShippingCandidates,
         weeklyOnCallCandidates,
         weeklySchoolCandidates,
@@ -271,6 +276,7 @@ export async function getActivityProactivePublications(asOf: Date) {
       morningPhoneOutcomes,
       weeklyRenewalCandidates,
       weekdayRenewalCandidates,
+      monthlyRenewalCandidates,
       weeklyBirthdayShippingCandidates,
       weeklyOnCallCandidates,
       weeklySchoolCandidates,
@@ -286,6 +292,7 @@ export async function getActivityProactivePublications(asOf: Date) {
       pulsePhoneOutcomes: null,
       morningPhoneOutcomes: null,
       weeklyRenewalCandidates: null,
+      monthlyRenewalCandidates: null,
       weekdayRenewalCandidates: null,
       weeklyBirthdayShippingCandidates: null,
       weeklyOnCallCandidates: null,
