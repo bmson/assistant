@@ -33,6 +33,15 @@ struct AssistantActivityAttributes: ActivityAttributes {
         let detail: String
         let pendingCount: Int
         let updatedAt: Date
+
+        var systemDisplayDetail: String {
+            // The reply-unavailable producer normally supplies fixed copy.
+            // Keep restored or future payloads from exposing free text here.
+            if thought == .replyUnavailable {
+                return "This task is marked complete, but its reply has not appeared yet."
+            }
+            return detail
+        }
     }
 
     let agentName: String
