@@ -803,6 +803,48 @@ for (const driver of ['postgres', 'firestore'] as const) {
             due: '2030-12-31',
           },
         );
+        if (store) {
+          const message = store.doc('messages', newYearPreparation.id);
+          const saved = await message.get();
+          const cardId = `morning-birthday:${newYear.id}:2031-01-01:prepare`;
+          const target = {
+            conversationId: saved.get('conversationId'),
+            messageId: newYearPreparation.id,
+            cardId,
+          };
+          const lookup = () =>
+            pulseCardRating(
+              new FirestoreApplicationChatPersistence(store, agentId),
+              new FirestorePulseCardRatingRepository(store),
+              target,
+            );
+          expect(await lookup()).toMatchObject({ receipt: { revision: 0 } });
+          const original = saved.get('parts');
+          const altered = original.map(
+            (part: { data?: { id?: string; occasionReminder?: { stage?: string } } }) =>
+              part.data?.id === cardId
+                ? {
+                    ...part,
+                    data: {
+                      ...part.data,
+                      occasionReminder: { ...part.data.occasionReminder, stage: 'ship' },
+                    },
+                  }
+                : part,
+          );
+          const receipt = store.doc('commitmentDigestMentions', momentReceiptId(agentId, cardId));
+          try {
+            await message.update({ parts: altered });
+            expect(await lookup()).toBeNull();
+            await message.update({ parts: original });
+            await receipt.update({ messageId: randomUUID() });
+            expect(await lookup()).toBeNull();
+          } finally {
+            await message.update({ parts: original });
+            await receipt.update({ messageId: newYearPreparation.id });
+          }
+          expect(await lookup()).toMatchObject({ receipt: { revision: 0 } });
+        }
         expect(await brief(wakeTask)).toMatchObject({
           outcome: early.outcome,
           morningStackCount: 1,
