@@ -205,7 +205,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar](g4-household-consent.md) and [Mail](g4-household-mail.md) consent |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | Weekly audit and ranked miss stages. Authorized operating week remains open  |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Activity tracks explicit web Chat dismissals separately from votes.    |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Activity separates Morning suggestion ratings from dismissals.         |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
 
 The A11 and B9 mail health reports count arrivals and extractions through the observation time. An eligible message older than six hours still counts as pending if its extraction finished later. A recent completion of an older arrival counts toward the 24-hour extraction total. These rolling counts alone cannot establish daily coverage.
@@ -262,7 +262,7 @@ H3 reports the latest recorded decision for each monthly renewal digest in Fires
 
 New grouped Firestore “Reply sent” cards support Useful, Not useful and Dismiss. A vote and a dismissal can coexist. They count once for the visible group and require its original delivery receipt and a current privacy check. Older cards and individual obligations receive no retroactive feedback credit.
 
-On Firestore, Activity counts saved booking, cancellation and payment suggestions in the last 24 hours by their Morning Briefing publication. A dismissal counts once when its decision belongs to the saved suggestion and falls between publication and expiry, before the report cutoff. Inconsistent dismissal records show as unknown. Accepting or snoozing a suggestion does not record a usefulness vote.
+On Firestore, Activity counts saved booking, cancellation and payment suggestions in the last 24 hours by their Morning Briefing publication. A dismissal counts once when its decision belongs to the saved suggestion and falls between publication and expiry, before the report cutoff. Web Chat lets the owner mark a suggestion **Useful** or **Not useful** on its original visible Morning Briefing. Activity counts the latest explicit rating per suggestion. Accept, Dismiss and Snooze leave the rating unchanged. Unverified dismissal and rating counts appear separately. A suggestion without a vote contributes to neither rating total.
 
 H3 counts completed email work by reply group in Activity. A reply that closes two obligations produces one group. Disabling the notice still resolves the obligations and records one hold. An incomplete group leaves totals unavailable while the delivery and cost receipts remain independent.
 

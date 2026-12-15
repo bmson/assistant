@@ -1,3 +1,4 @@
+import type { PulseCardVerdict } from './pulse-card-rating.js';
 import type { Records } from './records.js';
 
 export type SuggestionRecord = Records['suggestions'];
@@ -12,6 +13,18 @@ export const suggestionUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 
 export function isMorningSuggestionKind(kind: unknown): kind is MorningSuggestionKind {
   return morningSuggestionKinds.some((candidate) => candidate === kind);
+}
+
+export type MorningSuggestionRatingTarget = { conversationId: string; messageId: string };
+export type MorningSuggestionVote = { suggestionId: string; verdict: PulseCardVerdict };
+export type MorningSuggestionRating = { suggestionId: string; verdict: PulseCardVerdict | null };
+
+/** An opinion on a saved proposal never accepts, snoozes, or dismisses it. */
+export interface MorningSuggestionRatingRepository {
+  read(target: MorningSuggestionRatingTarget): Promise<MorningSuggestionRating[]>;
+  rate(
+    choice: MorningSuggestionRatingTarget & MorningSuggestionVote,
+  ): Promise<MorningSuggestionVote | null>;
 }
 
 export interface BookingCancellationBinding {

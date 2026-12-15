@@ -377,7 +377,12 @@ const ChatMessageRow = memo(function ChatMessageRow({
           trackingRefreshKey={costTrackingRefreshKey}
         />
       ))}
-      <SuggestionCard parts={suggestionParts} timeZone={agentTimezone} />
+      <SuggestionCard
+        parts={suggestionParts}
+        timeZone={agentTimezone}
+        conversationId={conversationId}
+        messageId={message.role === 'assistant' ? message.id : undefined}
+      />
       {approvalSummary ? <ApprovalSummaryCard summary={approvalSummary} /> : null}
       {renderCards ? (
         <ResponseCards

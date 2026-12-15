@@ -7,6 +7,7 @@ import { type ExecutorDeps, executeTask, runBriefing, runDueSchedules } from '@a
 import type { Db } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
+  FirestoreMorningSuggestionRatingRepository,
   FirestoreScheduleRepository,
   FirestoreSuggestionDecisionRepository,
   firestoreBriefingCostPublications,
@@ -986,14 +987,28 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     };
     const activity = firestoreBriefingPublicationEvidence(store, true);
     const feedback = async () => (await activity(agentId, asOf)).morningSuggestionFeedback;
-    const booking = { kind: 'morning-booking-suggestion', saved: 1, dismissed: 0, unknown: 0 };
+    const noVotes = { useful: 0, notUseful: 0, voteUnknown: 0 };
+    const booking = {
+      kind: 'morning-booking-suggestion',
+      saved: 1,
+      dismissed: 0,
+      unknown: 0,
+      ...noVotes,
+    };
     const cancellation = {
       kind: 'morning-cancellation-suggestion',
       saved: 1,
       dismissed: 0,
       unknown: 0,
+      ...noVotes,
     };
-    const payments = { kind: 'morning-payment-suggestion', saved: 2, dismissed: 0, unknown: 0 };
+    const payments = {
+      kind: 'morning-payment-suggestion',
+      saved: 2,
+      dismissed: 0,
+      unknown: 0,
+      ...noVotes,
+    };
     expect(await feedback()).toEqual([booking, cancellation, payments]);
     expect(
       (await firestoreBriefingPublicationEvidence(store)(agentId, asOf)).morningSuggestionFeedback,
@@ -1015,6 +1030,30 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     const paymentPart = parts.find((part) => part.suggestionId === paymentId);
     if (typeof paymentId !== 'string' || !paymentRow || !paymentPart)
       throw new Error('Missing attached payment part');
+    const ratings = new FirestoreMorningSuggestionRatingRepository(store, agentId);
+    const target = { conversationId: saved.conversationId, messageId };
+    const useful = { suggestionId: paymentId, verdict: 'useful' } as const;
+    const initial = ids.map((suggestionId) => ({ suggestionId, verdict: null }));
+    const unrated = await ratings.read(target);
+    expect(unrated).toHaveLength(initial.length);
+    expect(unrated).toEqual(expect.arrayContaining(initial));
+    const otherOwner = new FirestoreMorningSuggestionRatingRepository(store, randomUUID());
+    expect(await otherOwner.read(target)).toEqual([]);
+    expect(await otherOwner.rate({ ...target, ...useful })).toBeNull();
+    expect(await ratings.rate({ ...target, ...useful, suggestionId: randomUUID() })).toBeNull();
+    const copyId = briefingMessageKey(randomUUID());
+    const copy = store.doc('messages', copyId);
+    await copy.create({ ...saved, id: copyId, channelMessageId: copyId });
+    try {
+      const copied = { ...target, messageId: copyId };
+      expect(await ratings.read(copied)).toEqual([]);
+      expect(await ratings.rate({ ...copied, ...useful })).toBeNull();
+      expect(await ratings.read(target)).toEqual([]);
+      expect(await ratings.rate({ ...target, ...useful })).toBeNull();
+      expect(await feedback()).toEqual([]);
+    } finally {
+      await copy.delete();
+    }
     const expectOnePayment = async () => {
       expect(await feedback()).toEqual([booking, cancellation, { ...payments, saved: 1 }]);
       expect((await read()).deliveries).toContainEqual({
@@ -1041,7 +1080,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     await payment.ref.set(paymentRow);
     await message.update({ parts: [...parts, paymentPart] });
     await expectOnePayment();
+    expect(await ratings.rate({ ...target, ...useful })).toBeNull();
     await message.update({ parts, hiddenAt: at });
+    expect(await ratings.read(target)).toEqual([]);
+    expect(await ratings.rate({ ...target, ...useful })).toBeNull();
     expect((await read()).deliveries).toEqual([]);
     expect(await feedback()).toEqual([]);
 
@@ -1064,6 +1106,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
       ?.get('id');
     if (typeof siblingId !== 'string') throw new Error('Missing sibling payment suggestion');
     expect(await decisions.decide(siblingId, 'snoozed', decidedAt)).toMatchObject({ ok: true });
+    expect(await ratings.read(target)).toEqual(unrated);
     expect(await feedback()).toEqual([booking, cancellation, dismissed]);
     expect(await read()).toEqual(report);
 
@@ -1088,6 +1131,11 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     expect(await read()).toEqual(report);
 
     // Routing across conversations must not let an accepted row borrow the other payment's source.
+    const wrongChat = { conversationId: primaryId, messageId };
+    const acceptedVote = { suggestionId: siblingId, verdict: 'not_useful' } as const;
+    expect(await ratings.read(wrongChat)).toEqual([]);
+    expect(await ratings.rate({ ...wrongChat, ...acceptedVote })).toBeNull();
+    expect(await ratings.read(target)).toEqual(unrated);
     const sibling = store.doc('suggestions', siblingId);
     const acceptedRow = (await sibling.get()).data();
     if (!acceptedRow) throw new Error('Missing accepted payment suggestion');
@@ -1100,6 +1148,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     ]) {
       await sibling.update(change);
       try {
+        expect(await ratings.rate({ ...target, ...acceptedVote })).toBeNull();
         expect(await feedback()).toEqual([booking, cancellation, { ...dismissed, saved: 1 }]);
         expect((await read()).deliveries).toContainEqual({
           label: 'Payment reminder suggestions',
@@ -1116,6 +1165,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     if (!decided) throw new Error('Missing saved payment decision');
     await payment.ref.update({ 'morningPublication.messageId': 'another-message' });
     await expectOnePayment();
+    expect(await ratings.rate({ ...target, ...useful })).toBeNull();
     await payment.ref.set(decided);
 
     // Invalid decision evidence leaves the delivery intact, with feedback unknown.
@@ -1138,10 +1188,116 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     await payment.ref.update({ updatedAt: publishedAt });
     expect(await feedback()).toEqual([booking, cancellation, dismissed]);
     await payment.ref.set(decided);
+
+    // A dismissed suggestion can be useful, and an accepted suggestion can be unhelpful.
+    const bookingId = references
+      .find((ref) => ref.get('morningPublication.kind') === booking.kind)
+      ?.get('id');
+    const cancellationId = references
+      .find((ref) => ref.get('morningPublication.kind') === cancellation.kind)
+      ?.get('id');
+    if (typeof bookingId !== 'string' || typeof cancellationId !== 'string')
+      throw new Error('Missing saved booking or cancellation suggestion');
+    const bookingVote = { suggestionId: bookingId, verdict: 'useful' } as const;
+    const cancellationVote = { suggestionId: cancellationId, verdict: 'not_useful' } as const;
+    const firstVote = { ...useful, verdict: 'not_useful' } as const;
+    const ratingsDoc = store.doc('pulseCardRatings', messageId);
+    const originalCards = (await ratingsDoc.get()).data()?.cards;
+    const ratedAt = new Date(+acceptedAt + 1);
+    const clock = vi.spyOn(store, 'now').mockReturnValue(ratedAt);
+    try {
+      expect(await ratings.rate({ ...target, ...firstVote })).toEqual(firstVote);
+      const first = await ratingsDoc.get();
+      clock.mockReturnValue(new Date(+ratedAt + 1));
+      expect(await ratings.rate({ ...target, ...firstVote })).toEqual(firstVote);
+      expect((await ratingsDoc.get()).data()).toEqual(first.data());
+      expect(await feedback()).toEqual([booking, cancellation, { ...dismissed, notUseful: 1 }]);
+      for (const vote of [acceptedVote, bookingVote, cancellationVote, useful])
+        expect(await ratings.rate({ ...target, ...vote })).toEqual(vote);
+    } finally {
+      clock.mockRestore();
+    }
+    const reopened = new FirestoreMorningSuggestionRatingRepository(store, agentId);
+    const votes = await reopened.read(target);
+    expect(votes).toHaveLength(4);
+    expect(votes).toEqual(
+      expect.arrayContaining([useful, acceptedVote, bookingVote, cancellationVote]),
+    );
+    const ratedBooking = { ...booking, useful: 1 };
+    const ratedCancellation = { ...cancellation, notUseful: 1 };
+    const ratedPayments = { ...dismissed, useful: 1, notUseful: 1 };
+    const rated = [ratedBooking, ratedCancellation, ratedPayments];
+    expect(await feedback()).toEqual(rated);
+    expect(await read()).toEqual(report);
+    expect((await payment.ref.get()).data()).toEqual(decided);
+    expect((await sibling.get()).data()).toEqual(acceptedRow);
+    expect(await decisions.decide(siblingId, 'accepted', acceptedAt)).toEqual(accepted);
+
+    // A malformed vote cannot overwrite or invalidate its sibling or change delivery counts.
+    const original = (await ratingsDoc.get()).data();
+    if (!original?.morningSuggestionVotes?.[paymentId])
+      throw new Error('Missing saved payment vote');
+    expect(original.cards).toEqual(originalCards ?? []);
+    expect(Object.keys(original.morningSuggestionVotes).sort()).toEqual([...ids].sort());
+    for (const change of [
+      { suggestionId: siblingId },
+      { conversationId: primaryId },
+      { messageId: copyId },
+      { kind: booking.kind },
+      { verdict: 'accepted' },
+      { ratedAt: new Date(+publishedAt - 1) },
+    ]) {
+      await ratingsDoc.update({
+        [`morningSuggestionVotes.${paymentId}`]: {
+          ...original.morningSuggestionVotes[paymentId],
+          ...change,
+        },
+      });
+      try {
+        expect(await feedback()).toEqual([
+          ratedBooking,
+          ratedCancellation,
+          { ...dismissed, notUseful: 1, voteUnknown: 1 },
+        ]);
+        expect(await reopened.read(target)).toEqual(
+          votes.filter((row) => row.suggestionId !== paymentId),
+        );
+        expect(await reopened.rate({ ...target, ...firstVote })).toBeNull();
+      } finally {
+        await ratingsDoc.set(original);
+      }
+    }
+    await ratingsDoc.update({ messageId: copyId });
+    try {
+      expect(await reopened.read(target)).toEqual([]);
+      expect(await reopened.rate({ ...target, ...firstVote })).toBeNull();
+      expect(await feedback()).toEqual([
+        { ...booking, voteUnknown: 1 },
+        { ...cancellation, voteUnknown: 1 },
+        { ...dismissed, voteUnknown: 2 },
+      ]);
+      expect(await read()).toEqual(report);
+    } finally {
+      await ratingsDoc.set(original);
+    }
+    const erasure = store.doc('privacyErasureJobs', agentId);
+    await erasure.set({ agentId, status: 'active' });
+    try {
+      expect(await reopened.read(target)).toEqual([]);
+      expect(await reopened.rate({ ...target, ...firstVote })).toBeNull();
+    } finally {
+      await erasure.delete();
+    }
+    expect(await reopened.read(target)).toEqual(votes);
+    expect(await feedback()).toEqual(rated);
     const suggestions = persistence.suggestions;
     if (!suggestions) throw new Error('Missing Firestore suggestion repository');
     expect(await suggestions.supersedeBooking(agentId, bookingKey, asOf)).toBe(1);
-    expect(await feedback()).toEqual([cancellation, dismissed]);
+    expect(await feedback()).toEqual([ratedCancellation, ratedPayments]);
+    expect(await reopened.rate({ ...target, ...bookingVote, verdict: 'not_useful' })).toBeNull();
+    expect(await reopened.read(target)).toEqual(
+      votes.filter((row) => row.suggestionId !== bookingId),
+    );
     expect((await read()).deliveries).toEqual(
       report.deliveries?.filter(({ label }) => label !== 'Booking suggestions'),
     );

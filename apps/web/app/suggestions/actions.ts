@@ -2,8 +2,13 @@
 
 import type { SuggestionDecision } from '@assistant/application/suggestions';
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
-import { FirestoreSuggestionDecisionRepository } from '@assistant/firestore';
+import {
+  FirestoreMorningSuggestionRatingRepository,
+  FirestoreSuggestionDecisionRepository,
+} from '@assistant/firestore';
+import { suggestionUuid } from '@assistant/persistence';
 import { revalidatePath } from 'next/cache';
+import { z } from 'zod';
 import { requireOwner } from '@/auth';
 import { getFirestoreInstallationStore } from '@/lib/server';
 
@@ -52,4 +57,48 @@ export async function snoozeSuggestionInline(
   return result.ok
     ? { ok: true, snoozedUntil: result.snoozedUntil }
     : { ok: false, error: result.reason };
+}
+
+const morningMessage = z.strictObject({
+  conversationId: z.string().regex(suggestionUuid),
+  messageId: z
+    .string()
+    .refine(
+      (id) => id.startsWith('briefing:') && suggestionUuid.test(id.slice('briefing:'.length)),
+    ),
+});
+const morningVote = morningMessage.extend({
+  suggestionId: z.string().regex(suggestionUuid),
+  verdict: z.enum(['useful', 'not_useful']),
+});
+
+function morningRatings() {
+  const config = loadConfig();
+  if (
+    config.PERSISTENCE_DRIVER !== 'firestore' ||
+    config.RESTORE_REHEARSAL ||
+    config.ASSISTANT_RELEASE_WRITES_PAUSED
+  )
+    return null;
+  if (validateAgentPersistenceConfig(config).length)
+    throw new Error('Suggestion ratings unavailable');
+  return new FirestoreMorningSuggestionRatingRepository(
+    getFirestoreInstallationStore(),
+    config.FIRESTORE_AGENT_ID,
+  );
+}
+
+export async function readMorningSuggestionRatings(target: z.infer<typeof morningMessage>) {
+  await requireOwner();
+  const parsed = morningMessage.safeParse(target);
+  if (!parsed.success) return [];
+  return morningRatings()?.read(parsed.data) ?? [];
+}
+
+// A rating records only the owner's opinion. It never goes through the decision dispatcher.
+export async function rateMorningSuggestion(choice: z.infer<typeof morningVote>) {
+  await requireOwner();
+  const parsed = morningVote.safeParse(choice);
+  if (!parsed.success) return null;
+  return morningRatings()?.rate(parsed.data) ?? null;
 }
