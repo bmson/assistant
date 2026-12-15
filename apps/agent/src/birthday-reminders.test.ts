@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { runBriefing } from '@assistant/core';
 import { maybeFireWakeBrief, runScheduleBatch } from '@assistant/core/workflow/schedules';
@@ -11,6 +11,7 @@ import {
   createPostgresFamilyOccasionWriter,
   createPostgresScheduleRepository,
   type Db,
+  maintenanceCursors,
   messages,
   occasions,
   schedules,
@@ -815,7 +816,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
         await runScheduleBatch(repo, timeZone, { now });
         resetConfigForTest();
         const config = loadConfig({ PERSISTENCE_DRIVER: driver, FIRESTORE_AGENT_ID: agentId });
-        const review = async (at: string, expected: { id: string; due: string }[]) => {
+        const review = async (
+          at: string,
+          expected: { id: string; due: string; key?: string }[],
+        ) => {
           setClock(at);
           const due = (await runScheduleBatch(repo, timeZone, { now })).find(
             (entry) => entry.schedule === weekly.name,
@@ -848,6 +852,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
                           kind: 'gift-ship-by',
                           occasionId: entry.id,
                           due: entry.due,
+                          ...(entry.key && { key: entry.key }),
                         }),
                       }),
                     ),
@@ -889,6 +894,32 @@ for (const driver of ['postgres', 'firestore'] as const) {
         });
         expect((await readOccasion(laterDay.id))?.shipReminderOccurrence).toBe('2031-03-25');
 
+        // The six-slot preview must favor earlier civil dates, including a same-day
+        // tie at the limit. Seed later deadlines first to exercise the ranking.
+        const candidates = [];
+        for (const [index, day] of [23, 20, 20, 20, 20, 19, 18, 17].entries()) {
+          const row = await seed(`Shipping capacity fixture ${index}`, 3, day + 7, 7);
+          const key = createHash('sha256')
+            .update(JSON.stringify(['weekly-birthday-ship', row.id, `2031-03-${day + 7}`]))
+            .digest('hex');
+          candidates.push({ id: row.id, due: `2031-03-${day}`, key });
+        }
+        candidates.sort((a, b) => a.due.localeCompare(b.due) || a.key.localeCompare(b.key));
+        const selectedShipping = candidates.slice(0, 6);
+        const capacityMessage = await review('2031-03-17T01:00:00Z', selectedShipping);
+        for (const [index, { key }] of candidates.entries()) {
+          const name = `weekly-birthday-ship:${agentId}:${key}`;
+          const receipt = store
+            ? (await store.doc('maintenanceCursors', name).get()).get('cursor')
+            : (
+                await db
+                  .select({ cursor: maintenanceCursors.cursor })
+                  .from(maintenanceCursors)
+                  .where(eq(maintenanceCursors.name, name))
+              )[0]?.cursor;
+          expect(receipt).toBe(index < 6 ? capacityMessage : undefined);
+        }
+
         console.log(
           'D6_SAVED_CARDS',
           JSON.stringify({
@@ -906,6 +937,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             changedPreparation,
             quietShippingTaskId: shippingTask.id,
             correctedShipping,
+            weeklyShippingCapacity: { messageId: capacityMessage, selected: selectedShipping },
             mixed: {
               messageId: mixed.outcome.messageId,
               lead: briefing?.lead,
