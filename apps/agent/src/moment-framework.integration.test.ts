@@ -41,6 +41,7 @@ import {
   PROACTIVE_AWARENESS_SCHEDULE,
   type Records,
   type SavedMessageNotificationTarget,
+  savedMorningStackParts,
   scoreMoment,
 } from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
@@ -83,6 +84,12 @@ describe('D1 moment framework', () => {
     } as const;
     expect(scoreMoment(factors)).toBe(0.5625);
     for (const key of Object.keys(factors)) expect(scoreMoment({ ...factors, [key]: 0 })).toBe(0);
+    for (const key of Object.keys(factors)) {
+      for (const value of [-1, NaN, Infinity, 4]) {
+        expect(scoreMoment({ ...factors, [key]: value })).toBe(0);
+      }
+    }
+    expect(scoreMoment({ ...factors, consequence: 1.5 as 1 })).toBe(0);
     expect(inMomentHorizon(new Date(START + 6 * HOUR + 1), new Date(START), 'interrupt')).toBe(
       false,
     );
@@ -584,9 +591,12 @@ describe('D1 moment framework', () => {
           const router = { object: model } as unknown as Parameters<
             typeof runBriefing
           >[0]['router'];
-          const briefing = (task: Awaited<ReturnType<typeof scheduledTask>>) =>
+          const briefing = (
+            task: Awaited<ReturnType<typeof scheduledTask>>,
+            activeRouter = router,
+          ) =>
             runBriefing(
-              { db, persistence, router },
+              { db, persistence, router: activeRouter },
               { agentId, now, taskId: task.id, trigger: task.trigger },
             );
           const first = await scheduledTask(DAILY_BRIEFING);
@@ -888,6 +898,59 @@ describe('D1 moment framework', () => {
               },
             }),
           ).toBeNull();
+          // Under the seven-card cap, validated confidence changes the saved winner.
+          for (const row of [promise, source, nearer, verified]) {
+            if (store) await store.doc('commitments', row.id).update({ status: 'resolved' });
+            else
+              await db
+                .update(commitments)
+                .set({ status: 'resolved' })
+                .where(eq(commitments.id, row.id));
+          }
+          const nextMorning = new Date(+now + 24 * HOUR);
+          nextMorning.setUTCHours(12, 0, 0, 0);
+          setClock(+nextMorning);
+          const nearerPromises = [];
+          for (let index = 0; index < 7; index++) {
+            nearerPromises.push(
+              await seed(
+                `Return the fictional volume ${index}`,
+                new Date(+now + HOUR + index * 60_000),
+                '0.6',
+              ),
+            );
+          }
+          const stronger = await seed(
+            'Return the verified fictional volume',
+            new Date(+now + 2 * HOUR),
+          );
+          const zero = await seed('Zero confidence fictional volume', new Date(+now + 60_000), '0');
+          // PostgreSQL rejects this value at write time. Firestore can carry it into the scorer.
+          const unbounded = store
+            ? await seed('Out-of-range fictional volume', new Date(+now + 60_000), '1.5')
+            : null;
+          const rankedMorning = await scheduledTask(DAILY_BRIEFING);
+          const draftFallback = {
+            object: vi.fn(async () => ({ ok: false })),
+          } as unknown as typeof router;
+          const runRankedMorning = () => briefing(rankedMorning, draftFallback);
+          const selectedMorning = (await runRankedMorning()).outcome;
+          if (selectedMorning?.kind !== 'delivered')
+            throw new Error('Missing saved ranked Morning Stack');
+          const rankedMessage = await message(selectedMorning.messageId);
+          const keyFor = (row: typeof stronger) => `morning-commitment:${row.id}:${+row.dueAt}`;
+          const savedKeys = savedMorningStackParts(
+            rankedMessage?.parts,
+            rankedMorning.id,
+          )?.cards.map(({ id }) => id);
+          expect(savedKeys).toEqual([stronger, ...nearerPromises.slice(0, 6)].map(keyFor));
+          expect(savedKeys).not.toContain(keyFor(zero));
+          if (unbounded) expect(savedKeys).not.toContain(keyFor(unbounded));
+          expect((await runRankedMorning()).outcome).toEqual(selectedMorning);
+          expect((await noticesFor(rankedMorning.id)).map(({ id }) => id)).toEqual([
+            selectedMorning.messageId,
+          ]);
+
           expect(model).not.toHaveBeenCalled();
         } finally {
           vi.unstubAllEnvs();

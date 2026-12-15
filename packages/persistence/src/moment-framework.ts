@@ -7,13 +7,25 @@ export interface MomentFactors {
   preference: number;
 }
 
+const isUnitFactor = (value: number) => Number.isFinite(value) && value >= 0 && value <= 1;
+
+/** Apply a preference to a base score without reviving an ineligible candidate. */
+export function weightMomentScore(score: number, preference: number): number {
+  return Number.isFinite(score) && score > 0 && score <= 3 && isUnitFactor(preference)
+    ? score * preference
+    : 0;
+}
+
 export function scoreMoment(factors: MomentFactors): number {
   const { consequence, urgency, confidence, novelty, preference } = factors;
   if (
-    ![urgency, confidence, novelty, preference].every((v) => Number.isFinite(v) && v >= 0 && v <= 1)
+    !Number.isInteger(consequence) ||
+    consequence < 0 ||
+    consequence > 3 ||
+    ![urgency, confidence, novelty].every(isUnitFactor)
   )
     return 0;
-  return consequence * urgency * confidence * novelty * preference;
+  return weightMomentScore(consequence * urgency * confidence * novelty, preference);
 }
 
 export type MomentHorizon = 'digest' | 'interrupt';
