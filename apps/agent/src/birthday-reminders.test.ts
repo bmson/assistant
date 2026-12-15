@@ -1073,6 +1073,40 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(pair?.shipReminderOccurrence ?? null).toBeNull();
         expect(pair?.preparationReminderOccurrence ?? null).toBeNull();
 
+        // Distinguish the six-reminder limit from the seven-card stack. An
+        // already acknowledged seventh wish is not a candidate or a hold.
+        for (const day of [13, 20]) {
+          const wishes = [];
+          for (let i = 0; i < 7; i++)
+            wishes.push(await seed(`Wish limit fixture ${day} ${i}`, 2, day, null));
+          const occurrence = `2031-02-${String(day).padStart(2, '0')}`;
+          const acknowledged = day === 20;
+          const firstWish = wishes[0];
+          if (!firstWish) throw new Error('Missing wish fixture');
+          if (acknowledged) await update(firstWish.id, { wishReminderOccurrence: occurrence });
+          const task = await fire(`${occurrence}T15:45:00Z`);
+          const published = await brief(task);
+          const counts = {
+            kind: 'occasion-lead',
+            produced: acknowledged ? 6 : 7,
+            scoreHeld: 0,
+            capacityHeld: 0,
+            ...(acknowledged ? {} : { birthdayLimitHeld: 1 }),
+          };
+          console.log(
+            'H3_MORNING_COUNTS',
+            JSON.stringify({ driver, acknowledged, activity: published.morningStackActivity }),
+          );
+          expect(published).toMatchObject({ delivered: true, morningStackCount: 6 });
+          expect(published.morningStackActivity).toContainEqual(counts);
+          expect((await brief(task)).morningStackActivity).toEqual(published.morningStackActivity);
+          const receipts = await Promise.all(wishes.map(({ id }) => readOccasion(id)));
+          expect(receipts.filter((r) => r?.wishReminderOccurrence === occurrence)).toHaveLength(
+            acknowledged ? 7 : 6,
+          );
+          console.log('H3_BIRTHDAY_LIMIT', JSON.stringify({ driver, acknowledged, counts }));
+        }
+
         // Sunday is already Monday in UTC. Its preview must leave the owner's
         // Monday ship-day action available, even across the spring clock change.
         setClock('2031-03-02T20:00:00Z');
@@ -1188,34 +1222,6 @@ for (const driver of ['postgres', 'firestore'] as const) {
                   .where(eq(maintenanceCursors.name, name))
               )[0]?.cursor;
           expect(receipt).toBe(index < 6 ? capacityMessage : undefined);
-        }
-
-        // Distinguish the six-reminder limit from the seven-card stack. An
-        // already acknowledged seventh wish is not a candidate or a hold.
-        for (const day of [8, 15]) {
-          const wishes = [];
-          for (let i = 0; i < 7; i++)
-            wishes.push(await seed(`Wish limit fixture ${day} ${i}`, 4, day, null));
-          const occurrence = `2031-04-${String(day).padStart(2, '0')}`;
-          const acknowledged = day === 15;
-          if (acknowledged) await update(wishes[0]!.id, { wishReminderOccurrence: occurrence });
-          const task = await fire(`${occurrence}T14:45:00Z`);
-          const published = await brief(task);
-          const counts = {
-            kind: 'occasion-lead',
-            produced: acknowledged ? 6 : 7,
-            scoreHeld: 0,
-            capacityHeld: 0,
-            ...(acknowledged ? {} : { birthdayLimitHeld: 1 }),
-          };
-          expect(published).toMatchObject({ delivered: true, morningStackCount: 6 });
-          expect(published.morningStackActivity).toContainEqual(counts);
-          expect((await brief(task)).morningStackActivity).toEqual(published.morningStackActivity);
-          const receipts = await Promise.all(wishes.map(({ id }) => readOccasion(id)));
-          expect(receipts.filter((r) => r?.wishReminderOccurrence === occurrence)).toHaveLength(
-            acknowledged ? 7 : 6,
-          );
-          console.log('H3_BIRTHDAY_LIMIT', JSON.stringify({ driver, acknowledged, counts }));
         }
 
         console.log(
