@@ -17,12 +17,14 @@ type Sharing = {
 type Readback = {
   ownerId: string;
   scope: string;
+  timeZone: string;
   revision: string | null;
   kinds: Sharing[];
 };
 type PrivateReadback = Omit<Readback, 'kinds'> & {
   kinds: Array<Sharing & { latest: { date: string; summary: DailyHealthSummary } | null }>;
   suggestLighterDay?: true;
+  suggestionExpiresAt?: string;
 };
 
 function summaryText(summary: DailyHealthSummary) {
@@ -67,6 +69,34 @@ export function DerivedHealthPanel() {
       privateRequest.current?.abort();
     };
   }, [hideSummaries]);
+
+  useEffect(() => {
+    if (!privateRead?.suggestionExpiresAt) return;
+    const expiresAt = Date.parse(privateRead.suggestionExpiresAt);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function recheckExpiry() {
+      clearTimeout(timer);
+      const remaining = expiresAt - Date.now();
+      if (remaining > 0) {
+        timer = setTimeout(recheckExpiry, remaining);
+      } else {
+        setPrivateRead((current) =>
+          current && current === privateRead
+            ? { ...current, suggestionExpiresAt: undefined }
+            : current,
+        );
+      }
+    }
+    recheckExpiry();
+    // Recheck a retained page even if its tab timer was suspended.
+    window.addEventListener('pageshow', recheckExpiry);
+    document.addEventListener('visibilitychange', recheckExpiry);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('pageshow', recheckExpiry);
+      document.removeEventListener('visibilitychange', recheckExpiry);
+    };
+  }, [privateRead]);
 
   useEffect(() => {
     let active = true;
@@ -140,13 +170,25 @@ export function DerivedHealthPanel() {
         if (
           fresh.ownerId !== sharing.ownerId ||
           fresh.scope !== sharing.scope ||
+          fresh.timeZone !== sharing.timeZone ||
           fresh.revision !== sharing.revision
         ) {
           setSharing(null);
           setStatus('Sharing changed. Reload Settings to check the current permission.');
           return;
         }
-        setPrivateRead(fresh);
+        const sleep = fresh.kinds.find(({ kind }) => kind === 'sleepWake');
+        const expiresAt = Date.parse(fresh.suggestionExpiresAt ?? '');
+        const mayRenderSuggestion =
+          fresh.suggestLighterDay === true &&
+          sleep?.enabled &&
+          sleep.briefingEnabled === true &&
+          Number.isFinite(expiresAt) &&
+          expiresAt > Date.now();
+        setPrivateRead({
+          ...fresh,
+          suggestionExpiresAt: mayRenderSuggestion ? fresh.suggestionExpiresAt : undefined,
+        });
       } catch {
         if (!request.signal.aborted) setStatus('Health summaries are unavailable.');
       }
@@ -218,7 +260,7 @@ export function DerivedHealthPanel() {
                       : 'No summary available'}
                   </p>
                 ))}
-              {privateRead.suggestLighterDay ? (
+              {privateRead.suggestionExpiresAt ? (
                 <p className="text-sm text-muted">
                   Consider moving one flexible item to another day.
                 </p>
