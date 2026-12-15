@@ -497,3 +497,72 @@ it('treats an explicit Evening witness as zero only with a finished task and con
     partialEstimatedMicros: 3000,
   });
 });
+
+it('withholds conflicting settlements and same-binding evidence regardless of replay order', () => {
+  const event = {
+    id: 'observed',
+    reservationId: null,
+    usd: '0.007000',
+    evidence: { basis: 'provider_reported' as const },
+  };
+  const witness = { ...publication, noModelDispatch: true };
+  const billed = { ...publication, events: [event] };
+  for (const rows of [
+    [witness, billed],
+    [billed, witness],
+    [{ ...publication, events: [event, { ...event, usd: '0.009000' }] }],
+    [{ ...publication, events: [event, { ...event, evidence: { basis: 'token_rate' as const } }] }],
+  ]) {
+    expect(proactivePublishingCostsView([], rows).briefing).toMatchObject({
+      saved: 1,
+      known: 0,
+      unknown: 1,
+      provenZero: 0,
+      reportedMicros: 0,
+      estimatedMicros: 0,
+    });
+  }
+});
+
+it('counts only uniquely linked scheduled cards whose complete publisher made no model call', () => {
+  const key = 'evening-school-closure:fixture';
+  const evening = {
+    ...publication,
+    kind: 'evening-look-ahead' as const,
+    noModelDispatch: true,
+    cardKeys: [key],
+  };
+  const other = {
+    ...evening,
+    publicationKey: 'evening:other',
+    messageId: 'other',
+    taskId: 'other',
+  };
+  const mixed = { ...other, noModelDispatch: false, cardKeys: ['evening-school-closure:second'] };
+  const costs = proactivePublishingCostsView([], [evening, { ...evening }, mixed]);
+  expect(costs.sharedWithoutDispatch).toEqual([{ label: 'School closures', covered: 1, saved: 2 }]);
+  expect(costs.byKind).toEqual([{ label: 'School closures', saved: 2, shared: 2, unknown: 0 }]);
+  for (const rows of [
+    [evening, other],
+    [evening, { ...evening, noModelDispatch: false }],
+    [{ ...evening, modelCallObserved: true as const }],
+    [{ ...evening, costEvidenceUnavailable: true as const }],
+    [{ ...evening, taskDone: false }],
+    [{ ...evening, attempts: [{ id: 'open', status: 'reserved', attemptStartedAt: null }] }],
+    [
+      {
+        ...evening,
+        noModelDispatch: false,
+        events: [
+          {
+            id: 'event',
+            reservationId: null,
+            usd: '0.000000',
+            evidence: { basis: 'provider_reported' as const },
+          },
+        ],
+      },
+    ],
+  ])
+    expect(proactivePublishingCostsView([], rows).sharedWithoutDispatch).toEqual([]);
+});

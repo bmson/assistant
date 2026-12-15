@@ -226,6 +226,8 @@ Watch Activity counts one push outcome per email or website match, independently
 
 H3 records an explicit **Dismiss card** in web Chat for supported, visible Firestore cards with rating controls. The first dismissal collapses that card on reopen. **Show card** reveals its actions again without clearing the saved disposition. Dismissing does not resolve a task, cancel a reminder, send a reply or change a rating. Activity shows distinct dismissed cards in the same 24-hour delivery cohort. An invalid receipt makes that count unavailable. The receipt shares its rating binding's retention and erasure lifecycle.
 
+Activity and Costs show how many saved scheduled cards of each kind came from a completed publication that made no model calls. Those cards remain in the shared count. No billed job is split across cards, and a zero-dollar invoice alone cannot establish that no call was made. Conflicting records for the same publication or cost event leave the amount unknown. This evidence covers publishing only.
+
 H3 counts candidates for verified Firestore catch-up digests. Held items include previously reported changes, Calendar matches, repeat mail threads and items beyond the six-item limit. Only the saved attempt contributes. Quiet gaps and digests without valid counts add no candidate evidence.
 
 H3 reports the latest recorded decision for each monthly renewal digest in Firestore. Counts cover previously unseen items checked at publication. Activity separates saved items from holds for changed sources, lost permission, the daily limit, or minimum spacing. Saved totals require a matching message, delivery ledger and ordered item revisions. A saved item does not establish phone delivery or usefulness.

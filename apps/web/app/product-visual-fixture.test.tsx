@@ -1481,6 +1481,36 @@ it('renders proven zero and separately retains curiosity questions without task 
   expect(html).toContain('1 with no model dispatch');
 });
 
+it('shows model-free publishing for only the supported subset of a shared card kind', async () => {
+  const { proactivePublishingCostsView } = await vi.importActual<
+    typeof import('@assistant/application/tasks')
+  >('@assistant/application/tasks');
+  const { ProactivePublishingCosts } = await import('./tasks/proactive-publications');
+  const render = (proof: boolean) => {
+    const costs = proactivePublishingCostsView(
+      [],
+      [true, false].map((known, i) => ({
+        kind: 'evening-look-ahead' as const,
+        publicationKey: 'evening:' + i,
+        messageId: 'message:' + i,
+        taskId: 'task:' + i,
+        canonicalPublication: true,
+        taskDone: true,
+        noModelDispatch: proof && known,
+        cardKeys: ['evening-school-closure:' + i],
+        events: [],
+        attempts: [],
+      })),
+    );
+    return renderToString(<ProactivePublishingCosts publishingCosts={costs} />).replaceAll(
+      '<!-- -->',
+      '',
+    );
+  };
+  expect(render(true)).toContain('School closures · 1 of 2 saved');
+  expect(render(false)).not.toContain('Cards published without a model call');
+});
+
 it('separates publishing model costs from Maps and phone delivery', async () => {
   const { proactivePublishingCostsView } = await vi.importActual<
     typeof import('@assistant/application/tasks')

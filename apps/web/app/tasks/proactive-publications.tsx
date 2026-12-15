@@ -157,6 +157,23 @@ export function ProactivePublishingCosts({
               </tbody>
             </table>
           </div>
+          {publishingCosts.sharedWithoutDispatch.length > 0 ? (
+            <div className="mt-3 text-sm">
+              <h3 className="font-medium text-strong">Cards published without a model call</h3>
+              <p className="text-muted">
+                The publishing job made no model calls and incurred $0 in model costs. This excludes
+                earlier analysis and delivery costs. Each card is already included in the Shared
+                column.
+              </p>
+              <ul className="mt-1 space-y-1">
+                {publishingCosts.sharedWithoutDispatch.map(({ label, covered, saved }) => (
+                  <li key={label}>
+                    {label} · {covered} of {saved} saved
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {publications.map((totals) => (
             <div key={totals.label}>
               {totals.known > 0 ? (
