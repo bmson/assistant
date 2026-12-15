@@ -313,7 +313,9 @@ function localDay(value: string, format: Intl.DateTimeFormat): number {
 const reconnectPreference = { close: 1, familiar: 0.85, acquaintance: 0.7 } as const;
 
 /** Shared by the People preview and the weekly producer. Only admitted observations rank. */
-export function selectWeeklyReconnects(read: CadenceRead, repeatedEvidence?: ReadonlySet<string>) {
+export const weeklyReconnectCapacity = 3;
+
+export function rankWeeklyReconnects(read: CadenceRead, repeatedEvidence?: ReadonlySet<string>) {
   const format = new Intl.DateTimeFormat('en-US', {
     timeZone: read.timeZone,
     year: 'numeric',
@@ -351,6 +353,9 @@ export function selectWeeklyReconnects(read: CadenceRead, repeatedEvidence?: Rea
       (a, b) =>
         b.score - a.score || b.overdueDays - a.overdueDays || a.personId.localeCompare(b.personId),
     )
-    .slice(0, 3)
     .map(({ score: _score, ...person }) => person);
+}
+
+export function selectWeeklyReconnects(read: CadenceRead, repeatedEvidence?: ReadonlySet<string>) {
+  return rankWeeklyReconnects(read, repeatedEvidence).slice(0, weeklyReconnectCapacity);
 }

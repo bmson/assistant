@@ -17,6 +17,7 @@ import {
   encounterRevision,
   encounterView,
   personCadenceSettings,
+  pulseDeliveryWindowStart,
   type Records,
   type RelationshipCadenceRepository,
   readRelationshipCadence,
@@ -31,7 +32,9 @@ import {
   textReceiptView,
   updateWeeklyReconnect,
   type WeeklyReconnectRepository,
+  weeklyReconnectCapacity,
   weeklyReconnectNeedsEvidence,
+  weeklyReconnectState,
   weeklyReconnectView,
   withdrawRelationshipEncounter,
 } from '@assistant/persistence';
@@ -39,6 +42,59 @@ import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import { readFirestoreEncounterCalendar } from './google-calendar-connections.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
+
+export async function readFirestoreWeeklyReconnectCandidates(
+  store: InstallationStore,
+  agentId: string,
+  asOf: Date,
+) {
+  return store.db.runTransaction(
+    async (tx) => {
+      const owner = await tx.get(store.doc('agents', agentId));
+      const state = weeklyReconnectState.safeParse(owner.get('weeklyReconnect'));
+      const timeZone = owner.get('timezone');
+      if (owner.get('id') !== agentId || !state.success || typeof timeZone !== 'string')
+        return null;
+      const { batch, enabledSince, consentVersion } = state.data;
+      const counts = batch?.candidateCounts;
+      if (!batch || !counts || !enabledSince || counts.consentVersion !== consentVersion)
+        return null;
+      const publishedAt = new Date(batch.asOf);
+      const saved = batch.suggestions.length;
+      const scheduleIdPattern = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+      const [, scheduleId, due] =
+        new RegExp(`^schedule:(${scheduleIdPattern}):(.+)$`, 'i').exec(batch.occurrenceId) ?? [];
+      if (
+        !scheduleId ||
+        !due ||
+        publishedAt < pulseDeliveryWindowStart(asOf) ||
+        publishedAt >= asOf ||
+        batch.week !== reconnectWeek(timeZone, asOf) ||
+        Object.values(batch.coverage).includes('unavailable') ||
+        saved !== Math.min(counts.produced, weeklyReconnectCapacity) ||
+        new Set(batch.suggestions.map(({ personId }) => personId)).size !== saved
+      )
+        return null;
+      const dueAt = new Date(due);
+      if (!Number.isFinite(+dueAt) || +new Date(enabledSince) > +dueAt) return null;
+      await assertPrivacyErasureInactiveInTransaction(tx, store, agentId);
+      const snapshot = await tx.get(store.doc('schedules', scheduleId));
+      const schedule = decodeRecord<Records['schedules'] | undefined>(snapshot.data());
+      if (
+        schedule?.agentId !== agentId ||
+        !reconnectOccurrenceIsCurrent(
+          schedule,
+          { scheduleId, occurrenceId: batch.occurrenceId, dueAt },
+          timeZone,
+          publishedAt,
+        )
+      )
+        return null;
+      return { produced: counts.produced, saved, capacityHeld: counts.produced - saved };
+    },
+    { readOnly: true },
+  );
+}
 
 export function createFirestoreRelationshipCadenceRepository(
   store: InstallationStore,
@@ -229,7 +285,8 @@ export function createFirestoreRelationshipCadenceRepository(
           now,
           cadence,
         );
-        if (result.state !== state) tx.update(owner.ref, { weeklyReconnect: result.state });
+        if (result.state !== state)
+          tx.update(owner.ref, { weeklyReconnect: encodeRecord(result.state) });
         return {
           ok: result.ok,
           view: weeklyReconnectView(result.state, owner.timeZone, available, now, cadence),
@@ -260,8 +317,9 @@ export function createFirestoreRelationshipCadenceRepository(
           state,
           await readCadence(tx, owner, now),
           occurrence.occurrenceId,
+          true,
         );
-        tx.update(owner.ref, { weeklyReconnect: { ...state, batch } });
+        tx.update(owner.ref, { weeklyReconnect: encodeRecord({ ...state, batch }) });
         return batch.suggestions.length ? 'saved' : 'quiet';
       });
     },
