@@ -1170,21 +1170,58 @@ function briefingWeeklyBirthdayShippingRatingIds(data: Raw, sections: Raw[]) {
     : undefined;
 }
 
+function weeklyHolidayShippingRating(sections: Raw[]) {
+  const matches = sections.filter(({ title }) => title === 'Holiday shipping');
+  const section = matches[0];
+  if (
+    matches.length !== 1 ||
+    section?.type !== 'upcoming' ||
+    !Array.isArray(section.items) ||
+    section.items.length !== 1
+  )
+    return;
+  const row = rec(section.items[0]);
+  const id = row?.weeklyHolidayShippingRatingId;
+  if (
+    !row ||
+    typeof id !== 'string' ||
+    !/^weekly-holiday-shipping:[a-f0-9]{64}$/.test(id) ||
+    !str(row.title) ||
+    !str(row.detail) ||
+    rec(row.source)?.kind !== 'holiday-shipping' ||
+    row.weeklyBirthdayShippingRatingId != null ||
+    row.weeklyRenewalRatingId != null ||
+    row.weeklySchoolRatingId != null ||
+    row.weeklyOnCallRatingId != null
+  )
+    return;
+  const marked = sections.flatMap(({ items }) =>
+    recs(items).filter((item) => item.weeklyHolidayShippingRatingId != null),
+  );
+  return marked.length === 1 ? { row, id } : undefined;
+}
+
 function briefingWeeklyLogisticsRatings(data: Raw, sections: Raw[]) {
-  const relevant = sections.filter(({ title }) => title === 'Week-ahead logistics');
-  const section = relevant[0];
   if (
     data.review !== 'weekly' ||
     data.presentation != null ||
-    !/^weekly-review-v1:[0-9a-f-]{36}:\d{4}-\d{2}-\d{2}$/.test(str(data.id)) ||
+    !/^weekly-review-v1:[0-9a-f-]{36}:\d{4}-\d{2}-\d{2}$/.test(str(data.id))
+  )
+    return;
+  const ratings = new Map<Raw, string>();
+  const holiday = weeklyHolidayShippingRating(sections);
+  if (holiday) ratings.set(holiday.row, holiday.id);
+
+  const relevant = sections.filter(({ title }) => title === 'Week-ahead logistics');
+  const section = relevant[0];
+  if (
     relevant.length !== 1 ||
     section?.type !== 'attention' ||
     !Array.isArray(section.items) ||
     section.items.length > 7
   )
-    return;
+    return ratings;
   const rows = recs(section.items);
-  const ratings = new Map<Raw, string>();
   // School and on-call share this section with ordinary Calendar findings.
   // A duplicate marker invalidates its own family without hiding unrelated feedback.
   for (const [field, pattern] of [

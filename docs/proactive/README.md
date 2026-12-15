@@ -232,6 +232,8 @@ For a saved Sunday Reconnect batch, Activity shows zero model cost only when the
 
 Activity includes independently checked leave-by alerts in Firestore Pulse candidates. It counts each confirmed route decision once across retries, with a saved notice taking precedence over a hold for disabled alerts, daily limits or minimum spacing. A separate, bounded record stores only opaque keys, outcomes, timing and the privacy generation. Incomplete evidence makes these counts unavailable without hiding scheduled Pulse results. These decisions do not establish phone receipt.
 
+New Firestore Weekly Reviews support Useful, Not useful and Dismiss on the Holiday shipping row in web Chat. The saved holiday and cutoff pair, publication receipt and original Calendar selections must still agree. Activity reports votes and dismissals separately.
+
 New Firestore Weekly Reviews support Useful, Not useful and Dismiss on each birthday shipping row in web Chat. The row must match its original shipping receipt, current confirmed birthday and contact, visible message and enabled Weekly Review schedule. Activity counts each verified row once. A dismissal can coexist with an earlier vote.
 
 H3 counts candidates for verified Firestore catch-up digests. Held items include previously reported changes, Calendar matches, repeat mail threads and items beyond the six-item limit. Only the saved attempt contributes. Quiet gaps and digests without valid counts add no candidate evidence.
