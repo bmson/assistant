@@ -12,7 +12,6 @@ import {
   pulseDeliveryReadLimit,
   pulseDeliveryWindowStart,
   pulseNoModelPublicationDigest,
-  pulseNoticeMessageId,
   type Records,
   recoveryCostPublication,
   renewalNoModelDispatchEvidence,
@@ -23,14 +22,9 @@ import {
   pulseObservationGeneration,
 } from './privacy-erasure.js';
 import { readFirestorePublicationCosts } from './proactive-publishing-costs.js';
-import { savedOwnedChatNotice } from './pulse-deliveries.js';
+import { savedDirectPulseNotice } from './pulse-deliveries.js';
 import { pulsePhoneTarget, readPulsePhoneOutcomes } from './pulse-phone-outcomes.js';
-import {
-  decodeRecord,
-  documentKey,
-  type InstallationStore,
-  proactiveMomentDocumentId,
-} from './store.js';
+import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
 function scheduledExecution(task: Records['tasks'], agentId: string, renewal: boolean) {
   const trigger = task.trigger as {
@@ -168,24 +162,16 @@ export async function firestorePulseCostPublications(
             typeof moment.momentKey !== 'string' ||
             !moment.momentKey ||
             !(moment.deliveredAt instanceof Date) ||
-            moment.id !== proactiveMomentDocumentId(agentId, moment.momentKey) ||
-            doc.id !== documentKey(moment.id) ||
             (renewal
               ? !/^renewal:digest:[0-9]{4}-(?:0[1-9]|1[0-2])$/u.test(moment.momentKey)
               : !isPulseRatingKind(moment.kind) && !isRecoveryPublicationKind(moment.kind))
           )
             return null;
-          const message = await savedOwnedChatNotice(
-            tx,
-            store,
-            pulseNoticeMessageId(agentId, moment.momentKey),
-            agentId,
-          );
+          const message = await savedDirectPulseNotice(tx, store, moment, doc.id);
           if (message && isRecoveryPublicationKind(moment.kind))
             return { recovery: recoveryCostPublication(agentId, moment, message) };
           if (
             !message ||
-            +message.createdAt !== +moment.deliveredAt ||
             (renewal
               ? !hasRenewalDigestNotice(message.parts)
               : !isPulseRatingCard(message.parts, moment.momentKey, moment.kind))
