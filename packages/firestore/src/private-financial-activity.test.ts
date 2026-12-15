@@ -1,5 +1,9 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { DAILY_BRIEFING, type PayrollTransaction } from '@assistant/persistence';
+import {
+  DAILY_BRIEFING,
+  type PayrollSourceState,
+  type PayrollTransaction,
+} from '@assistant/persistence';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createFirestorePayrollSourceRepository } from './payroll-source.js';
 import { readFirestorePrivateFinancialActivity } from './private-financial-activity.js';
@@ -105,6 +109,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('private financial Activit
     return {
       source,
       row,
+      chargeRow,
       payId: pay.record.id,
       chargeId: charge.record.id,
       receipt,
@@ -128,6 +133,60 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('private financial Activit
       asOf,
     );
     expect(await read()).toEqual({ status: 'complete', paychecks: 1, charges: 1 });
+  });
+
+  it('rejects a mismatched notice without losing its verified sibling in the same message', async () => {
+    const { payId, chargeId } = await publishFixture();
+    const ref = store.doc('payrollSources', owner);
+    const { records } = (await ref.get()).get('state') as PayrollSourceState;
+    const charge = records[chargeId];
+    const pay = records[payId];
+    const receipt = charge?.receipt;
+    if (!charge || !receipt?.purchase || !pay?.receipt)
+      throw new Error('Expected both saved notices');
+    const chargePath = `state.records.${chargeId}`;
+    for (const patch of [
+      { receipt: { ...receipt, fingerprint: pay.receipt.fingerprint } },
+      { receipt: { ...receipt, postedAt: '2026-12-11T07:01:00.000Z' } },
+      {
+        receipt: {
+          ...receipt,
+          purchase: { ...receipt.purchase, amountMinor: receipt.purchase.amountMinor + 1 },
+        },
+      },
+      { payrollCredit: true },
+      { status: 'pending' },
+      { revision: 1.5 },
+      { purchase: null },
+    ]) {
+      await ref.update({ [chargePath]: { ...charge, ...patch } });
+      expect(await read()).toEqual({ status: 'incomplete', paychecks: 1, charges: 0 });
+    }
+    const payPath = `state.records.${payId}`;
+    await ref.update({ [chargePath]: charge, [payPath]: { ...pay, payrollCredit: false } });
+    expect(await read()).toEqual({ status: 'incomplete', paychecks: 0, charges: 1 });
+    await ref.update({ [payPath]: pay });
+    expect(await read()).toEqual({ status: 'complete', paychecks: 1, charges: 1 });
+  });
+
+  it('retains a valid original charge notice after a signed correction below the threshold', async () => {
+    const { source, chargeRow, chargeId } = await publishFixture();
+    const correction = await source.importRevision(
+      envelope({
+        ...chargeRow,
+        revision: 2,
+        amountMinor: 100,
+        postedAt: '2026-12-11T07:01:00.000Z',
+        observedAt: asOf.toISOString(),
+      }),
+      asOf,
+    );
+    expect(correction.status).toBe('saved');
+    expect(await read()).toEqual({ status: 'complete', paychecks: 1, charges: 1 });
+    await store.doc('payrollSources', owner).update({
+      [`state.records.${chargeId}.receipt.fingerprint`]: 'invalid',
+    });
+    expect(await read()).toEqual({ status: 'incomplete', paychecks: 1, charges: 0 });
   });
 
   it('reports incomplete coverage for wrong revisions, wrong kinds, and hidden or missing messages', async () => {

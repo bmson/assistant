@@ -1067,6 +1067,50 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     expect(await feedback()).toEqual([booking, cancellation, dismissed]);
     expect(await read()).toEqual(report);
 
+    // With no primary chat at publication, the notice stays in Notifications.
+    // Accepting its proposal creates the follow-up in the new primary chat.
+    const notifications = await store.doc('notificationConversations', agentId).get();
+    expect(notifications.get('conversationId')).toBe(saved.conversationId);
+    const acceptedAt = new Date(+decidedAt + 1);
+    const accepted = await decisions.decide(siblingId, 'accepted', acceptedAt);
+    if (!accepted.ok || !accepted.taskId) throw new Error('Missing accepted payment task');
+    expect(await decisions.decide(siblingId, 'accepted', acceptedAt)).toEqual(accepted);
+    const primary = await store.doc('primaryConversations', agentId).get();
+    const primaryId = primary.get('conversationId');
+    expect(primaryId).toEqual(expect.any(String));
+    expect(primaryId).not.toBe(saved.conversationId);
+    expect(await persistence.tasks.getTask(accepted.taskId)).toMatchObject({
+      agentId,
+      conversationId: primaryId,
+      trigger: { payload: { suggestionId: siblingId } },
+    });
+    expect(await feedback()).toEqual([booking, cancellation, dismissed]);
+    expect(await read()).toEqual(report);
+
+    // Routing across conversations must not let an accepted row borrow the other payment's source.
+    const sibling = store.doc('suggestions', siblingId);
+    const acceptedRow = (await sibling.get()).data();
+    if (!acceptedRow) throw new Error('Missing accepted payment suggestion');
+    for (const change of [
+      { sourceRef: paymentRow.sourceRef },
+      { acceptedTaskId: randomUUID() },
+      { acceptedTaskId: saved.taskId },
+      { conversationId: randomUUID() },
+      { status: 'pending' },
+    ]) {
+      await sibling.update(change);
+      try {
+        expect(await feedback()).toEqual([booking, cancellation, { ...dismissed, saved: 1 }]);
+        expect((await read()).deliveries).toContainEqual({
+          label: 'Payment reminder suggestions',
+          delivered: 1,
+          recordOnly: 0,
+        });
+      } finally {
+        await sibling.set(acceptedRow);
+      }
+    }
+
     // A real dismissal cannot be attributed to a different publication or its sibling.
     const decided = (await payment.ref.get()).data();
     if (!decided) throw new Error('Missing saved payment decision');

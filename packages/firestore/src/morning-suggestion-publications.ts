@@ -161,6 +161,64 @@ export function summarizeMorningSuggestionFeedback(
   return [...counts.values()].sort((a, b) => a.kind.localeCompare(b.kind));
 }
 
+// A suggestion saved to Notifications without a destination can later open
+// its task in primary Chat. Verify that handoff before allowing different IDs.
+async function acceptedDestinations(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: Records['messages'],
+  rows: readonly (MorningSuggestionRecord | undefined)[],
+) {
+  const moved = rows.flatMap((row) =>
+    row?.status === 'accepted' &&
+    row.agentId === agentId &&
+    row.morningPublication?.messageId === message.id &&
+    typeof row.conversationId === 'string' &&
+    row.conversationId !== message.conversationId &&
+    suggestionUuid.test(row.conversationId) &&
+    typeof row.acceptedTaskId === 'string' &&
+    suggestionUuid.test(row.acceptedTaskId)
+      ? [{ row, taskId: row.acceptedTaskId, destination: row.conversationId }]
+      : [],
+  );
+  const verified = new Map<string, string>();
+  if (!moved.length) return verified;
+
+  const refs = moved.flatMap(({ taskId, destination }) => [
+    store.doc('tasks', taskId),
+    store.doc('conversations', destination),
+  ]);
+  const [notice, ...documents] = await tx.getAll(
+    store.doc('notificationConversations', agentId),
+    ...new Map(refs.map((ref) => [ref.path, ref])).values(),
+  );
+  if (notice?.get('agentId') !== agentId || notice.get('conversationId') !== message.conversationId)
+    return verified;
+  const byPath = new Map(documents.map((doc) => [doc.ref.path, doc]));
+  for (const { row, taskId, destination } of moved) {
+    const task = byPath.get(store.doc('tasks', taskId).path);
+    const chat = byPath.get(store.doc('conversations', destination).path);
+    if (
+      chat?.get('id') === destination &&
+      chat.get('agentId') === agentId &&
+      chat.get('channel') === 'chat' &&
+      chat.get('isPrimary') === true &&
+      task?.get('id') === taskId &&
+      task.get('agentId') === agentId &&
+      task.get('conversationId') === destination &&
+      task.get('externalEventId') === `suggestion:${row.id}` &&
+      task.get('trigger.payload.suggestionId') === row.id &&
+      row.updatedAt instanceof Date &&
+      row.updatedAt >= message.createdAt &&
+      row.updatedAt < row.expiresAt &&
+      task.get('createdAt')?.toMillis?.() === row.updatedAt.getTime()
+    )
+      verified.set(row.id, destination);
+  }
+  return verified;
+}
+
 /** The caller already verified visibility and ownership of the canonical Morning publication. */
 export async function savedMorningSuggestions(
   tx: Transaction,
@@ -186,8 +244,12 @@ export async function savedMorningSuggestions(
   const snapshots = await tx.getAll(
     ...matches.map(({ suggestionId }) => store.doc('suggestions', suggestionId)),
   );
+  const rows = snapshots.map((snapshot) =>
+    decodeRecord<MorningSuggestionRecord | undefined>(snapshot.data()),
+  );
+  const destinations = await acceptedDestinations(tx, store, agentId, message, rows);
   return matches.flatMap((part, index) => {
-    const row = decodeRecord<MorningSuggestionRecord | undefined>(snapshots[index]?.data());
+    const row = rows[index];
     const binding = row?.morningPublication;
     return binding?.version === 1 &&
       binding.messageId === message.id &&
@@ -196,7 +258,7 @@ export async function savedMorningSuggestions(
       ['pending', 'snoozed', 'accepted', 'dismissed', 'expired'].includes(row.status) &&
       matchingKind(part, row, {
         agentId,
-        conversationId: message.conversationId,
+        conversationId: destinations.get(part.suggestionId) ?? message.conversationId,
         at: message.createdAt,
       }) === binding.kind
       ? [

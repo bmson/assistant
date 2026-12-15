@@ -1,7 +1,9 @@
 import {
   matchesPayrollMessage,
+  type PayrollNoticeReceipt,
   type PayrollSourceState,
   type Records,
+  type SavedPayrollRecord,
 } from '@assistant/persistence';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
@@ -13,6 +15,32 @@ export type PrivateFinancialActivity =
 
 const windowMs = 24 * 60 * 60 * 1000;
 const recordLimit = 256;
+
+function matchesPublishedRevision(record: SavedPayrollRecord, receipt: PayrollNoticeReceipt) {
+  if (
+    !Number.isSafeInteger(receipt.revision) ||
+    receipt.revision <= 0 ||
+    !Number.isSafeInteger(record.revision) ||
+    record.revision < receipt.revision ||
+    typeof receipt.fingerprint !== 'string' ||
+    !/^[a-f0-9]{64}$/u.test(receipt.fingerprint)
+  )
+    return false;
+
+  // Corrections and reversals replace the observation but retain the original notice.
+  if (record.revision > receipt.revision) return true;
+  if (
+    record.status !== 'settled' ||
+    record.fingerprint !== receipt.fingerprint ||
+    record.postedAt !== receipt.postedAt
+  )
+    return false;
+  return receipt.purchase
+    ? record.payrollCredit === false &&
+        record.purchase?.currency === receipt.purchase.currency &&
+        record.purchase?.amountMinor === receipt.purchase.amountMinor
+    : record.payrollCredit === true && record.purchase === undefined;
+}
 
 export async function readFirestorePrivateFinancialActivity(
   store: InstallationStore,
@@ -68,15 +96,15 @@ export async function readFirestorePrivateFinancialActivity(
           postedAt > savedAt ||
           record.id !== recordId ||
           !/^[a-f0-9]{64}$/u.test(recordId) ||
-          !Number.isSafeInteger(receipt.revision) ||
-          receipt.revision <= 0 ||
-          record.revision < receipt.revision ||
+          !matchesPublishedRevision(record, receipt) ||
           !receipt.messageId ||
           !receipt.conversationId ||
           !receipt.taskId ||
-          (receipt.purchase &&
-            (!grant.chargeReview ||
+          (receipt.purchase !== undefined &&
+            (!receipt.purchase ||
+              !grant.chargeReview ||
               receipt.purchase.currency !== grant.chargeReview.currency ||
+              !Number.isSafeInteger(receipt.purchase.amountMinor) ||
               !(receipt.purchase.amountMinor > grant.chargeReview.thresholdMinor)))
         ) {
           incomplete = true;
