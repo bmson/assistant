@@ -461,19 +461,23 @@ describe('D1 moment framework', () => {
             conflict: false,
           });
           const revisit = { ...vote, operationId: randomUUID(), expectedRevision: 2 };
-          const bindReason = async (cardId: string) => {
-            if (store) await store.doc('pulseMailFeedback', target.messageId).update({ cardId });
+          if (!result?.feedback) throw new Error('Missing saved Calendar feedback');
+          const bindReason = async (cardId: string, savedAt: Date) => {
+            if (store)
+              await store.doc('pulseMailFeedback', target.messageId).update({ cardId, savedAt });
             else
               await db
                 .update(pulseMailFeedback)
-                .set({ cardId })
+                .set({ cardId, savedAt })
                 .where(eq(pulseMailFeedback.messageId, target.messageId));
           };
-          await bindReason(`calendar-conflict:${'e'.repeat(64)}`);
+          await bindReason(`calendar-conflict:${'e'.repeat(64)}`, result.feedback.savedAt);
           try {
             expect(await pulseCardRating(chat, ratings, ratingTarget, revisit)).toBeNull();
+            await bindReason(key, new Date(0));
+            expect(await pulseCardRating(chat, ratings, ratingTarget, revisit)).toBeNull();
           } finally {
-            await bindReason(key);
+            await bindReason(key, result.feedback.savedAt);
           }
           expect(
             await chat.setMessageHidden(agentId, target.conversationId, target.messageId, true),

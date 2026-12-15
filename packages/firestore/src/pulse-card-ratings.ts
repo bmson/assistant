@@ -155,6 +155,7 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
         )
           return null;
         const savedMessage = decodeRecord<Records['messages']>(message.data());
+        let needsSavedReason = false;
         if ('source' in rating && rating.source === commitmentClosedKind) {
           if (
             conversation.get('channel') !== 'chat' ||
@@ -174,12 +175,10 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
             !matchesPulseRatingDelivery(rating, persisted, savedMessage)
           )
             return null;
-          if (
-            isReasonedCalendarPulseKind(persisted.kind) &&
-            (conversation.get('channel') !== 'chat' ||
-              (choice?.verdict === 'not_useful' && !choice.reason))
-          )
-            return null;
+          if (isReasonedCalendarPulseKind(persisted.kind)) {
+            if (conversation.get('channel') !== 'chat') return null;
+            needsSavedReason = choice?.verdict === 'not_useful' && !choice.reason;
+          }
           if (
             dismissId &&
             (!(savedMessage.createdAt instanceof Date) ||
@@ -205,6 +204,15 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
           stored && isPulseMailFeedbackReason(stored.reason)
             ? { reason: stored.reason, operationId: stored.operationId, savedAt: stored.savedAt }
             : undefined;
+        if (
+          needsSavedReason &&
+          (!feedback ||
+            !validDismissalOperation(feedback.operationId) ||
+            !(feedback.savedAt instanceof Date) ||
+            !(rating.ratedAt instanceof Date) ||
+            !(+feedback.savedAt >= +rating.deliveredAt && +feedback.savedAt <= +rating.ratedAt))
+        )
+          return null;
         const { result, update, newFeedback } = planPulseCardRatingWithReason(
           rating,
           choice,
