@@ -109,6 +109,16 @@ describe.skipIf(!localEmulator)('Firestore mobile foreground wake signal', () =>
       route.POST(
         new Request('http://localhost/api/mobile/v1/activity/foreground', { method: 'POST' }),
       );
+    // Same owner-zone boundary as the native foreground throttle regression.
+    vi.setSystemTime(new Date('2026-09-23T10:55:00.000Z'));
+    const early = await request();
+    expect(early.status).toBe(200);
+    expect(await early.json()).toEqual({ ok: true, wakeBriefFired: false });
+    expect((await store.collection('tasks').where('agentId', '==', agentId).get()).empty).toBe(
+      true,
+    );
+    expect((await store.doc('schedules', scheduleId).get()).get('lastRunAt')).toBeNull();
+    vi.setSystemTime(new Date('2026-09-23T11:00:00.000Z'));
     const lookup = vi
       .spyOn(FirestoreScheduleRepository.prototype, 'getByName')
       .mockRejectedValueOnce(new Error('Private schedule lookup details'));
@@ -140,7 +150,7 @@ describe.skipIf(!localEmulator)('Firestore mobile foreground wake signal', () =>
     });
     expect(tasks.docs[0]?.get('trigger')?.payload?.job).toBe('briefing.compose');
     const schedule = await store.doc('schedules', scheduleId).get();
-    expect(schedule.get('lastRunAt').toDate().toISOString()).toBe('2026-09-23T12:00:00.000Z');
+    expect(schedule.get('lastRunAt').toDate().toISOString()).toBe('2026-09-23T11:00:00.000Z');
     const intents = await store
       .collection('outbox')
       .where('taskId', '==', tasks.docs[0]?.get('id'))
