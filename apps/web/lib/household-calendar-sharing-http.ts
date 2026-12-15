@@ -185,7 +185,7 @@ export function createHouseholdCalendarSharingHandlers(
     async get(request: Request) {
       const url = new URL(request.url);
       const view = url.searchParams.get('view');
-      if (view === 'preview' || view === 'agenda' || view === 'briefing') {
+      if (view === 'preview' || view === 'agenda' || view === 'briefing' || view === 'coverage') {
         const format = view === 'preview' ? null : url.searchParams.get('format');
         const inCard = format === 'card';
         const statusOnly = format === 'permission';
@@ -205,6 +205,19 @@ export function createHouseholdCalendarSharingHandlers(
               ? await service.preview()
               : await service.openConsumer(view, url.searchParams.get('ref') ?? '');
           if (inCard) return Response.json(preview, { headers });
+          const localTime =
+            'timeZone' in preview && typeof preview.timeZone === 'string'
+              ? new Intl.DateTimeFormat('en-US', {
+                  timeZone: preview.timeZone,
+                  month: 'short',
+                  day: 'numeric',
+                  hour: 'numeric',
+                  minute: '2-digit',
+                  timeZoneName: 'short',
+                })
+              : undefined;
+          const display = (instant: string) =>
+            escapeHtml(localTime ? localTime.format(new Date(instant)) : instant);
           const body =
             preview.visibility === 'off'
               ? 'Sharing is off.'
@@ -219,7 +232,7 @@ export function createHouseholdCalendarSharingHandlers(
             `<p>${body}</p><ul>${preview.rows
               .map(
                 (row) =>
-                  `<li>${'title' in row ? `${escapeHtml(String(row.title))} · ` : ''}${escapeHtml(row.start)} to ${escapeHtml(row.end)}</li>`,
+                  `<li>${'title' in row ? `${escapeHtml(String(row.title))} · ` : ''}${display(row.start)} to ${display(row.end)}</li>`,
               )
               .join('')}</ul><p><a href="/settings">Back to Settings</a></p>`,
           );

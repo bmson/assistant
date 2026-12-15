@@ -257,3 +257,5 @@ With disposable test stores, `pnpm test:f2` runs the owner Chat regression suite
 For Sunday Weekly Reviews on Firestore, Activity shows how many eligible renewals remained after withdrawal and prior delivery checks, and how many exceeded the section limit. Counts require a visible review with matching receipts for every saved renewal. A missing count does not establish zero activity.
 
 Activity counts new Firestore Weekly Reviews, three-day renewal briefings, and individual renewal reminders. Each reminder needs a receipt that names the exact saved notice. Costs keeps the publication and its reminders separate and verifies no model dispatch against the task ledger. Older weekly notices without the publication evidence are outside these totals.
+
+With household preview enabled, Settings can compare tomorrow’s busy times on demand. It needs a current caregiver coverage grant and the owner’s Work free/busy selection. It reads the two calendars when the owner opens the link. A busy interval does not identify who can help.
