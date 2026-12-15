@@ -30,6 +30,7 @@ import {
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
   firestoreBriefingCostPublications,
+  firestoreBriefingPublicationEvidence,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
@@ -347,6 +348,7 @@ async function fixtureFor(time: { now: Date }, store?: Store, sql?: Sql) {
   let familyReads = 0;
   const rotaWindows: Array<{ min: string | null; max: string | null }> = [];
   const source = {
+    overflow: false,
     cancelled: false,
     cancelOnRecheck: false,
     correctOnRecheck: false,
@@ -409,6 +411,21 @@ async function fixtureFor(time: { now: Date }, store?: Store, sql?: Sql) {
         },
         summary: 'PRIVATE ROTA TITLE',
       };
+      if (source.overflow) {
+        const shifts = Array.from({ length: 8 }, (_, i) => ({
+          ...shift,
+          id: `duty-${i}`,
+          start: {
+            dateTime: new Date(Date.parse('2026-11-23T18:00:00Z') + i * 12 * 3600000).toISOString(),
+          },
+          end: {
+            dateTime: new Date(Date.parse('2026-11-23T22:00:00Z') + i * 12 * 3600000).toISOString(),
+          },
+        }));
+        return {
+          items: [marker, ...shifts, shift, { ...shift, status: 'cancelled' }],
+        };
+      }
       if (source.missing) return { items: [] };
       if (source.empty) return { items: [marker] };
       if (source.correctOnRecheck && rotaReads >= 2)
@@ -737,6 +754,62 @@ for (const driver of ['postgres', 'firestore'] as const) {
     afterAll(() => {
       writeReplayEvidence(driver, [scoreReplayCase(onCallReplayCase, ticks, facts)], 'on-call');
     });
+    if (driver === 'firestore') {
+      it('counts unique on-call shifts held by the weekly limit once and requires the saved receipts', async () => {
+        await withFixture(driver, '2026-11-21T20:00:00Z', async (f) => {
+          const store = f.store;
+          if (!store) throw new Error('Missing test store');
+          f.source.overflow = true;
+          await f.prepareSchedules();
+          const task = await f.admit(firstSunday);
+          expect(await f.execute(task.id)).toMatchObject({ outcome: 'done' });
+          const { messages } = await f.readback(task.id);
+          const [saved] = messages;
+          if (!saved) throw new Error('Missing weekly message');
+          expect(messages).toHaveLength(1);
+          const receipts = (
+            await store.collection('proactiveMoments').where('agentId', '==', f.ownerId).get()
+          ).docs.filter((d) => d.get('kind') === 'weekly-on-call');
+          // Two school closures share the seven logistics slots with the rota.
+          expect((saved.text ?? '').match(/Secondary on-call duty/g)).toHaveLength(5);
+          expect(receipts).toHaveLength(5);
+          const report = (id = f.ownerId) =>
+            firestoreBriefingPublicationEvidence(store, true)(id, new Date(+f.clock() + 1));
+          const counts = { produced: 8, capacityHeld: 3 };
+          expect(await report()).toMatchObject({ weeklyOnCallCandidates: counts });
+          await f.execute(task.id);
+          expect(await report()).toMatchObject({ weeklyOnCallCandidates: counts });
+          expect(await report(randomUUID())).toMatchObject({ weeklyOnCallCandidates: null });
+          expect((await f.readback(task.id)).messages).toEqual(messages);
+          const receipt = receipts[0];
+          if (!receipt) throw new Error('Missing shift');
+          await receipt.ref.update({ messageId: randomUUID() });
+          expect(await report()).toMatchObject({ weeklyOnCallCandidates: null });
+          await receipt.ref.update({ messageId: saved.id });
+          const doc = store.doc('messages', saved.id);
+          const parts = (await doc.get()).get('parts') as {
+            type: string;
+            data?: Record<string, unknown>;
+          }[];
+          await doc.update({
+            parts: parts.map((part) =>
+              part.type === 'data-weekly-review-publication'
+                ? {
+                    ...part,
+                    data: {
+                      ...part.data,
+                      onCallCandidates: { messageId: saved.id, produced: 4, selected: 5 },
+                    },
+                  }
+                : part,
+            ),
+          });
+          expect(await report()).toMatchObject({ weeklyOnCallCandidates: null });
+          expect(f.pushCalls()).toBe(0);
+        });
+      }, 60000);
+    }
+
     it.each([false, true])(
       'reads both dated shifts and separates owner choice %s',
       async (blocks) => {

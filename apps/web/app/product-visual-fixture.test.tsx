@@ -1341,11 +1341,16 @@ it('shows verified Sunday renewal capacity holds in Activity', async () => {
     morningPhoneOutcomes: null,
     weeklyRenewalCandidates: { produced: 8, capacityHeld: 1 },
     weeklyBirthdayShippingCandidates: { produced: 7, capacityHeld: 1 },
+    weeklyOnCallCandidates: { produced: 8, capacityHeld: 3 },
     weeklyReconnectCandidates: { produced: 4, saved: 3, capacityHeld: 1 },
   });
   const html = await renderActivityPage();
   expect(html).toContain('Weekly renewal candidates');
   expect(html.replace(/<!-- -->/g, '')).toContain('8 produced · 1 held (section limit)');
+  expect(html).toContain('Weekly on-call shifts');
+  expect(html.replace(/<!-- -->/g, '')).toContain(
+    '8 eligible · 5 saved · 3 held (shared weekly limit)',
+  );
   expect(html).toContain('Weekly Reconnect candidates');
   expect(html.replace(/<!-- -->/g, '')).toContain(
     '4 produced · 3 saved · 1 held (three-person limit)',
@@ -1366,10 +1371,12 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
     morningPhoneOutcomes: null,
     weeklyRenewalCandidates: null,
     weeklyBirthdayShippingCandidates: null,
+    weeklyOnCallCandidates: null,
     weeklyReconnectCandidates: null,
   });
   const html = await renderActivityPage();
   expect(html).not.toContain('Weekly renewal candidates');
+  expect(html).not.toContain('Weekly on-call shifts');
   expect(html).not.toContain('Weekly Reconnect candidates');
   expect(html).toContain('Pulse delivery counts are unavailable.');
   expect(html).toContain('Morning Briefing push results are unavailable.');
@@ -1486,6 +1493,7 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   state.empty = false;
   state.firestore = true;
   const html = await renderActivityPage();
+  expect(html).toContain('No verified on-call shift counts in the last 24 hours.');
   expect(html).toContain('No verified Sunday renewal candidate counts in the last 24 hours.');
   expect(html).toContain('Pulse candidates');
   expect(html).toContain('produced');

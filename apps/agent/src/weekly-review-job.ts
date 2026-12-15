@@ -68,6 +68,7 @@ import {
   weeklyRenewalReceiptName,
   weeklyRenewalSectionLimit,
   weeklyRenewalSectionTitle,
+  weeklyReviewItemLimit,
   weeklyReviewPublicationWitness,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
@@ -115,7 +116,6 @@ type ReviewScheduleTrigger = {
   payload?: { schedule?: string; scheduleId?: string; occurrenceId?: string };
 };
 const savedReviewSummary = 'Weekly review saved';
-const weeklyReviewItemLimit = 7;
 type CalendarSelection = { connectionId: string | null; revision: string | null };
 export type WeeklyCalendarReader = (
   window: Parameters<BriefingCalendarReader>[0],
@@ -756,6 +756,7 @@ async function runWeeklyReview(
     const items = [...new Map(fresh.map((finding) => [finding.key, finding])).values()].filter(
       ({ key }) => !seen.has(key) && !received.has(key),
     );
+    const onCallProduced = items.filter(({ onCall }) => onCall).length;
     if (!lead && items.length > weeklyReviewItemLimit) {
       items.sort((a, b) => weeklyCarePriority(b, at) - weeklyCarePriority(a, at));
       items.splice(weeklyReviewItemLimit);
@@ -890,6 +891,7 @@ async function runWeeklyReview(
     return {
       birthdays,
       birthdayShippingCandidatesProduced: eligibleShipping.length,
+      onCallProduced,
       logistics:
         fullReview && store
           ? weeklyLogisticsRows(parts, task.id).filter(
@@ -1175,6 +1177,15 @@ async function runWeeklyReview(
                         ? {
                             messageId: next.messageId,
                             produced: draft.birthdayShippingCandidatesProduced,
+                          }
+                        : undefined,
+                      fullReview && draft.onCallProduced > 0
+                        ? {
+                            messageId: next.messageId,
+                            produced: draft.onCallProduced,
+                            selected: draft.logistics.filter(
+                              ({ kind }) => kind === 'weekly-on-call',
+                            ).length,
                           }
                         : undefined,
                     ),
