@@ -220,7 +220,8 @@ function readCatchUpCandidateCounts(
     saved > catchUpDigestLimit ||
     (digestLimit > 0 && saved !== catchUpDigestLimit) ||
     candidates !== saved + alreadyReported + calendarOverlap + sameMailThread + digestLimit ||
-    text?.split('\n').filter((line) => line.startsWith('- ')).length !== saved
+    typeof text !== 'string' ||
+    text.split('\n').filter((line) => line.startsWith('- ')).length !== saved
   )
     return;
   return { candidates, saved, alreadyReported, calendarOverlap, sameMailThread, digestLimit };

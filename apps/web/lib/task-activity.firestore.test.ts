@@ -170,6 +170,22 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
     expect((await activity.getActivityProactivePublications(asOf)).catchUpCandidates).toEqual(
       counts,
     );
+    const message = store.doc('messages', result.messageId);
+    const parts = (await message.get()).get('parts');
+    const card = { type: 'data-card', data: { kind: 'proactive-alert', id: key } };
+    for (const invalid of [
+      catchUpCandidateWitness(key, now, { ...counts, candidates: 3 }),
+      catchUpCandidateWitness(key, now, { ...counts, saved: 2, alreadyReported: 0 }),
+      catchUpCandidateWitness(key, new Date(+now - 1), counts),
+      catchUpCandidateWitness(key + '0', now, counts),
+    ]) {
+      await message.update({ parts: [card, invalid] });
+      expect((await activity.getActivityProactivePublications(asOf)).catchUpCandidates).toBeNull();
+    }
+    await message.update({ parts });
+    expect((await activity.getActivityProactivePublications(asOf)).catchUpCandidates).toEqual(
+      counts,
+    );
     await store.doc('messages', result.messageId).update({ hiddenAt: now });
     expect((await activity.getActivityProactivePublications(asOf)).catchUpCandidates).toBeNull();
   });
