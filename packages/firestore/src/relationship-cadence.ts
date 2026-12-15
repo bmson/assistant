@@ -33,6 +33,7 @@ import {
   updateWeeklyReconnect,
   type WeeklyReconnectRepository,
   weeklyReconnectCapacity,
+  weeklyReconnectDispositionCounts,
   weeklyReconnectNeedsEvidence,
   weeklyReconnectState,
   weeklyReconnectView,
@@ -48,6 +49,7 @@ export async function readFirestoreWeeklyReconnectCandidates(
   agentId: string,
   asOf: Date,
 ) {
+  if (!Number.isFinite(+asOf)) return null;
   return store.db.runTransaction(
     async (tx) => {
       const owner = await tx.get(store.doc('agents', agentId));
@@ -90,7 +92,17 @@ export async function readFirestoreWeeklyReconnectCandidates(
         )
       )
         return null;
-      return { produced: counts.produced, saved, capacityHeld: counts.produced - saved };
+      return {
+        produced: counts.produced,
+        saved,
+        capacityHeld: counts.produced - saved,
+        dispositions: weeklyReconnectDispositionCounts(
+          batch,
+          state.data.never,
+          owner.updateTime?.toMillis(),
+          asOf,
+        ),
+      };
     },
     { readOnly: true },
   );

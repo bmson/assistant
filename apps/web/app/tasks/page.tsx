@@ -460,10 +460,24 @@ export default async function TasksPage({
                 Weekly Reconnect candidates
               </h3>
               {weeklyReconnectCandidates ? (
-                <p className="mt-1 text-sm text-strong">
-                  {weeklyReconnectCandidates.produced} produced · {weeklyReconnectCandidates.saved}{' '}
-                  saved · {weeklyReconnectCandidates.capacityHeld} held (three-person limit)
-                </p>
+                <>
+                  <p className="mt-1 text-sm text-strong">
+                    {weeklyReconnectCandidates.produced} produced ·{' '}
+                    {weeklyReconnectCandidates.saved} saved ·{' '}
+                    {weeklyReconnectCandidates.capacityHeld} held (three-person limit)
+                  </p>
+                  {weeklyReconnectCandidates.dispositions ? (
+                    <p className="mt-1 text-sm text-muted">
+                      Latest saved decisions · {weeklyReconnectCandidates.dispositions.accepted}{' '}
+                      accepted · {weeklyReconnectCandidates.dispositions.snoozed} snoozed ·{' '}
+                      {weeklyReconnectCandidates.dispositions.never} marked Never
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-sm text-muted">
+                      Saved decision counts are unavailable.
+                    </p>
+                  )}
+                </>
               ) : (
                 <p className="mt-1 text-sm text-muted">
                   No verified Weekly Reconnect candidate counts in the last 24 hours.

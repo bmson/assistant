@@ -1355,7 +1355,12 @@ it('shows verified Sunday renewal capacity holds in Activity', async () => {
       'school-day-change': { produced: 5, capacityHeld: 2 },
       'break-coverage': null,
     },
-    weeklyReconnectCandidates: { produced: 4, saved: 3, capacityHeld: 1 },
+    weeklyReconnectCandidates: {
+      produced: 4,
+      saved: 3,
+      capacityHeld: 1,
+      dispositions: { accepted: 1, snoozed: 1, never: 1 },
+    },
   });
   const html = await renderActivityPage();
   expect(html.replace(/<!-- -->/g, '')).toContain(
@@ -1375,6 +1380,9 @@ it('shows verified Sunday renewal capacity holds in Activity', async () => {
   expect(html).toContain('Weekly Reconnect candidates');
   expect(html.replace(/<!-- -->/g, '')).toContain(
     '4 produced · 3 saved · 1 held (three-person limit)',
+  );
+  expect(html.replace(/<!-- -->/g, '')).toContain(
+    'Latest saved decisions · 1 accepted · 1 snoozed · 1 marked Never',
   );
   expect(html).toContain('Weekly birthday shipping candidates');
   expect(html.replace(/<!-- -->/g, '')).toContain('7 produced · 1 held (section limit)');
