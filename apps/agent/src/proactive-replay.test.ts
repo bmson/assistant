@@ -36,6 +36,7 @@ import {
   firestoreBriefingPublicationEvidence,
   firestoreDeliveryNotice,
   firestoreSavedPulseDeliveryClaims,
+  firestoreSavedRankedMorningClaims,
   readFirestoreRenewalSource,
 } from '@assistant/firestore';
 import {
@@ -195,6 +196,52 @@ async function writeRankedShipmentFixture(
       ),
     }),
   );
+}
+
+// Costs reads only the Morning supplement. Activity separately checks all Pulse deliveries.
+async function checkShipmentReporting(
+  store: InstallationStore,
+  agentId: string,
+  clock: Date,
+  messageId: string,
+  issued: string[],
+  expected = issued,
+) {
+  const asOf = new Date(+clock + 1);
+  const [activity, morning, evidence] = await Promise.all([
+    firestoreSavedPulseDeliveryClaims(store)(agentId, asOf),
+    firestoreSavedRankedMorningClaims(store)(agentId, asOf),
+    firestoreBriefingPublicationEvidence(store)(agentId, asOf),
+  ]);
+  const verified = [...expected].sort();
+  for (const claims of [activity, morning]) {
+    expect(
+      claims
+        .filter(({ momentKey, hasSavedNotice }) => issued.includes(momentKey) && hasSavedNotice)
+        .map(({ kind, momentKey }) => {
+          expect(kind).toBe('delivery-today');
+          return momentKey;
+        })
+        .sort(),
+    ).toEqual(verified);
+  }
+  const publications = evidence.publications.filter((row) => row.messageId === messageId);
+  expect(
+    evidence.publications
+      .flatMap((row) => (row.verifiedMorningKeys ?? []).filter((key) => issued.includes(key)))
+      .sort(),
+  ).toEqual(verified);
+  if (!verified.length) return;
+  expect(publications).toHaveLength(1);
+  const claims = morning.filter(({ momentKey }) => issued.includes(momentKey));
+  const costs = proactivePublishingCostsView(claims, publications);
+  expect(costs.briefing.saved).toBe(1);
+  expect(costs.byKind).toContainEqual({
+    label: 'Delivery expected today',
+    saved: verified.length,
+    shared: verified.length,
+    unknown: 0,
+  });
 }
 
 describe('frozen proactive replay', () => {
@@ -1602,6 +1649,7 @@ describe('frozen proactive replay', () => {
             if (typeof conversationId !== 'string') throw new Error('Saved briefing lost its chat');
             const cardId = `delivery-today:${currentMail.channelMessageId}`;
             const target = { agentId, conversationId, messageId, cardId };
+            if (store) await checkShipmentReporting(store, agentId, clock, messageId, [cardId]);
             expect(notifyOwner).toHaveBeenLastCalledWith(
               expect.objectContaining({
                 conversationId,
@@ -1939,6 +1987,9 @@ describe('frozen proactive replay', () => {
               expect(cards.findIndex(({ id }) => id === laterCardId)).toBeGreaterThan(
                 commitmentIndex,
               );
+              await checkShipmentReporting(store, agentId, clock, laterBriefing.outcome.messageId, [
+                laterCardId,
+              ]);
               console.log(
                 'D1_MORNING_SHIPMENT_SNOOZE_RANK',
                 JSON.stringify({
@@ -2329,6 +2380,35 @@ describe('frozen proactive replay', () => {
             reason: 'already_knew',
           } as const;
           if (store && ratingRepository) {
+            const issued = [firstTarget.cardId, siblingTarget.cardId];
+            const message = store.doc('messages', messageId);
+            const original = (await message.get()).data();
+            if (!original) throw new Error('Missing two-shipment briefing');
+            const receipt = store.doc(
+              'proactiveMoments',
+              proactiveMomentDocumentId(agentId, firstTarget.cardId),
+            );
+            expect((await receipt.get()).get('messageId')).toBe(messageId);
+            const decoyId = `briefing:${randomUUID()}`;
+            const decoy = store.doc('messages', decoyId);
+            await checkShipmentReporting(store, agentId, clock, messageId, issued);
+            try {
+              await decoy.set({ ...original, id: decoyId });
+              await receipt.update({ messageId: decoyId });
+              await checkShipmentReporting(store, agentId, clock, messageId, issued, [
+                siblingTarget.cardId,
+              ]);
+              await receipt.update({ messageId });
+              await message.update({ hiddenAt: clock });
+              await checkShipmentReporting(store, agentId, clock, messageId, issued, []);
+            } finally {
+              await Promise.all([
+                receipt.update({ messageId }),
+                message.set(original),
+                decoy.delete(),
+              ]);
+            }
+            await checkShipmentReporting(store, agentId, clock, messageId, issued);
             expect(saved.parts).toEqual(
               expect.arrayContaining(
                 [firstTarget, siblingTarget].map(({ cardId }) =>
@@ -2494,6 +2574,9 @@ describe('frozen proactive replay', () => {
               };
             };
             const verified = await report();
+            await checkShipmentReporting(reportingStore, agentId, clock, publicationId, [
+              overflowCardId,
+            ]);
             expect(verified.claims.filter(({ hasSavedNotice }) => hasSavedNotice)).toEqual([
               { kind: 'delivery-today', momentKey: overflowCardId, hasSavedNotice: true },
             ]);
@@ -2510,6 +2593,14 @@ describe('frozen proactive replay', () => {
             try {
               await shipmentRef.update({ messageId: 'briefing:' + randomUUID() });
               const stale = await report();
+              await checkShipmentReporting(
+                reportingStore,
+                agentId,
+                clock,
+                publicationId,
+                [overflowCardId],
+                [],
+              );
               expect(stale.claims.some(({ hasSavedNotice }) => hasSavedNotice)).toBe(false);
               expect(
                 proactivePublishingCostsView(verified.claims, stale.publications).byKind,
@@ -2587,6 +2678,10 @@ describe('frozen proactive replay', () => {
           expect((await deliveryBriefing(overflowOptions, true, true)).outcome).toEqual(
             overflow.outcome,
           );
+          if (store)
+            await checkShipmentReporting(store, agentId, clock, overflow.outcome.messageId, [
+              overflowCardId,
+            ]);
           expect(shipmentPushes).toHaveLength(beforeOverflow + 1);
 
           // Test receipt histories outside the frozen S08 score, through the ordinary task

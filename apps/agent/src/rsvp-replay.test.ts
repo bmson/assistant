@@ -34,6 +34,7 @@ import {
   FirestoreScheduleRepository,
   firestoreBriefingCostPublications,
   firestoreSavedPulseDeliveryClaims,
+  firestoreSavedRankedMorningClaims,
   readFirestoreSavedBriefing,
   setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
@@ -1012,31 +1013,73 @@ for (const driver of ['postgres', 'firestore'] as const) {
               'proactiveMoments',
               proactiveMomentDocumentId(ownerId, form.id),
             );
-            const saved = (await store.doc('messages', delivery.id).get()).data();
+            const readMorning = firestoreSavedRankedMorningClaims(store);
+            const overflowKey = `rsvp-pending:first:${overflow.invitationIdentity}`;
+            const issued = [inviteKey, overflowKey, form.id];
+            const checkMorning = async (expected: string[]) => {
+              const [activity, morning, publications] = await Promise.all([
+                read(),
+                readMorning(ownerId, asOf),
+                firestoreBriefingCostPublications(store)(ownerId, asOf),
+              ]);
+              for (const source of [activity, morning]) {
+                const verified = source.filter(
+                  ({ momentKey, hasSavedNotice }) => issued.includes(momentKey) && hasSavedNotice,
+                );
+                expect(verified.map(({ momentKey }) => momentKey).sort()).toEqual(
+                  [...expected].sort(),
+                );
+              }
+              const parents = publications.filter(({ messageId }) => messageId === delivery.id);
+              const verified = publications.flatMap(({ verifiedMorningKeys }) =>
+                (verifiedMorningKeys ?? []).filter((key) => issued.includes(key)),
+              );
+              expect(verified.sort()).toEqual([...expected].sort());
+              if (expected.length !== issued.length) return;
+              const costs = proactivePublishingCostsView(morning, parents);
+              expect(costs.briefing.saved).toBe(1);
+              for (const [label, saved] of labels)
+                expect(costs.byKind).toContainEqual({ label, saved, shared: saved, unknown: 0 });
+            };
+            await checkMorning(issued);
+            const message = store.doc('messages', delivery.id);
+            const saved = (await message.get()).data();
+            if (!saved) throw new Error('Missing mixed RSVP and school briefing');
             const decoyId = `briefing:${randomUUID()}`;
-            await store.doc('messages', decoyId).set({ ...saved, id: decoyId });
-            await Promise.all([
-              invitationRef.update({ messageId: decoyId }),
-              schoolRef.update({ messageId: decoyId }),
-            ]);
-            expect(await read()).toEqual(
-              expect.arrayContaining([
-                { kind: 'rsvp-pending', momentKey: inviteKey, hasSavedNotice: false },
-                { kind: 'school-form-deadline', momentKey: form.id, hasSavedNotice: false },
-              ]),
-            );
-            // A previously read claim cannot lend coverage to a different publication.
-            for (const [label, saved] of labels)
-              expect(await readCosts()).toContainEqual({
-                label,
-                saved,
-                shared: saved - 1,
-                unknown: 1,
-              });
-            await Promise.all([
-              invitationRef.update({ messageId: delivery.id }),
-              schoolRef.update({ messageId: delivery.id }),
-            ]);
+            const decoy = store.doc('messages', decoyId);
+            try {
+              await decoy.set({ ...saved, id: decoyId });
+              await message.update({ hiddenAt: delivery.createdAt });
+              await checkMorning([]);
+              await message.set(saved);
+              await Promise.all([
+                invitationRef.update({ messageId: decoyId }),
+                schoolRef.update({ messageId: decoyId }),
+              ]);
+              await checkMorning([overflowKey]);
+              expect(await read()).toEqual(
+                expect.arrayContaining([
+                  { kind: 'rsvp-pending', momentKey: inviteKey, hasSavedNotice: false },
+                  { kind: 'school-form-deadline', momentKey: form.id, hasSavedNotice: false },
+                ]),
+              );
+              // A previously read claim cannot lend coverage to a different publication.
+              for (const [label, saved] of labels)
+                expect(await readCosts()).toContainEqual({
+                  label,
+                  saved,
+                  shared: saved - 1,
+                  unknown: 1,
+                });
+            } finally {
+              await Promise.all([
+                message.set(saved),
+                decoy.delete(),
+                invitationRef.update({ messageId: delivery.id }),
+                schoolRef.update({ messageId: delivery.id }),
+              ]);
+            }
+            await checkMorning(issued);
           }
           const evidence = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
           if (evidence) {
