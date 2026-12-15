@@ -3,6 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { z } from 'zod';
 import {
   diagnoseOfxPayrollFields,
+  diagnoseOfxPayrollSelection,
   MAX_OFX_BYTES,
   OfxInputError,
   ofxGrant,
@@ -34,9 +35,39 @@ async function main() {
     );
     return;
   }
+  if (action === 'diagnose-selection') {
+    const paths = process.argv.slice(4);
+    if (!selectionPath || !paths.length || paths.length > 32)
+      throw new OfxInputError(
+        'Usage: ofx-gateway.ts diagnose-selection SELECTION OFX... (1–32 exports)',
+      );
+    const raw = await readStatement(selectionPath).catch(() => null);
+    if (raw === null) {
+      console.log(JSON.stringify({ status: 'unreadable-file' }));
+      return;
+    }
+    let selection: z.infer<typeof ofxSelection>;
+    try {
+      selection = ofxSelection.parse(JSON.parse(raw));
+    } catch {
+      console.log(JSON.stringify({ status: 'invalid-selection' }));
+      return;
+    }
+    const files = [];
+    for (const path of paths) {
+      const xml = await readStatement(path).catch(() => null);
+      if (xml === null) {
+        console.log(JSON.stringify({ status: 'unreadable-file' }));
+        return;
+      }
+      files.push(xml);
+    }
+    console.log(JSON.stringify(diagnoseOfxPayrollSelection(files, selection, new Date())));
+    return;
+  }
   if (!selectionPath || !keyPath || (action !== 'configure' && action !== 'import'))
     throw new OfxInputError(
-      'Usage: ofx-gateway.ts diagnose OFX, configure SELECTION KEY, or import SELECTION KEY AUDIENCE OFX...',
+      'Usage: ofx-gateway.ts diagnose OFX, diagnose-selection SELECTION OFX..., configure SELECTION KEY, or import SELECTION KEY AUDIENCE OFX...',
     );
   const selection = ofxSelection.safeParse(JSON.parse(await readFile(selectionPath, 'utf8')));
   if (!selection.success) throw new OfxInputError('Invalid OFX owner selection.');

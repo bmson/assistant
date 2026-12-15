@@ -22,6 +22,19 @@ Save a local selection file with the fields below. These are fictional example v
 }
 ```
 
+Before configuring a grant, check the selection against one to 32 local statements. Include the earlier exports referenced by corrections.
+
+```sh
+pnpm --filter @assistant/application exec tsx scripts/ofx-gateway.ts \
+  diagnose-selection selection.json earlier.ofx current.ofx
+```
+
+The check reads local files only. It uses the importer's institution, account, originator and correction checks without a signing key or installation token. The only output from the gateway is a status.
+
+- `payroll-match` means a positive posted direct deposit in the last seven days still matches both selected originator fields after resolving corrections. This does not verify the file’s origin, an active grant or a saved notice. A deposit before opt-in cannot trigger a new notice.
+- `no-current-match` means no such deposit remains. Unrelated deposits, pending rows, purchases and deleted transactions do not count.
+- `unsupported-statement` includes a different account, unsupported format, future posting, or incomplete or conflicting correction history. `invalid-selection` and `unreadable-file` identify input errors without printing private values or paths.
+
 Omit `usdChargeThresholdMinor` to keep charge notices off. Keep the gateway’s Ed25519 key private. If you need a new key, create one on the gateway with `openssl genpkey -algorithm ED25519 -out gateway-key.pem` after setting `umask 077`. Use the gateway’s `configure` command to prepare the opt-in request. POST that JSON once using the owner authentication below. Save the returned audience. Set `ASSISTANT_OFX_ORIGIN` and `ASSISTANT_OFX_OWNER_TOKEN` in the owner-operated environment and run the import when a new statement export is available.
 
 ```sh

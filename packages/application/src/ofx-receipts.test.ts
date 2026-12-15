@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,7 +6,12 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyPayrollEnvelope } from '@assistant/persistence';
 import { describe, expect, it } from 'vitest';
-import { diagnoseOfxPayrollFields, ofxGrant, ofxImportRequests } from './ofx-receipts.js';
+import {
+  diagnoseOfxPayrollFields,
+  diagnoseOfxPayrollSelection,
+  ofxGrant,
+  ofxImportRequests,
+} from './ofx-receipts.js';
 import {
   fictionalOfxPending,
   fictionalOfxRow as row,
@@ -97,6 +102,19 @@ describe('OFX bank export gateway', () => {
   });
 });
 
+function runDiagnosis(...args: string[]) {
+  const cli = fileURLToPath(new URL('../scripts/ofx-gateway.ts', import.meta.url));
+  const guard = fileURLToPath(new URL('../../../scripts/deny-test-egress.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, ['--import', guard, '--import', 'tsx', cli, ...args], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, ASSISTANT_TEST_NO_EXTERNAL_CREDENTIALS: '1' },
+    timeout: 10_000,
+  });
+  expect(result.status).toBe(0);
+  expect(result.stderr).toBe('');
+  return JSON.parse(result.stdout);
+}
+
 describe('local OFX payroll field diagnosis', () => {
   it('reports only allowlisted missing fields for positive direct deposits', () => {
     const input = statement([
@@ -145,19 +163,16 @@ describe('local OFX payroll field diagnosis', () => {
   it('runs the opt-in CLI without a key, token, or network destination', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ofx-diagnosis-test-'));
     const path = join(dir, 'private-fictional-path.ofx');
-    const cli = fileURLToPath(new URL('../scripts/ofx-gateway.ts', import.meta.url));
-    const diagnose = (file: string) =>
-      execFileSync(process.execPath, ['--import', 'tsx', cli, 'diagnose', file], {
-        encoding: 'utf8',
-        env: { ...process.env, ASSISTANT_OFX_ORIGIN: '', ASSISTANT_OFX_OWNER_TOKEN: '' },
-      });
     try {
       writeFileSync(
         path,
         statement([row('private-fixture').replace(/<PAYEEID>.*?<\/PAYEEID>/, '')]),
       );
-      expect(JSON.parse(diagnose(path))).toEqual({ status: 'missing-fields', fields: ['PAYEEID'] });
-      expect(JSON.parse(diagnose(join(dir, 'unreadable-private-path')))).toEqual({
+      expect(runDiagnosis('diagnose', path)).toEqual({
+        status: 'missing-fields',
+        fields: ['PAYEEID'],
+      });
+      expect(runDiagnosis('diagnose', join(dir, 'unreadable-private-path'))).toEqual({
         status: 'unreadable-file',
       });
     } finally {
@@ -165,4 +180,107 @@ describe('local OFX payroll field diagnosis', () => {
       rmdirSync(dir);
     }
   });
+});
+
+describe('local OFX payroll selection diagnosis', () => {
+  const original = statement([row('private-payroll')]);
+  const diagnose = (...files: string[]) => diagnoseOfxPayrollSelection(files, selected, now);
+
+  it('requires both selected originator fields on a current positive posted direct deposit', () => {
+    expect(diagnose(original)).toEqual({ status: 'payroll-match' });
+    const unrelated = statement(
+      [
+        row('other-id', { payeeId: 'OTHER' }),
+        row('other-name').replace(selected.payrollName, 'Other payroll'),
+        row('transfer', { type: 'CREDIT' }),
+        row('negative', { amount: '-12.00' }),
+        row('above-threshold', { type: 'POS', amount: '-710.20' }),
+      ],
+      fictionalOfxPending,
+    );
+    expect(diagnose(unrelated)).toEqual({ status: 'no-current-match' });
+    expect(diagnose(unrelated, original, original)).toEqual({ status: 'payroll-match' });
+  });
+
+  it('includes the seven-day boundary and rejects future postings', () => {
+    const check = (date: string) => diagnose(statement([row('dated', { date })]));
+    expect(check('20261126074500[0:GMT]')).toEqual({ status: 'payroll-match' });
+    expect(check('20261126074459.999[0:GMT]')).toEqual({ status: 'no-current-match' });
+    expect(check('20261203074500.001[0:GMT]')).toEqual({ status: 'unsupported-statement' });
+  });
+
+  it('follows the final correction and withdrawal across unordered exports', () => {
+    const changed = statement([
+      row('changed', {
+        payeeId: 'OTHER',
+        extra: '<CORRECTFITID>private-payroll</CORRECTFITID><CORRECTACTION>REPLACE</CORRECTACTION>',
+      }),
+    ]);
+    const restored = statement([
+      row('restored', {
+        extra: '<CORRECTFITID>changed</CORRECTFITID><CORRECTACTION>REPLACE</CORRECTACTION>',
+      }),
+    ]);
+    const withdrawn = statement([
+      row('withdrawn', {
+        amount: '0',
+        extra: '<CORRECTFITID>restored</CORRECTFITID><CORRECTACTION>DELETE</CORRECTACTION>',
+      }),
+    ]);
+    expect(diagnose(changed, original)).toEqual({ status: 'no-current-match' });
+    expect(diagnose(restored, original, changed)).toEqual({ status: 'payroll-match' });
+    const backdated = restored.replace('20261203063000', '20261125063000');
+    expect(diagnose(backdated, original, changed)).toEqual({ status: 'no-current-match' });
+    expect(diagnose(original, withdrawn, changed, restored)).toEqual({
+      status: 'no-current-match',
+    });
+    expect(diagnose(original, restored)).toEqual({ status: 'unsupported-statement' });
+  });
+
+  it('refuses a mixed or malformed batch even after a match, without returning source details', () => {
+    for (const invalid of [
+      original.replace(selected.institutionOrg, 'Other institution'),
+      original.replace(selected.accountNumber, 'other-account'),
+      statement([row('private-payroll', { amount: '2.00' })]),
+      '<OFX><private-fixture>',
+    ]) {
+      expect(diagnose(original, invalid)).toEqual({ status: 'unsupported-statement' });
+    }
+  });
+
+  it('prints only a diagnosis for local selection and statement files without credentials or a key', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ofx-selection-test-'));
+    const selection = join(dir, 'private-selection.json');
+    const exportPath = join(dir, 'private-statement.ofx');
+    const updatePath = join(dir, 'private-update.ofx');
+    const check = (...files: string[]) => runDiagnosis('diagnose-selection', selection, ...files);
+    const date = new Date(Date.now() - 3_600_000).toISOString().slice(0, 19).replace(/\D/g, '');
+    try {
+      writeFileSync(selection, JSON.stringify(selected));
+      writeFileSync(exportPath, statement([row('private-fitid', { date })]));
+      expect(check(exportPath)).toEqual({ status: 'payroll-match' });
+      expect(check(exportPath, updatePath)).toEqual({ status: 'unreadable-file' });
+      writeFileSync(
+        updatePath,
+        statement([
+          row('private-return', {
+            date,
+            amount: '0',
+            extra:
+              '<CORRECTFITID>private-fitid</CORRECTFITID><CORRECTACTION>DELETE</CORRECTACTION>',
+          }),
+        ]),
+      );
+      expect(check(exportPath, updatePath)).toEqual({ status: 'no-current-match' });
+      writeFileSync(updatePath, '<OFX><private-parser-detail>');
+      expect(check(updatePath)).toEqual({ status: 'unsupported-statement' });
+      writeFileSync(selection, JSON.stringify({ ...selected, payrollPayeeId: '' }));
+      expect(check(exportPath)).toEqual({ status: 'invalid-selection' });
+      writeFileSync(selection, '{"private-selection-detail":');
+      expect(check(exportPath)).toEqual({ status: 'invalid-selection' });
+    } finally {
+      for (const file of readdirSync(dir)) unlinkSync(join(dir, file));
+      rmdirSync(dir);
+    }
+  }, 20_000);
 });
