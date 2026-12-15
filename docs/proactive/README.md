@@ -275,3 +275,5 @@ D4 tests the travel conflict at the inclusive morning cutoff with a separate rec
 For an accepted invitation, a complete two-message Gmail read can identify the invitation and the owner’s sent reply together. It shows an unambiguous organizer-supplied time and place when present. The assistant checks Calendar separately. Creating a personal event requires an explicit request and approval.
 
 F6 compares completed local evaluation directories with `pnpm exec tsx scripts/compare-model-evaluations.ts RUN_DIRECTORY [RUN_DIRECTORY ...]`. The comparator verifies matched settings, complete outcomes and settled attempts. A rate estimate is not a bill.
+
+A Weekly Review recovered on the local shipping deadline suppresses a second Morning copy only when the exact saved item and owner receipt match. A Sunday preview preserves the separate ship-day reminder.
