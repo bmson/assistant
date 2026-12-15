@@ -77,7 +77,9 @@ export function proactiveKindLabel(kind: string): string {
   return Object.hasOwn(labels, kind) ? labels[kind as keyof typeof labels] : labels.other;
 }
 
-export function morningStackCandidateActivityView(checks: readonly MorningStackCandidateCounts[]) {
+export function morningStackCandidateActivityView(
+  checks: readonly MorningStackCandidateCounts[],
+): Array<Omit<RankedMorningCandidateCount, 'kind'> & { label: string; authorityHeld: number }> {
   const totals = new Map<MorningStackActivityKind, RankedMorningCandidateCount>();
   const news = new Map<'feed' | 'query', { produced: number; authorityHeld: number }>();
   for (const counts of checks) {
@@ -89,7 +91,7 @@ export function morningStackCandidateActivityView(checks: readonly MorningStackC
         news.set(row.source, total);
         continue;
       }
-      const total = totals.get(row.kind) ?? {
+      const total: RankedMorningCandidateCount = totals.get(row.kind) ?? {
         kind: row.kind,
         produced: 0,
         capacityHeld: 0,
@@ -98,6 +100,10 @@ export function morningStackCandidateActivityView(checks: readonly MorningStackC
       total.produced += row.produced;
       total.capacityHeld += row.capacityHeld;
       total.scoreHeld += row.scoreHeld;
+      if (row.birthdayLimitHeld)
+        total.birthdayLimitHeld = (total.birthdayLimitHeld ?? 0) + row.birthdayLimitHeld;
+      if (row.publicationHeld)
+        total.publicationHeld = (total.publicationHeld ?? 0) + row.publicationHeld;
       totals.set(row.kind, total);
     }
   }

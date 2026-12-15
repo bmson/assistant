@@ -3,7 +3,7 @@ import type { BriefingDelivery } from './briefing-delivery.js';
 import type { OccasionToolRow } from './builtin-tools.js';
 import { commitmentIsActive } from './commitment-maintenance.js';
 import type { InvitationReminder, InvitationReminderSlot } from './invitation-reminder.js';
-import { morningStackCandidateCounts } from './morning-stack-activity.js';
+import { morningStackCandidateCounts, rankedMorningHeldCount } from './morning-stack-activity.js';
 import { savedMorningStackParts } from './notifications.js';
 import { ownerLocalDay } from './nudge-policy.js';
 import {
@@ -384,7 +384,7 @@ export function savedMorningStackActivity(parts: unknown, taskId: string) {
   if (!counts.success) return undefined;
   const ranked = counts.data.filter((row) => row.kind !== 'news-digest');
   const selected = ranked.reduce(
-    (total, row) => total + row.produced - row.capacityHeld - row.scoreHeld,
+    (total, row) => total + row.produced - rankedMorningHeldCount(row),
     0,
   );
   if (selected !== envelope.data.morningStackCount) return undefined;

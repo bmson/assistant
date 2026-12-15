@@ -644,6 +644,14 @@ vi.mock('@/lib/task-activity', () => ({
   getActivityMorningStackCandidates: async () => [
     { label: 'Morning calendar cards', produced: 8, capacityHeld: 1, scoreHeld: 0 },
     {
+      label: 'Gift shipping reminders',
+      produced: 8,
+      birthdayLimitHeld: 2,
+      capacityHeld: 1,
+      scoreHeld: 0,
+      publicationHeld: 1,
+    },
+    {
       label: 'Personal news from saved search',
       produced: 2,
       capacityHeld: 0,
@@ -1692,6 +1700,9 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   expect(html).toContain('Morning Stack candidates');
   expect(html.replaceAll('<!-- -->', '')).toContain(
     'Morning calendar cards · 8 produced · 1 held (briefing limit)',
+  );
+  expect(html.replaceAll('<!-- -->', '')).toContain(
+    'Gift shipping reminders · 8 produced · 2 held (birthday limit of 6) · 1 held (briefing limit) · 1 no longer eligible at publication',
   );
   expect(html.replaceAll('<!-- -->', '')).toContain(
     'Personal news from saved search · 2 produced · 1 held (source authority could not be verified before saving)',

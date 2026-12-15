@@ -357,11 +357,25 @@ export default async function TasksPage({
                 </p>
                 <ul className="mt-3 grid gap-1 text-sm text-strong sm:grid-cols-2">
                   {morningStackCandidates.map(
-                    ({ label, produced, capacityHeld, scoreHeld, authorityHeld }) => (
+                    ({
+                      label,
+                      produced,
+                      capacityHeld,
+                      scoreHeld,
+                      authorityHeld,
+                      birthdayLimitHeld,
+                      publicationHeld,
+                    }) => (
                       <li key={label}>
                         {label} · {produced} produced
+                        {birthdayLimitHeld
+                          ? ` · ${birthdayLimitHeld} held (birthday limit of 6)`
+                          : null}
                         {capacityHeld ? ` · ${capacityHeld} held (briefing limit)` : null}
                         {scoreHeld ? ` · ${scoreHeld} held (ranking score)` : null}
+                        {publicationHeld
+                          ? ` · ${publicationHeld} no longer eligible at publication`
+                          : null}
                         {authorityHeld
                           ? ` · ${authorityHeld} held (source authority could not be verified before saving)`
                           : null}

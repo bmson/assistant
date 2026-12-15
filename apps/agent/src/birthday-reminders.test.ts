@@ -30,6 +30,7 @@ import {
   firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
   firestoreSavedRankedMorningClaims,
+  readFirestoreMorningStackActivity,
 } from '@assistant/firestore';
 import {
   DAILY_BRIEFING,
@@ -455,8 +456,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const withdrawnAdvance = await seed('Withdrawn Shipping Fixture', 12, 15, 14);
         const advance = await fire('2030-11-28T15:45:00Z');
         const momentKey = `gift-ship-by:advance:${decemberBirthday.id}:2030-12-15`;
+        const advanceResult = await brief(advance, () =>
+          update(withdrawnAdvance.id, { shippingLeadDays: 13 }),
+        );
+        expect(advanceResult.morningStackActivity).toEqual([
+          { kind: 'gift-ship-by', produced: 2, capacityHeld: 0, scoreHeld: 0, publicationHeld: 1 },
+        ]);
         const advanceNotice = await item(
-          await brief(advance, () => update(withdrawnAdvance.id, { shippingLeadDays: 13 })),
+          advanceResult,
           'Ship by December 1 · Casey Fixture’s birthday',
           'Your saved shipping deadline is in three days.',
           {
@@ -501,10 +508,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
           await receiptRef.update({ messageId: advanceNotice.id });
           expect(await readClaims()).toEqual([delivered]);
         }
-        expect((await brief(advance)).outcome).toEqual({
+        const replayedAdvance = await brief(advance);
+        expect(replayedAdvance.outcome).toEqual({
           kind: 'delivered',
           messageId: advanceNotice.id,
         });
+        expect(replayedAdvance.morningStackActivity).toEqual(advanceResult.morningStackActivity);
         const sameStage = (
           await persistence.tasks.createTask({
             agentId,
@@ -881,6 +890,19 @@ for (const driver of ['postgres', 'firestore'] as const) {
           update(withdrawnMixed.id, { quarantined: true }),
         );
         expect(mixed).toMatchObject({ delivered: true, morningStackCount: 7 });
+        expect(mixed.morningStackActivity).toContainEqual({
+          kind: 'gift-ship-by',
+          produced: 4,
+          capacityHeld: 0,
+          scoreHeld: 0,
+          publicationHeld: 1,
+        });
+        expect(mixed.morningStackActivity).toContainEqual({
+          kind: 'occasion-lead',
+          produced: 1,
+          capacityHeld: 1,
+          scoreHeld: 0,
+        });
         if (mixed.outcome?.kind !== 'delivered') throw new Error('Missing mixed briefing');
         const mixedMessage = await read(mixed.outcome.messageId);
         const mixedParts = (mixedMessage?.parts ?? []) as Array<{
@@ -982,10 +1004,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
         }
         expect(await taskMessages(mixedTask.id)).toEqual([mixed.outcome.messageId]);
         const pushesAfterMixed = notifyOwner.mock.calls.length;
-        expect(await brief(mixedTask)).toMatchObject({
+        const replayedMixed = await brief(mixedTask);
+        expect(replayedMixed).toMatchObject({
           outcome: mixed.outcome,
           morningStackCount: 7,
         });
+        expect(replayedMixed.morningStackActivity).toEqual(mixed.morningStackActivity);
         expect(await read(mixed.outcome.messageId)).toEqual(mixedMessage);
         expect(notifyOwner).toHaveBeenCalledTimes(pushesAfterMixed);
 
@@ -1030,9 +1054,79 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect(savedScheduledCardClaims(await publications())).toEqual(expected);
         }
 
+        calendarReader = async () => ({ complete: true, events: [] });
+        const claimMorning = async (taskId: string) => {
+          if (!store) return;
+          const lease = await persistence.tasks.claim(taskId);
+          if (!lease) throw new Error('Missing scheduled Morning lease');
+          return async (result: Awaited<ReturnType<typeof brief>>) => {
+            expect(
+              await persistence.tasks.completeTask(lease, {
+                status: 'done',
+                briefingOutcome: result.outcome,
+                morningStackActivity: result.morningStackActivity,
+              }),
+            ).toBe(true);
+            expect(
+              await readFirestoreMorningStackActivity(store, agentId, new Date(+now + 1)),
+            ).toEqual([{ version: 1, recordedAt: now, counts: result.morningStackActivity }]);
+          };
+        };
+        // Both ship-day and preparation are due for this single occasion.
+        const withdrawnPair = await seed('Withdrawn Pair Fixture', 2, 10, 1);
+        const pairTask = await fire('2031-02-09T15:45:00Z');
+        const finishPair = await claimMorning(pairTask.id);
+        const quiet = await brief(pairTask, () => update(withdrawnPair.id, { quarantined: true }));
+        expect(quiet.outcome).toEqual({ kind: 'quiet' });
+        expect(quiet.morningStackActivity).toHaveLength(2);
+        for (const kind of ['gift-ship-by', 'occasion-lead'])
+          expect(quiet.morningStackActivity).toContainEqual({
+            kind,
+            produced: 1,
+            capacityHeld: 0,
+            scoreHeld: 0,
+            publicationHeld: 1,
+          });
+        await finishPair?.(quiet);
+        expect(await taskMessages(pairTask.id)).toEqual([]);
+        const pair = await readOccasion(withdrawnPair.id);
+        expect(pair?.shipReminderOccurrence ?? null).toBeNull();
+        expect(pair?.preparationReminderOccurrence ?? null).toBeNull();
+
+        // Distinguish the six-reminder limit from the seven-card stack. An
+        // already acknowledged seventh wish is not a candidate or a hold.
+        for (const day of [13, 20]) {
+          const wishes = [];
+          for (let i = 0; i < 7; i++)
+            wishes.push(await seed(`Wish limit fixture ${day} ${i}`, 2, day, null));
+          const occurrence = `2031-02-${String(day).padStart(2, '0')}`;
+          const acknowledged = day === 20;
+          const firstWish = wishes[0];
+          if (!firstWish) throw new Error('Missing wish fixture');
+          if (acknowledged) await update(firstWish.id, { wishReminderOccurrence: occurrence });
+          const task = await fire(`${occurrence}T15:45:00Z`);
+          const finishWishes = await claimMorning(task.id);
+          const published = await brief(task);
+          const counts = {
+            kind: 'occasion-lead',
+            produced: acknowledged ? 6 : 7,
+            scoreHeld: 0,
+            capacityHeld: 0,
+            ...(acknowledged ? {} : { birthdayLimitHeld: 1 }),
+          };
+          expect(published).toMatchObject({ delivered: true, morningStackCount: 6 });
+          expect(published.morningStackActivity).toContainEqual(counts);
+          expect((await brief(task)).morningStackActivity).toEqual(published.morningStackActivity);
+          const receipts = await Promise.all(wishes.map(({ id }) => readOccasion(id)));
+          expect(receipts.filter((r) => r?.wishReminderOccurrence === occurrence)).toHaveLength(
+            acknowledged ? 7 : 6,
+          );
+          await finishWishes?.(published);
+          console.log('H3_BIRTHDAY_LIMIT', JSON.stringify({ driver, acknowledged, counts }));
+        }
+
         // Sunday is already Monday in UTC. Its preview must leave the owner's
         // Monday ship-day action available, even across the spring clock change.
-        calendarReader = async () => ({ complete: true, events: [] });
         setClock('2031-03-02T20:00:00Z');
         const preview = await seed('Sunday Preview', 3, 17, 14);
         const sameDay = await seed('Monday Catch-up', 3, 24, 14);

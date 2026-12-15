@@ -1,7 +1,9 @@
 import {
+  morningStackCandidateCounts,
   type PulseCandidateObservation,
   pulseActivityEvidence,
   pulseDeliveryReadLimit,
+  savedMorningStackActivity,
 } from '@assistant/persistence';
 import { expect, it } from 'vitest';
 import {
@@ -12,6 +14,89 @@ import {
 
 const now = new Date('2026-12-03T12:00:00Z');
 const upcoming = { momentKey: 'event-lead:test', kind: 'event-lead', hasSavedNotice: true };
+
+it('keeps birthday limits and eligibility changes separate from ranking holds', () => {
+  const legacy = { kind: 'gift-ship-by', produced: 1, capacityHeld: 0, scoreHeld: 0 } as const;
+  const shipping = { ...legacy, produced: 8, birthdayLimitHeld: 2, publicationHeld: 1 };
+  const occasion = { ...legacy, kind: 'occasion-lead', publicationHeld: 1 } as const;
+  expect(morningStackCandidateActivityView([[legacy]])).toStrictEqual([
+    {
+      label: 'Gift shipping reminders',
+      produced: 1,
+      capacityHeld: 0,
+      scoreHeld: 0,
+      authorityHeld: 0,
+    },
+  ]);
+  expect(
+    morningStackCandidateActivityView([
+      [legacy],
+      [shipping],
+      [{ ...shipping, produced: 7, capacityHeld: 1, scoreHeld: 1 }, occasion],
+    ]),
+  ).toStrictEqual([
+    {
+      label: 'Gift shipping reminders',
+      produced: 16,
+      capacityHeld: 1,
+      scoreHeld: 1,
+      birthdayLimitHeld: 4,
+      publicationHeld: 2,
+      authorityHeld: 0,
+    },
+    {
+      label: 'Occasion reminders',
+      produced: 1,
+      capacityHeld: 0,
+      scoreHeld: 0,
+      publicationHeld: 1,
+      authorityHeld: 0,
+    },
+  ]);
+});
+
+it('reopens only Morning counts whose remaining candidates match the saved ranked cards', () => {
+  const counts = [
+    {
+      kind: 'occasion-lead',
+      produced: 7,
+      capacityHeld: 2,
+      scoreHeld: 1,
+      birthdayLimitHeld: 2,
+      publicationHeld: 1,
+    },
+    { kind: 'gift-ship-by', produced: 1, capacityHeld: 0, scoreHeld: 0, publicationHeld: 1 },
+  ];
+  const saved = (morningStackActivity: unknown) =>
+    savedMorningStackActivity(
+      [
+        {
+          type: 'data-card',
+          data: {
+            kind: 'briefing',
+            id: 'briefing-task',
+            timeZone: 'UTC',
+            morningStackCount: 1,
+            morningStackActivity,
+          },
+        },
+        { type: 'data-card', data: { kind: 'proactive-alert', id: 'occasion' } },
+      ],
+      'task',
+    );
+  expect(saved(counts)).toStrictEqual(counts);
+  expect(saved([{ ...counts[0], produced: 8 }, counts[1]])).toBeUndefined();
+  expect(saved([{ ...counts[0], produced: 5 }, counts[1]])).toBeUndefined();
+  const legacy = { kind: 'morning-calendar', produced: 1, capacityHeld: 0, scoreHeld: 0 };
+  expect(saved([legacy])).toStrictEqual([legacy]);
+  for (const key of ['birthdayLimitHeld', 'publicationHeld']) {
+    expect(morningStackCandidateCounts.safeParse([{ ...legacy, [key]: 1 }]).success).toBe(false);
+    for (const value of [-1, 0, 0.5, 2, '1']) {
+      const invalid = { ...legacy, kind: 'gift-ship-by', [key]: value };
+      expect(morningStackCandidateCounts.safeParse([invalid]).success).toBe(false);
+    }
+  }
+});
 
 it('groups verified Morning News candidates by source without creating zero rows', () => {
   expect(morningStackCandidateActivityView([[]])).toEqual([]);
