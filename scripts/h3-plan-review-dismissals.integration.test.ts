@@ -470,7 +470,12 @@ async function dismissInChat(input: {
       .poll(() => shipmentCost.getByRole('cell').allTextContents())
       .toEqual(['2', '0', '2', '0', '—']);
     await cost.getByText('Partial Briefing totals · $0.012000 provider-reported').waitFor();
-    for (const label of [...publicationLabels, 'Curiosity questions', 'Mail actions']) {
+    for (const label of [
+      'Monthly renewals',
+      'Completed email follow-ups',
+      'Curiosity questions',
+      'Mail actions',
+    ]) {
       const header = cost.getByRole('rowheader', { name: label, exact: true });
       await header.waitFor();
       const expected =
