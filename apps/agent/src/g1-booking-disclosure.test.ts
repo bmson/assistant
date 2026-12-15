@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { format } from 'node:util';
 import { handleChatTurn } from '@assistant/application';
 import { loadConfig } from '@assistant/config';
 import { type ExecutorDeps, executeTask, runBriefing } from '@assistant/core';
@@ -21,8 +22,10 @@ import {
   emailBookingKey,
   notificationLeg,
 } from '@assistant/persistence';
+import { GoogleApiError, GoogleClient } from '@assistant/tools/modules/google';
 import { and, eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
+import { runPulse } from '../../../packages/core/src/proactive/pulse.js';
 import {
   disposeStore,
   emulatorStore,
@@ -291,6 +294,125 @@ describe.each([
     enabled: /^(127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST ?? ''),
   },
 ])('G1 booking disclosure on $driver', ({ driver, enabled }) => {
+  it.skipIf(!enabled)(
+    'keeps Calendar provider failures out of Pulse, briefing and booking logs and saved findings',
+    async () => {
+      const { db, persistence, agentId, saved, addBooking, close } = await fixture(driver);
+      const now = new Date();
+      const calls: unknown[][] = [];
+      const loggers = (['error', 'warn', 'info', 'log', 'debug'] as const).map((level) =>
+        vi.spyOn(console, level).mockImplementation((...values) => {
+          calls.push(values);
+        }),
+      );
+      try {
+        const client = new GoogleClient({
+          clientId: '',
+          clientSecret: '',
+          refreshToken: '',
+          maxRetries: 0,
+          tokenProvider: {
+            accessToken: async () => 'synthetic-only',
+            cursorSecret: 'synthetic-only',
+          },
+          fetch: async () =>
+            Response.json(
+              { error: { message: 'Q7-body', detail: { location: 'Q7-location' } } },
+              { status: 403 },
+            ),
+        });
+        const failure = await client
+          .api('https://www.googleapis.com/calendar/v3/calendars/Q7-url/events')
+          .catch((error: unknown) => error);
+        if (!(failure instanceof GoogleApiError))
+          throw new Error('Expected a synthetic Calendar rejection');
+        failure.cause = { detail: new Error('Q7-cause') };
+        failure.stack = 'Q7-stack';
+        expect(failure.message).toContain('Q7-url');
+        expect(failure.body).toContain('Q7-location');
+        // A reader may reject asynchronously or fail before returning its promise.
+        const calendarReader = vi.fn((): Promise<never> => {
+          if (driver === 'firestore') throw failure;
+          return Promise.reject(failure);
+        });
+        const pulse = await runPulse({ db, persistence, calendarReader }, { agentId, now });
+        expect(pulse.delivered).toBeNull();
+        const bookingIdentity = 'G1GARDEN';
+        const bookingKey = emailBookingKey(agentId, bookingIdentity);
+        await addBooking({
+          agentId,
+          bookingKey,
+          sourceChannelMessageId: MESSAGE,
+          sourceReceivedAt: now,
+          sourceAuthenticated: true,
+          lifecycle: 'confirmed',
+          version: 1,
+          dates: [
+            {
+              iso: new Date(+now + 86400_000).toISOString(),
+              what: 'Hotel check-in',
+              dateRole: 'event_start',
+              lifecycle: 'confirmed',
+              bookingIdentity,
+            },
+          ],
+          createdAt: now,
+          updatedAt: now,
+        });
+        const { task } = await persistence.tasks.createTask({
+          agentId,
+          type: 'scheduled',
+          trust: 'assistant',
+          trigger: { source: 'schedule', payload: { job: 'briefing.compose' } },
+        });
+        const object = vi.fn(async () => ({
+          ok: true,
+          object: { lead: 'Review the upcoming booking.' },
+        }));
+        const notifyOwner = vi.fn(async () =>
+          notificationLeg('phone', 'skipped', 'synthetic-preview'),
+        );
+        const result = await runBriefing(
+          {
+            db,
+            persistence,
+            calendarReader,
+            router: { object } as unknown as ExecutorDeps['router'],
+            notifyOwner,
+          },
+          { agentId, taskId: task.id, now },
+        );
+        const reopened = await saved(task.id);
+        expect(result).toMatchObject({ delivered: true, calendarEvents: 0, upcoming: 1 });
+        expect(reopened).toHaveLength(1);
+        expect(JSON.stringify(reopened)).toContain('Hotel check-in');
+        expect(calendarReader).toHaveBeenCalledTimes(3);
+        const expected = [
+          'pulse: calendar read failed',
+          'briefing: calendar read failed',
+          'briefing: booking calendar reconciliation read failed',
+        ];
+        expect(calls.filter(([label]) => expected.includes(String(label)))).toEqual(
+          expected.map((label) => [label]),
+        );
+        expect(calls.map((args) => format(...args)).join('\n')).not.toContain('Q7-');
+        expect(
+          JSON.stringify({
+            pulse,
+            result,
+            reopened,
+            model: object.mock.calls,
+            previews: notifyOwner.mock.calls,
+          }),
+        ).not.toContain('Q7-');
+      } finally {
+        for (const logger of loggers) logger.mockRestore();
+        await close();
+      }
+    },
+    60_000,
+  );
+
   it.skipIf(!enabled)(
     'keeps synthetic private clauses out of model input and new durable answers and briefings',
     async () => {

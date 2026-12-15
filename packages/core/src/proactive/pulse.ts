@@ -1904,8 +1904,9 @@ export async function runPulse(
             agentId: agent.id,
           })) ?? null
         );
-      } catch (err) {
-        console.error('pulse: calendar read failed', err);
+      } catch {
+        // A provider exception can contain the private calendar URL and body.
+        console.error('pulse: calendar read failed');
         return null;
       }
     };

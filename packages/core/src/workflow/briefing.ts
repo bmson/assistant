@@ -1501,18 +1501,29 @@ async function composeBriefing(
     // grant, a provider outage): it degrades to no section rather than
     // costing the owner the whole briefing.
     const agendaUntil = new Date(now.getTime() + CALENDAR_WINDOW_HOURS * 3600 * 1000);
-    const calendarPromise = deps.calendarReader
-      ? deps
-          .calendarReader({
-            timeMin: now,
-            timeMax: agendaUntil,
-            agentId: agent.id,
-          })
-          .catch((err) => {
-            console.error('briefing: calendar read failed', err);
-            return null;
-          })
-      : Promise.resolve(null);
+    // Provider errors can include account URLs, event details, and nested
+    // response bodies. Only the failing operation belongs in diagnostics.
+    const readCalendar = async (
+      timeMax: Date,
+      operation?: 'agenda' | 'booking',
+      calendarIds?: string[],
+    ) => {
+      if (!deps.calendarReader) return null;
+      try {
+        return await deps.calendarReader({
+          timeMin: now,
+          timeMax,
+          agentId: agent.id,
+          ...(calendarIds && { calendarIds }),
+        });
+      } catch {
+        if (operation === 'agenda') console.error('briefing: calendar read failed');
+        if (operation === 'booking')
+          console.error('briefing: booking calendar reconciliation read failed');
+        return null;
+      }
+    };
+    const calendarPromise = readCalendar(agendaUntil, 'agenda');
 
     const outdoorWindow = {
       timeMin: now,
@@ -1609,8 +1620,8 @@ async function composeBriefing(
           ? await portable.briefing.schoolDeadlines?.(agent.id, cutoffDate, now, schoolSince)
           : await readPostgresSchoolDeadlines(db, agent.id, cutoffDate, now, schoolSince);
         if (evidence) schoolDeadlines = schoolDeadlinesDue(evidence, agent.timezone, now);
-      } catch (error) {
-        console.error('briefing: school deadline lookup unavailable', error);
+      } catch {
+        console.error('briefing: school deadline lookup unavailable');
       }
     }
     const schoolSourceIds = new Set(schoolDeadlineMail.map((row) => row.channelMessageId));
@@ -1920,18 +1931,9 @@ async function composeBriefing(
     const needsBookingCalendarRead =
       upcoming.some((entry) => entry.bookingKey && entry.dateRole === 'event_start') ||
       cancelledBookings.length > 0;
-    let proposalCalendar: BriefingCalendarWindow | null = null;
-    if (needsBookingCalendarRead && deps.calendarReader) {
-      try {
-        proposalCalendar = await deps.calendarReader({
-          timeMin: now,
-          timeMax: new Date(now.getTime() + 14 * 86_400_000),
-          agentId: agent.id,
-        });
-      } catch (error) {
-        console.error('briefing: booking calendar reconciliation read failed', error);
-      }
-    }
+    const proposalCalendar = needsBookingCalendarRead
+      ? await readCalendar(new Date(now.getTime() + 14 * 86_400_000), 'booking')
+      : null;
     const exactCalendarBookings = upcoming.filter(
       (entry) =>
         entry.bookingKey &&
@@ -2340,11 +2342,8 @@ async function composeBriefing(
             (matches(conflict.a, b) && matches(conflict.b, a))),
       );
     };
-    const readConflictCalendar = (timeMax: Date) =>
-      deps.calendarReader?.({ timeMin: now, timeMax, agentId: agent.id }).catch(() => null);
     const conflictHorizon = momentHorizonEnd(now, 'digest');
-    const advanceCalendar =
-      morningStack && rankingV2 ? await readConflictCalendar(conflictHorizon) : null;
+    const advanceCalendar = morningStack && rankingV2 ? await readCalendar(conflictHorizon) : null;
     const useWideConflictCalendar = advanceCalendar?.complete === true;
     const stagedCalendarFindings = (
       window: BriefingCalendarWindow | null | undefined,
@@ -2750,7 +2749,7 @@ async function composeBriefing(
             })
             .catch((err) => {
               if (!morningStack && !isUnparseableObjectError(err)) throw err;
-              console.error('briefing: model could not structure the digest', err);
+              console.error('briefing: model could not structure the digest');
               return null;
             });
     } catch (error) {
@@ -3167,14 +3166,9 @@ async function composeBriefing(
       }
       const [calendarBirthday] = calendarBirthdays;
       if (calendarBirthday && deps.calendarReader) {
-        const current = await deps
-          .calendarReader({
-            agentId: agent.id,
-            calendarIds: [calendarBirthday.birthdaySource.calendarId],
-            timeMin: now,
-            timeMax: agendaUntil,
-          })
-          .catch(() => null);
+        const current = await readCalendar(agendaUntil, undefined, [
+          calendarBirthday.birthdaySource.calendarId,
+        ]);
         if (dropUnavailableCalendarBirthday(current)) {
           stack = selectStack();
           result.composedFallback = true;
@@ -3277,9 +3271,7 @@ async function composeBriefing(
                 .catch(() => null)
             : Promise.resolve(stackCommitments),
           calendar?.events.length && deps.calendarReader
-            ? deps
-                .calendarReader({ timeMin: now, timeMax: agendaUntil, agentId: agent.id })
-                .catch(() => null)
+            ? readCalendar(agendaUntil)
             : Promise.resolve(calendar),
         ]);
         const visibleCommitments = retainConfirmed(
@@ -3352,8 +3344,8 @@ async function composeBriefing(
           useWideConflictCalendar &&
           pendingConflicts.some(({ source }) => source.conflict?.phase === 'advance');
         const [near, advance] = await Promise.all([
-          needsNear ? readConflictCalendar(agendaUntil) : null,
-          needsAdvance ? readConflictCalendar(conflictHorizon) : null,
+          needsNear ? readCalendar(agendaUntil) : null,
+          needsAdvance ? readCalendar(conflictHorizon) : null,
         ]);
         const current = [
           ...stagedCalendarFindings(near, 'day-of'),
