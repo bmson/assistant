@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { resetConfigForTest } from '@assistant/config';
-import { createInstallationStore } from '@assistant/firestore';
+import { createInstallationStore, FirestoreScheduleRepository } from '@assistant/firestore';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -104,11 +104,26 @@ describe.skipIf(!localEmulator)('Firestore mobile foreground wake signal', () =>
     auth.allowed.mockResolvedValue(true);
   });
 
-  it('creates one durable wake task and deduplicates repeated foreground opens for the day', async () => {
+  it('recovers from a failed lookup on the next open and creates one durable wake task for the day', async () => {
     const request = () =>
       route.POST(
         new Request('http://localhost/api/mobile/v1/activity/foreground', { method: 'POST' }),
       );
+    const lookup = vi
+      .spyOn(FirestoreScheduleRepository.prototype, 'getByName')
+      .mockRejectedValueOnce(new Error('Private schedule lookup details'));
+    try {
+      const unavailable = await request();
+      expect(unavailable.status).toBe(503);
+      expect(await unavailable.json()).toEqual({ error: 'Morning schedule unavailable.' });
+      expect(lookup).toHaveBeenCalledTimes(1);
+      expect((await store.collection('tasks').where('agentId', '==', agentId).get()).empty).toBe(
+        true,
+      );
+    } finally {
+      lookup.mockRestore();
+    }
+
     const first = await request();
     expect(first.status).toBe(200);
     expect(await first.json()).toEqual({ ok: true, wakeBriefFired: true });
