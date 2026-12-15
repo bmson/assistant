@@ -61,6 +61,7 @@ import {
   scoreEligibleMoment,
   WEEKLY_RENEWAL_LEAD_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
+  weeklyBirthdayShippingReceipt,
   weeklyLogisticsRows,
   weeklyRenewalGrantKey,
   weeklyRenewalReceiptName,
@@ -77,7 +78,6 @@ import {
   postgresWeeklyBirthdays,
   type WeeklyBirthdayShippingFinding,
   weeklyBirthdayShippingFindings,
-  weeklyBirthdayShippingReceipt,
 } from './weekly-birthday-shipping.js';
 import { holidayShippingAuthority, readHolidayShipping } from './weekly-holiday-shipping.js';
 import { weeklyOnCallFindings } from './weekly-on-call.js';

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { resetConfigForTest } from '@assistant/config';
+import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { runBriefing } from '@assistant/core';
 import { maybeFireWakeBrief, runScheduleBatch } from '@assistant/core/workflow/schedules';
 import {
@@ -30,12 +30,15 @@ import {
   savedMorningStackParts,
   savedScheduledCardClaims,
   shippingLeadRevision,
+  WEEKLY_REVIEW_SCHEDULE,
 } from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { decodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import { ensureWeeklyReviewSchedule } from './awareness-schedule.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
+import { weeklyReviewJob } from './weekly-review-job.js';
 
 const timeZone = 'America/Los_Angeles';
 const taskTemplate = { type: 'scheduled', job: 'briefing.compose' };
@@ -797,6 +800,94 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect(await taskMessages(task.id)).toEqual([notice?.id]);
           expect(savedScheduledCardClaims(await publications())).toEqual(expected);
         }
+
+        // Sunday is already Monday in UTC. Its preview must leave the owner's
+        // Monday ship-day action available, even across the spring clock change.
+        calendarReader = async () => ({ complete: true, events: [] });
+        setClock('2031-03-02T20:00:00Z');
+        const preview = await seed('Sunday Preview', 3, 17, 14);
+        const sameDay = await seed('Monday Catch-up', 3, 24, 14);
+        const laterDay = await seed('Tuesday Deadline', 3, 25, 14);
+        if (store) await ensureWeeklyReviewSchedule(store, agentId, now);
+        const weekly = await repo.getByName(agentId, WEEKLY_REVIEW_SCHEDULE.name);
+        if (!weekly) throw new Error('Missing weekly review schedule');
+        if (isolated) expect(await repo.setOwnerEnabled(agentId, weekly.id, true)).toBe(true);
+        await runScheduleBatch(repo, timeZone, { now });
+        resetConfigForTest();
+        const config = loadConfig({ PERSISTENCE_DRIVER: driver, FIRESTORE_AGENT_ID: agentId });
+        const review = async (at: string, expected: { id: string; due: string }[]) => {
+          setClock(at);
+          const due = (await runScheduleBatch(repo, timeZone, { now })).find(
+            (entry) => entry.schedule === weekly.name,
+          );
+          if (!due) throw new Error('Missing weekly occurrence');
+          const task = await persistence.executionContext.getTask(agentId, due.taskId);
+          if (!task) throw new Error('Missing weekly task');
+          const execute = () =>
+            weeklyReviewJob(
+              { db, config, firestoreStore: store ?? undefined },
+              task,
+              () => now,
+              calendarReader,
+            );
+          expect(await execute()).toMatchObject({ summary: 'Weekly review saved' });
+          const [id] = await taskMessages(task.id);
+          if (!id) throw new Error('Missing weekly message');
+          const message = await read(id);
+          expect(message?.parts).toContainEqual(
+            expect.objectContaining({
+              type: 'data-card',
+              data: expect.objectContaining({
+                review: 'weekly',
+                sections: expect.arrayContaining([
+                  expect.objectContaining({
+                    title: 'Birthday shipping',
+                    items: expected.map((entry) =>
+                      expect.objectContaining({
+                        source: expect.objectContaining({
+                          kind: 'gift-ship-by',
+                          occasionId: entry.id,
+                          due: entry.due,
+                        }),
+                      }),
+                    ),
+                  }),
+                ]),
+              }),
+            }),
+          );
+          expect(await execute()).toMatchObject({ summary: 'Weekly review saved' });
+          expect(await taskMessages(task.id)).toEqual([id]);
+          return id;
+        };
+        const sunday = await review('2031-03-03T02:00:00Z', [
+          { id: preview.id, due: '2031-03-03' },
+        ]);
+        expect((await readOccasion(preview.id))?.shipReminderOccurrence ?? null).toBeNull();
+        const monday = await brief(await fire('2031-03-03T15:45:00Z'));
+        if (monday.outcome?.kind !== 'delivered') throw new Error('Missing Monday reminder');
+        expect(monday.outcome.messageId).not.toBe(sunday);
+        expect(JSON.stringify((await read(monday.outcome.messageId))?.parts)).toContain(
+          'Ship by March 3 · Sunday Preview’s birthday',
+        );
+        expect((await readOccasion(preview.id))?.shipReminderOccurrence).toBe('2031-03-17');
+
+        // When recovery is the first delivery on Monday, only today's
+        // deadline is fulfilled. The later preview still needs a Tuesday card.
+        await review('2031-03-10T14:00:00Z', [
+          { id: sameDay.id, due: '2031-03-10' },
+          { id: laterDay.id, due: '2031-03-11' },
+        ]);
+        const afterCatchUp = await fire('2031-03-10T14:45:00Z');
+        expect((await brief(afterCatchUp)).outcome).toEqual({ kind: 'quiet' });
+        expect(await taskMessages(afterCatchUp.id)).toEqual([]);
+        // Credit belongs to the recovered review, not a phantom daily receipt.
+        expect((await readOccasion(sameDay.id))?.shipReminderOccurrence ?? null).toBeNull();
+        expect((await readOccasion(laterDay.id))?.shipReminderOccurrence ?? null).toBeNull();
+        expect((await brief(await fire('2031-03-11T14:45:00Z'))).outcome).toMatchObject({
+          kind: 'delivered',
+        });
+        expect((await readOccasion(laterDay.id))?.shipReminderOccurrence).toBe('2031-03-25');
 
         console.log(
           'D6_SAVED_CARDS',

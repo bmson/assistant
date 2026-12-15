@@ -1,10 +1,10 @@
-import { createHash } from 'node:crypto';
 import { contacts, type Db, occasions } from '@assistant/db';
 import { decodeRecord, type InstallationStore } from '@assistant/firestore';
 import {
   type BirthdayReminderSource,
   type Records,
   upcomingBirthdayShipping,
+  weeklyBirthdayShippingItem,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
 import { and, eq } from 'drizzle-orm';
@@ -107,29 +107,12 @@ export function weeklyBirthdayShippingFindings(
     if (siblings) siblings.push(row);
     else byPerson.set(row.contactId, [row]);
   }
-  const formatDate = new Intl.DateTimeFormat('en-US', {
-    month: 'long',
-    day: 'numeric',
-    timeZone: 'UTC',
-  });
   return [...byPerson.values()]
     .flatMap((birthdays) => {
-      const name = birthdays[0]?.contactName.replace(/\s+/gu, ' ').trim().slice(0, 120);
-      if (!name) return [];
-      return upcomingBirthdayShipping(birthdays, from, through).map(
-        ({ occasionId, occurrence, due }) => {
-          const key = createHash('sha256')
-            .update(JSON.stringify(['weekly-birthday-ship', occasionId, occurrence]))
-            .digest('hex');
-          const day = formatDate.format(new Date(`${due}T12:00:00Z`));
-          return {
-            key,
-            title: `Ship by ${day} · ${name}’s birthday`,
-            detail:
-              'If you’re sending a gift, aim for this date based on your saved shipping lead.',
-            source: { kind: 'gift-ship-by', occasionId, occurrence, due, key },
-          };
-        },
+      const name = birthdays[0]?.contactName;
+      if (!name?.trim()) return [];
+      return upcomingBirthdayShipping(birthdays, from, through).map((source) =>
+        weeklyBirthdayShippingItem(name, source),
       );
     })
     .sort((a, b) => a.source.due.localeCompare(b.source.due) || a.key.localeCompare(b.key));
@@ -138,6 +121,3 @@ export function weeklyBirthdayShippingFindings(
 export type WeeklyBirthdayShippingFinding = ReturnType<
   typeof weeklyBirthdayShippingFindings
 >[number];
-
-export const weeklyBirthdayShippingReceipt = (agentId: string, key: string) =>
-  `weekly-birthday-ship:${agentId}:${key}`;
