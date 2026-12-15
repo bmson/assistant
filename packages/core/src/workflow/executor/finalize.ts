@@ -116,6 +116,8 @@ import {
   type ActionEvidence,
   enforcePersonalReadResponse,
   enforceResponseContract,
+  isDirectReminderMutationRequest,
+  redactedReminderAcknowledgement,
   verifiedBookingDeposit,
   verifiedHotelBookingTotal,
   verifiedReadResponse,
@@ -755,7 +757,25 @@ export async function stageFinalResponse(
     const privacy = sensitiveDisclosure(intent.ownerAuthoredText);
     const publicText = privacy.text(pending.text);
     if (publicText !== pending.text) {
-      pending.text = publicText || 'I could not verify a relevant answer.';
+      const quotedTarget =
+        intent.sourceActor === 'mixed' && intent.separation === 'clear' ? intent.externalText : '';
+      const reminderAcknowledgement =
+        !publicText &&
+        pending.outcome === 'done' &&
+        (intent.sourceActor === 'owner' || quotedTarget) &&
+        intent.authorizedScopes.includes('personal_write') &&
+        isDirectReminderMutationRequest(intent.ownerAuthoredText)
+          ? redactedReminderAcknowledgement(
+              intent.ownerAuthoredText,
+              await executionEvidence(deps).taskEvidence({
+                agentId: task.agentId,
+                taskId: task.id,
+              }),
+              quotedTarget,
+            )
+          : undefined;
+      pending.text =
+        publicText || reminderAcknowledgement || 'I could not verify a relevant answer.';
       pending.cues = undefined;
     }
     pending.progress = privacy.text(pending.progress) || pending.text.slice(0, 200);

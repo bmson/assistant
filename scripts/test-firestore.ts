@@ -73,6 +73,7 @@ const files = [
   'apps/agent/src/embedding-space.e2e.test.ts',
   'apps/agent/src/estimated-cost-worker.e2e.test.ts',
   'apps/agent/src/executor.e2e.test.ts',
+  'apps/agent/src/f2-owner-chat.e2e.test.ts',
   'apps/agent/src/firestore-executor-r1-matrix.e2e.test.ts',
   'apps/agent/src/firestore-gmail-poller-activation.e2e.test.ts',
   'apps/agent/src/firestore-visual-qa-extraction.test.ts',

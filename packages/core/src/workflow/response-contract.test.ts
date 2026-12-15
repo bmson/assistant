@@ -9,6 +9,7 @@ import {
   enforceResponseContract,
   enforceUrlProvenance,
   groundReadDraft,
+  redactedReminderAcknowledgement,
   verifiedReadResponse,
   withMissingFutureWatchNotice,
 } from './response-contract.js';
@@ -4082,6 +4083,50 @@ describe('groundReadDraft', () => {
     expect(result.text).toContain('confidence: 60%');
     expect(result.text).toContain('not owner-confirmed');
     expect(result.text).not.toContain('2023');
+  });
+});
+
+describe('privacy-safe reminder acknowledgements', () => {
+  const request = 'Cancel the dentist appointment reminder.';
+  const receipt = {
+    toolName: 'reminder.cancel',
+    status: 'succeeded',
+    result: { reminderId: 'r1', text: 'Dentist appointment', cancelled: true },
+  };
+
+  it('acknowledges an exact, current cancellation without repeating its title', () => {
+    expect(redactedReminderAcknowledgement(request, [receipt])).toBe('I cancelled the reminder.');
+  });
+
+  it('uses a quoted target only when it exactly matches the successful receipt', () => {
+    const create = {
+      ...receipt,
+      toolName: 'reminder.create',
+      result: { reminderId: 'r1', text: 'Dentist appointment', created: true, enabled: true },
+    };
+    const request = 'Remind me about on Friday.';
+    expect(redactedReminderAcknowledgement(request, [create], 'Dentist appointment')).toBe(
+      'I scheduled the reminder.',
+    );
+    expect(redactedReminderAcknowledgement(request, [create], 'Eye appointment')).toBeUndefined();
+    expect(
+      redactedReminderAcknowledgement(
+        'Do I need an appointment?',
+        [create],
+        'Remind me about Dentist appointment',
+      ),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ['missing', []],
+    ['previous task', [{ ...receipt, fromCurrentTask: false }]],
+    ['failed', [{ ...receipt, status: 'failed' }]],
+    ['ambiguous', [{ ...receipt, result: { ...receipt.result, cancelled: false } }]],
+    ['different reminder', [{ ...receipt, result: { ...receipt.result, text: 'Art class' } }]],
+    ['multiple mutations', [receipt, receipt]],
+  ] as const)('keeps %s evidence unconfirmed', (_label, rows) => {
+    expect(redactedReminderAcknowledgement(request, rows)).toBeUndefined();
   });
 });
 
