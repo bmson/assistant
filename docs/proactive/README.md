@@ -228,6 +228,8 @@ H3 records an explicit **Dismiss card** in web Chat for supported, visible Fires
 
 Activity and Costs show how many saved scheduled cards of each kind came from a completed publication that made no model calls. Those cards remain in the shared count. No billed job is split across cards, and a zero-dollar invoice alone cannot establish that no call was made. Conflicting records for the same publication or cost event leave the amount unknown. This evidence covers publishing only.
 
+People lets the owner mark an individual Reconnect suggestion Useful or Not useful and dismiss it for the current week. Dismissal leaves future weeks and the contact cadence unchanged. For the saved batch in the last 24 hours, Firestore Activity counts the latest explicit votes and dismissals separately from Accept, Snooze and Never. If the supporting sources are no longer visible, feedback totals are unavailable.
+
 For a saved Sunday Reconnect batch, Activity shows zero model cost only when the current owner can still see the suggestions and the completed schedule, original batch proof and model ledger agree. Earlier processing is separate. Missing, historical or inconsistent cost evidence leaves the amount unavailable without changing the recorded suggestion counts.
 
 Activity includes independently checked leave-by alerts in Firestore Pulse candidates. It counts each confirmed route decision once across retries, with a saved notice taking precedence over a hold for disabled alerts, daily limits or minimum spacing. A separate, bounded record stores only opaque keys, outcomes, timing and the privacy generation. Incomplete evidence makes these counts unavailable without hiding scheduled Pulse results. These decisions do not establish phone receipt.

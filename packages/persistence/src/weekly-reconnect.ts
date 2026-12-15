@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { ownerLocalDay } from './nudge-policy.js';
 import type { Records } from './records.js';
@@ -16,7 +17,16 @@ export const WEEKLY_RECONNECT_TEMPLATE_KEY = `assistant.schedule.${WEEKLY_RECONN
 
 const weeklyReconnectSnoozeMs = 24 * 60 * 60 * 1000;
 const instant = z.iso.datetime();
+const feedbackToken = z.string().regex(/^[a-f0-9]{64}$/);
+const feedbackOperation = z.strictObject({ operationId: z.uuid(), at: instant });
+const feedback = z.strictObject({
+  token: feedbackToken,
+  revision: z.number().int().positive(),
+  rating: feedbackOperation.extend({ verdict: z.enum(['useful', 'not_useful']) }).optional(),
+  dismissal: feedbackOperation.optional(),
+});
 const suggestion = z.object({
+  feedback: feedback.optional(),
   personId: z.string().min(1),
   elapsedDays: z.number().int().nonnegative(),
   reconnectEveryDays: z.number().int().positive(),
@@ -239,6 +249,15 @@ export function buildReconnectBatch(
 
 export const weeklyReconnectCommand = z.discriminatedUnion('kind', [
   z.strictObject({
+    kind: z.literal('feedback'),
+    week: z.iso.date(),
+    personId: z.uuid(),
+    token: feedbackToken,
+    revision: z.number().int().nonnegative(),
+    action: z.enum(['useful', 'not_useful', 'dismiss']),
+    operationId: z.uuid().transform((id) => id.toLowerCase()),
+  }),
+  z.strictObject({
     kind: z.literal('consent'),
     enabled: z.boolean(),
     version: z.number().int().nonnegative(),
@@ -262,7 +281,11 @@ export type WeeklyReconnectView = {
   timeZone: string;
   coverage: CadenceRead['coverage'] | null;
   suggestions: Array<
-    Omit<WeeklyReconnectSuggestion, 'sourceRef' | 'occurredAt'> & {
+    Omit<WeeklyReconnectSuggestion, 'sourceRef' | 'occurredAt' | 'feedback'> & {
+      feedbackToken?: string;
+      feedbackRevision?: number;
+      rating?: 'useful' | 'not_useful';
+      dismissed?: true;
       name: string;
       actionable: boolean;
     }
@@ -312,12 +335,97 @@ function isActionable(
   );
 }
 
+// Scope feedback to this owner's immutable suggestion. A new week, changed
+// evidence or withdrawal and re-enrollment cannot inherit earlier feedback.
+function suggestionToken(
+  agentId: string,
+  consentVersion: number,
+  batch: NonNullable<WeeklyReconnectState['batch']>,
+  row: WeeklyReconnectSuggestion,
+) {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        agentId,
+        consentVersion,
+        batch.week,
+        batch.asOf,
+        batch.occurrenceId,
+        row.personId,
+        row.reconnectEveryDays,
+        row.elapsedDays,
+        row.sourceKind ?? 'email',
+        row.sourceRef,
+        row.occurredAt,
+        row.ownerReported ?? false,
+      ]),
+    )
+    .digest('hex');
+}
+
+function feedbackMatches(
+  row: WeeklyReconnectSuggestion,
+  token: string,
+  published: number,
+  asOf: number,
+) {
+  if (!row.feedback) return true;
+  const { rating, dismissal, revision } = row.feedback;
+  const operations = [rating, dismissal].filter((op) => op !== undefined);
+  return (
+    row.feedback.token === token &&
+    operations.length > 0 &&
+    revision >= operations.length &&
+    (rating !== undefined || revision === 1) &&
+    operations.every((op) => Date.parse(op.at) >= published && Date.parse(op.at) <= asOf) &&
+    (!dismissal ||
+      (isActionable(row, dismissal.at) &&
+        (!rating ||
+          (rating.operationId !== dismissal.operationId &&
+            Date.parse(rating.at) <= Date.parse(dismissal.at)))))
+  );
+}
+
+/** Latest explicit votes and one-week dismissals. Cadence decisions never imply either. */
+export function weeklyReconnectFeedbackCounts(
+  agentId: string,
+  consentVersion: number,
+  batch: NonNullable<WeeklyReconnectState['batch']>,
+  asOf: Date,
+) {
+  const counts = { eligible: batch.suggestions.length, rated: 0, useful: 0, dismissed: 0 };
+  const operations = new Set<string>();
+  for (const row of batch.suggestions) {
+    if (
+      !feedbackMatches(
+        row,
+        suggestionToken(agentId, consentVersion, batch, row),
+        Date.parse(batch.asOf),
+        +asOf - 1,
+      )
+    )
+      return null;
+    const { rating, dismissal } = row.feedback ?? {};
+    for (const op of [rating, dismissal]) {
+      if (!op) continue;
+      if (operations.has(op.operationId)) return null;
+      operations.add(op.operationId);
+    }
+    if (rating) counts.rated++;
+    if (rating?.verdict === 'useful') counts.useful++;
+    if (dismissal) counts.dismissed++;
+  }
+  return counts;
+}
+
 export function weeklyReconnectView(
   state: WeeklyReconnectState,
   timeZone: string,
   available: boolean,
   now: Date,
   cadence: CadenceRead | null,
+  agentId?: string,
+  unavailableFeedback?: ReadonlySet<string>,
 ): WeeklyReconnectView {
   const batch = available ? currentBatch(state, timeZone, now) : null;
   const people = new Map(cadence?.people.map((person) => [person.personId, person]));
@@ -329,10 +437,34 @@ export function weeklyReconnectView(
     week: batch?.week ?? null,
     timeZone,
     coverage: cadence?.coverage ?? batch?.coverage ?? null,
-    suggestions: (batch?.suggestions ?? []).flatMap(({ sourceRef, occurredAt, ...item }) => {
-      const person = stillGrounded({ sourceRef, occurredAt, ...item }, people);
-      return person ? [{ ...item, name: person.name, actionable: isActionable(item, asOf) }] : [];
-    }),
+    suggestions:
+      batch?.suggestions.flatMap((row) => {
+        const person = stillGrounded(row, people);
+        if (!person) return [];
+        const { sourceRef: _source, occurredAt: _observed, feedback: saved, ...item } = row;
+        const token = agentId
+          ? suggestionToken(agentId, state.consentVersion, batch, row)
+          : undefined;
+        const verified =
+          token !== undefined &&
+          !unavailableFeedback?.has(row.personId) &&
+          Date.parse(batch.asOf) <= +now &&
+          feedbackMatches(row, token, Date.parse(batch.asOf), +now);
+        const actionable = !saved?.dismissal && isActionable(item, asOf);
+        return [
+          {
+            ...item,
+            name: person.name,
+            actionable,
+            ...(verified && actionable ? { feedbackToken: token } : {}),
+            ...(verified && (actionable || saved)
+              ? { feedbackRevision: saved?.revision ?? 0 }
+              : {}),
+            ...(verified && saved?.rating ? { rating: saved.rating.verdict } : {}),
+            ...(saved?.dismissal ? { dismissed: true as const } : {}),
+          },
+        ];
+      }) ?? [],
   };
 }
 
@@ -343,6 +475,7 @@ export function updateWeeklyReconnect(
   available: boolean,
   now: Date,
   cadence: CadenceRead | null,
+  agentId?: string,
 ): { ok: boolean; state: WeeklyReconnectState } {
   const unchanged = (ok: boolean) => ({ ok, state });
   const asOf = now.toISOString();
@@ -367,9 +500,59 @@ export function updateWeeklyReconnect(
   if (batch?.week !== command.week) return unchanged(false);
   const item = batch.suggestions.find((row) => row.personId === command.personId);
   if (!item) return unchanged(false);
+  const people = new Map(cadence?.people.map((person) => [person.personId, person]));
+  if (command.kind === 'feedback') {
+    if (!agentId) return unchanged(false);
+    const saved = item.feedback;
+    const token = suggestionToken(agentId, state.consentVersion, batch, item);
+    if (
+      command.token !== token ||
+      Date.parse(batch.asOf) > +now ||
+      !stillGrounded(item, people) ||
+      !feedbackMatches(item, token, Date.parse(batch.asOf), +now)
+    )
+      return unchanged(false);
+    const prior = command.action === 'dismiss' ? saved?.dismissal : saved?.rating;
+    if (prior?.operationId === command.operationId) {
+      return unchanged(
+        saved?.revision === command.revision + 1 &&
+          (command.action === 'dismiss' || saved.rating?.verdict === command.action),
+      );
+    }
+    if (
+      (saved?.revision ?? 0) !== command.revision ||
+      saved?.dismissal ||
+      !isActionable(item, asOf) ||
+      batch.suggestions.some(
+        ({ feedback }) =>
+          feedback?.rating?.operationId === command.operationId ||
+          feedback?.dismissal?.operationId === command.operationId,
+      )
+    )
+      return unchanged(false);
+    const operation = { operationId: command.operationId, at: asOf };
+    const feedback = {
+      ...saved,
+      token,
+      revision: command.revision + 1,
+      ...(command.action === 'dismiss'
+        ? { dismissal: operation }
+        : { rating: { ...operation, verdict: command.action } }),
+    };
+    return {
+      ok: true,
+      state: {
+        ...state,
+        batch: {
+          ...batch,
+          suggestions: batch.suggestions.map((row) => (row === item ? { ...row, feedback } : row)),
+        },
+      },
+    };
+  }
+  if (item.feedback?.dismissal) return unchanged(false);
   if (item.version === command.version + 1 && item.status === command.decision)
     return unchanged(true);
-  const people = new Map(cadence?.people.map((person) => [person.personId, person]));
   if (item.version !== command.version || !isActionable(item, asOf) || !stillGrounded(item, people))
     return unchanged(false);
 

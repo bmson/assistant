@@ -6,7 +6,13 @@ import {
   selectWeeklyReconnects,
 } from './relationship-cadence.js';
 
-import { buildReconnectBatch, readWeeklyReconnectState } from './weekly-reconnect.js';
+import {
+  buildReconnectBatch,
+  readWeeklyReconnectState,
+  updateWeeklyReconnect,
+  weeklyReconnectFeedbackCounts,
+  weeklyReconnectView,
+} from './weekly-reconnect.js';
 
 const mailbox = 'assistant@example.test';
 const person: CadenceContact = {
@@ -198,4 +204,146 @@ it('ranks current evidence and discounts a repeated source without dropping an e
   expect(
     selectWeeklyReconnects({ ...read, people: [{ ...email, reconnectEveryDays: 3 }] }),
   ).toEqual([]);
+});
+
+it('keeps feedback scoped to one owner, weekly occurrence, source and consent revision', () => {
+  const now = new Date('2026-11-08T18:00:00Z');
+  const read = readRelationshipCadence({ ...input, asOf: now, mail: [mail] });
+  const base = {
+    ...readWeeklyReconnectState(null),
+    enabledSince: input.asOf.toISOString(),
+    consentVersion: 1,
+  };
+  const batch = buildReconnectBatch(base, read, 'original');
+  const state = { ...base, batch };
+  const [row] = weeklyReconnectView(
+    state,
+    read.timeZone,
+    true,
+    now,
+    read,
+    input.agentId,
+  ).suggestions;
+  if (!row?.feedbackToken) throw new Error('Missing suggestion');
+  const command = {
+    kind: 'feedback',
+    action: 'useful',
+    token: row.feedbackToken,
+    week: batch.week,
+    personId: row.personId,
+    revision: 0,
+    operationId: '00000000-0000-4000-8000-000000000001',
+  } as const;
+  // Repositories without a feedback authority retain the previous contract.
+  expect(
+    weeklyReconnectView(state, read.timeZone, true, now, read).suggestions[0],
+  ).not.toHaveProperty('feedbackToken');
+  expect(updateWeeklyReconnect(state, command, read.timeZone, true, now, read)).toEqual({
+    ok: false,
+    state,
+  });
+  for (const changed of [
+    { ...state, consentVersion: 2 },
+    { ...state, batch: { ...batch, occurrenceId: 'replaced' } },
+    { ...state, enabledSince: null },
+  ]) {
+    expect(
+      updateWeeklyReconnect(changed, command, read.timeZone, true, now, read, input.agentId),
+    ).toEqual({ ok: false, state: changed });
+  }
+  expect(
+    updateWeeklyReconnect(state, command, read.timeZone, true, now, read, 'other-owner').ok,
+  ).toBe(false);
+  expect(
+    updateWeeklyReconnect(
+      state,
+      command,
+      read.timeZone,
+      true,
+      now,
+      { ...read, people: [] },
+      input.agentId,
+    ).ok,
+  ).toBe(false);
+  const voted = updateWeeklyReconnect(
+    state,
+    command,
+    read.timeZone,
+    true,
+    now,
+    read,
+    input.agentId,
+  );
+  const saved = voted.state.batch;
+  if (!saved || !voted.ok) throw new Error('Missing saved vote');
+  const after = new Date(+now + 1);
+  expect(weeklyReconnectFeedbackCounts(input.agentId, 1, saved, now)).toBeNull();
+  expect(weeklyReconnectFeedbackCounts(input.agentId, 1, saved, after)).toEqual({
+    eligible: 1,
+    rated: 1,
+    useful: 1,
+    dismissed: 0,
+  });
+  expect(
+    weeklyReconnectFeedbackCounts(input.agentId, 1, { ...saved, occurrenceId: 'copied' }, after),
+  ).toBeNull();
+  const undo = {
+    ...command,
+    revision: 1,
+    action: 'not_useful' as const,
+    operationId: '00000000-0000-4000-8000-000000000002',
+  };
+  const changed = updateWeeklyReconnect(
+    voted.state,
+    undo,
+    read.timeZone,
+    true,
+    now,
+    read,
+    input.agentId,
+  );
+  if (!changed.ok || !changed.state.batch) throw new Error('Missing changed vote');
+  expect(weeklyReconnectFeedbackCounts(input.agentId, 1, changed.state.batch, after)).toEqual({
+    eligible: 1,
+    rated: 1,
+    useful: 0,
+    dismissed: 0,
+  });
+  expect(
+    updateWeeklyReconnect(changed.state, command, read.timeZone, true, now, read, input.agentId).ok,
+  ).toBe(false);
+  const dismissed = updateWeeklyReconnect(
+    changed.state,
+    {
+      ...command,
+      action: 'dismiss',
+      revision: 2,
+      operationId: '00000000-0000-4000-8000-000000000003',
+    },
+    read.timeZone,
+    true,
+    now,
+    read,
+    input.agentId,
+  );
+  expect(dismissed.ok).toBe(true);
+  expect(dismissed.state.never).toEqual([]);
+  expect(
+    updateWeeklyReconnect(
+      dismissed.state,
+      { kind: 'decision', personId: row.personId, week: batch.week, decision: 'never', version: 0 },
+      read.timeZone,
+      true,
+      now,
+      read,
+      input.agentId,
+    ).ok,
+  ).toBe(false);
+  const next = buildReconnectBatch(
+    dismissed.state,
+    { ...read, asOf: new Date(+now + 7 * 86400000).toISOString() },
+    'next-week',
+  );
+  expect(next.suggestions).toHaveLength(1);
+  expect(next.suggestions[0]?.feedback).toBeUndefined();
 });

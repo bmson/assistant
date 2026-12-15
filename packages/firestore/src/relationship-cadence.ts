@@ -37,6 +37,7 @@ import {
   type WeeklyReconnectState,
   weeklyReconnectCapacity,
   weeklyReconnectDispositionCounts,
+  weeklyReconnectFeedbackCounts,
   weeklyReconnectNeedsEvidence,
   weeklyReconnectState,
   weeklyReconnectView,
@@ -108,19 +109,19 @@ async function readWeeklyReconnectCandidateEvidence(
         )
       )
         return null;
-      const noModelDispatch =
-        saved && isVisible
-          ? await verifiedReconnectNoModelDispatch(
-              tx,
-              store,
-              agentId,
-              scheduleId,
-              state.data,
-              batch,
-            )
-              .then((verified) => verified && isVisible(tx, batch))
-              .catch(() => false)
-          : false;
+      const visible = Boolean(
+        saved && isVisible && (await isVisible(tx, batch).catch(() => false)),
+      );
+      const noModelDispatch = visible
+        ? await verifiedReconnectNoModelDispatch(
+            tx,
+            store,
+            agentId,
+            scheduleId,
+            state.data,
+            batch,
+          ).catch(() => false)
+        : false;
       return {
         produced: counts.produced,
         saved,
@@ -131,6 +132,13 @@ async function readWeeklyReconnectCandidateEvidence(
           owner.updateTime?.toMillis(),
           asOf,
         ),
+        ...(isVisible
+          ? {
+              feedback: visible
+                ? weeklyReconnectFeedbackCounts(agentId, consentVersion, batch, asOf)
+                : null,
+            }
+          : {}),
         ...(noModelDispatch ? { suggestionModelCostMicros: 0 as const } : {}),
       };
     },
@@ -308,6 +316,59 @@ export function createFirestoreRelationshipCadenceRepository(
     }
   }
 
+  async function mailSourcesVisible(
+    tx: Transaction,
+    rows: NonNullable<WeeklyReconnectState['batch']>['suggestions'],
+  ) {
+    // The cadence index can outlive a hidden admitted message.
+    for (const row of rows) {
+      if ((row.sourceKind ?? 'email') !== 'email') continue;
+      const [ingest] = await tx.getAll(store.doc('emailIngest', row.sourceRef), {
+        fieldMask: ['id', 'agentId', 'admittedSourceId', 'channelMessageId'],
+      });
+      const messageId = ingest?.get('admittedSourceId');
+      const channelId = ingest?.get('channelMessageId');
+      if (
+        ingest?.get('id') !== row.sourceRef ||
+        ingest.get('agentId') !== agentId ||
+        typeof messageId !== 'string' ||
+        typeof channelId !== 'string'
+      )
+        return false;
+      const [message] = await tx.getAll(store.doc('messages', messageId), {
+        fieldMask: ['id', 'hiddenAt', 'channelMessageId'],
+      });
+      if (
+        !message ||
+        message.get('id') !== messageId ||
+        message.get('hiddenAt') != null ||
+        message.get('channelMessageId') !== channelId
+      )
+        return false;
+    }
+    return true;
+  }
+
+  // A batch holds at most three suggestions. A hidden message should only
+  // remove the feedback controls for its own row, leaving siblings actionable.
+  async function unavailableFeedback(
+    tx: Transaction,
+    state: WeeklyReconnectState,
+    cadence: Awaited<ReturnType<typeof readCadence>> | null,
+  ) {
+    const missing = new Set<string>();
+    if (!cadence) return missing;
+    for (const row of state.batch?.suggestions ?? []) {
+      const current = cadence.people.find((person) => person.personId === row.personId);
+      if (
+        current?.lastObservedContact?.sourceRef !== row.sourceRef ||
+        !(await mailSourcesVisible(tx, [row]).catch(() => false))
+      )
+        missing.add(row.personId);
+    }
+    return missing;
+  }
+
   async function readCadence(
     tx: Transaction,
     owner: Awaited<ReturnType<typeof loadOwner>>,
@@ -394,7 +455,15 @@ export function createFirestoreRelationshipCadenceRepository(
           available && weeklyReconnectNeedsEvidence(state, owner.timeZone, now)
             ? await readCadence(tx, owner, now)
             : null;
-        return weeklyReconnectView(state, owner.timeZone, available, now, cadence);
+        return weeklyReconnectView(
+          state,
+          owner.timeZone,
+          available,
+          now,
+          cadence,
+          agentId,
+          await unavailableFeedback(tx, state, cadence),
+        );
       });
     },
     readWeeklyActivity(asOf) {
@@ -408,35 +477,10 @@ export function createFirestoreRelationshipCadenceRepository(
           true,
           asOf,
           await readCadence(tx, owner, asOf),
+          agentId,
         );
         if (view.suggestions.length !== batch.suggestions.length) return false;
-        // The cadence index can outlive a hidden admitted message.
-        for (const row of batch.suggestions) {
-          if ((row.sourceKind ?? 'email') !== 'email') continue;
-          const [ingest] = await tx.getAll(store.doc('emailIngest', row.sourceRef), {
-            fieldMask: ['id', 'agentId', 'admittedSourceId', 'channelMessageId'],
-          });
-          const messageId = ingest?.get('admittedSourceId');
-          const channelId = ingest?.get('channelMessageId');
-          if (
-            ingest?.get('id') !== row.sourceRef ||
-            ingest.get('agentId') !== agentId ||
-            typeof messageId !== 'string' ||
-            typeof channelId !== 'string'
-          )
-            return false;
-          const [message] = await tx.getAll(store.doc('messages', messageId), {
-            fieldMask: ['id', 'hiddenAt', 'channelMessageId'],
-          });
-          if (
-            !message ||
-            message.get('id') !== messageId ||
-            message.get('hiddenAt') != null ||
-            message.get('channelMessageId') !== channelId
-          )
-            return false;
-        }
-        return true;
+        return mailSourcesVisible(tx, batch.suggestions);
       });
     },
     updateWeekly(command, now) {
@@ -450,6 +494,7 @@ export function createFirestoreRelationshipCadenceRepository(
           weeklyReconnectNeedsEvidence(state, owner.timeZone, now)
             ? await readCadence(tx, owner, now)
             : null;
+        const unavailable = await unavailableFeedback(tx, state, cadence);
         const result = updateWeeklyReconnect(
           state,
           command,
@@ -457,12 +502,21 @@ export function createFirestoreRelationshipCadenceRepository(
           available,
           now,
           cadence,
+          command.kind === 'feedback' && unavailable.has(command.personId) ? undefined : agentId,
         );
         if (result.state !== state)
           tx.update(owner.ref, { weeklyReconnect: encodeRecord(result.state) });
         return {
           ok: result.ok,
-          view: weeklyReconnectView(result.state, owner.timeZone, available, now, cadence),
+          view: weeklyReconnectView(
+            result.state,
+            owner.timeZone,
+            available,
+            now,
+            cadence,
+            agentId,
+            unavailable,
+          ),
         };
       });
     },
