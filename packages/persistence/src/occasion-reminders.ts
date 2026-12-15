@@ -38,6 +38,102 @@ export function morningCalendarBirthdayKey({ calendarId, eventId, start }: Calen
   return `${morningCalendarBirthdayKind}:${identity}`;
 }
 
+const shippingDate = new Intl.DateTimeFormat('en-US', {
+  month: 'long',
+  day: 'numeric',
+  timeZone: 'UTC',
+});
+
+export function weeklyBirthdayShippingItem(
+  contactName: string,
+  { occasionId, occurrence, due }: Pick<BirthdayReminder, 'occasionId' | 'occurrence' | 'due'>,
+) {
+  const key = createHash('sha256')
+    .update(JSON.stringify(['weekly-birthday-ship', occasionId, occurrence]))
+    .digest('hex');
+  const day = shippingDate.format(new Date(`${due}T12:00:00Z`));
+  const name = contactName.replace(/\s+/gu, ' ').trim().slice(0, 120);
+  return {
+    key,
+    title: `Ship by ${day} · ${name}’s birthday`,
+    detail: 'If you’re sending a gift, aim for this date based on your saved shipping lead.',
+    source: { kind: 'gift-ship-by', occasionId, occurrence, due, key },
+  };
+}
+
+export const weeklyBirthdayShippingReceipt = (agentId: string, key: string) =>
+  `weekly-birthday-ship:${agentId}:${key}`;
+
+type ShippingMessage = Pick<
+  Records['messages'],
+  'id' | 'taskId' | 'createdAt' | 'role' | 'origin' | 'parts'
+>;
+
+// Weekly Review can recover Monday before 09:00 local. A Sunday preview
+// never replaces the ship-day action, even when it is already Monday in UTC.
+export async function alreadyPublishedShippingToday(
+  agentId: string,
+  source: BirthdayReminder,
+  timeZone: string,
+  readReceipt: (name: string) => Promise<Records['maintenanceCursors'] | undefined>,
+  readOwnerMessage: (id: string) => Promise<ShippingMessage | undefined>,
+): Promise<boolean> {
+  if (source.stage !== 'ship' || new Date(source.due).getUTCDay() !== 1) return false;
+  const expected = weeklyBirthdayShippingItem(source.contactName, source);
+  const name = weeklyBirthdayShippingReceipt(agentId, expected.key);
+  const receipt = await readReceipt(name);
+  if (
+    receipt?.name !== name ||
+    !(receipt.updatedAt instanceof Date) ||
+    !Number.isFinite(+receipt.updatedAt) ||
+    birthdayLocalDay(receipt.updatedAt, timeZone) !== source.due ||
+    typeof receipt.cursor !== 'string' ||
+    !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(receipt.cursor)
+  )
+    return false;
+
+  // The receipt alone cannot prove the actual deadline or what the owner saw.
+  const message = await readOwnerMessage(receipt.cursor);
+  if (
+    message?.id !== receipt.cursor ||
+    !message.taskId ||
+    message.role !== 'assistant' ||
+    message.origin !== 'assistant' ||
+    !(message.createdAt instanceof Date) ||
+    +message.createdAt !== +receipt.updatedAt ||
+    !Array.isArray(message.parts)
+  )
+    return false;
+  const cards = message.parts.filter(
+    (part) => part?.type === 'data-card' && part.data?.kind === 'briefing',
+  );
+  const card = cards[0]?.data;
+  if (
+    cards.length !== 1 ||
+    card?.review !== 'weekly' ||
+    card.timeZone !== timeZone ||
+    card.id !== `weekly-review-v1:${agentId}:${source.due}` ||
+    !Array.isArray(card.sections)
+  )
+    return false;
+  const sections = card.sections.filter(
+    (section: { title?: string } | null) => section?.title === 'Birthday shipping',
+  );
+  const section = sections[0];
+  if (sections.length !== 1 || section?.type !== 'upcoming' || !Array.isArray(section.items))
+    return false;
+  return section.items.some(
+    (item: Partial<typeof expected> | null) =>
+      item?.title === expected.title &&
+      item.detail === expected.detail &&
+      item.source?.kind === expected.source.kind &&
+      item.source.occasionId === source.occasionId &&
+      item.source.occurrence === source.occurrence &&
+      item.source.due === source.due &&
+      item.source.key === expected.key,
+  );
+}
+
 const dayMs = 86_400_000;
 const shipAheadDays = 3;
 const isoDate = (date: Date) => date.toISOString().slice(0, 10);

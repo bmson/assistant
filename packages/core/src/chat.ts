@@ -58,6 +58,7 @@ import type {
 } from '@assistant/persistence';
 import {
   alreadyPublishedEveningFindings,
+  alreadyPublishedShippingToday,
   birthdayGiftOrderTarget,
   birthdayGiftPart,
   birthdayGiftPlanProposal,
@@ -962,6 +963,41 @@ export async function postOwnerNoticeWithDecisionFence(
               birthdayGiftOrderTarget(source),
               input.now,
             )))
+        ) {
+          inactiveBirthdayReminderKeys.push(source.key);
+          continue;
+        }
+        if (
+          await alreadyPublishedShippingToday(
+            input.agentId,
+            source,
+            owner.timeZone,
+            async (name) =>
+              (
+                await tx.select().from(maintenanceCursors).where(eq(maintenanceCursors.name, name))
+              )[0],
+            async (id) =>
+              (
+                await tx
+                  .select({
+                    id: messages.id,
+                    taskId: messages.taskId,
+                    role: messages.role,
+                    origin: messages.origin,
+                    createdAt: messages.createdAt,
+                    parts: messages.parts,
+                  })
+                  .from(messages)
+                  .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+                  .where(
+                    and(
+                      eq(messages.id, id),
+                      eq(conversations.agentId, input.agentId),
+                      eq(conversations.channel, 'chat'),
+                    ),
+                  )
+              )[0],
+          )
         ) {
           inactiveBirthdayReminderKeys.push(source.key);
           continue;

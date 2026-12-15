@@ -12,6 +12,7 @@ import type {
 } from '@assistant/persistence';
 import {
   alreadyPublishedEveningFindings,
+  alreadyPublishedShippingToday,
   birthdayGiftOrderTarget,
   birthdayGiftPart,
   birthdayGiftPlanProposal,
@@ -833,6 +834,32 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
               )
             : null;
         if (source.stage === 'order' && !orderGift) {
+          inactiveBirthdayReminderKeys.push(source.key);
+          continue;
+        }
+        if (
+          await alreadyPublishedShippingToday(
+            this.agentId,
+            source,
+            timeZone,
+            async (name) =>
+              decodeRecord<Records['maintenanceCursors'] | undefined>(
+                (await tx.get(this.store.doc('maintenanceCursors', name))).data(),
+              ),
+            async (id) => {
+              const saved = decodeRecord<Records['messages'] | undefined>(
+                (await tx.get(this.store.doc('messages', id))).data(),
+              );
+              if (saved?.id !== id || !saved.conversationId) return undefined;
+              const ownerChat = await tx.get(this.store.doc('conversations', saved.conversationId));
+              return ownerChat.get('agentId') === this.agentId &&
+                ownerChat.get('id') === saved.conversationId &&
+                ownerChat.get('channel') === 'chat'
+                ? saved
+                : undefined;
+            },
+          )
+        ) {
           inactiveBirthdayReminderKeys.push(source.key);
           continue;
         }
