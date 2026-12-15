@@ -273,3 +273,5 @@ Household driving excludes private appointments when showing choices and when re
 D4 tests the travel conflict at the inclusive morning cutoff with a separate recorded foreground open. The scheduled fallback stays at its configured time. An earlier foreground event must actually occur to claim that delivery.
 
 For an accepted invitation, a complete two-message Gmail read can identify the invitation and the owner’s sent reply together. It shows an unambiguous organizer-supplied time and place when present. The assistant checks Calendar separately. Creating a personal event requires an explicit request and approval.
+
+F6 compares completed local evaluation directories with `pnpm exec tsx scripts/compare-model-evaluations.ts RUN_DIRECTORY [RUN_DIRECTORY ...]`. The comparator verifies matched settings, complete outcomes and settled attempts. A rate estimate is not a bill.
