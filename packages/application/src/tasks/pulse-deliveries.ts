@@ -200,8 +200,19 @@ const candidateHoldLabels = {
   'permission-revoked': 'Permission ended',
 } satisfies Record<Exclude<PulseCandidateHold, 'another-pulse-card'>, string>;
 
-export function pulseCandidateActivityView(runs: readonly PulseActivityEvidence[]) {
-  const occurrences = new Map<string, PulseCandidateObservation>();
+// Independent route decisions are read from their own verified trip history.
+type ActivityCandidate =
+  | PulseCandidateObservation
+  | {
+      key: string;
+      kind: 'leave-by';
+      hold: 'daily-cap' | 'kind-disabled' | 'min-gap' | null;
+      outcome?: 'saved';
+    };
+type ActivityRun = Omit<PulseActivityEvidence, 'candidates'> & { candidates: ActivityCandidate[] };
+
+export function pulseCandidateActivityView(runs: readonly ActivityRun[]) {
+  const occurrences = new Map<string, ActivityCandidate>();
   for (const run of [...runs].sort((left, right) => +left.recordedAt - +right.recordedAt)) {
     for (const candidate of run.candidates) {
       const previous = occurrences.get(candidate.key)?.outcome;
@@ -210,7 +221,7 @@ export function pulseCandidateActivityView(runs: readonly PulseActivityEvidence[
       occurrences.set(candidate.key, candidate);
     }
   }
-  const byKind = new Map<string, PulseCandidateObservation[]>();
+  const byKind = new Map<string, ActivityCandidate[]>();
   for (const candidate of occurrences.values()) {
     if (candidate.outcome === 'already-said') continue;
     const observed = byKind.get(candidate.kind) ?? [];

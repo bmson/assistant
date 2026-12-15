@@ -273,7 +273,35 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
       write('2026-09-20T12:00:00Z', 'daily-cap', { name: 'unrelated', key: 'b'.repeat(64) }),
       write('2026-09-20T12:00:00Z', 'daily-cap', { owner: randomUUID(), key: 'c'.repeat(64) }),
     ]);
+    const trip = store.doc('leaveTrips', agentId);
     try {
+      const history = {
+        generation: null,
+        truncatedThroughMs: null,
+        entries: [
+          {
+            momentKey: 'leave-by:' + 'c'.repeat(64) + ':' + 'e'.repeat(64),
+            recordedAtMs: +asOf - 1,
+            disposition: 'daily-cap',
+          },
+        ],
+      };
+      await trip.set({ agentId, leaveTripActivity: history });
+      expect(await activity.getActivityLeaveByCandidates(asOf)).toEqual([
+        {
+          label: 'Leave-by alerts',
+          produced: 1,
+          held: [{ label: 'Daily Pulse limit', count: 1 }],
+          invalid: 0,
+          unresolved: 0,
+        },
+      ]);
+      await trip.update({ leaveTripActivity: { ...history, truncatedThroughMs: +asOf - 2 } });
+      expect(await activity.getActivityLeaveByCandidates(asOf)).toBeNull();
+      await trip.update({
+        leaveTripActivity: { ...history, entries: [...history.entries, ...history.entries] },
+      });
+      expect(await activity.getActivityLeaveByCandidates(asOf)).toBeNull();
       expect(await activity.getActivityPulseCandidates(asOf)).toEqual([
         {
           label: 'Bills due',
@@ -284,6 +312,7 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
         },
       ]);
     } finally {
+      await trip.delete();
       await Promise.all(ids.map((id) => store.doc('tasks', id).delete()));
     }
   });

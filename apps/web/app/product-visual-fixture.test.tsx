@@ -648,6 +648,18 @@ vi.mock('@/lib/task-activity', () => ({
     state.empty
       ? []
       : [{ label: 'Evening commitments', produced: 3, sectionLimitHeld: 1, sourceChangedHeld: 1 }],
+  getActivityLeaveByCandidates: async () =>
+    state.empty
+      ? []
+      : [
+          {
+            label: 'Leave-by alerts',
+            produced: 2,
+            held: [{ label: 'Daily Pulse limit', count: 1 }],
+            invalid: 0,
+            unresolved: 0,
+          },
+        ],
   getActivityPulseCandidates: async () =>
     state.empty
       ? []
@@ -1614,6 +1626,9 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   expect(html).toContain('No verified on-call shift counts in the last 24 hours.');
   expect(html).toContain('No verified Sunday renewal candidate counts in the last 24 hours.');
   expect(html).toContain('Pulse candidates');
+  expect(html.replaceAll('<!-- -->', '').replace(/<\/?span>/g, '')).toContain(
+    'Leave-by alerts · 2 produced · 1 held (Daily Pulse limit)',
+  );
   expect(html).toContain('produced');
   expect(html.replaceAll('<!-- -->', '').replace(/<\/?span>/g, '')).toContain(
     'Commitments due · 5 produced · 1 invalid · 2 unresolved · 1 held (Kind turned off)',

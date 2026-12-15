@@ -16,6 +16,7 @@ import { formatUsd, relativeTime, stripMarkdown, truncate } from '@/lib/format';
 import { getEmailObligationRepository } from '@/lib/server';
 import {
   getActivityEveningCandidates,
+  getActivityLeaveByCandidates,
   getActivityMorningStackCandidates,
   getActivityPlanReviewDismissals,
   getActivityProactivePublications,
@@ -146,7 +147,8 @@ export default async function TasksPage({
     { items: rows, archivedCount },
     planReview,
     proactivePublications,
-    pulseCandidates,
+    scheduledCandidates,
+    leaveByCandidates,
     morningStackCandidates,
     eveningCandidates,
     pulsePhoneHolds,
@@ -158,6 +160,7 @@ export default async function TasksPage({
     showPulseActivity ? getActivityPlanReviewDismissals(now) : null,
     showPulseActivity ? getActivityProactivePublications(now) : null,
     showPulseActivity ? getActivityPulseCandidates(now) : null,
+    showFirestoreActivity ? getActivityLeaveByCandidates(now) : [],
     showPulseActivity ? getActivityMorningStackCandidates(now) : null,
     showPulseActivity ? getActivityEveningCandidates(now) : null,
     showPulseActivity ? getActivityPulsePhoneHolds(now) : null,
@@ -166,6 +169,10 @@ export default async function TasksPage({
     showFirestoreActivity ? getActivityWatchTelemetry(now) : null,
   ]);
   const pulseDeliveries = proactivePublications?.deliveries ?? null;
+  const pulseCandidates =
+    scheduledCandidates || leaveByCandidates?.length
+      ? [...(scheduledCandidates ?? []), ...(leaveByCandidates ?? [])]
+      : null;
   const closureCandidates = proactivePublications?.commitmentClosureCandidates;
   const catchUpCandidates = proactivePublications?.catchUpCandidates;
   const weeklyRenewalCandidates = proactivePublications?.weeklyRenewalCandidates;
@@ -285,6 +292,14 @@ export default async function TasksPage({
             <h3 id="pulse-candidates" className="font-semibold text-strong">
               Pulse candidates
             </h3>
+            {showFirestoreActivity && !leaveByCandidates ? (
+              <p className="mt-1 text-sm text-muted">Leave-by candidate counts are unavailable.</p>
+            ) : null}
+            {pulseCandidates && !scheduledCandidates ? (
+              <p className="mt-1 text-sm text-muted">
+                Scheduled Pulse candidate counts are unavailable.
+              </p>
+            ) : null}
             {pulseCandidates ? (
               <>
                 <p className="mt-1 text-sm text-muted">
@@ -309,7 +324,11 @@ export default async function TasksPage({
                     ))}
                   </ul>
                 ) : (
-                  <p className="mt-1 text-sm text-muted">No candidate observations recorded.</p>
+                  <p className="mt-1 text-sm text-muted">
+                    {leaveByCandidates
+                      ? 'No candidate observations recorded.'
+                      : 'No scheduled Pulse observations recorded.'}
+                  </p>
                 )}
               </>
             ) : (
