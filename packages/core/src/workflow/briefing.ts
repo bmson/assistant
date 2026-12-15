@@ -32,6 +32,7 @@ import type {
   BriefingSchoolPickupPublication,
   BriefingSchoolPickupReader,
   HouseholdCalendarConsumerLink,
+  MorningStackActivityKind,
   MorningStackCandidateCounts,
   NewsBriefingResult,
   RankedMorningCandidateCount,
@@ -2152,9 +2153,13 @@ async function composeBriefing(
         : undefined;
     let calendarFindings: RankedCalendarFinding[] = [];
     const inactiveCalendarFindings = new Set<string>();
-    const selectStack = () => {
+    // Only a rejected publication can introduce a hold. Subsequent draft
+    // refreshes carry forward confirmed losses, never transient candidates.
+    let publicationHolds = new Map<string, MorningStackActivityKind>();
+    const selectStack = (rejectedCandidates = publicationHolds) => {
       const selection = morningStack
         ? selectMorningStack({
+            rejectedCandidates,
             rankingV2,
             preferenceWeights: morningPreferences,
             now,
@@ -2179,17 +2184,20 @@ async function composeBriefing(
             schoolDeadlines: rankingV2 ? schoolDeadlines : [],
             displayEvent: displayCalendarEvent,
           })
-        : { cards: [], calendarLeadKeys: [], activity: [] };
-      // Selection sees only the six admitted reminders that survived publication.
-      // Reconcile against the original eligible stages after every rebuild. A
-      // removed stage can no longer also count as a ranked capacity or score hold.
+        : {
+            cards: [],
+            calendarLeadKeys: [],
+            activity: [],
+            publicationCandidates: publicationHolds,
+            publicationHolds,
+          };
       const activity: RankedMorningCandidateCount[] = selection.activity;
       if (morningStack && rankingV2) {
-        const counted = new Set(reminders.map(({ key }) => key));
+        const counted = new Set<string>();
         for (const [index, { key, stage }] of eligibleReminders.entries()) {
           if (counted.has(key)) continue;
           counted.add(key);
-          const reason = index < birthdayLimit ? 'publicationHeld' : 'birthdayLimitHeld';
+          if (index < birthdayLimit) continue;
           const kind =
             stage === 'ship' || stage === 'ship-ahead' ? 'gift-ship-by' : 'occasion-lead';
           let row = activity.find((entry) => entry.kind === kind);
@@ -2198,7 +2206,7 @@ async function composeBriefing(
             activity.push(row);
           }
           row.produced++;
-          row[reason] = (row[reason] ?? 0) + 1;
+          row.birthdayLimitHeld = (row.birthdayLimitHeld ?? 0) + 1;
         }
       }
       if (morningStack) result.morningStackActivity = activity;
@@ -3274,14 +3282,14 @@ async function composeBriefing(
         rankedWeather = weather.candidates;
       }
       if (rankWeatherImpact || (rankSchoolLogistics && (refreshPickup || refreshCare))) {
-        const current = selectStack();
-        if (!isDeepStrictEqual(current.cards, stack.cards)) {
-          stack = current;
+        // Equal totals may still represent different unselected occurrences.
+        const prior = stack;
+        stack = selectStack();
+        if (!isDeepStrictEqual(stack.cards, prior.cards)) {
           result.composedFallback = true;
           lead = fallbackLead();
-        } else if (!isDeepStrictEqual(current.activity, stack.activity)) {
+        } else if (!isDeepStrictEqual(stack.activity, prior.activity)) {
           // A held candidate can disappear without changing any visible card.
-          stack = current;
           card = buildCard();
           parts[0] = { type: 'data-card', data: card };
         }
@@ -3674,7 +3682,8 @@ async function composeBriefing(
       result.upcoming = upcoming.length;
       result.bookingCancellations = cancelledBookingProposals.length;
       result.securityIncidents = claimedSecurity.length;
-      stack = selectStack();
+      stack = selectStack(stack.publicationCandidates);
+      publicationHolds = stack.publicationHolds;
       if (!news && !hasBriefingContent(claimedSecurity.length)) {
         if (newsAuthorityHeld) result.morningStackActivity = activityWithNews(stack.activity);
         result.outcome = quietOutcome;

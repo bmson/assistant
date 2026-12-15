@@ -33,6 +33,7 @@ import {
   schoolDeadlineMomentKey,
   scoreEligibleMoment,
   scoreMoment,
+  supportsMorningPublicationHold,
   weightMomentScore,
 } from '@assistant/persistence';
 import { collapseWhitespace, ownerDateTime, truncateAtBoundary } from '../owner-text.js';
@@ -292,6 +293,7 @@ export function selectMorningStack(input: {
   timeZone: string;
   deliveries: readonly BriefingDelivery[];
   rankingV2?: boolean;
+  rejectedCandidates?: ReadonlyMap<string, MorningStackActivityKind>;
   preferenceWeights?: ReadonlyMap<string, number>;
   groundedBill: GroundedBill | null;
   promiseNomination?: string | null;
@@ -812,8 +814,12 @@ export function selectMorningStack(input: {
       candidates.set(id, candidate);
   }
   const counts = new Map<MorningStackActivityKind, RankedMorningCandidateCount>();
+  // This map stays local to one composition. Only aggregate counts enter a
+  // saved briefing. A change of rank does not remove an eligible occurrence.
+  const publicationCandidates = new Map<string, MorningStackActivityKind>();
   for (const [id, candidate] of candidates) {
     const kind = candidate.activityKind;
+    if (supportsMorningPublicationHold(kind)) publicationCandidates.set(id, kind);
     const row = counts.get(kind) ?? { kind, produced: 0, capacityHeld: 0, scoreHeld: 0 };
     row.produced++;
     if (!selectedIds.has(id)) {
@@ -822,7 +828,24 @@ export function selectMorningStack(input: {
     }
     counts.set(kind, row);
   }
+  const publicationHolds = new Map<string, MorningStackActivityKind>();
+  for (const [id, kind] of input.rejectedCandidates ?? []) {
+    if (candidates.has(id) || !supportsMorningPublicationHold(kind)) continue;
+    publicationHolds.set(id, kind);
+    publicationCandidates.set(id, kind);
+    const row: RankedMorningCandidateCount = counts.get(kind) ?? {
+      kind,
+      produced: 0,
+      capacityHeld: 0,
+      scoreHeld: 0,
+    };
+    row.produced++;
+    row.publicationHeld = (row.publicationHeld ?? 0) + 1;
+    counts.set(kind, row);
+  }
   return {
+    publicationCandidates,
+    publicationHolds,
     activity: [...counts.values()],
     cards: selected.map(({ part }) => part),
     calendarLeadKeys: selected.flatMap(({ calendarLeadKey }) =>
