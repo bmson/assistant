@@ -2,12 +2,15 @@ import {
   firestoreBriefingPublicationEvidence,
   firestoreCommitmentClosurePublicationEvidence,
   firestoreGeneratedMailCardCostPublications,
+  firestoreSavedRankedMorningClaims,
   type InstallationStore,
 } from '@assistant/firestore';
 import { firestoreApplicationNoticeCostPublications } from '@assistant/firestore/application-notice-cost-publications';
 import { firestoreCuriosityCostPublications } from '@assistant/firestore/curiosity-cost-publications';
 import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
 import { firestoreReminderCostPublications } from '@assistant/firestore/reminder-cost-publications';
+
+import { pulseDeliveryReadLimit, savedScheduledCardClaims } from '@assistant/persistence';
 
 export async function readFirestoreProactivePublicationEvidence(
   store: InstallationStore,
@@ -16,7 +19,7 @@ export async function readFirestoreProactivePublicationEvidence(
   surface: 'activity' | 'costs',
 ) {
   const includeEmailCardCosts = surface === 'costs';
-  const [briefings, reminders, pulse, curiosity, applicationResults, emailCards, closure] =
+  const [briefings, reminders, pulse, curiosity, applicationResults, emailCards, closure, morning] =
     await Promise.allSettled([
       firestoreBriefingPublicationEvidence(store, surface === 'activity')(agentId, asOf),
       firestoreReminderCostPublications(store, agentId, asOf),
@@ -25,6 +28,7 @@ export async function readFirestoreProactivePublicationEvidence(
       firestoreApplicationNoticeCostPublications(store, agentId, asOf),
       includeEmailCardCosts ? firestoreGeneratedMailCardCostPublications(store, agentId, asOf) : [],
       firestoreCommitmentClosurePublicationEvidence(store, surface === 'activity')(agentId, asOf),
+      surface === 'costs' ? firestoreSavedRankedMorningClaims(store)(agentId, asOf) : [],
     ]);
   const missingKinds: string[] = [];
   if (briefings.status === 'rejected') missingKinds.push('Briefings');
@@ -36,21 +40,33 @@ export async function readFirestoreProactivePublicationEvidence(
     missingKinds.push('Application confirmation results');
   if (closure.status === 'rejected') missingKinds.push('Completed email follow-ups');
   if (emailCards.status === 'rejected') missingKinds.push('Generated email cards');
+  const publications =
+    missingKinds.length === (includeEmailCardCosts ? 7 : 6)
+      ? null
+      : [
+          ...(briefings.status === 'fulfilled' ? briefings.value.publications : []),
+          ...(reminders.status === 'fulfilled' ? reminders.value : []),
+          ...(pulse.status === 'fulfilled' ? pulse.value.publications : []),
+          ...(curiosity.status === 'fulfilled' ? curiosity.value : []),
+          ...(applicationResults.status === 'fulfilled' ? applicationResults.value : []),
+          ...(closure.status === 'fulfilled' ? closure.value.publications : []),
+          ...(emailCards.status === 'fulfilled' ? emailCards.value : []),
+        ];
+  const pulseClaims = pulse.status === 'fulfilled' ? pulse.value.claims : [];
+  // The cost view bounds the whole cohort before deduplication. Omit a failed
+  // or oversized supplement in full so it cannot hide standalone publications.
+  const missingMorning =
+    morning.status === 'rejected' ||
+    (morning.value.length > 0 &&
+      pulseClaims.length +
+        morning.value.length +
+        savedScheduledCardClaims(publications ?? []).length >
+        pulseDeliveryReadLimit);
+  if (missingMorning) missingKinds.push('Morning cards');
   return {
     missingKinds,
-    publications:
-      missingKinds.length === (includeEmailCardCosts ? 7 : 6)
-        ? null
-        : [
-            ...(briefings.status === 'fulfilled' ? briefings.value.publications : []),
-            ...(reminders.status === 'fulfilled' ? reminders.value : []),
-            ...(pulse.status === 'fulfilled' ? pulse.value.publications : []),
-            ...(curiosity.status === 'fulfilled' ? curiosity.value : []),
-            ...(applicationResults.status === 'fulfilled' ? applicationResults.value : []),
-            ...(closure.status === 'fulfilled' ? closure.value.publications : []),
-            ...(emailCards.status === 'fulfilled' ? emailCards.value : []),
-          ],
-    pulseClaims: pulse.status === 'fulfilled' ? pulse.value.claims : [],
+    publications,
+    pulseClaims: missingMorning ? pulseClaims : [...pulseClaims, ...morning.value],
     commitmentClosureCandidates: closure.status === 'fulfilled' ? closure.value.candidates : null,
     weeklyRenewalCandidates:
       briefings.status === 'fulfilled' ? briefings.value.weeklyRenewalCandidates : null,

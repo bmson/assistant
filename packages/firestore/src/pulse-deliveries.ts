@@ -28,6 +28,7 @@ import type { Transaction } from '@google-cloud/firestore';
 import { privacyErasureGeneration } from './privacy-erasure.js';
 import {
   hasMorningBriefingMessageKey,
+  hasMorningDeliveryCandidates,
   matchesEncodedBriefingMomentId,
   type RankedMorningMessage,
   type RankedMorningStack,
@@ -55,6 +56,7 @@ async function savedBriefingDeliveryClaims(
   agentId: string,
   start: Date,
   asOf: Date,
+  scope: 'all' | 'ranked' = 'all',
 ) {
   const notices = await tx.get(
     store
@@ -86,11 +88,8 @@ async function savedBriefingDeliveryClaims(
     )
       continue;
     const stack = rankedMorningStack(row);
-    if (
-      stack &&
-      (stack.cards.length || stack.invitationKeys.length || stack.overflowShipments.length)
-    )
-      ranked.push({ message: row, stack });
+    if (stack && hasMorningDeliveryCandidates(stack)) ranked.push({ message: row, stack });
+    if (scope === 'ranked') continue;
     const gapKeys = schoolBreakCoverageKeys(row.parts);
     if (gapKeys.length) schoolBreaks.push({ message: row, gapKeys });
     if (row.taskId && Array.isArray(row.parts)) {
@@ -414,6 +413,28 @@ export async function firestoreCuriosityPublications(
     }),
   );
   return results.filter((publication) => publication !== null);
+}
+
+// Costs already reads standalone Pulse publications. Only add the independently
+// saved Morning cards here, without rereading Pulse or inferring deliveries from costs.
+export function firestoreSavedRankedMorningClaims(
+  store: InstallationStore,
+): ReadSavedPulseDeliveryClaims {
+  return (agentId, asOf) =>
+    store.db.runTransaction(
+      async (tx) => {
+        const { rankedClaims } = await savedBriefingDeliveryClaims(
+          tx,
+          store,
+          agentId,
+          pulseDeliveryWindowStart(asOf),
+          asOf,
+          'ranked',
+        );
+        return rankedClaims;
+      },
+      { readOnly: true },
+    );
 }
 
 export function firestoreSavedPulseDeliveryClaims(

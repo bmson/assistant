@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { resetConfigForTest } from '@assistant/config';
+import * as firestore from '@assistant/firestore';
 import {
   createFirestoreExecutionPersistence,
   createInstallationStore,
@@ -11,6 +12,7 @@ import {
   briefingCostReadLimit,
   catchUpCandidateWitness,
   momentReceiptId,
+  pulseDeliveryReadLimit,
 } from '@assistant/persistence';
 import { Timestamp } from '@google-cloud/firestore';
 import { NextRequest } from 'next/server';
@@ -170,6 +172,45 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
     expect((await activity.getActivityProactivePublications(asOf)).catchUpCandidates).toEqual(
       counts,
     );
+    // Costs needs both the standalone notice and the independently saved Morning
+    // card. Activity already reads all deliveries, so it must not do this twice.
+    const { readFirestoreProactivePublicationEvidence: read } = await import(
+      './proactive-publication-evidence.js'
+    );
+    const saved = { kind: 'gift-ship-by', momentKey: 'ship-day', hasSavedNotice: true };
+    const morning = vi
+      .fn()
+      .mockResolvedValueOnce([saved])
+      .mockRejectedValueOnce(new Error('offline'));
+    const reader = vi
+      .spyOn(firestore, 'firestoreSavedRankedMorningClaims')
+      .mockReturnValue(morning);
+    try {
+      const pulse = { kind: 'sweep-recovery', momentKey: key, hasSavedNotice: true };
+      expect((await read(store, agentId, asOf, 'activity')).pulseClaims).toEqual([pulse]);
+      expect(reader).not.toHaveBeenCalled();
+      const costs = await read(store, agentId, asOf, 'costs');
+      expect(morning).toHaveBeenCalledWith(agentId, asOf);
+      expect(costs.pulseClaims).toEqual([pulse, saved]);
+      const partial = await read(store, agentId, asOf, 'costs');
+      expect(partial.pulseClaims).toEqual([pulse]);
+      expect(partial.missingKinds).toContain('Morning cards');
+      expect(partial.publications).not.toBeNull();
+      const full = Array.from({ length: pulseDeliveryReadLimit }, (_, index) => ({
+        ...saved,
+        momentKey: `ship-day-${index}`,
+      }));
+      morning.mockResolvedValueOnce(full.slice(1)).mockResolvedValueOnce(full);
+      const atLimit = await read(store, agentId, asOf, 'costs');
+      expect(atLimit.pulseClaims).toHaveLength(pulseDeliveryReadLimit);
+      const overflow = await read(store, agentId, asOf, 'costs');
+      expect(overflow.pulseClaims).toEqual([pulse]);
+      expect(overflow.missingKinds).toContain('Morning cards');
+      expect(overflow.publications).toEqual(costs.publications);
+    } finally {
+      reader.mockRestore();
+    }
+
     const message = store.doc('messages', result.messageId);
     const parts = (await message.get()).get('parts');
     const card = { type: 'data-card', data: { kind: 'proactive-alert', id: key } };

@@ -5,6 +5,7 @@ import {
   INVITATION_REMINDER_LIMIT,
   isMorningCalendarChangeKey,
   isMorningCalendarFindingKey,
+  isScheduledMorningStackActivityTask,
   momentReceiptId,
   morningBirthdayKey,
   morningGiftIdeaKey,
@@ -20,7 +21,11 @@ import {
   storedGiftThankYouReference,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
-import { morningSourceRatingEnvelope } from './morning-source-ratings.js';
+import {
+  markedMorningRows,
+  morningSourceRatingEnvelope,
+  verifiedBirthdayRows,
+} from './morning-source-ratings.js';
 import {
   decodeRecord,
   documentKey,
@@ -73,10 +78,13 @@ export function rankedMorningStack(message: RankedMorningMessage) {
   const stack = savedMorningStackParts(message.parts, message.taskId);
   if (!stack) return null;
   const { cards, timeZone, sections } = stack;
-  const rows = Array.isArray(message.parts)
-    ? (morningSourceRatingEnvelope(message.parts, message.taskId)?.rows ?? [])
-    : [];
-  const overflowShipments = rows.flatMap(({ cardId, kind, standalone }) =>
+  const envelope = Array.isArray(message.parts)
+    ? morningSourceRatingEnvelope(message.parts, message.taskId)
+    : null;
+  const birthdays = markedMorningRows(envelope).filter(
+    ({ kind }) => kind === 'gift-ship-by' || kind === 'occasion-lead',
+  );
+  const overflowShipments = (envelope?.rows ?? []).flatMap(({ cardId, kind, standalone }) =>
     kind === 'delivery-today' && !standalone ? [cardId] : [],
   );
   const invitationKeys = [
@@ -91,12 +99,22 @@ export function rankedMorningStack(message: RankedMorningMessage) {
     cards,
     timeZone,
     overflowShipments,
+    birthdays,
     invitationKeys: invitationKeys.length <= INVITATION_REMINDER_LIMIT ? invitationKeys : [],
     schoolKeys: attentionOccurrenceKeys(sections, 'School deadlines'),
   };
 }
 
 export type RankedMorningStack = NonNullable<ReturnType<typeof rankedMorningStack>>;
+
+export function hasMorningDeliveryCandidates(stack: RankedMorningStack) {
+  return Boolean(
+    stack.cards.length ||
+      stack.invitationKeys.length ||
+      stack.overflowShipments.length ||
+      stack.birthdays.length,
+  );
+}
 
 export function savedSchoolDeadlineMatches(
   message: RankedMorningMessage,
@@ -181,7 +199,7 @@ export async function readRankedMorningDeliveryClaims(
   if (
     !message.taskId ||
     !(message.createdAt instanceof Date) ||
-    (!stack.cards.length && !stack.invitationKeys.length && !stack.overflowShipments.length)
+    !hasMorningDeliveryCandidates(stack)
   )
     return [];
   const taskDoc = await tx.get(store.doc('tasks', message.taskId));
@@ -298,7 +316,18 @@ export async function readRankedMorningDeliveryClaims(
         : null,
     ),
   );
-  return [...claims, ...invitations, ...shipments].filter((claim) => claim !== null);
+  const birthdays =
+    stack.birthdays.length && isScheduledMorningStackActivityTask(task)
+      ? await verifiedBirthdayRows(
+          tx,
+          store,
+          agentId,
+          message,
+          stack.birthdays,
+          new Set(stack.cards.map(({ id }) => id)),
+        )
+      : [];
+  return [...claims, ...invitations, ...shipments, ...birthdays].filter((claim) => claim !== null);
 }
 
 async function boundMorningMoment(
@@ -360,6 +389,7 @@ export async function verifiedMorningCostKeys(
     ...stack,
     cards,
     invitationKeys: stack.invitationKeys.filter(unique),
+    birthdays: stack.birthdays.filter(({ cardId }) => unique(cardId)),
   });
   const verified = claims.flatMap(({ hasSavedNotice, momentKey }) =>
     hasSavedNotice ? [momentKey] : [],

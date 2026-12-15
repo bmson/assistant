@@ -2405,6 +2405,90 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 expect.objectContaining({ id: cardId }),
               );
             }
+            const publicationId = overflow.receipt.messageId;
+            const asOf = new Date(+clock + 1);
+            const readClaims = firestoreSavedPulseDeliveryClaims(store);
+            const readPublications = firestoreBriefingCostPublications(store);
+            const overflowKeys = new Set(rows.map(({ cardId }) => cardId));
+            expect(overflowKeys.size).toBe(6);
+            const expectOverflowDeliveries = async (withheld?: string) => {
+              const [allClaims, allPublications] = await Promise.all([
+                readClaims(agentId, asOf),
+                readPublications(agentId, asOf),
+              ]);
+              const claims = allClaims.filter(({ momentKey }) => overflowKeys.has(momentKey));
+              const publications = allPublications.filter(
+                ({ taskId }) => taskId === overflow.task.id,
+              );
+              expect(publications).toHaveLength(1);
+              expect(publications[0]).toMatchObject({
+                kind: 'morning-briefing',
+                messageId: publicationId,
+                canonicalPublication: true,
+              });
+              const verified = publications[0]?.verifiedMorningKeys?.filter((key) =>
+                overflowKeys.has(key),
+              );
+              expect(verified?.sort()).toEqual(
+                [...overflowKeys].filter((key) => key !== withheld).sort(),
+              );
+              for (const { kind, cardId } of rows) {
+                const matches = claims.filter(({ momentKey }) => momentKey === cardId);
+                if (cardId === withheld) {
+                  expect(matches.filter(({ hasSavedNotice }) => hasSavedNotice)).toEqual([]);
+                } else {
+                  expect(matches).toEqual([{ kind, momentKey: cardId, hasSavedNotice: true }]);
+                }
+              }
+              if (withheld) return;
+              const costs = proactivePublishingCostsView(claims, publications);
+              expect(costs.briefing.saved).toBe(1);
+              for (const [label, saved] of [
+                ['Gift shipping reminders', 1],
+                ['Occasion reminders', 3],
+                ['School form deadlines', 1],
+                ['RSVP reminders', 1],
+              ] as const)
+                expect(costs.byKind).toContainEqual({ label, saved, shared: saved, unknown: 0 });
+            };
+            await expectOverflowDeliveries();
+            for (const prefix of ['gift-ship-by:advance:', 'occasion-lead:gift-order:']) {
+              const row = rows.find(({ cardId }) => cardId.startsWith(prefix));
+              if (!row) throw new Error(`Missing ${prefix} delivery`);
+              const receipt = store.doc(
+                'commitmentDigestMentions',
+                momentReceiptId(agentId, row.cardId),
+              );
+              expect((await receipt.get()).get('messageId')).toBe(publicationId);
+              await receipt.update({ messageId: 'briefing:unrelated' });
+              try {
+                await expectOverflowDeliveries(row.cardId);
+              } finally {
+                await receipt.update({ messageId: publicationId });
+              }
+            }
+            for (const [stage, field, occurrence] of [
+              ['prepare', 'preparationReminderOccurrence', '2027-02-06'],
+              ['wish', 'wishReminderOccurrence', '2027-02-05'],
+            ] as const) {
+              const row = rows.find(({ cardId }) => cardId.startsWith(`occasion-lead:${stage}:`));
+              if (!row) throw new Error(`Missing ${stage} delivery`);
+              const occasions = await store
+                .collection('occasions')
+                .where('agentId', '==', agentId)
+                .where(field, '==', occurrence)
+                .get();
+              const [source] = occasions.docs;
+              if (!source || occasions.size !== 1 || source.get('ownerConfirmed') !== true)
+                throw new Error(`Missing confirmed ${stage} birthday`);
+              await source.ref.update({ ownerConfirmed: false });
+              try {
+                await expectOverflowDeliveries(row.cardId);
+              } finally {
+                await source.ref.update({ ownerConfirmed: true });
+              }
+            }
+            await expectOverflowDeliveries();
             const overflowTarget = (cardId: string) => ({
               agentId,
               conversationId: overflow.receipt!.conversationId,

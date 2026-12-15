@@ -236,6 +236,8 @@ Activity includes independently checked leave-by alerts in Firestore Pulse candi
 
 New Firestore Morning Briefings support Useful, Not useful and Dismiss on ordinary birthday shipping, preparation and wish rows in web Chat. A ship-day reminder and a preparation reminder for the same birthday have separate feedback. Activity checks the saved row, the matching reminder receipt and the confirmed birthday before including feedback. A vote cannot change the delivery schedule.
 
+For these ordinary rows, Activity and Costs check the same issued reminder against the visible Morning Briefing and its saved source. This also covers advance shipping and gift orders with a saved revision of the row text. Earlier advance and order rows without that revision retain their existing feedback behavior and do not contribute a delivery estimate. Each verified row shares its parent briefing's publishing cost. Rating or dismissing it does not create a second delivery or charge.
+
 New Firestore Weekly Reviews support Useful, Not useful and Dismiss on the Holiday shipping row in web Chat. The saved holiday and cutoff pair, publication receipt and original Calendar selections must still agree. Activity reports votes and dismissals separately.
 
 New Firestore Weekly Reviews support Useful, Not useful and Dismiss on each birthday shipping row in web Chat. The row must match its original shipping receipt, current confirmed birthday and contact, visible message and enabled Weekly Review schedule. Activity counts each verified row once. A dismissal can coexist with an earlier vote.
