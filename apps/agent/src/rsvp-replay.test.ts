@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { dismissPulseCard, pulseCardRating } from '@assistant/application/chat';
 import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { executeTask, resolveApproval, runDueSchedules } from '@assistant/core';
@@ -31,8 +32,10 @@ import {
   createFirestoreExecutionPersistence,
   createFirestoreSignalRepository,
   FirestoreApplicationChatPersistence,
+  FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
   firestoreBriefingCostPublications,
+  firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
   firestoreSavedRankedMorningClaims,
   readFirestoreSavedBriefing,
@@ -1047,16 +1050,77 @@ for (const driver of ['postgres', 'firestore'] as const) {
             if (!saved) throw new Error('Missing mixed RSVP and school briefing');
             const decoyId = `briefing:${randomUUID()}`;
             const decoy = store.doc('messages', decoyId);
+            const repository = new FirestorePulseCardRatingRepository(store);
+            const rate = async (cardId: string, kind: 'school-form-deadline' | 'rsvp-pending') => {
+              const target = {
+                conversationId: delivery.conversationId,
+                messageId: delivery.id,
+                cardId,
+              };
+              const choice = {
+                expectedRevision: 0,
+                operationId: randomUUID(),
+                verdict: 'useful',
+              } as const;
+              const vote = await pulseCardRating(chat, repository, target, choice);
+              expect(vote).toMatchObject({ receipt: { revision: 1, verdict: 'useful' } });
+              const operationId = randomUUID();
+              const dismissal = await dismissPulseCard(chat, repository, target, operationId);
+              expect(dismissal).toMatchObject({ operationId });
+              return { target, kind, choice, operationId, result: { ...vote, dismissal } };
+            };
+            const schoolVote = await rate(form.id, 'school-form-deadline');
+            const invitationVote = await rate(inviteKey, 'rsvp-pending');
+            const readRatings = firestorePulseCardRatings(store);
+            const feedback = async (source?: 'morning-stack') =>
+              (
+                await readRatings({
+                  agentId: ownerId,
+                  since: delivery.createdAt,
+                  until: asOf,
+                  limit: 100,
+                  source,
+                })
+              ).filter(({ kind }) => kind === schoolVote.kind || kind === invitationVote.kind);
+            const checkFeedback = async (valid: string[]) => {
+              const [activity, preferences] = await Promise.all([
+                feedback(),
+                feedback('morning-stack'),
+              ]);
+              for (const { target, kind, choice, operationId, result } of [
+                schoolVote,
+                invitationVote,
+              ]) {
+                const live = valid.includes(target.cardId);
+                const current = await pulseCardRating(
+                  new FirestoreApplicationChatPersistence(store, ownerId),
+                  new FirestorePulseCardRatingRepository(store),
+                  target,
+                );
+                expect(current).toEqual(live ? result : null);
+                if (!live) {
+                  expect(await pulseCardRating(chat, repository, target, choice)).toBeNull();
+                  expect(await dismissPulseCard(chat, repository, target, operationId)).toBeNull();
+                }
+                const vote = { kind, verdict: 'useful' };
+                expect(preferences.filter((row) => row.kind === kind)).toEqual(live ? [vote] : []);
+                expect(activity.filter((row) => row.kind === kind && row.verdict !== null)).toEqual(
+                  live ? [{ ...vote, dismissed: true }] : [],
+                );
+              }
+            };
+            await checkFeedback([form.id, inviteKey]);
             try {
               await decoy.set({ ...saved, id: decoyId });
               await message.update({ hiddenAt: delivery.createdAt });
               await checkMorning([]);
+              await checkFeedback([]);
               await message.set(saved);
-              await Promise.all([
-                invitationRef.update({ messageId: decoyId }),
-                schoolRef.update({ messageId: decoyId }),
-              ]);
+              await schoolRef.update({ messageId: decoyId });
+              await checkFeedback([inviteKey]);
+              await invitationRef.update({ messageId: decoyId });
               await checkMorning([overflowKey]);
+              await checkFeedback([]);
               expect(await read()).toEqual(
                 expect.arrayContaining([
                   { kind: 'rsvp-pending', momentKey: inviteKey, hasSavedNotice: false },
@@ -1071,6 +1135,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
                   shared: saved - 1,
                   unknown: 1,
                 });
+              await schoolRef.update({ messageId: delivery.id });
+              await checkFeedback([form.id]);
             } finally {
               await Promise.all([
                 message.set(saved),
@@ -1080,6 +1146,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
               ]);
             }
             await checkMorning(issued);
+            await checkFeedback([form.id, inviteKey]);
           }
           const evidence = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
           if (evidence) {
