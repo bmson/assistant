@@ -28,6 +28,7 @@ import type {
   InvitationAdmission,
   InvitationResponseReadback,
   InvitationResponseReply,
+  InvitationSignal,
   LinkedEmailReply,
   PreparedEmailScore,
   Records,
@@ -1781,10 +1782,93 @@ function soleGmailHeader(message: GmailMessage, header: string): string {
   return matches?.length === 1 ? (matches[0]?.value ?? '') : '';
 }
 
+/**
+ * Link a settled invitation to the two messages the owner has actually read.
+ * Decline to project partial pages, updates, extra discussion or a changed
+ * reply. The sent arrangements stay in the existing private message.
+ */
+function acceptedEventReview(
+  page: readonly GmailMessage[] | undefined,
+  sourceId: string,
+  current: InvitationSignal,
+  sentBody: string | undefined,
+): InvitationResponseReadback['acceptedEvent'] {
+  const reply = current.reply;
+  if (
+    page?.length !== 2 ||
+    !sentBody ||
+    !current.eventDate ||
+    current.lifecycle !== 'active' ||
+    current.responseStatus !== 'accepted' ||
+    reply?.status !== 'accepted' ||
+    current.inReplyTo !== null
+  )
+    return;
+  const source = page.find((m) => m.id === sourceId);
+  const sent = page.find((m) => m.id === reply.messageId);
+  if (
+    !source ||
+    !sent ||
+    source.threadId !== current.threadId ||
+    sent.threadId !== current.threadId ||
+    gmailReceivedAt(source)?.toISOString() !== current.sourceReceivedAt ||
+    gmailReceivedAt(sent)?.toISOString() !== reply.sentAt ||
+    singleInvitationAddress(soleGmailHeader(source, 'from')) !== current.organizer ||
+    singleInvitationAddress(soleGmailHeader(source, 'to')) !== current.recipient ||
+    singleInvitationAddress(soleGmailHeader(sent, 'from')) !== current.recipient ||
+    singleInvitationAddress(soleGmailHeader(sent, 'to')) !== current.organizer ||
+    soleGmailHeader(source, 'message-id') !== current.sourceMessageId ||
+    soleGmailHeader(sent, 'message-id') !== reply.rfcMessageId ||
+    soleGmailHeader(sent, 'in-reply-to') !== current.sourceMessageId ||
+    !sent.labelIds?.includes('SENT') ||
+    extractGmailText(sent.payload) !== sentBody
+  )
+    return;
+  const text = extractGmailText(source.payload);
+  const provenance = emailContentProvenance(source.payload, {
+    subject: gmailHeader(source.payload, 'Subject'),
+    fullBody: text,
+    storedBody: text,
+    messagePrefix: '',
+    authenticated: true,
+    mode: 'direct',
+  });
+  const observed = extractInvitationEvidence(text, provenance);
+  if (
+    observed?.action !== 'invite' ||
+    observed.reference.value !== current.eventReference ||
+    observed.eventDate?.value !== current.eventDate ||
+    observed.title !== current.title
+  )
+    return;
+  // Only show a single literal organizer statement. Never infer an end or zone.
+  const slots = completeSenderLines(text, provenance).flatMap((line) => {
+    const match =
+      /^(?:The [\p{L} -]{1,50} starts|Starts) at ((?:1[0-2]|0?[1-9]):[0-5]\d [ap]m) at ([\p{L}\p{N}][\p{L}\p{N} ’',-]{0,99})\.?$/iu.exec(
+        line,
+      );
+    return match?.[1] && match[2] ? [{ localTime: match[1], place: match[2] }] : [];
+  });
+  return {
+    invitationMessageId: source.id,
+    sentMessageId: sent.id,
+    title: current.title,
+    eventDate: current.eventDate,
+    ...(slots.length === 1 && slots[0] ? { timeAndPlace: slots[0] } : {}),
+    calendarStatus: 'not_checked',
+  };
+}
+
 // Owner-requested exact thread reads use the same mailbox authority as direct admission.
 export async function checkCurrentInvitationResponse(
   deps: Pick<EmailSyncDeps, 'config' | 'googleClient' | 'persistence'>,
-  input: { agentId: string; threadId: string; now: () => Date; signal: AbortSignal },
+  input: {
+    agentId: string;
+    threadId: string;
+    now: () => Date;
+    signal: AbortSignal;
+    completePage?: readonly GmailMessage[];
+  },
 ): Promise<InvitationResponseReadback | null> {
   const sync = deps.persistence.emailSync;
   if (
@@ -1898,6 +1982,7 @@ export async function checkCurrentInvitationResponse(
     )
       return unknown;
     let reply: InvitationResponseReply | null = null;
+    let sentBody: string | undefined;
     if (candidate) {
       const id = invitationMessageId(soleGmailHeader(candidate, 'message-id'));
       const full = await read<GmailMessage>(
@@ -1918,6 +2003,7 @@ export async function checkCurrentInvitationResponse(
         return unknown;
       const body = extractGmailText(full.payload);
       if (body.length > 8000) return unknown;
+      sentBody = body;
       const provenance = emailContentProvenance(full.payload, {
         subject: gmailHeader(full.payload, 'Subject'),
         fullBody: body,
@@ -1956,9 +2042,17 @@ export async function checkCurrentInvitationResponse(
     });
     await assertGmailSyncEnabled(deps);
     if (signal.aborted) return unknown;
-    return current
-      ? { ...unknown, lifecycle: current.lifecycle, responseStatus: reply?.status ?? 'unknown' }
-      : unknown;
+    if (!current) return unknown;
+    const acceptedEvent =
+      messages.length === 2 && reply?.status === 'accepted'
+        ? acceptedEventReview(input.completePage, source.id, current, sentBody)
+        : undefined;
+    return {
+      ...unknown,
+      lifecycle: current.lifecycle,
+      responseStatus: reply?.status ?? 'unknown',
+      ...(acceptedEvent ? { acceptedEvent } : {}),
+    };
   } catch {
     // Read failures produce no durable negative observation.
     return unknown;

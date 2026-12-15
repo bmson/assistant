@@ -45,6 +45,7 @@ import {
 } from '../../../packages/modules/src/google/email-sync.js';
 import { googleModule } from '../../../packages/modules/src/google/module.js';
 import type { ModulePlatformContext } from '../../../packages/modules/src/platform.js';
+import { exerciseApprovedInvitation } from './accepted-invitation-calendar.fixture.js';
 import { createIsolatedTestDatabase } from './isolated-test-database.fixture.js';
 
 function forbidden<T>(name: string): T {
@@ -529,6 +530,7 @@ describe('C2 invitation mail admission', () => {
               scoped = true,
               readerId = agentId,
               mailScope?: {
+                maxMessages?: number;
                 received?: { start: string; endExclusive: string };
                 fromAddresses?: string[];
               },
@@ -556,7 +558,11 @@ describe('C2 invitation mail admission', () => {
             const friday = new Date('2026-12-11T14:00:00Z');
             const ref = 'orchard-37';
             const thread = 'later-owner-reply';
-            const root = inviteMail(thread, base(ref), monday);
+            const root = inviteMail(
+              thread,
+              base(ref) + '\nThe event starts at 2:30 PM at Orchard Gardens.',
+              monday,
+            );
             const rootSource = await admitMail(root);
             const old = await readInvitation(ref, monday);
             expect(old).toMatchObject({ responseStatus: 'awaiting', reply: null });
@@ -572,16 +578,16 @@ describe('C2 invitation mail admission', () => {
             const accepted = response(
               thread,
               root.rfc,
-              `RSVP for ${ref}: accepted.\n> Original invitation.`,
+              `RSVP for ${ref}: accepted.\nI will take both children.\n> Original invitation.`,
               tuesday,
             );
+            const readThread = constructThreadRead();
             const unrelated = response(
               thread,
               '<unrelated@example.test>',
               'RSVP for another-47: declined.',
               new Date(tuesday.getTime() + 5000),
             );
-            const readThread = constructThreadRead();
             const sync = persistence.emailSync;
             if (!sync) throw new Error('Missing mail sync repository');
             await sync.withLock((lease) => sync.raiseBaseline(owner.email, 91n, lease));
@@ -614,7 +620,9 @@ describe('C2 invitation mail admission', () => {
             );
             expect(provider.mock.calls).toHaveLength(1);
             provider.mockClear();
-            expect(await readThread(thread, wednesday)).toMatchObject({
+            const withExtraMessage = await readThread(thread, wednesday);
+            expect(withExtraMessage).not.toHaveProperty('invitationResponse.acceptedEvent');
+            expect(withExtraMessage).toMatchObject({
               invitationResponse: {
                 lifecycle: 'active',
                 organizerSaidAwaiting: true,
@@ -664,6 +672,33 @@ describe('C2 invitation mail admission', () => {
             });
             expect((await readInvitation(ref, thursday))?.id).toBe(acceptedRow?.id);
 
+            fixtureMail.delete(unrelated.id);
+            const partial = await readThread(thread, wednesday, true, agentId, { maxMessages: 1 });
+            expect(partial).not.toHaveProperty('invitationResponse.acceptedEvent');
+            const reviewed = (await readThread(thread, wednesday)) as {
+              invitationResponse: import('@assistant/persistence').InvitationResponseReadback;
+              messages: Array<{ messageId: string; text: string }>;
+            };
+            const event = reviewed.invitationResponse.acceptedEvent;
+            expect(event).toEqual({
+              invitationMessageId: root.id,
+              sentMessageId: accepted.id,
+              title: 'the garden day',
+              eventDate: '2026-12-12',
+              timeAndPlace: { localTime: '2:30 PM', place: 'Orchard Gardens' },
+              calendarStatus: 'not_checked',
+            });
+            if (!event) throw new Error('Missing accepted event');
+            expect(
+              reviewed.messages.find((m) => m.messageId === event.sentMessageId)?.text,
+            ).toContain('both children');
+            expect(JSON.stringify(await readInvitation(ref, wednesday))).not.toMatch(
+              /Orchard Gardens|both children|acceptedEvent/u,
+            );
+            expect(await constructThreadRead()(thread, thursday)).toMatchObject({
+              invitationResponse: { acceptedEvent: event },
+            });
+            await exerciseApprovedInvitation({ event, agentId, db, store, persistence });
             const declined = response(
               thread,
               root.rfc,
