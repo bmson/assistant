@@ -71,6 +71,54 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore proactive healt
     });
   });
 
+  it('measures mail arrival and extraction through the same inclusive observation time', async () => {
+    const repository = new FirestoreProactiveHealthRepository(store);
+    const next = new Date(now + 1);
+    const add = (createdAt: Date, extractedAt: Date | null) =>
+      put('emailIngest', { agentId, category: 'travel', importance: 2, createdAt, extractedAt });
+    const read = (at: Date) =>
+      repository.mailCounts(agentId, {
+        since6h: new Date(+at - 6 * HOUR),
+        since24h: new Date(+at - 24 * HOUR),
+        since7d: new Date(+at - 168 * HOUR),
+        until: at,
+      });
+    await add(next, null);
+    expect.soft(await read(ago(0))).toMatchObject({
+      mailReceived7d: 0,
+      mailScored24h: 0,
+      mailScored7d: 0,
+      lastMailAt: null,
+      mailExtraction24hState: 'no_eligible_mail',
+    });
+
+    await add(ago(10), next);
+    await add(ago(8 * 24), next);
+    expect(await read(ago(0))).toMatchObject({
+      mailReceived7d: 1,
+      mailScored24h: 1,
+      mailScored7d: 1,
+      lastMailAt: ago(10),
+      mailEligibleIntake24h: 1,
+      mailExtractionCompleted24h: 0,
+      mailProcessed7d: 0,
+      mailPendingOver6h7d: 1,
+      mailExtraction24hState: 'stalled',
+    });
+    // Both completions count at the cutoff, including one from before the arrival window.
+    expect(await read(next)).toMatchObject({
+      mailReceived7d: 2,
+      mailScored24h: 2,
+      mailScored7d: 2,
+      lastMailAt: next,
+      mailEligibleIntake24h: 2,
+      mailExtractionCompleted24h: 2,
+      mailProcessed7d: 1,
+      mailPendingOver6h7d: 0,
+      mailExtraction24hState: 'processed',
+    });
+  });
+
   it('counts admitted automated mail even when no conversation message was needed', async () => {
     await put('emailIngest', {
       agentId,

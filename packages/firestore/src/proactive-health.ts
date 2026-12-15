@@ -119,6 +119,7 @@ export class FirestoreProactiveHealthRepository implements ProactiveHealthReposi
         .collection('emailIngest')
         .where('agentId', '==', agentId)
         .where('createdAt', '>=', window.since7d)
+        .where('createdAt', '<=', until)
         .orderBy('createdAt', 'desc')
         .select(...MAIL_HEALTH_FIELDS)
         .limit(Math.min(250, MAIL_SCAN_LIMIT - scanned));
@@ -150,19 +151,21 @@ export class FirestoreProactiveHealthRepository implements ProactiveHealthReposi
         }
         mailScored7d += 1;
         const eligible = eligibleEmailExtraction(row);
-        const inIntakeWindow = row.createdAt >= window.since24h && row.createdAt <= until;
+        // A later extraction does not clear a backlog at the observation time.
+        const { extractedAt } = row;
+        const pending =
+          extractedAt === null || (extractedAt instanceof Date && extractedAt > until);
         const pastGrace = row.createdAt < window.since6h;
-        if (eligible && inIntakeWindow) {
+        if (eligible && row.createdAt >= window.since24h) {
           mailEligibleIntake24h += 1;
-          if (row.extractedAt === null && pastGrace) eligiblePastGrace += 1;
-          if (row.extractedAt !== null && !(row.extractedAt instanceof Date))
+          if (pending && pastGrace) eligiblePastGrace += 1;
+          if (extractedAt !== null && !(extractedAt instanceof Date))
             extractionEvidenceMissing = true;
         }
-        if (row.extractedAt instanceof Date) {
+        if (extractedAt instanceof Date && extractedAt <= until) {
           mailProcessed7d += 1;
-          if (eligible && row.extractedAt >= window.since24h && row.extractedAt <= until)
-            mailExtractionCompleted24h += 1;
-        } else if (eligible && row.extractedAt === null && pastGrace) {
+          if (eligible && extractedAt >= window.since24h) mailExtractionCompleted24h += 1;
+        } else if (eligible && pending && pastGrace) {
           mailPendingOver6h7d += 1;
         }
         if (row.createdAt >= window.since24h) mailScored24h += 1;
