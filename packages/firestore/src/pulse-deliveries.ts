@@ -15,6 +15,7 @@ import {
   pulseNoticeMessageId,
   type ReadSavedPulseDeliveryClaims,
   type Records,
+  scheduledRatingCards,
   schoolBreakCoverageKeys,
   schoolBreakCoverageKind,
   schoolCareDeliveryReceiptName,
@@ -32,6 +33,7 @@ import {
   readRankedMorningDeliveryClaims,
   savedSchoolDeadlineMatches,
 } from './ranked-morning-deliveries.js';
+import { savedSchoolClosureLeadClaims } from './school-lead-ratings.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
 // Briefing cards have no separate message reference on historical claims.
@@ -58,6 +60,10 @@ async function savedBriefingDeliveryClaims(
   const keysByChat = new Map<string, Set<string>>();
   const ranked: { message: RankedMorningMessage; stack: RankedMorningStack }[] = [];
   const schoolBreaks: { message: Records['messages']; gapKeys: string[] }[] = [];
+  const schoolClosures: {
+    message: Records['messages'];
+    cards: ReturnType<typeof scheduledRatingCards>;
+  }[] = [];
   for (const document of notices.docs) {
     const row = decodeRecord<Records['messages']>(document.data());
     if (
@@ -74,6 +80,12 @@ async function savedBriefingDeliveryClaims(
       ranked.push({ message: row, stack });
     const gapKeys = schoolBreakCoverageKeys(row.parts);
     if (gapKeys.length) schoolBreaks.push({ message: row, gapKeys });
+    if (row.taskId && Array.isArray(row.parts)) {
+      const cards = scheduledRatingCards('school-care-lead', row.parts, row.taskId).filter(
+        ({ kind, available }) => kind === 'school-day-change' && available,
+      );
+      if (cards.length) schoolClosures.push({ message: row, cards });
+    }
     const keys = shipmentNoticeKeys(row.parts);
     if (keys.length) {
       const chatKeys = keysByChat.get(row.conversationId) ?? new Set<string>();
@@ -87,8 +99,9 @@ async function savedBriefingDeliveryClaims(
     ...keysByChat.keys(),
     ...ranked.map(({ message }) => message.conversationId),
     ...schoolBreaks.map(({ message }) => message.conversationId),
+    ...schoolClosures.map(({ message }) => message.conversationId),
   ]);
-  if (!chatIds.size) return { shipments: keys, rankedClaims: [], schoolBreakClaims: [] };
+  if (!chatIds.size) return { shipments: keys, rankedClaims: [], schoolClaims: [] };
   const chats = await tx.getAll(...[...chatIds].map((id) => store.doc('conversations', id)));
   const owned = new Set<string>();
   for (const chat of chats) {
@@ -141,7 +154,21 @@ async function savedBriefingDeliveryClaims(
         ]
       : [];
   });
-  return { shipments: keys, rankedClaims, schoolBreakClaims };
+  const ownedClosures = schoolClosures.filter(({ message }) => owned.has(message.conversationId));
+  if (ownedClosures.reduce((n, { cards }) => n + cards.length, 0) > pulseDeliveryReadLimit)
+    throw new Error('School closure lead delivery read exceeded its bound');
+  const schoolClosureClaims = (
+    await Promise.all(
+      ownedClosures.map(({ message, cards }) =>
+        savedSchoolClosureLeadClaims(tx, store, agentId, message, cards),
+      ),
+    )
+  ).flat();
+  return {
+    shipments: keys,
+    rankedClaims,
+    schoolClaims: [...schoolBreakClaims, ...schoolClosureClaims],
+  };
 }
 
 export async function savedOwnedChatNotice(
@@ -277,7 +304,7 @@ export function firestoreSavedPulseDeliveryClaims(
         if (moments.size > pulseDeliveryReadLimit)
           throw new Error('Pulse delivery read exceeded its bound');
 
-        const { shipments, rankedClaims, schoolBreakClaims } = await savedBriefingDeliveryClaims(
+        const { shipments, rankedClaims, schoolClaims } = await savedBriefingDeliveryClaims(
           tx,
           store,
           agentId,
@@ -410,7 +437,7 @@ export function firestoreSavedPulseDeliveryClaims(
           ...claims,
           ...closure,
           ...rankedClaims,
-          ...schoolBreakClaims,
+          ...schoolClaims,
           ...curiosity.map(({ momentKey, kind }) => ({ momentKey, kind, hasSavedNotice: true })),
         ];
       },

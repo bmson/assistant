@@ -6,6 +6,7 @@ import {
   isCareLeadSchedule,
   isWeeklyReviewSchedule,
   onCallBindingCurrent,
+  type PulseDeliveryClaim,
   type Records,
   type SchoolCareAuthority,
   type SchoolCareOnCallFence,
@@ -394,4 +395,78 @@ export function liveSchoolLeadRatingKeys(
       contentRevision: Array.isArray(parts) ? revisionFor(parts[index]) : null,
     })),
   );
+}
+
+/** Verify a historical delivery against the binding saved with the visible card. */
+export async function savedSchoolClosureLeadClaims(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: Records['messages'],
+  cards: ReturnType<typeof scheduledRatingCards>,
+): Promise<PulseDeliveryClaim[]> {
+  const parts = message.parts;
+  if (
+    !message.taskId ||
+    !(message.createdAt instanceof Date) ||
+    !Array.isArray(parts) ||
+    !cards.length ||
+    cards.length > 32
+  )
+    return [];
+  const [taskDoc, bindingDoc] = await tx.getAll(
+    store.doc('tasks', message.taskId),
+    store.doc('pulseCardRatings', message.id),
+  );
+  const task = decodeRecord<Records['tasks'] | undefined>(taskDoc?.data());
+  const binding = decodeRecord<ScheduledCardRatings | undefined>(bindingDoc?.data());
+  if (
+    task?.id !== message.taskId ||
+    task.agentId !== agentId ||
+    task.status !== 'done' ||
+    !leadScheduleId(task) ||
+    binding?.source !== 'school-care-lead' ||
+    binding.agentId !== agentId ||
+    binding.messageId !== message.id ||
+    binding.taskId !== task.id ||
+    !(binding.deliveredAt instanceof Date) ||
+    +binding.deliveredAt !== +message.createdAt ||
+    !Array.isArray(binding.cards) ||
+    binding.cards.length > 32
+  )
+    return [];
+  const candidates = cards.flatMap(({ cardId, index, kind, available }) => {
+    if (!available || kind !== 'school-day-change') return [];
+    const matches = binding.cards.filter((card) => card?.cardId === cardId);
+    const proof = matches[0]?.schoolLeadProof;
+    const contentRevision = revisionFor(parts[index]);
+    return matches.length === 1 &&
+      proof?.cardId === cardId &&
+      proof.school?.ownerId === agentId &&
+      contentRevision &&
+      proof.contentRevision === contentRevision
+      ? [
+          {
+            cardId,
+            kind,
+            name: schoolCareDeliveryReceiptName(agentId, cardId.slice('school-closure:'.length)),
+          },
+        ]
+      : [];
+  });
+  if (!candidates.length) return [];
+  const receipts = await tx.getAll(
+    ...candidates.map(({ name }) => store.doc('maintenanceCursors', name)),
+  );
+  return candidates.flatMap(({ cardId, kind, name }, index) => {
+    const receipt = decodeRecord<Records['maintenanceCursors'] | undefined>(
+      receipts[index]?.data(),
+    );
+    return receipt?.name === name &&
+      receipt.cursor === message.id &&
+      receipt.updatedAt instanceof Date &&
+      +receipt.updatedAt === +message.createdAt
+      ? [{ momentKey: cardId, kind, hasSavedNotice: true }]
+      : [];
+  });
 }
