@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { getChatConversationView } from '@assistant/application/chat';
+import { getChatConversationView, pulseCardRating } from '@assistant/application/chat';
+import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import {
   assertPostgresInstallationOwner,
@@ -8,9 +9,11 @@ import {
   createPostgresNotificationOutboxRepository,
   createPostgresNudgePolicyRepository,
   createPostgresPulseAdmissionRepository,
+  createPostgresPulseCardRatingRepository,
   emailBookingOccurrences,
   emailIngest,
   messages,
+  postgresPulseCardRatings,
   postgresRecoveryCostPublications,
   proactiveMoments,
   recordPostgresCalendarRecovery,
@@ -18,7 +21,9 @@ import {
 import {
   FirestoreApplicationChatPersistence,
   FirestoreNotificationOutboxRepository,
+  FirestorePulseCardRatingRepository,
   FirestorePulseRepository,
+  firestorePulseCardRatings,
 } from '@assistant/firestore';
 import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
 import type { OwnerNotifier } from '@assistant/modules';
@@ -30,7 +35,9 @@ import {
   isRecoveryPublicationKind,
   type NotificationOutboxRepository,
   type NudgePolicyRepository,
+  type PulseCardRatingRepository,
   type PulseRepository,
+  type ReadPulseCardRatings,
   type RecoveryCostPublication,
   sendNotificationOutboxLeg,
 } from '@assistant/persistence';
@@ -77,6 +84,8 @@ interface Fixture {
   episode(observation: WatchdogObservation, at: Date): Promise<WatchdogEpisode | null>;
   push(provider: () => void): Alert;
   chat: ApplicationChatPersistence;
+  ratings(): PulseCardRatingRepository;
+  readRatings: ReadPulseCardRatings;
   outbox: NotificationOutboxRepository;
   nudgePolicy: NudgePolicyRepository;
   publish(
@@ -312,6 +321,8 @@ async function postgres(): Promise<Fixture> {
     push: (provider) =>
       durablePush(createPostgresNotificationOutboxRepository(db), agentId, provider),
     chat: createPostgresApplicationChatPersistence(db),
+    ratings: () => createPostgresPulseCardRatingRepository(db),
+    readRatings: postgresPulseCardRatings(db),
     outbox: createPostgresNotificationOutboxRepository(db),
     nudgePolicy: createPostgresNudgePolicyRepository(db),
     publish: (recovery, notify) => publishPostgresSweepRecovery(db, recovery, end, notify),
@@ -378,6 +389,8 @@ async function firestore(): Promise<Fixture> {
     push: (provider) =>
       durablePush(new FirestoreNotificationOutboxRepository(store, agentId), agentId, provider),
     chat: new FirestoreApplicationChatPersistence(store, agentId),
+    ratings: () => new FirestorePulseCardRatingRepository(store),
+    readRatings: firestorePulseCardRatings(store),
     outbox: new FirestoreNotificationOutboxRepository(store, agentId),
     nudgePolicy: new FirestoreNudgePolicyRepository(store, agentId),
     publish: (recovery, notify) =>
@@ -736,6 +749,60 @@ for (const [driver, fixture] of [
           const watchdog = view?.messages.find(({ id }) => id !== target.messageId);
           if (!watchdog) throw new Error('Expected the neighboring saved watchdog alert');
           expect(await read({ ...target, messageId: watchdog.id })).toBeNull();
+          const cardId = `sweep-recovery:${elapsed.fromMs}`;
+          const card = {
+            cardId,
+            conversationId: target.conversationId,
+            messageId: target.messageId,
+          };
+          const feedback = async () =>
+            (await pulseCardRatingsView(f.readRatings, owner.id, new Date(+end + 1000)))?.find(
+              ({ label }) => label === 'Scheduled checks resumed',
+            );
+          const choice = {
+            verdict: 'useful' as const,
+            expectedRevision: 0,
+            operationId: randomUUID(),
+          };
+          const vote = () => pulseCardRating(f.chat, f.ratings(), card, choice);
+          expect(await feedback()).toMatchObject({ eligible: 1, rated: 0, useful: 0 });
+          vi.useFakeTimers({ toFake: ['Date'] });
+          try {
+            vi.setSystemTime(new Date(+end + 500));
+            const saved = await vote();
+            expect(saved).toMatchObject({
+              receipt: { verdict: 'useful', revision: 1 },
+              conflict: false,
+            });
+            expect(await vote()).toEqual(saved);
+            expect(
+              await pulseCardRating(
+                f.chat,
+                f.ratings(),
+                { ...card, messageId: watchdog.id },
+                choice,
+              ),
+            ).toBeNull();
+            expect(
+              await pulseCardRating(
+                f.chat,
+                f.ratings(),
+                { ...card, cardId: 'sweep-recovery:1' },
+                choice,
+              ),
+            ).toBeNull();
+            expect(await f.ratings().rating({ ...card, agentId: randomUUID() }, choice)).toBeNull();
+            expect(
+              await pulseCardRating(f.chat, f.ratings(), card, {
+                ...choice,
+                operationId: randomUUID(),
+                verdict: 'not_useful',
+              }),
+            ).toMatchObject({ conflict: true });
+          } finally {
+            vi.useRealTimers();
+          }
+          expect(await feedback()).toMatchObject({ eligible: 1, rated: 1, useful: 1 });
           const costAsOf = new Date(+end + 1);
           const publications = await f.recoveryCosts(owner.id, costAsOf);
           expect(publications).toEqual(
@@ -763,6 +830,8 @@ for (const [driver, fixture] of [
             await f.chat.setMessageHidden(owner.id, target.conversationId, target.messageId, true),
           ).toBe(true);
           expect(await read()).toBeNull();
+          expect(await vote()).toBeNull();
+          expect(await feedback()).toBeUndefined();
           expect((await f.recoveryCosts(owner.id, costAsOf)).map(({ kind }) => kind)).toEqual([
             'watchdog-outage',
           ]);
@@ -770,6 +839,11 @@ for (const [driver, fixture] of [
             await f.chat.setMessageHidden(owner.id, target.conversationId, target.messageId, false),
           ).toBe(true);
           expect((await read())?.notificationMessageId).toBe(target.messageId);
+          expect((await pulseCardRating(f.chat, f.ratings(), card))?.receipt).toEqual({
+            verdict: 'useful',
+            revision: 1,
+          });
+          expect(await feedback()).toMatchObject({ eligible: 1, rated: 1, useful: 1 });
           await f.removeCostWitness(target.messageId);
           const older = proactivePublishingCostsView([], await f.recoveryCosts(owner.id, costAsOf));
           expect(older).toMatchObject({

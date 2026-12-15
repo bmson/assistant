@@ -22,6 +22,7 @@ import { monthlyRenewalRatingKind } from './renewal-schedule.js';
 import { weeklyRenewalRatingKind } from './weekly-review.js';
 
 const ratingCardCategories = {
+  'sweep-recovery': 'activity',
   'event-lead': 'event',
   'leave-by': 'event',
   'conflict-proposal': 'event',
@@ -402,6 +403,12 @@ export function isPulseRatingCard(parts: unknown, cardId: string, kind: unknown)
   const matches = parts.filter((part) => part?.type === 'data-card' && part.data?.id === cardId);
   if (matches.length !== 1) return false;
   const card = matches[0].data;
+  // Older recovery digests and adjacent watchdog alerts did not offer a vote.
+  if (
+    kind === 'sweep-recovery' &&
+    (card.pulseRatingAvailable !== true || !/^sweep-recovery:[0-9]{1,16}$/.test(cardId))
+  )
+    return false;
   if (
     isReasonedCalendarPulseKind(kind) &&
     (card.pulseRatingAvailable !== true ||

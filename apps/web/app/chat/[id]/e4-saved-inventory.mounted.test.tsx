@@ -262,3 +262,74 @@ it.skipIf(!directory).each(['postgres', 'firestore'])(
     }
   },
 );
+
+it('shows feedback only on an enabled catch-up card and reopens its saved rating', async () => {
+  const messageId = '00000000-0000-4000-8000-000000000002';
+  const cardId = 'sweep-recovery:1794988800000';
+  const rate = vi.mocked(pulseCardRatingAction);
+  rate.mockClear();
+  let saved = false;
+  rate.mockImplementation(async (target, choice) => {
+    expect(target).toEqual({ conversationId, messageId, cardId });
+    if (choice) saved = true;
+    return {
+      conflict: false,
+      receipt: { revision: saved ? 1 : 0, verdict: saved ? 'useful' : null },
+    };
+  });
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const element = document.createElement('div');
+  const root = createRoot(element);
+  const render = async (enabled: boolean) => {
+    const cards = responseCardPayloads([
+      {
+        type: 'data-card',
+        data: {
+          kind: 'proactive-alert',
+          category: 'activity',
+          title: 'Scheduled checks resumed',
+          urgencyLabel: 'Catch-up',
+          accompaniesProse: true,
+          id: cardId,
+          ...(enabled ? { pulseRatingAvailable: true } : {}),
+        },
+      },
+    ]);
+    await act(async () =>
+      root.render(
+        <ResponseCards
+          cards={cards}
+          conversationId={conversationId}
+          messageId={messageId}
+          timeZone="UTC"
+        />,
+      ),
+    );
+  };
+  try {
+    await render(false);
+    expect(rate).not.toHaveBeenCalled();
+    expect(element.textContent).toContain('Scheduled checks resumed');
+    await render(true);
+    const button = [...element.querySelectorAll('button')].find(
+      (item) => item.textContent === 'Useful',
+    );
+    if (!button) throw new Error('Missing catch-up feedback control');
+    await act(async () => button.click());
+    expect(rate).toHaveBeenLastCalledWith(
+      { conversationId, messageId, cardId },
+      { verdict: 'useful', operationId: expect.any(String), expectedRevision: 0 },
+    );
+    await act(async () => root.render(null));
+    await render(true);
+    expect(element.querySelector('button[aria-pressed="true"]')?.textContent).toBe('Useful');
+    expect(rate.mock.calls.filter(([, choice]) => choice)).toHaveLength(1);
+  } finally {
+    await act(async () => root.unmount());
+    rate.mockImplementation(async () => ({
+      receipt: { revision: 0, verdict: null },
+      conflict: false,
+    }));
+    vi.unstubAllGlobals();
+  }
+});

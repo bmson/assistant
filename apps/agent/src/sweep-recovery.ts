@@ -309,6 +309,7 @@ async function publishRecovery(
               id: key,
               category: 'activity',
               urgencyLabel: 'Catch-up',
+              pulseRatingAvailable: true,
               title: 'Scheduled checks resumed',
               accompaniesProse: true,
               summary: calendar.covered
