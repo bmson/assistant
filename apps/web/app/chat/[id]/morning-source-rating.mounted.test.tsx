@@ -2,10 +2,13 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import { pulseCardRatingAction } from '../pulse-rating-actions';
+import { dismissPulseCardAction, pulseCardRatingAction } from '../pulse-rating-actions';
 import { ResponseCards } from './response-card';
 
-vi.mock('../pulse-rating-actions', () => ({ pulseCardRatingAction: vi.fn() }));
+vi.mock('../pulse-rating-actions', () => ({
+  pulseCardRatingAction: vi.fn(),
+  dismissPulseCardAction: vi.fn(),
+}));
 vi.mock('../news-feedback-actions', () => ({ newsStoryFeedbackAction: vi.fn() }));
 vi.mock('../bill-notice-actions', () => ({ savedBillNoticeAction: vi.fn() }));
 
@@ -105,6 +108,105 @@ it('mounts reason ratings for only the exact saved source-backed Morning rows', 
   } finally {
     await act(async () => root.unmount());
     rate.mockReset();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('binds ordinary Morning birthday feedback only to unique, exactly marked rows', async () => {
+  const conversationId = '00000000-0000-4000-8000-000000000001';
+  const taskId = '00000000-0000-4000-8000-000000000002';
+  const messageId = `briefing:${taskId}`;
+  const ship = `gift-ship-by:ship:${'a'.repeat(64)}`;
+  const prepare = `occasion-lead:prepare:${'b'.repeat(64)}`;
+  const wish = `occasion-lead:wish:${'c'.repeat(64)}`;
+  const issued = [ship, prepare, wish];
+  const target = (cardId: string) => ({ conversationId, messageId, cardId });
+  const rate = vi.mocked(pulseCardRatingAction);
+  const dismiss = vi.mocked(dismissPulseCardAction);
+  rate.mockImplementation(async (_, choice) => ({
+    receipt: { revision: choice ? 1 : 0, verdict: choice?.verdict ?? null },
+    conflict: false,
+  }));
+  dismiss.mockImplementation(async (_, operationId) => ({ operationId, dismissedAt: new Date() }));
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const mount = (ids?: string[], keys = issued, title = 'People and important dates') =>
+    act(async () =>
+      root.render(
+        <ResponseCards
+          conversationId={conversationId}
+          messageId={messageId}
+          timeZone="UTC"
+          cards={[
+            {
+              kind: 'briefing',
+              id: `briefing-${taskId}`,
+              date: '2030-04-15',
+              morningSourceRatingIds: ids,
+              sections: [
+                {
+                  type: 'upcoming',
+                  title,
+                  items: keys.map((publishedMomentKey, index) => ({
+                    title: ['Ship by April 15', 'Birthday tomorrow', 'Birthday today'][index],
+                    publishedMomentKey,
+                  })),
+                },
+              ],
+            },
+          ]}
+        />,
+      ),
+    );
+  try {
+    await mount();
+    await mount([ship, ship]);
+    await mount([wish], [wish, wish]);
+    await mount([prepare], [ship]);
+    await mount(issued, issued, 'Other dates');
+    for (const invalid of [
+      ship.slice(0, -1),
+      `${prepare}b`,
+      `${wish.slice(0, -1)}C`,
+      ` ${ship}`,
+      wish.replace('wish', 'ship'),
+    ])
+      await mount([invalid], [invalid]);
+    await mount([ship], [`${ship} `]);
+    expect(rate).not.toHaveBeenCalled();
+    await mount([wish]);
+    expect(rate.mock.calls).toEqual([[target(wish)]]);
+    await mount();
+    rate.mockClear();
+    await mount(issued);
+    expect(rate.mock.calls).toEqual(issued.map((id) => [target(id)]));
+    const rows = [...container.querySelectorAll('li')];
+    const click = (index: number, label: string) =>
+      act(async () => {
+        const button = [...(rows[index]?.querySelectorAll('button') ?? [])].find(
+          ({ textContent }) => textContent === label,
+        );
+        if (!button) throw new Error(`Missing ${label} on birthday row ${index}`);
+        button.click();
+      });
+    await click(0, 'Useful');
+    expect(rate).toHaveBeenLastCalledWith(target(ship), {
+      verdict: 'useful',
+      expectedRevision: 0,
+      operationId: expect.any(String),
+    });
+    await click(1, 'Dismiss card');
+    expect(dismiss).toHaveBeenCalledWith(target(prepare), expect.any(String));
+    expect(rows[1]?.textContent).toContain('Card dismissed in Chat');
+    expect(rows[0]?.querySelector('[aria-pressed="true"]')?.textContent).toBe('Useful');
+    await click(2, 'Not useful');
+    expect(rows[2]?.querySelector('select[aria-label="Feedback reason"]')).not.toBeNull();
+    expect(rate.mock.calls.filter(([, choice]) => choice)).toHaveLength(1);
+  } finally {
+    await act(async () => root.unmount());
+    rate.mockReset();
+    dismiss.mockReset();
     vi.unstubAllGlobals();
   }
 });

@@ -718,13 +718,18 @@ function isBriefingCommitmentSection(section: Raw) {
 }
 
 function briefingSourceKey(section: Raw, item: Raw) {
-  const key = str(item.publishedMomentKey);
+  const key = item.publishedMomentKey;
+  if (typeof key !== 'string' || !str(item.title)) return;
   if (section.type === 'attention' && section.title === 'School deadlines')
     return /^school-form-deadline:[a-f0-9]{64}$/.test(key) ? key : undefined;
   if (section.type === 'attention' && section.title === 'RSVP reminders')
     return /^rsvp-pending:(?:first|deadline):/.test(key) ? key : undefined;
-  if (section.type === 'upcoming' && section.title === 'People and important dates')
-    return /^(?:gift-ship-by:advance:|occasion-lead:gift-order:)/.test(key) ? key : undefined;
+  if (section.type === 'upcoming' && section.title === 'People and important dates') {
+    if (/^(?:gift-ship-by:advance:|occasion-lead:gift-order:)/.test(key)) return key;
+    return /^(?:gift-ship-by:ship|occasion-lead:(?:prepare|wish)):[a-f0-9]{64}$/.test(key)
+      ? key
+      : undefined;
+  }
   if (section.type === 'upcoming' && section.title === 'Other deliveries today')
     return /^delivery-today:gmail:[^\s/]{1,180}$/.test(key) ? key : undefined;
 }
@@ -1263,14 +1268,17 @@ function briefingMorningSourceRatingIds(data: Raw, sections: Raw[]) {
     new Set(ids).size !== ids.length
   )
     return;
-  const keys = sections.flatMap((section) =>
-    recs(section.items).map((item) => briefingSourceKey(section, item)),
+  const rows = sections.flatMap((section) =>
+    recs(section.items).map((item) => ({ section, item })),
   );
-  return ids.every(
-    (id): id is string => typeof id === 'string' && keys.filter((key) => key === id).length === 1,
-  )
-    ? new Set(ids)
-    : undefined;
+  for (const id of ids) {
+    if (typeof id !== 'string') return;
+    const matches = rows.filter(({ item }) => item.publishedMomentKey === id);
+    const [match] = matches;
+    if (!match || matches.length !== 1 || briefingSourceKey(match.section, match.item) !== id)
+      return;
+  }
+  return new Set<string>(ids);
 }
 
 function briefingEveningWeatherOccurrence(section: Raw, item: Raw) {

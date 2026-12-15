@@ -2389,9 +2389,17 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             expect(rows.map(({ kind }) => kind).sort()).toEqual([
               'gift-ship-by',
               'occasion-lead',
+              'occasion-lead',
+              'occasion-lead',
               'rsvp-pending',
               'school-form-deadline',
             ]);
+            expect(
+              rows
+                .filter(({ kind }) => kind === 'occasion-lead')
+                .map(({ cardId }) => cardId.split(':')[1])
+                .sort(),
+            ).toEqual(['gift-order', 'prepare', 'wish']);
             for (const { cardId } of rows) {
               expect(savedMorningStackParts(parts, overflow.task.id)?.cards).not.toContainEqual(
                 expect.objectContaining({ id: cardId }),
@@ -2433,9 +2441,14 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               'School form deadlines',
               'RSVP reminders',
               'Gift shipping reminders',
-              'Occasion reminders',
             ])
               expect(activity).toContainEqual({ label, eligible: 1, rated: 1, useful: 0 });
+            expect(activity).toContainEqual({
+              label: 'Occasion reminders',
+              eligible: 3,
+              rated: 3,
+              useful: 0,
+            });
             const binding = await store.doc('pulseCardRatings', overflow.receipt.messageId).get();
             const deliveredAt = decodeRecord<{ deliveredAt?: Date }>(binding.data())?.deliveredAt;
             if (!(deliveredAt instanceof Date)) throw new Error('Missing rating delivery time');
@@ -2466,7 +2479,9 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             expect(
               await pulseCardRating(chat, repository, overflowTarget(birthdayRow.cardId)),
             ).not.toBeNull();
-            const order = savedVotes.find(({ kind }) => kind === 'occasion-lead');
+            const order = savedVotes.find(({ target }) =>
+              target.cardId.startsWith('occasion-lead:gift-order:'),
+            );
             if (!order?.voted?.feedback) throw new Error('Missing exact order feedback');
             const cards = binding.get('cards') as {
               cardId: string;

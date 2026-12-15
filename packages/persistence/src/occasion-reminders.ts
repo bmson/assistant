@@ -254,6 +254,26 @@ export function morningBirthdayKey(
   );
 }
 
+/** An ordinary Morning row need not expose the person's ID or date to identify a vote. */
+export function ordinaryBirthdayRatingKey(source: BirthdayReminder) {
+  const { stage, contactId, occasionId, occurrence, due, contactName } = source;
+  if (stage !== 'ship' && stage !== 'prepare' && stage !== 'wish') return null;
+  const digest = createHash('sha256')
+    .update(
+      JSON.stringify([
+        'birthday-feedback',
+        stage,
+        contactId,
+        occasionId,
+        occurrence,
+        due,
+        contactName,
+      ]),
+    )
+    .digest('hex');
+  return `${stage === 'ship' ? 'gift-ship-by' : 'occasion-lead'}:${stage}:${digest}`;
+}
+
 export function birthdayReminderReceiptField(
   stage: Exclude<BirthdayReminder['stage'], 'ship-ahead' | 'order'>,
 ) {

@@ -42,6 +42,7 @@ import { firestoreEveningTravelRatingCurrent } from './leave-trips.js';
 import { liveMonthlyRenewalRatings } from './monthly-renewal-ratings.js';
 import { resolveFirestoreMorningCalendarChanges } from './morning-calendar-changes.js';
 import {
+  birthdayRowRevision,
   liveMorningSourceRatingKeys,
   type MorningSourceRatingProof,
   morningSourceRatingEnvelope,
@@ -131,9 +132,14 @@ export function prepareScheduledCardRatings(
     source === 'morning-stack' ? morningSourceRatingEnvelope(parts, taskId) : null;
   const sourceMarkers = new Set<number>();
   const embeddedSourceIds: string[] = [];
-  const sources = (sourceEnvelope?.rows ?? []).flatMap(({ cardId, kind, standalone }) => {
-    const proof = sourceProofs?.get(cardId);
+  const sources = (sourceEnvelope?.rows ?? []).flatMap(({ cardId, kind, standalone, row }) => {
+    let proof = sourceProofs?.get(cardId);
     if (proof?.kind !== kind) return [];
+    if ('birthdayStage' in proof) {
+      const rowRevision = birthdayRowRevision(row);
+      if (!rowRevision) return [];
+      proof = { ...proof, rowRevision };
+    }
     if (standalone) sourceMarkers.add(standalone.index);
     else embeddedSourceIds.push(cardId);
     return [{ cardId, morningSourceProof: proof }];

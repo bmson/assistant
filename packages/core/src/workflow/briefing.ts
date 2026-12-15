@@ -79,6 +79,7 @@ import {
   morningGiftIdeaKey,
   morningGiftThanksKey,
   type OwnerNoticeDecisionFenceResult,
+  ordinaryBirthdayRatingKey,
   parseSignal,
   resolveBookingLocalDateTime,
   type SchoolDeadlineCandidate,
@@ -1234,7 +1235,8 @@ type BriefingPersistence = Pick<
   | 'payrollSource'
   | 'dream'
   | 'pulse'
->;
+> &
+  Partial<Pick<ExecutionPersistence, 'driver'>>;
 
 /** The schedule records the original occurrence independently of worker start time. */
 function briefingOccurrence(
@@ -1852,12 +1854,17 @@ async function composeBriefing(
         ...reminders
           .filter(() => includeBirthdayReminders)
           .filter((source) => !rankedIds.includes(morningBirthdayKey(source)))
-          .map((source) => ({
-            ...birthdayReminderDisplay(source),
-            ...(source.stage === 'ship-ahead' || source.stage === 'order'
-              ? { publishedMomentKey: morningBirthdayKey(source) }
-              : {}),
-          })),
+          .map((source) => {
+            const publishedMomentKey =
+              birthdayStackLeadMomentKey(source) ??
+              (morningStack && deps.persistence?.driver === 'firestore'
+                ? ordinaryBirthdayRatingKey(source)
+                : null);
+            return {
+              ...birthdayReminderDisplay(source),
+              ...(publishedMomentKey ? { publishedMomentKey } : {}),
+            };
+          }),
         ...(includeBirthdayReminders
           ? calendarBirthdays.filter(
               (item) => !rankedIds.includes(morningCalendarBirthdayKey(item.birthdaySource)),

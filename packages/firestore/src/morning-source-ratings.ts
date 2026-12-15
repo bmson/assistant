@@ -1,14 +1,18 @@
+import { createHash } from 'node:crypto';
 import {
   type BirthdayGiftReference,
   type BirthdayReminder,
   type BriefingDelivery,
   birthdayGiftOrderTarget,
   birthdayReminderIsCurrent,
+  birthdayReminderReceiptField,
+  birthdayReminders,
   birthdayStackLeadMomentKey,
   briefingDeliveryFromSource,
   currentSchoolDeadlineCandidates,
   type InvitationReminderSlot,
   momentReceiptId,
+  ordinaryBirthdayRatingKey,
   ownerLocalDay,
   parseSignal,
   type Records,
@@ -33,7 +37,16 @@ type SchoolProof = Pick<
   SchoolDeadlineCandidate,
   'ingestId' | 'messageId' | 'providerMessageId' | 'revision' | 'bodyHash'
 >;
+type BirthdayRowProof = {
+  kind: 'gift-ship-by' | 'occasion-lead';
+  birthdayStage: 'ship' | 'prepare' | 'wish';
+  contactId: string;
+  timeZone: string;
+  rowRevision?: string;
+};
+
 export type MorningSourceRatingProof =
+  | BirthdayRowProof
   | { kind: 'delivery-today'; delivery: BriefingDelivery }
   | {
       kind: 'school-form-deadline';
@@ -75,13 +88,13 @@ const sectionsForRating = [
     title: 'People and important dates',
     type: 'upcoming',
     kind: 'gift-ship-by',
-    key: /^gift-ship-by:advance:/,
+    key: /^gift-ship-by:(?:advance:|ship:[a-f0-9]{64}$)/,
   },
   {
     title: 'People and important dates',
     type: 'upcoming',
     kind: 'occasion-lead',
-    key: /^occasion-lead:gift-order:/,
+    key: /^occasion-lead:(?:gift-order:|(?:prepare|wish):[a-f0-9]{64}$)/,
   },
   {
     title: 'Other deliveries today',
@@ -183,6 +196,82 @@ export function savedMorningSourceRatingRows(parts: unknown, taskId: string) {
 
 type SavedRow = ReturnType<typeof savedMorningSourceRatingRows>[number];
 
+export function birthdayRowRevision(row: Row) {
+  if (typeof row.title !== 'string' || typeof row.detail !== 'string' || !row.detail.trim())
+    return null;
+  return createHash('sha256')
+    .update(JSON.stringify([row.title, row.detail]))
+    .digest('hex');
+}
+
+async function readBirthdaySource(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  contactId: string,
+) {
+  const [contact, page] = await Promise.all([
+    tx.get(store.doc('contacts', contactId)),
+    tx.get(
+      store
+        .collection('occasions')
+        .where('agentId', '==', agentId)
+        .where('contactId', '==', contactId)
+        .where('kind', '==', 'birthday')
+        .where('quarantined', '==', false)
+        .limit(2),
+    ),
+  ]);
+  const name = contact.get('name');
+  const source = page.docs[0];
+  if (
+    contact.get('id') !== contactId ||
+    (contact.get('agentId') !== undefined && contact.get('agentId') !== agentId) ||
+    typeof name !== 'string' ||
+    !source ||
+    page.size !== 1
+  )
+    return null;
+  const occasion = decodeRecord<Records['occasions']>(source.data());
+  if (!occasion.id || source.id !== store.doc('occasions', occasion.id).id) return null;
+  return { occasion, name };
+}
+
+// Ship-day, preparation and wishes have separate receipt fields on the same occasion.
+// Validate the original delivery day even when feedback is given later.
+async function currentBirthdayRow(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: Records['messages'],
+  row: SavedRow,
+  proof: BirthdayRowProof,
+  ownerTimeZone: string,
+) {
+  const { contactId, birthdayStage, timeZone, rowRevision } = proof;
+  if (
+    !rowRevision ||
+    rowRevision !== birthdayRowRevision(row.row) ||
+    typeof contactId !== 'string' ||
+    !contactId ||
+    timeZone !== ownerTimeZone ||
+    !(message.createdAt instanceof Date) ||
+    (birthdayStage !== 'ship' && birthdayStage !== 'prepare' && birthdayStage !== 'wish')
+  )
+    return null;
+  const source = await readBirthdaySource(tx, store, agentId, contactId);
+  if (!source) return null;
+  const { occasion, name } = source;
+  const current = birthdayReminders([occasion], name, message.createdAt, timeZone).find(
+    (reminder) => reminder.stage === birthdayStage,
+  );
+  return current &&
+    current.occurrence === occasion[birthdayReminderReceiptField(birthdayStage)] &&
+    ordinaryBirthdayRatingKey(current) === row.cardId
+    ? row.cardId
+    : null;
+}
+
 export async function liveMorningSourceRatingKeys(
   tx: Transaction,
   store: InstallationStore,
@@ -206,6 +295,8 @@ export async function liveMorningSourceRatingKeys(
   const matches = await Promise.all(
     entries.map(async ({ row, proof }) => {
       if (!proof || proof.kind !== row.kind) return null;
+      if ('birthdayStage' in proof)
+        return currentBirthdayRow(tx, store, agentId, message, row, proof, owner.timezone);
       const { cardId } = row;
       const momentKind =
         proof.kind === 'school-form-deadline' || proof.kind === 'delivery-today'
@@ -321,32 +412,18 @@ export async function liveMorningSourceRatingKeys(
         birthdayStackLeadMomentKey(reminder) !== cardId
       )
         return null;
-      const [contact, occasions] = await Promise.all([
-        tx.get(store.doc('contacts', reminder.contactId)),
-        tx.get(
-          store
-            .collection('occasions')
-            .where('agentId', '==', agentId)
-            .where('contactId', '==', reminder.contactId)
-            .where('kind', '==', 'birthday')
-            .where('quarantined', '==', false)
-            .limit(2),
-        ),
-      ]);
-      const name = contact.get('name');
-      const contactOwner = contact.get('agentId');
-      const current =
-        contact.get('id') === reminder.contactId &&
-        (contactOwner === undefined || contactOwner === agentId) &&
-        typeof name === 'string' &&
-        birthdayReminderIsCurrent(
+      const source = await readBirthdaySource(tx, store, agentId, reminder.contactId);
+      if (
+        !source ||
+        !birthdayReminderIsCurrent(
           reminder,
-          occasions.docs.map((doc) => decodeRecord<Records['occasions']>(doc.data())),
-          name,
+          [source.occasion],
+          source.name,
           message.createdAt,
           timeZone,
-        );
-      if (!current) return null;
+        )
+      )
+        return null;
       if (proof.kind === 'gift-ship-by') return cardId;
       if (!proof.gift || !sameBirthdayGiftTarget(birthdayGiftOrderTarget(reminder), proof.gift))
         return null;
