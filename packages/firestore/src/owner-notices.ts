@@ -73,6 +73,7 @@ import {
   nextCivilDay,
   type OwnerSchoolAuditFact,
   onCallBindingCurrent,
+  ordinaryBirthdayRatingKey,
   ownerLocalDay,
   parseSignal,
   priorEveningPublicationKeys,
@@ -943,6 +944,19 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
                 gift: orderGift.reference,
               });
           }
+        } else if (
+          source.stage === 'ship' ||
+          source.stage === 'prepare' ||
+          source.stage === 'wish'
+        ) {
+          const cardId = ordinaryBirthdayRatingKey(source);
+          if (cardId)
+            morningSourceRatings.set(cardId, {
+              kind: source.stage === 'ship' ? 'gift-ship-by' : 'occasion-lead',
+              birthdayStage: source.stage,
+              contactId: source.contactId,
+              timeZone,
+            });
         }
       }
 

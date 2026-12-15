@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { dismissPulseCard, pulseCardRating } from '@assistant/application/chat';
+import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { runBriefing } from '@assistant/core';
 import { maybeFireWakeBrief, runScheduleBatch } from '@assistant/core/workflow/schedules';
@@ -19,9 +21,12 @@ import {
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
+  FirestoreApplicationChatPersistence,
   FirestoreProfileOccasionCommandRepository,
+  FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
   firestoreBriefingCostPublications,
+  firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
@@ -35,6 +40,7 @@ import {
 } from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
+import { savedMorningSourceRatingRows } from '../../../packages/firestore/src/morning-source-ratings.js';
 import { decodeRecord } from '../../../packages/firestore/src/store.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { ensureWeeklyReviewSchedule } from './awareness-schedule.js';
@@ -44,6 +50,132 @@ import { weeklyReviewJob } from './weekly-review-job.js';
 const timeZone = 'America/Los_Angeles';
 const taskTemplate = { type: 'scheduled', job: 'briefing.compose' };
 const space = { provider: 'synthetic', model: 'birthday', revision: '1', dimensions: 1536 };
+
+async function checkOrdinaryBirthdayFeedback(
+  store: ReturnType<typeof emulatorStore>,
+  agentId: string,
+  occasionId: string,
+  stage: 'ship' | 'prepare' | 'wish',
+  saved: { id: string; title: string; detail: string },
+) {
+  const message = store.doc('messages', saved.id);
+  const original = (await message.get()).data();
+  if (!original || !Array.isArray(original.parts)) throw new Error('Missing birthday briefing');
+  const { taskId, conversationId, createdAt } = decodeRecord<Records['messages']>(original);
+  if (!taskId) throw new Error('Missing birthday task');
+  const rows = savedMorningSourceRatingRows(original.parts, taskId);
+  expect(rows).toHaveLength(stage === 'wish' ? 1 : 2);
+  const row = rows.find(({ row }) => row.title === saved.title && row.detail === saved.detail);
+  if (!row) throw new Error(`Missing ordinary ${stage} feedback row`);
+  const kind = stage === 'ship' ? 'gift-ship-by' : 'occasion-lead';
+  expect(row.kind).toBe(kind);
+  expect(row.cardId).toMatch(new RegExp(`^${kind}:${stage}:[a-f0-9]{64}$`));
+  expect(row.row.publishedMomentKey).toBe(row.cardId);
+  expect(original.parts).toContainEqual(
+    expect.objectContaining({
+      type: 'data-card',
+      data: expect.objectContaining({
+        kind: 'briefing',
+        morningSourceRatingIds: expect.arrayContaining([row.cardId]),
+      }),
+    }),
+  );
+  const chat = new FirestoreApplicationChatPersistence(store, agentId);
+  const repository = new FirestorePulseCardRatingRepository(store);
+  const target = { conversationId, messageId: saved.id, cardId: row.cardId };
+  const reopen = () =>
+    pulseCardRating(
+      new FirestoreApplicationChatPersistence(store, agentId),
+      new FirestorePulseCardRatingRepository(store),
+      target,
+    );
+  const asOf = new Date(+createdAt + 1);
+  const readRatings = firestorePulseCardRatings(store);
+  const label = stage === 'ship' ? 'Gift shipping reminders' : 'Occasion reminders';
+  const activity = async () => {
+    const totals = await pulseCardRatingsView(readRatings, agentId, asOf);
+    if (!totals) throw new Error('Missing birthday Activity');
+    return totals.find((entry) => entry.label === label);
+  };
+  expect(await reopen()).toMatchObject({ receipt: { revision: 0, verdict: null } });
+  expect(await activity()).toEqual({ label, eligible: 1, rated: 0, useful: 0 });
+  const choice = {
+    expectedRevision: 0,
+    operationId: randomUUID(),
+    ...(stage === 'prepare'
+      ? ({ verdict: 'not_useful', reason: 'already_knew' } as const)
+      : ({ verdict: 'useful' } as const)),
+  };
+  const vote = await pulseCardRating(chat, repository, target, choice);
+  expect(vote).toMatchObject({ receipt: { revision: 1, verdict: choice.verdict } });
+  expect(await pulseCardRating(chat, repository, target, choice)).toEqual(vote);
+  expect(await reopen()).toEqual(vote);
+  const voted = { label, eligible: 1, rated: 1, useful: Number(choice.verdict === 'useful') };
+  expect(await activity()).toEqual(voted);
+
+  const occasion = store.doc('occasions', occasionId);
+  const field = {
+    ship: 'shipReminderOccurrence',
+    prepare: 'preparationReminderOccurrence',
+    wish: 'wishReminderOccurrence',
+  }[stage];
+  const date = (await occasion.get()).get(field);
+  expect(date).toBe('2030-12-20');
+  const binding = store.doc('pulseCardRatings', saved.id);
+  const cards = (await binding.get()).get('cards');
+  const unavailable = async () => {
+    expect(await reopen()).toBeNull();
+    expect(await pulseCardRating(chat, repository, target, choice)).toBeNull();
+    expect(await dismissPulseCard(chat, repository, target, randomUUID())).toBeNull();
+    expect(await activity()).toBeUndefined();
+    expect((await binding.get()).get('cards')).toEqual(cards);
+  };
+  try {
+    // On the shared ship/preparation day the sibling receipt must not authorize this row.
+    await occasion.update({ [field]: '2029-12-20' });
+    await unavailable();
+    const sibling = rows.find((other) => other.cardId !== row.cardId);
+    if (sibling)
+      expect(
+        await pulseCardRating(chat, repository, { ...target, cardId: sibling.cardId }),
+      ).not.toBeNull();
+    await occasion.update({ [field]: date });
+    expect(await reopen()).toEqual(vote);
+    for (const key of ['title', 'detail', 'publishedMomentKey'] as const) {
+      const parts = (await message.get()).get('parts');
+      const changed = savedMorningSourceRatingRows(parts, taskId).find(
+        ({ cardId }) => cardId === row.cardId,
+      );
+      if (!changed) throw new Error('Missing original birthday item');
+      changed.row[key] =
+        key === 'publishedMomentKey' ? `${kind}:${stage}:${'0'.repeat(64)}` : 'Altered';
+      await message.update({ parts });
+      await unavailable();
+      await message.update({ parts: original.parts });
+    }
+    await occasion.update({ ownerConfirmed: false });
+    await unavailable();
+  } finally {
+    await occasion.update({ [field]: date, ownerConfirmed: true });
+    await message.update({ parts: original.parts });
+  }
+  expect(await reopen()).toEqual(vote);
+  const operationId = randomUUID();
+  const dismissal = await dismissPulseCard(chat, repository, target, operationId);
+  expect(dismissal).toMatchObject({ operationId });
+  expect(await dismissPulseCard(chat, repository, target, operationId)).toEqual(dismissal);
+  expect(await reopen()).toEqual({ ...vote, dismissal });
+  expect(await activity()).toEqual({ ...voted, dismissed: 1 });
+  expect(
+    await readRatings({
+      agentId,
+      since: createdAt,
+      until: asOf,
+      limit: 100,
+      source: 'morning-stack',
+    }),
+  ).toEqual([]);
+}
 
 for (const driver of ['postgres', 'firestore'] as const) {
   it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
@@ -470,18 +602,33 @@ for (const driver of ['postgres', 'firestore'] as const) {
           'Alex Fixture’s birthday is tomorrow',
           preparationDetail,
         );
-        expect(
-          (await item(collisionResult, 'Ship by December 19 · Alex Fixture’s birthday', detail)).id,
-        ).toBe(readyAndShip.id);
+        const sameDayShip = await item(
+          collisionResult,
+          'Ship by December 19 · Alex Fixture’s birthday',
+          detail,
+        );
+        expect(sameDayShip.id).toBe(readyAndShip.id);
         expect(await readOccasion(collision.id)).toMatchObject({
           preparationReminderOccurrence: '2030-12-20',
           shipReminderOccurrence: '2030-12-20',
         });
-        await item(
+        if (store) {
+          await checkOrdinaryBirthdayFeedback(store, agentId, collision.id, 'ship', sameDayShip);
+          await checkOrdinaryBirthdayFeedback(
+            store,
+            agentId,
+            collision.id,
+            'prepare',
+            readyAndShip,
+          );
+        }
+        const collisionWish = await item(
           await brief(await fire('2030-12-20T15:45:00Z')),
           'Alex Fixture’s birthday',
           'Wish them a happy birthday today.',
         );
+        if (store)
+          await checkOrdinaryBirthdayFeedback(store, agentId, collision.id, 'wish', collisionWish);
         const rollover = await item(
           await brief(await fire('2030-12-27T15:45:00Z')),
           'Ship by December 27 · Jamie Fixture’s birthday',
