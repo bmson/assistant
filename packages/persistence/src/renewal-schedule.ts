@@ -25,7 +25,8 @@ export const monthlyRenewalActivityEvidence = z
       .string()
       .regex(/^[a-f0-9]{64}$/u)
       .nullable(),
-    produced: dispositionCount.positive(),
+    produced: dispositionCount,
+    previouslyReported: dispositionCount.optional(),
     saved: dispositionCount,
     held: z.strictObject({
       sourceChanged: dispositionCount,
@@ -35,13 +36,15 @@ export const monthlyRenewalActivityEvidence = z
     }),
   })
   .refine(
-    ({ produced, saved, held, messageId, publicationHash }) =>
+    ({ produced, previouslyReported, saved, held, messageId, publicationHash }) =>
+      (produced > 0 || (previouslyReported ?? 0) > 0) &&
+      (held.permission === 0 || previouslyReported === undefined) &&
       saved + held.sourceChanged + held.permission + held.dailyCap + held.minGap === produced &&
       saved > 0 === (messageId !== null) &&
       (messageId !== null) === (publicationHash !== null),
   );
 
-export function monthlyRenewalTaskDueAt(task: Records['tasks']) {
+export function monthlyRenewalTaskScope(task: Records['tasks']) {
   const trigger = task.trigger as {
     source?: unknown;
     externalEventId?: unknown;
@@ -67,7 +70,13 @@ export function monthlyRenewalTaskDueAt(task: Records['tasks']) {
   const prefix = `schedule:${payload.scheduleId}:`;
   if (!occurrence.startsWith(prefix)) return null;
   const due = new Date(occurrence.slice(prefix.length));
-  return Number.isFinite(+due) && occurrence === prefix + due.toISOString() ? due : null;
+  return Number.isFinite(+due) && occurrence === prefix + due.toISOString()
+    ? { dueAt: due, scheduleId: payload.scheduleId }
+    : null;
+}
+
+export function monthlyRenewalTaskDueAt(task: Records['tasks']) {
+  return monthlyRenewalTaskScope(task)?.dueAt ?? null;
 }
 
 export function isMonthlyRenewalRatingCardId(id: unknown): id is string {

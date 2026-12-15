@@ -329,7 +329,7 @@ export async function prepareRenewalDigestNotice(
   timeZone: string,
   history: readonly { momentKey: string; summary: string }[],
   recheck: (fences: readonly PulseRenewalFence[]) => Promise<PulseRenewalCheck>,
-  observeCandidates?: (produced: number) => void,
+  observeCandidates?: (produced: number, previouslyReported?: number) => void,
 ) {
   if (input.moment.key !== renewalDigestMomentKey(timeZone, input.now))
     return { status: 'stale-source' as const };
@@ -344,11 +344,19 @@ export async function prepareRenewalDigestNotice(
   const unseen = input.renewalDigest.filter(
     ({ fence }) => !delivered.has(renewalMomentKey(input.agentId, fence)),
   );
-  if (!unseen.length) return { status: 'already-said' as const };
+  const previouslyReported = input.renewalDigest.length - unseen.length;
+  if (!unseen.length) {
+    // The adapter must verify the grant before retaining a repeat-only decision.
+    observeCandidates?.(0, previouslyReported);
+    return { status: 'already-said' as const };
+  }
   const result = await recheck(unseen.map(({ fence }) => fence));
-  if (result.status === 'permission-revoked' || result.current.length === unseen.length)
+  if (result.status === 'permission-revoked') {
     observeCandidates?.(unseen.length);
-  if (result.status === 'permission-revoked') return result;
+    return result;
+  }
+  if (result.current.length === unseen.length)
+    observeCandidates?.(unseen.length, previouslyReported);
   const items = unseen.filter((_, index) => result.current[index] === true);
   if (!items.length) return { status: 'stale-source' as const };
   const text = [input.notice.text, ...items.map((item) => item.text)].join('\n\n---\n\n');

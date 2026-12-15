@@ -1390,6 +1390,7 @@ it('shows verified grouped closure and weekly capacity holds in Activity', async
     monthlyRenewalCandidates: {
       produced: 3,
       saved: 2,
+      previouslyReported: 1,
       held: { sourceChanged: 1, permission: 0, dailyCap: 0, minGap: 0 },
     },
     weeklyBirthdayShippingCandidates: { produced: 7, capacityHeld: 1 },
@@ -1419,6 +1420,7 @@ it('shows verified grouped closure and weekly capacity holds in Activity', async
   expect(html.replace(/<!-- -->/g, '')).toContain(
     '3 produced · 2 saved · 1 held · 1 source changed',
   );
+  expect(html.replaceAll('<!-- -->', '')).toContain('Previously reported · 1 (counted separately)');
   expect(html.replace(/<!-- -->/g, '')).toContain(
     'School closures · 5 produced · 3 saved · 2 held (shared weekly limit)',
   );
@@ -1447,29 +1449,60 @@ it('shows verified grouped closure and weekly capacity holds in Activity', async
   expect(html.replace(/<!-- -->/g, '')).toContain('7 produced · 1 held (section limit)');
 });
 
+const unavailablePublications = {
+  deliveries: null,
+  publishingCosts: null,
+  pulsePhoneOutcomes: null,
+  morningPhoneOutcomes: null,
+  morningSuggestionFeedback: null,
+  weeklyRenewalCandidates: null,
+  monthlyRenewalCandidates: null,
+  weekdayRenewalCandidates: null,
+  weeklyBirthdayShippingCandidates: null,
+  weeklyHolidayShippingCandidates: null,
+  weeklyOnCallCandidates: null,
+  weeklySchoolCandidates: null,
+  weeklyReconnectCandidates: null,
+  commitmentClosureCandidates: null,
+  catchUpCandidates: null,
+};
+
+it.each([
+  { produced: 0, previouslyReported: 2, expected: '2 (counted separately)' },
+  { produced: 1, previouslyReported: 0, expected: '0 (counted separately)' },
+  { produced: 1, previouslyReported: null, expected: 'Unavailable' },
+])(
+  'keeps monthly repeat counts separate in Activity ($expected)',
+  async ({ produced, previouslyReported, expected }) => {
+    state.firestore = true;
+    state.path = '/tasks';
+    const { getActivityProactivePublications } = await import('@/lib/task-activity');
+    vi.mocked(getActivityProactivePublications).mockResolvedValueOnce({
+      ...unavailablePublications,
+      monthlyRenewalCandidates: {
+        produced,
+        saved: produced,
+        held: { sourceChanged: 0, permission: 0, dailyCap: 0, minGap: 0 },
+        previouslyReported,
+      },
+    });
+    const html = (await renderActivityPage()).replaceAll('<!-- -->', '');
+    const monthly = html.split('id="monthly-renewal-candidates"')[1]?.split('</section>')[0];
+    expect(monthly).toContain(`${produced} produced · ${produced} saved · 0 held`);
+    expect(monthly).toContain(`Previously reported · ${expected}`);
+    expect(monthly).not.toContain('No verified monthly renewal candidate counts');
+  },
+);
+
 it('keeps unavailable Pulse delivery data separate from zero in Activity', async () => {
   state.path = '/tasks';
   state.empty = true;
   state.firestore = false;
   const { getActivityProactivePublications } = await import('@/lib/task-activity');
-  vi.mocked(getActivityProactivePublications).mockResolvedValueOnce({
-    deliveries: null,
-    publishingCosts: null,
-    pulsePhoneOutcomes: null,
-    morningPhoneOutcomes: null,
-    morningSuggestionFeedback: null,
-    weeklyRenewalCandidates: null,
-    monthlyRenewalCandidates: null,
-    weekdayRenewalCandidates: null,
-    weeklyBirthdayShippingCandidates: null,
-    weeklyHolidayShippingCandidates: null,
-    weeklyOnCallCandidates: null,
-    weeklySchoolCandidates: null,
-    weeklyReconnectCandidates: null,
-    commitmentClosureCandidates: null,
-    catchUpCandidates: null,
-  });
+  vi.mocked(getActivityProactivePublications).mockResolvedValueOnce(unavailablePublications);
   const html = await renderActivityPage();
+  expect(html).not.toContain('Monthly renewal digest candidates');
+  expect(html).not.toContain('Previously reported ·');
   expect(html).not.toContain('Sunday renewal candidates');
   expect(html).not.toContain('Weekday T−3 renewal candidates');
   expect(html).not.toContain('Weekly holiday shipping');
@@ -1643,6 +1676,8 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   const html = await renderActivityPage();
   expect(html).toContain('No verified on-call shift counts in the last 24 hours.');
   expect(html).toContain('No verified Sunday renewal candidate counts in the last 24 hours.');
+  expect(html).toContain('No verified monthly renewal candidate counts in the last 24 hours.');
+  expect(html).not.toContain('Previously reported ·');
   expect(html).toContain('Pulse candidates');
   expect(html.replaceAll('<!-- -->', '').replace(/<\/?span>/g, '')).toContain(
     'Leave-by alerts · 2 produced · 1 held (Daily Pulse limit)',

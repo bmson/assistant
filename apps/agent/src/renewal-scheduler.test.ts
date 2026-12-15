@@ -459,7 +459,12 @@ describe('monthly and weekly renewals through the scheduler', () => {
           const monthlyActivity = async () =>
             store ? readFirestoreMonthlyRenewalActivity(store, agentId, new Date(+now + 1)) : null;
           const noMonthlyHolds = { sourceChanged: 0, permission: 0, dailyCap: 0, minGap: 0 };
-          const januaryCounts = { produced: 3, saved: 3, held: noMonthlyHolds };
+          const januaryCounts = {
+            produced: 3,
+            saved: 3,
+            held: noMonthlyHolds,
+            previouslyReported: 0,
+          };
           const readActivityClaims = store
             ? firestoreSavedPulseDeliveryClaims(store)
             : postgresSavedPulseDeliveryClaims(db);
@@ -482,6 +487,13 @@ describe('monthly and weekly renewals through the scheduler', () => {
             await ref.update({ monthlyRenewalActivity: null });
             try {
               expect(await monthlyActivity()).toBeNull();
+              // Older receipts prove the new candidate totals only.
+              const { previouslyReported: _omitted, ...legacy } = receipt;
+              await ref.update({ monthlyRenewalActivity: legacy });
+              expect(await monthlyActivity()).toEqual({
+                ...januaryCounts,
+                previouslyReported: null,
+              });
               await ref.update({ monthlyRenewalActivity: { ...receipt, produced: 2 } });
               expect(await monthlyActivity()).toBeNull();
               expect(await readDigest()).toEqual(januaryDigest);
@@ -1474,12 +1486,20 @@ describe('monthly and weekly renewals through the scheduler', () => {
           } finally {
             monthlyWithdrawal?.mockRestore();
           }
-          if (store)
-            expect(await monthlyActivity()).toEqual({
-              produced: 3,
-              saved: 2,
-              held: { ...noMonthlyHolds, sourceChanged: 1 },
+          // January's price change was sent again. It was never a new February candidate.
+          const februaryCounts = {
+            produced: 3,
+            saved: 2,
+            held: { ...noMonthlyHolds, sourceChanged: 1 },
+            previouslyReported: 1,
+          };
+          if (store) {
+            expect(await monthlyActivity()).toEqual(februaryCounts);
+            expect(await executeTask(executorDeps(deps, clock), next)).toMatchObject({
+              outcome: 'not_claimable',
             });
+            expect(await monthlyActivity()).toEqual(februaryCounts);
+          }
           const february = await readDigest();
           expect(february).toHaveLength(2);
           expect(february.find(({ taskId }) => taskId === first)).toEqual(january);
@@ -1703,6 +1723,13 @@ describe('monthly and weekly renewals through the scheduler', () => {
 
           const revokedMail = await admit('SYN-MAR-01', '2026-03-21');
           const march = await runSlot('2026-03-01T17:00:00Z');
+          // Both January 29 price changes and the March 2 renewal are still in scope.
+          const marchHeld = {
+            produced: 1,
+            saved: 0,
+            held: { ...noMonthlyHolds, dailyCap: 1 },
+            previouslyReported: 3,
+          };
           if (store) {
             const prefs = store.doc('notificationPrefs', agentId);
             const prior = (await prefs.get()).data();
@@ -1712,32 +1739,12 @@ describe('monthly and weekly renewals through the scheduler', () => {
                 outcome: 'sleeping',
                 detail: 'Renewal digest: 0 saved, paused by notice pacing',
               });
-              const held = { produced: 1, saved: 0, held: { ...noMonthlyHolds, dailyCap: 1 } };
-              expect(await monthlyActivity()).toEqual(held);
+              expect(await monthlyActivity()).toEqual(marchHeld);
               expect(await executeTask(executorDeps(deps, clock), march)).toMatchObject({
                 outcome: 'not_claimable',
               });
-              expect(await monthlyActivity()).toEqual(held);
+              expect(await monthlyActivity()).toEqual(marchHeld);
               expect(await readDigest()).toEqual(february);
-              const output = process.env.H3_MONTHLY_RENEWAL_EVIDENCE;
-              if (output)
-                writeFileSync(
-                  join(output, 'monthly-counts.json'),
-                  JSON.stringify(
-                    {
-                      january: { taskId: first, ...januaryCounts },
-                      february: {
-                        taskId: next,
-                        produced: 3,
-                        saved: 2,
-                        held: { ...noMonthlyHolds, sourceChanged: 1 },
-                      },
-                      march: { taskId: march, ...held },
-                    },
-                    null,
-                    2,
-                  ),
-                );
             } finally {
               if (prior) await prefs.set(prior);
               else await prefs.delete();
@@ -1750,7 +1757,41 @@ describe('monthly and weekly renewals through the scheduler', () => {
             detail: 'Renewal digest: 0 saved',
           });
           expect(await readDigest()).toEqual(february);
-          if (store) expect(await monthlyActivity()).toBeNull();
+          if (store) {
+            // The price-change window has closed. Only February's March 2 renewal remains.
+            const repeatOnly = {
+              produced: 0,
+              saved: 0,
+              held: noMonthlyHolds,
+              previouslyReported: 1,
+            };
+            expect(await monthlyActivity()).toEqual(repeatOnly);
+            expect(await executeTask(executorDeps(deps, clock), march)).toMatchObject({
+              outcome: 'not_claimable',
+            });
+            expect(await monthlyActivity()).toEqual(repeatOnly);
+            expect(await readDigest()).toEqual(february);
+            expect(
+              (await readActivityClaims(agentId, new Date(+now + 1))).filter(
+                ({ kind }) => kind === 'renewal',
+              ),
+            ).toEqual([]);
+            const output = process.env.H3_MONTHLY_RENEWAL_EVIDENCE;
+            if (output)
+              writeFileSync(
+                join(output, 'monthly-counts.json'),
+                JSON.stringify(
+                  {
+                    january: { taskId: first, ...januaryCounts },
+                    february: { taskId: next, ...februaryCounts },
+                    march: { taskId: march, ...marchHeld },
+                    marchRetry: { taskId: march, ...repeatOnly },
+                  },
+                  null,
+                  2,
+                ),
+              );
+          }
           expect(await ledger()).toEqual(['renewal:digest:2026-01', 'renewal:digest:2026-02']);
           expect(await nextRun()).toBe('2026-04-01T16:00:00.000Z');
 
