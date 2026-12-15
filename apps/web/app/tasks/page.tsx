@@ -168,6 +168,7 @@ export default async function TasksPage({
   const pulseDeliveries = proactivePublications?.deliveries ?? null;
   const weeklyRenewalCandidates = proactivePublications?.weeklyRenewalCandidates;
   const weeklyBirthdayShippingCandidates = proactivePublications?.weeklyBirthdayShippingCandidates;
+  const weeklyOnCallCandidates = proactivePublications?.weeklyOnCallCandidates;
   const weeklyReconnectCandidates = proactivePublications?.weeklyReconnectCandidates;
   const pulsePhoneOutcomes = proactivePublications?.pulsePhoneOutcomes ?? null;
   const morningPhoneOutcomes = proactivePublications?.morningPhoneOutcomes ?? null;
@@ -399,6 +400,27 @@ export default async function TasksPage({
               ) : (
                 <p className="mt-1 text-sm text-muted">
                   No verified weekly birthday shipping candidate counts in the last 24 hours.
+                </p>
+              )}
+            </section>
+          ) : null}
+          {showFirestoreActivity ? (
+            <section
+              aria-labelledby="weekly-on-call-candidates"
+              className="mt-4 border-t border-edge pt-4"
+            >
+              <h3 id="weekly-on-call-candidates" className="font-semibold text-strong">
+                Weekly on-call shifts
+              </h3>
+              {weeklyOnCallCandidates ? (
+                <p className="mt-1 text-sm text-strong">
+                  {weeklyOnCallCandidates.produced} eligible ·{' '}
+                  {weeklyOnCallCandidates.produced - weeklyOnCallCandidates.capacityHeld} saved ·{' '}
+                  {weeklyOnCallCandidates.capacityHeld} held (shared weekly limit)
+                </p>
+              ) : (
+                <p className="mt-1 text-sm text-muted">
+                  No verified on-call shift counts in the last 24 hours.
                 </p>
               )}
             </section>

@@ -49,6 +49,8 @@ export async function readFirestoreProactivePublicationEvidence(
     pulseClaims: pulse.status === 'fulfilled' ? pulse.value.claims : [],
     weeklyRenewalCandidates:
       briefings.status === 'fulfilled' ? briefings.value.weeklyRenewalCandidates : null,
+    weeklyOnCallCandidates:
+      briefings.status === 'fulfilled' ? briefings.value.weeklyOnCallCandidates : null,
     weeklyBirthdayShippingCandidates:
       briefings.status === 'fulfilled' ? briefings.value.weeklyBirthdayShippingCandidates : null,
     morningPhoneOutcomes:

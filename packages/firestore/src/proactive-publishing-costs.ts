@@ -190,6 +190,7 @@ export function firestoreBriefingPublicationEvidence(
 
         const morningMessages = new Map<string, SavedMorningMessage | null>();
         const weeklyCounts = new Map<string, WeeklyCandidateCounts | null>();
+        const onCallCounts = new Map<string, WeeklyCandidateCounts | null>();
         const shippingCounts = new Map<string, WeeklyCandidateCounts | null>();
         const result = await Promise.all(
           candidates.map(async (message) => {
@@ -254,6 +255,24 @@ export function firestoreBriefingPublicationEvidence(
                 weekly.kind === 'weekly-review' && !task.parentTaskId && !task.conversationId
                   ? await savedWeeklyLogisticsKeys(tx, store, agentId, message, task.id)
                   : [];
+              const duty = weekly.onCallCandidates;
+              if (
+                includeActivityEvidence &&
+                task.status === 'done' &&
+                !task.parentTaskId &&
+                !task.conversationId &&
+                duty?.messageId === message.id &&
+                logisticsKeys.filter((key) => weeklyLogisticsKindForKey(key) === 'weekly-on-call')
+                  .length ===
+                  duty.produced - duty.capacityHeld
+              ) {
+                onCallCounts.set(
+                  weekly.publicationKey,
+                  onCallCounts.has(weekly.publicationKey)
+                    ? null
+                    : { produced: duty.produced, capacityHeld: duty.capacityHeld },
+                );
+              }
               const shipping = weekly.birthdayShippingCandidates;
               if (
                 includeActivityEvidence &&
@@ -388,6 +407,7 @@ export function firestoreBriefingPublicationEvidence(
           morningPhoneOutcomes,
           weeklyRenewalCandidates: sumWeeklyCandidates(weeklyCounts),
           weeklyBirthdayShippingCandidates: sumWeeklyCandidates(shippingCounts),
+          weeklyOnCallCandidates: sumWeeklyCandidates(onCallCounts),
         };
       },
       { readOnly: true },

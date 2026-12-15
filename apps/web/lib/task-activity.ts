@@ -225,6 +225,8 @@ export async function getActivityProactivePublications(asOf: Date) {
       evidence.status === 'fulfilled' ? evidence.value.weeklyRenewalCandidates : null;
     const weeklyBirthdayShippingCandidates =
       evidence.status === 'fulfilled' ? evidence.value.weeklyBirthdayShippingCandidates : null;
+    const weeklyOnCallCandidates =
+      evidence.status === 'fulfilled' ? evidence.value.weeklyOnCallCandidates : null;
     const weeklyReconnectCandidates = reconnect.status === 'fulfilled' ? reconnect.value : null;
     if (claims.status !== 'fulfilled')
       return {
@@ -234,6 +236,7 @@ export async function getActivityProactivePublications(asOf: Date) {
         morningPhoneOutcomes,
         weeklyRenewalCandidates,
         weeklyBirthdayShippingCandidates,
+        weeklyOnCallCandidates,
         weeklyReconnectCandidates,
       };
     const publications = evidence.status === 'fulfilled' ? evidence.value.publications : null;
@@ -259,6 +262,7 @@ export async function getActivityProactivePublications(asOf: Date) {
       morningPhoneOutcomes,
       weeklyRenewalCandidates,
       weeklyBirthdayShippingCandidates,
+      weeklyOnCallCandidates,
       weeklyReconnectCandidates,
       scheduledCoverageUnavailable: publications === null || missingKinds.length > 0,
       missingPublicationKinds: missingKinds,
@@ -271,6 +275,7 @@ export async function getActivityProactivePublications(asOf: Date) {
       morningPhoneOutcomes: null,
       weeklyRenewalCandidates: null,
       weeklyBirthdayShippingCandidates: null,
+      weeklyOnCallCandidates: null,
       weeklyReconnectCandidates: null,
     };
   }

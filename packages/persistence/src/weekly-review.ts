@@ -101,6 +101,7 @@ export function weeklyRenewalMomentKey(
 }
 
 export const weeklyRenewalRatingKind = 'weekly-renewal-reminder';
+export const weeklyReviewItemLimit = 7;
 export const weeklyRenewalSectionLimit = 7;
 export const weeklyBirthdayShippingSectionLimit = 6;
 export const weeklyRenewalSectionTitle = 'Renewing in three days';
@@ -117,6 +118,7 @@ export function weeklyReviewPublicationWitness(
   renewalKeys: readonly string[],
   renewalCandidates?: { messageId: string; produced: number },
   birthdayShippingCandidates?: { messageId: string; produced: number },
+  onCallCandidates?: { messageId: string; produced: number; selected: number },
 ) {
   return {
     type: weeklyReviewPublicationPart,
@@ -126,6 +128,7 @@ export function weeklyReviewPublicationWitness(
       renewalKeys,
       ...(renewalCandidates && { renewalCandidates }),
       ...(birthdayShippingCandidates && { birthdayShippingCandidates }),
+      ...(onCallCandidates && { onCallCandidates }),
     },
   };
 }
@@ -247,6 +250,39 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
           capacityHeld: shipping.produced - selectedShipping,
         }
       : undefined;
+  // The on-call rows share logistics space with school and Calendar findings.
+  // A due renewal can reserve one slot, even when seven findings were eligible.
+  const duty = lead ? undefined : witness?.onCallCandidates;
+  const logistics = duty
+    ? card.sections.filter(
+        (section: { title?: unknown } | null) => section?.title === 'Week-ahead logistics',
+      )
+    : [];
+  const sectionSize =
+    logistics.length === 1 &&
+    logistics[0]?.type === 'attention' &&
+    Array.isArray(logistics[0]?.items)
+      ? logistics[0].items.length
+      : 0;
+  const onCallCandidates =
+    typeof duty?.messageId === 'string' &&
+    duty.messageId &&
+    Number.isSafeInteger(duty.produced) &&
+    duty.produced > 0 &&
+    Number.isSafeInteger(duty.selected) &&
+    duty.selected >= 0 &&
+    duty.selected <= duty.produced &&
+    duty.selected <= sectionSize &&
+    sectionSize <= weeklyReviewItemLimit &&
+    (duty.selected === duty.produced ||
+      sectionSize === weeklyReviewItemLimit ||
+      (keys.length > 0 && sectionSize === weeklyReviewItemLimit - 1))
+      ? {
+          messageId: duty.messageId as string,
+          produced: duty.produced as number,
+          capacityHeld: duty.produced - duty.selected,
+        }
+      : undefined;
   return {
     kind: lead ? ('weekly-renewal-lead' as const) : ('weekly-review' as const),
     publicationKey,
@@ -254,6 +290,7 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
     renewalKeys: keys,
     ...(renewalCandidates && { renewalCandidates }),
     ...(birthdayShippingCandidates && { birthdayShippingCandidates }),
+    ...(onCallCandidates && { onCallCandidates }),
   };
 }
 
@@ -264,7 +301,11 @@ const weeklyLogisticsSections = {
     limit: weeklyBirthdayShippingSectionLimit,
   },
   'weekly-holiday-shipping': { title: 'Holiday shipping', type: 'upcoming', limit: 1 },
-  'weekly-on-call': { title: 'Week-ahead logistics', type: 'attention', limit: 7 },
+  'weekly-on-call': {
+    title: 'Week-ahead logistics',
+    type: 'attention',
+    limit: weeklyReviewItemLimit,
+  },
 } as const;
 
 export type WeeklyLogisticsKind = keyof typeof weeklyLogisticsSections;
