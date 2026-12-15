@@ -6,6 +6,8 @@ The phone keeps samples in memory only while calculating a summary. The app pers
 
 The configured owner time zone is used when available, with the phone's time zone as the offline fallback. Steps use a daily HealthKit aggregate. Workouts show the count and total duration of workouts started and completed that day. Sleep uses the overnight search window from the prior evening at 18:00 through noon. The window shown comes from the longest observed episode by asleep duration. An estimated wake requires an explicit awake interval from the same source beginning at the last asleep boundary and lasting at least ten minutes. The end of a sleep window alone leaves wake unavailable.
 
+While the app is running, refreshing the same evidenced wake estimate on the same owner-local day and in the same time zone keeps when it was first available. The displayed update time reflects the latest successful read. A changed or unavailable estimate, a different day or zone, withdrawal, or relaunch discards the earlier evidence. Superseded reads cannot restore it.
+
 ## Acceptance
 
 Synthetic inputs cover a 06:42 estimated wake available at 06:55, at the inclusive 07:00 cutoff, and after the cutoff at 07:01. The latter can display a wake time when it arrives but misses the deadline. A sleep-window end of 07:00 without wake evidence stays unknown. The tests also cover both daylight-saving transitions and category withdrawal during a read. The separate G2 debug preview uses this same calculation with fictional sleep and awake intervals. [Synthetic morning briefing](g2-derived-health.md#synthetic-morning-briefing)
