@@ -3,6 +3,8 @@ set -euo pipefail
 
 runner_temp=${RUNNER_TEMP:?RUNNER_TEMP is required}
 repo_setup=${POSTGRES_APT_REPO_SETUP:-/usr/share/postgresql-common/pgdg/apt.postgresql.org.sh}
+sources=${POSTGRES_APT_SOURCES_DIR:-/etc/apt/sources.list.d}
+apt_scope=
 config=${POSTGRES_COMMON_CONFIG_PATH:-/etc/postgresql-common/createcluster.conf}
 config_dir=$(dirname "$config")
 service_policy=${POSTGRES_POLICY_RC_D_PATH:-/usr/sbin/policy-rc.d}
@@ -47,8 +49,28 @@ restore_service_policy() {
 restore_package_guards() {
   restore_service_policy
   restore_createcluster_config
+  if [[ -n $apt_scope ]]; then
+    rm -rf -- "$apt_scope"
+  fi
 }
 trap restore_package_guards EXIT
+
+# The PGDG helper runs its own apt-get update immediately after writing
+# pgdg.sources. Point APT at that exact file and only the runner's Ubuntu
+# sources, preserving both Signed-By declarations and other feeds' indexes.
+apt_scope=$(mktemp -d "$runner_temp/assistant-postgresql-apt.XXXXXX")
+mkdir "$apt_scope/sources.list.d"
+[[ -s $sources/ubuntu.sources ]] || {
+  echo "Missing Ubuntu APT sources" >&2
+  exit 1
+}
+cp "$sources/ubuntu.sources" "$apt_scope/sources.list.d/ubuntu.sources"
+cat > "$apt_scope/apt.conf" <<EOF
+Dir::Etc::sourcelist "$sources/pgdg.sources";
+Dir::Etc::sourceparts "$apt_scope/sources.list.d";
+APT::Get::List-Cleanup "false";
+APT::Update::Error-Mode "any";
+EOF
 
 if [[ $had_config != true ]]; then
   sudo install -d -m 755 "$config_dir"
@@ -69,9 +91,14 @@ policy_touched=true
 printf '#!/bin/sh\nexit 101\n' | sudo tee "$service_policy" >/dev/null
 sudo chmod 755 "$service_policy"
 
-sudo "$repo_setup" -y
-sudo apt-get update -q
-sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -q postgresql-17 postgresql-17-pgvector
+sudo env APT_CONFIG="$apt_scope/apt.conf" "$repo_setup" -y
+[[ -s $sources/pgdg.sources ]] || {
+  echo "Missing PostgreSQL APT sources" >&2
+  exit 1
+}
+sudo env APT_CONFIG="$apt_scope/apt.conf" apt-get update -q
+sudo env APT_CONFIG="$apt_scope/apt.conf" DEBIAN_FRONTEND=noninteractive \
+  apt-get install -y -q postgresql-17 postgresql-17-pgvector
 
 restore_package_guards
 trap - EXIT
