@@ -279,3 +279,5 @@ F6 compares completed local evaluation directories with `pnpm exec tsx scripts/c
 A Weekly Review recovered on the local shipping deadline suppresses a second Morning copy only when the exact saved item and owner receipt match. A Sunday preview preserves the separate ship-day reminder.
 
 In the debug-only G2 preview, a pending withdrawal pauses sample uploads across restarts. The iPhone checks the same operation against the owner, paired publisher, workspace authority and summary category before resuming. The preview remains limited to synthetic data.
+
+A10 verifies the message, matching task receipts and conversation ownership in a single Firestore snapshot. Emulator tests cover a receipt replacement and an insertion between reads.

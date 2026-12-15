@@ -57,8 +57,16 @@ export async function readFirestoreSavedBriefing(
   morningStackCount?: number;
   morningStackActivity?: MorningStackCandidateCounts;
 } | null> {
+  // Receipt identity, uniqueness, and ownership must use the same Firestore snapshot.
+  if (!tx) {
+    return store.db.runTransaction(
+      (readTx) => readFirestoreSavedBriefing(store, agentId, taskId, expectedMessageId, readTx),
+      { readOnly: true },
+    );
+  }
+
   const ref = store.doc('messages', expectedMessageId ?? briefingMessageKey(taskId));
-  const snapshot = await (tx ? tx.get(ref) : ref.get());
+  const snapshot = await tx.get(ref);
   let message = decodeRecord<Records['messages'] | undefined>(snapshot.data());
   if (message && (typeof message.id !== 'string' || documentKey(message.id) !== snapshot.id))
     return null;
@@ -67,7 +75,7 @@ export async function readFirestoreSavedBriefing(
   // An upgrade can leave a randomly keyed copy alongside the canonical receipt.
   // Reject ambiguity inside the publication transaction so a retry cannot post again.
   const query = store.collection('messages').where('taskId', '==', taskId).limit(51);
-  const candidates = await (tx ? tx.get(query) : query.get());
+  const candidates = await tx.get(query);
   if (candidates.size > 50) throw new Error('Too many messages to verify one briefing publication');
   const matching = candidates.docs.flatMap((doc) => {
     const row = decodeRecord<Records['messages']>(doc.data());
@@ -89,7 +97,7 @@ export async function readFirestoreSavedBriefing(
   )
     return null;
   const conversationRef = store.doc('conversations', message.conversationId);
-  const conversation = await (tx ? tx.get(conversationRef) : conversationRef.get());
+  const conversation = await tx.get(conversationRef);
   if (conversation.get('agentId') !== agentId || conversation.get('id') !== message.conversationId)
     return null;
   return {
