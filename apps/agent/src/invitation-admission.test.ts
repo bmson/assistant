@@ -914,8 +914,10 @@ describe('C2 invitation mail admission', () => {
               const saved = store
                 ? (await store.doc('messages', receipt.messageId).get()).data()
                 : (await db.select().from(messages).where(eq(messages.id, receipt.messageId)))[0];
+              if (!saved || !Array.isArray(saved.parts))
+                throw new Error('Missing saved RSVP briefing');
               const sections = (
-                saved?.parts as Array<{
+                saved.parts as Array<{
                   type: string;
                   data?: { sections?: Array<{ title: string; items: unknown[] }> };
                 }>
@@ -1079,10 +1081,20 @@ describe('C2 invitation mail admission', () => {
                 .collection('commitmentDigestMentions')
                 .where('agentId', '==', agentId)
                 .get();
-              expect(delivered.size).toBe(1);
-              const restoredNotice = await destination
-                .doc('messages', delivered.docs[0]!.get('messageId'))
-                .get();
+              const originals = await db
+                .select()
+                .from(commitmentDigestMentions)
+                .where(eq(commitmentDigestMentions.agentId, agentId));
+              expect(originals).toHaveLength(2);
+              const original = originals[0];
+              if (!original) throw new Error('Missing pre-transfer RSVP receipt');
+              expect(delivered.size).toBe(2);
+              for (const row of originals) {
+                expect(row.messageId).toBe(original.messageId);
+                const restoredReceipt = delivered.docs.find((doc) => doc.get('id') === row.id);
+                expect(decodeRecord(restoredReceipt?.data())).toEqual(row);
+              }
+              const restoredNotice = await destination.doc('messages', original.messageId).get();
               expect(restoredNotice.exists).toBe(true);
               expect(
                 (await destination.doc('tasks', restoredNotice.get('taskId')).get()).exists,
