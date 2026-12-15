@@ -28,7 +28,7 @@ overrides:
   glob@14.0.6>minimatch: 11.0.8
   readdir-glob@1.1.3>minimatch: 11.0.8
 
-pnpmfileChecksum: sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
+pnpmfileChecksum: sha256-thJmMmsLrPaW8Ym3lqhuMxl8ujgrR6K2/GflIx3KBR8=
 
 patchedDependencies:
   picomatch@4.0.7:

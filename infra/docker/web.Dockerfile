@@ -3,7 +3,7 @@ WORKDIR /src
 RUN npm install --global corepack@0.36.0 && corepack enable
 
 # Manifests first: dependency layers survive source edits.
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig.base.json ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .pnpmfile.cjs turbo.json tsconfig.base.json ./
 COPY patches ./patches
 COPY packages/config/package.json ./packages/config/
 COPY packages/persistence/package.json ./packages/persistence/
