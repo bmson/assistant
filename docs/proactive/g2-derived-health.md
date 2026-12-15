@@ -8,6 +8,8 @@ The canonical route is `GET /api/mobile/v1/derived-health`. The app sends the cu
 
 Each summary expires 30 × 24 hours after the beginning of its owner-local day. This intentionally bounds late uploads and prevents a replay after deletion from resetting expiry. The read boundary is inclusive and independent of cleanup. The normal maintenance sweep physically removes due values from the bounded owner row or document. The preview exposes the latest retained daily summary only.
 
+The web and iPhone previews also remove each open summary at its own server deadline. Restoring the screen rechecks expiry. A missing or invalid deadline hides that summary while leaving sharing controls and other current summaries available.
+
 ## Export and recovery
 
 | Surface                                               | Behavior                                                                                                                                                                                                        |
