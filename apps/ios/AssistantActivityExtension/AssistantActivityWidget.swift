@@ -23,7 +23,7 @@ struct AssistantActivityWidget: Widget {
                         .padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    Text(context.state.thought.label)
+                    Text(context.state.systemDisplayLabel)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                         .contentTransition(.opacity)
@@ -82,7 +82,7 @@ struct AssistantActivityWidget: Widget {
                 .contentTransition(.symbolEffect(.replace))
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(context.state.thought.label)
+                Text(context.state.systemDisplayLabel)
                     .font(.headline)
                     .foregroundStyle(.white)
                 Text(context.state.systemDisplayDetail)

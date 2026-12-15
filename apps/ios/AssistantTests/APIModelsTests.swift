@@ -4421,6 +4421,58 @@ final class APIModelsTests: XCTestCase {
         XCTAssertEqual(ordinary.systemDisplayDetail, ordinary.detail)
     }
 
+    func testRestoredLiveActivityMasksUntrustedLabelsAndDetailsAcrossTones() throws {
+        let cases: [(AssistantActivityTone, String, String)] = [
+            (.thinking, "Thinking", "Preparing a response"),
+            (.working, "Working", "Working on your request"),
+            (.waiting, "Needs you", "A decision is ready to review"),
+            (.done, "Finished", "Your result is ready"),
+            (.failed, "Task stopped", "Open Assistant for details"),
+        ]
+        for (tone, label, detail) in cases {
+            let restored = try restoreLiveActivity(
+                thought: AssistantThought(label: "Fictional patient and appointment", tone: tone),
+                detail: "Private treatment at Fictional Clinic"
+            )
+            XCTAssertEqual(restored.thought.tone, tone)
+            XCTAssertEqual(restored.systemDisplayLabel, label)
+            XCTAssertEqual(restored.systemDisplayDetail, detail)
+            XCTAssertEqual(restored.pendingCount, 2)
+        }
+    }
+
+    func testRestoredLiveActivityKeepsApprovedCopyAndBoundedStepProgress() throws {
+        let cases: [(AssistantThought, String, String)] = [
+            (.needsYou, "This task needs attention. Open the chat for details.",
+             "This task needs attention. Open the chat for details."),
+            (.backgroundWork, "Continuing in the background", "Continuing in the background"),
+            (.replying, "Step 12", "Step 12"),
+            (.replying, "Step 12 at Fictional Clinic", "Writing a response"),
+            (.replying, "Step 12\n", "Writing a response"),
+            (.replying, "Step 5550199133", "Writing a response"),
+            (.stopped, "Task cancelled; external effects are not reversed",
+             "Task cancelled; external effects are not reversed"),
+            (.stoppedByYou, "Fictional private detail", "You stopped this turn"),
+        ]
+        for (thought, proposed, expected) in cases {
+            let restored = try restoreLiveActivity(thought: thought, detail: proposed)
+            XCTAssertEqual(restored.systemDisplayLabel, thought.label)
+            XCTAssertEqual(restored.systemDisplayDetail, expected)
+        }
+    }
+
+    private func restoreLiveActivity(
+        thought: AssistantThought, detail: String
+    ) throws -> AssistantActivityAttributes.ContentState {
+        let state = AssistantActivityAttributes.ContentState(
+            thought: thought, detail: detail, pendingCount: 2,
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        return try JSONDecoder().decode(
+            AssistantActivityAttributes.ContentState.self, from: JSONEncoder().encode(state)
+        )
+    }
+
     /// The race behind "the Island stays after I approve": a present suspended
     /// mid-way while the dismiss for the decision ran to completion, then
     /// finished and put the Island back.
