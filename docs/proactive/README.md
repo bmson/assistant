@@ -291,3 +291,5 @@ H3 includes Weekly Review school changes and care gaps with saved, visible rows 
 G2 restricts restored Live Activity labels and details to known status copy and bounded step counts. It preserves the pending approval indicator.
 
 D1 gives the next Morning thank-you slot to the confirmed People-note arrival closest to expiry. The following morning can still surface the newer eligible note.
+
+G2 keeps Calendar provider errors out of agenda, booking reconciliation and Pulse logs. The regression supplies a synthetic provider failure and verifies the saved briefing, presentation inputs and diagnostics.
