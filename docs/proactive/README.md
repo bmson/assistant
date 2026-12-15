@@ -269,3 +269,5 @@ On Firestore, Activity counts school closure leads only when the visible schedul
 D7 supports a local field check with `pnpm exec tsx packages/application/scripts/ofx-gateway.ts diagnose FILE`. It prints only a status and missing field names. A positive result establishes field presence alone. Payroll admission still requires the verified source and owner selection.
 
 Household driving excludes private appointments when showing choices and when rechecking an approved plan. A saved destination does not override a later privacy change.
+
+D4 tests the travel conflict at the inclusive morning cutoff with a separate recorded foreground open. The scheduled fallback stays at its configured time. An earlier foreground event must actually occur to claim that delivery.
