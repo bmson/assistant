@@ -6,6 +6,73 @@ import {
   parseCalendarHouseholdItem,
 } from './calendar-household-day.js';
 
+import { type CalendarRosterContact, calendarSourceSubject } from './calendar-subject.js';
+
+describe('household Calendar source attribution', () => {
+  const contacts: CalendarRosterContact[] = [
+    {
+      id: 'short',
+      name: 'Rae',
+      aliases: [],
+      emails: ['rae@example.test'],
+      relationship: '',
+      identityAuthority: 'owner',
+      trust: 'known',
+    },
+    {
+      id: 'long',
+      name: 'Rae Junior',
+      aliases: ['Rae: Junior', 'Rae - Junior'],
+      emails: ['junior@example.test'],
+      relationship: '',
+      identityAuthority: 'owner',
+      trust: 'known',
+    },
+  ];
+  const resolve = (title: string, attendees: string[], optedIn = true) =>
+    calendarSourceSubject({
+      title,
+      attendees,
+      contacts,
+      roles: optedIn ? contacts.map(({ id }) => ({ contactId: id, role: 'child' })) : [],
+      choice: {
+        id: 'family',
+        purpose: 'household',
+        attendeeSubjectIdentities: contacts.map(({ id, emails }) => ({
+          contactId: id,
+          emails: emails ?? [],
+        })),
+      },
+    });
+
+  it.each(['Rae: Junior', 'Rae - Junior'])(
+    'abstains on overlapping eligible title prefixes (%s)',
+    (prefix) => {
+      const title = `${prefix} — rehearsal`;
+      expect(resolve(title, [])).toEqual({ state: 'conflict' });
+      expect(resolve(title, ['rae@example.test'])).toEqual({ state: 'conflict' });
+      expect(resolve(title, ['junior@example.test'])).toEqual({ state: 'conflict' });
+    },
+  );
+
+  it('uses exact, opted-in attendee evidence when the title supplies no claim', () => {
+    expect(resolve('Rehearsal — warm-up', [' JUNIOR@example.test '])).toEqual({
+      state: 'attributed',
+      people: [{ id: 'long', label: 'Rae Junior' }],
+      basis: ['attendee'],
+    });
+    expect(resolve('Rae — rehearsal: warm-up', ['rae@example.test'])).toMatchObject({
+      state: 'attributed',
+      people: [{ id: 'short' }],
+      basis: ['title_prefix', 'attendee'],
+    });
+    expect(resolve('Rehearsal', ['junior+other@example.test'])).toEqual({ state: 'unknown' });
+    expect(resolve('Rae: Junior — rehearsal', ['junior@example.test'], false)).toEqual({
+      state: 'unknown',
+    });
+  });
+});
+
 describe('calendar household day optional payload parsers', () => {
   it('accepts complete versioned day coverage and an exact pair question', () => {
     expect(

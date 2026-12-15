@@ -95,25 +95,31 @@ export function calendarSourceSubject(input: {
       : { state: 'unknown' };
   }
 
-  const prefix = input.title.split(/\s+[–—-]\s+|:\s+/, 2);
-  let title: CalendarSubjectAttribution = { state: 'unknown' };
-  if (prefix.length === 2 && prefix[1]?.trim() && prefix[0]) {
-    const named = (name: string) =>
-      contacts.filter((contact) =>
-        [contact.name, ...(contact.aliases ?? [])].some(
-          (label) => normalized(label) === normalized(name),
-        ),
-      );
-    const exact = named(prefix[0]);
-    const names = exact.length ? [exact] : prefix[0].split(/\s+(?:and|&)\s+/iu).map(named);
+  const named = (name: string) =>
+    contacts.filter((contact) =>
+      [contact.name, ...(contact.aliases ?? [])].some(
+        (label) => normalized(label) === normalized(name),
+      ),
+    );
+  const titleClaims: CalendarSubjectAttribution[] = [];
+  // A separator may be part of a reviewed name or alias. Check every
+  // recognized prefix so a shorter match cannot hide a conflicting identity.
+  for (const { 0: separator, index } of input.title.matchAll(/\s+[–—-]\s+|:\s+/g)) {
+    if (index === undefined) continue;
+    const prefix = input.title.slice(0, index);
+    if (!prefix || !input.title.slice(index + separator.length).trim()) continue;
+    const exact = named(prefix);
+    const names = exact.length ? [exact] : prefix.split(/\s+(?:and|&)\s+/iu).map(named);
     if (
       names.some((matches) => matches.length > 1 && matches.some(({ id }) => household.has(id)))
     ) {
-      title = { state: 'conflict' };
+      titleClaims.push({ state: 'conflict' });
     } else if (names.every((matches) => matches.length === 1)) {
-      title = claim(
-        names.flatMap((matches) => matches.map(({ id }) => id)),
-        'title_prefix',
+      titleClaims.push(
+        claim(
+          names.flatMap((matches) => matches.map(({ id }) => id)),
+          'title_prefix',
+        ),
       );
     }
   }
@@ -141,7 +147,7 @@ export function calendarSourceSubject(input: {
       attendees.push(matches[0].id);
   }
   return combineCalendarSubjectAttributions([
-    title,
+    ...titleClaims,
     claim(attendees, 'attendee'),
     claim(choice.subjectContactIds ?? [], 'calendar'),
   ]);
