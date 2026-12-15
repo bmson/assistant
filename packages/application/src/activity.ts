@@ -26,9 +26,8 @@ export async function recordOwnerForegroundWithRepository(
   agent: { id: string; timezone: string },
   now = new Date(),
 ): Promise<ForegroundActivityResult> {
-  const fired = await maybeFireWakeBrief(repository, agent, now).catch((error) => {
-    console.error('activity: wake brief trigger failed', error);
-    return false;
-  });
+  // A failed lookup or claim is distinct from an intentional, deduplicated
+  // no-op. Let the mobile route report failure so the next open can recover.
+  const fired = await maybeFireWakeBrief(repository, agent, now);
   return { ok: true, wakeBriefFired: fired };
 }

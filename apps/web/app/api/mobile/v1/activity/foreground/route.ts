@@ -37,9 +37,12 @@ export async function POST(request: Request): Promise<Response> {
     const persistence = createFirestoreSettingsPersistence(store, config.FIRESTORE_AGENT_ID);
     const owner = await persistence.settings.getOwner();
     if (!owner) throw new Error('Configured foreground activity owner is missing');
-    const result = await recordOwnerForegroundWithRepository(persistence.schedules, owner);
+    const result = await recordOwnerForegroundWithRepository(persistence.schedules, owner).catch(
+      () => null,
+    );
     await assertOwner();
     await assertPrivacyErasureFenceUnchanged(store, config.FIRESTORE_AGENT_ID, fence);
+    if (!result) return mobileJson({ error: 'Morning schedule unavailable.' }, { status: 503 });
     return mobileJson(result);
   } catch (error) {
     return mobileJson(

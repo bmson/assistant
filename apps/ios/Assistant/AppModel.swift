@@ -1810,10 +1810,20 @@ final class AppModel {
     /// so rapid background/foreground flips stay one cheap POST; the real
     /// dedupe (once per morning) lives server-side.
     func reportForegroundActivity() async {
-        guard bootstrap != nil else { return }
-        if let last = lastForegroundReportAt, Date().timeIntervalSince(last) < 30 * 60 { return }
-        lastForegroundReportAt = Date()
-        try? await client?.postForegroundActivity()
+        guard !Task.isCancelled, bootstrap != nil, let client else { return }
+        let attempt = Date()
+        if let last = lastForegroundReportAt, attempt.timeIntervalSince(last) < 30 * 60 { return }
+        let version = connectionVersion
+        // Reserve the window while the POST is pending. A failed report can
+        // try again on the next foreground, without replaying this request.
+        lastForegroundReportAt = attempt
+        do {
+            try await client.postForegroundActivity()
+        } catch {
+            guard connectionIdentityIsCurrent(client, version: version),
+                  lastForegroundReportAt == attempt else { return }
+            lastForegroundReportAt = nil
+        }
     }
 
     /// Sends the phone's current position (and clock zone) to the owner's own
