@@ -82,6 +82,7 @@ import {
   securityIncidentIdentity,
   securityIncidentMailboxHash,
   sentReplyResolution,
+  settledReplyCandidate,
   settledReplyNotice,
   vehicleServiceFromMail,
 } from '@assistant/persistence';
@@ -300,12 +301,28 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       )
         return false;
       const now = this.store.now();
+      let closureActivityHold:
+        | { groupKey: string; observedAt: Date; generation: string | null }
+        | undefined;
       if (input.closureNoticeSentAt) {
         const prefs = await tx.get(this.store.doc('notificationPrefs', agentId));
-        const enabled =
-          (!prefs.exists || prefs.get('agentId') === agentId) &&
-          !isPulseKindDisabled('commitment-closed', false, prefs.get('disabledPulseKinds'));
-        const notice = settledReplyNotice(input, now, enabled);
+        const preferenceOwned = !prefs.exists || prefs.get('agentId') === agentId;
+        const disabled =
+          preferenceOwned &&
+          isPulseKindDisabled('commitment-closed', false, prefs.get('disabledPulseKinds'));
+        const notice = preferenceOwned && !disabled ? settledReplyNotice(input, now, true) : null;
+        const held = disabled ? settledReplyCandidate(input, now, false) : null;
+        if (held && !held.score) {
+          const group = await tx.get(
+            this.store.doc('commitmentDigestMentions', momentReceiptId(agentId, held.key)),
+          );
+          if (!group.exists)
+            closureActivityHold = {
+              groupKey: held.key,
+              observedAt: now,
+              generation: input.expectedPrivacyGeneration,
+            };
+        }
         if (notice) {
           const group = await tx.get(
             this.store.doc('commitmentDigestMentions', momentReceiptId(agentId, notice.key)),
@@ -324,9 +341,10 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
               now,
             });
           }
-          for (const momentKey of group.exists
+          const deliveredKeys = group.exists
             ? [notice.receiptKey]
-            : [notice.key, notice.receiptKey]) {
+            : [notice.key, notice.receiptKey];
+          for (const momentKey of deliveredKeys) {
             const id = momentReceiptId(agentId, momentKey);
             tx.create(
               this.store.doc('commitmentDigestMentions', id),
@@ -336,6 +354,9 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
                 momentKey,
                 messageId: notice.messageId,
                 deliveredAt: now,
+                ...(momentKey === notice.key
+                  ? { closureActivityGeneration: input.expectedPrivacyGeneration }
+                  : {}),
               }),
             );
           }
@@ -343,7 +364,10 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       }
       tx.update(
         this.store.doc('commitments', commitmentId),
-        encodeRecord(sentReplyResolution(input, now)),
+        encodeRecord({
+          ...sentReplyResolution(input, now),
+          ...(closureActivityHold ? { closureActivityHold } : {}),
+        }),
       );
       return true;
     });

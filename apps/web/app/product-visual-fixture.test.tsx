@@ -1345,7 +1345,7 @@ async function renderActivityPage() {
   return new Response(stream).text();
 }
 
-it('shows verified Sunday renewal capacity holds in Activity', async () => {
+it('shows verified grouped closure and weekly capacity holds in Activity', async () => {
   state.firestore = true;
   state.path = '/tasks';
   const { getActivityProactivePublications } = await import('@/lib/task-activity');
@@ -1355,6 +1355,7 @@ it('shows verified Sunday renewal capacity holds in Activity', async () => {
     pulsePhoneOutcomes: null,
     morningPhoneOutcomes: null,
     weeklyRenewalCandidates: { produced: 8, capacityHeld: 1 },
+    commitmentClosureCandidates: { produced: 2, held: 1, unresolved: 0 },
     weekdayRenewalCandidates: { produced: 8, capacityHeld: 1 },
     weeklyBirthdayShippingCandidates: { produced: 7, capacityHeld: 1 },
     weeklyOnCallCandidates: { produced: 8, capacityHeld: 3 },
@@ -1370,6 +1371,9 @@ it('shows verified Sunday renewal capacity holds in Activity', async () => {
     },
   });
   const html = await renderActivityPage();
+  expect(html.replace(/<!-- -->/g, '').replace(/\s+/g, ' ')).toContain(
+    '2 reply groups produced · 1 held (kind turned off)',
+  );
   expect(html.replace(/<!-- -->/g, '')).toContain(
     'School closures · 5 produced · 3 saved · 2 held (shared weekly limit)',
   );
@@ -1411,6 +1415,7 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
     weeklyOnCallCandidates: null,
     weeklySchoolCandidates: null,
     weeklyReconnectCandidates: null,
+    commitmentClosureCandidates: null,
   });
   const html = await renderActivityPage();
   expect(html).not.toContain('Sunday renewal candidates');

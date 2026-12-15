@@ -166,6 +166,7 @@ export default async function TasksPage({
     showFirestoreActivity ? getActivityWatchTelemetry(now) : null,
   ]);
   const pulseDeliveries = proactivePublications?.deliveries ?? null;
+  const closureCandidates = proactivePublications?.commitmentClosureCandidates;
   const weeklyRenewalCandidates = proactivePublications?.weeklyRenewalCandidates;
   const weekdayRenewalCandidates = proactivePublications?.weekdayRenewalCandidates;
   const weeklyBirthdayShippingCandidates = proactivePublications?.weeklyBirthdayShippingCandidates;
@@ -374,6 +375,26 @@ export default async function TasksPage({
               </p>
             )}
           </section>
+          {showFirestoreActivity ? (
+            <section
+              aria-labelledby="closure-candidates"
+              className="mt-4 border-t border-edge pt-4"
+            >
+              <h3 id="closure-candidates" className="font-semibold text-strong">
+                Completed email follow-up candidates
+              </h3>
+              {closureCandidates?.produced != null ? (
+                <p className="mt-1 text-sm text-strong">
+                  {closureCandidates.produced} reply groups produced · {closureCandidates.held} held
+                  (kind turned off)
+                </p>
+              ) : (
+                <p className="mt-1 text-sm text-muted">
+                  No complete follow-up candidate counts in the last 24 hours.
+                </p>
+              )}
+            </section>
+          ) : null}
           {showFirestoreActivity ? (
             <section
               aria-labelledby="weekly-renewal-candidates"
