@@ -660,6 +660,43 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       });
       expect(deletedStaleTick).toEqual([]);
       expect(await schedules.setOwnerEnabled(agentId, libraryRow.id, true)).toBe(false);
+      const beforeActiveDelete = await read();
+      const activeId = (otherLibrary.ledger[0]?.result as { scheduleId?: string })?.scheduleId;
+      const active = beforeActiveDelete.find((row) => row.id === activeId);
+      if (!active?.enabled || !active.nextRunAt)
+        throw new Error('Expected an active digest to delete');
+      const directDelete = await turn('Delete the library hours digest.', manage, true);
+      expect(directDelete.ledger).toHaveLength(1);
+      expect(directDelete.ledger[0]?.result).toMatchObject({
+        status: 'deleted',
+        scheduleId: active.id,
+        enabled: false,
+        nextRunAt: null,
+      });
+      expect(directDelete.published).toContain('Deleted the');
+      expect(directDelete.published).toContain(active.id);
+      expect(directDelete.replyCount).toBe(1);
+      const activeDeletedRow = await schedules.getByName(agentId, active.name);
+      expect(activeDeletedRow).toMatchObject({
+        id: active.id,
+        enabled: false,
+        nextRunAt: null,
+        taskTemplate: { digestLifecycle: 'deleted' },
+      });
+      const afterActiveDelete = await turn('Which recurring digests are scheduled?', digestList);
+      expect(afterActiveDelete.conversationId).not.toBe(directDelete.conversationId);
+      expect(afterActiveDelete.ledger[0]?.result).toMatchObject({
+        digests: [expect.objectContaining({ topic: 'Museum exhibits', enabled: true })],
+      });
+      expect(afterActiveDelete.published).not.toContain(active.id);
+      expect((await read()).filter((row) => row.id !== active.id)).toEqual(
+        beforeActiveDelete.filter((row) => row.id !== active.id),
+      );
+      const activeDeletedStaleTick = await runScheduleBatch(withDue([active]), timezone, {
+        now: active.nextRunAt,
+      });
+      expect(activeDeletedStaleTick).toEqual([]);
+
       console.log(
         'F2_DIGEST_EVIDENCE',
         JSON.stringify({
@@ -696,6 +733,11 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           afterDelete,
           deletedTick,
           deletedStaleTick,
+          active,
+          directDelete,
+          activeDeletedRow,
+          afterActiveDelete,
+          activeDeletedStaleTick,
         }),
       );
     } finally {
