@@ -64,6 +64,7 @@ import { readFirestoreProactivePublicationEvidence } from '@/lib/proactive-publi
 import {
   getAgentIdentity,
   getFirestoreInstallationStore,
+  getRelationshipCadence,
   getTaskDiscoveryPorts,
 } from '@/lib/server';
 
@@ -234,7 +235,9 @@ export async function getActivityProactivePublications(asOf: Date) {
     const [claims, evidence, reconnect, monthlyRenewals] = await Promise.allSettled([
       firestoreSavedPulseDeliveryClaims(store)(id, asOf),
       readFirestoreProactivePublicationEvidence(store, id, asOf, 'activity'),
-      readFirestoreWeeklyReconnectCandidates(store, id, asOf),
+      getRelationshipCadence(id)
+        .then((repository) => repository.readWeeklyActivity(asOf))
+        .catch(() => readFirestoreWeeklyReconnectCandidates(store, id, asOf)),
       readFirestoreMonthlyRenewalActivity(store, id, asOf),
     ]);
     const monthlyRenewalCandidates =

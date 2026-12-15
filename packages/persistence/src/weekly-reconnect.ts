@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { ownerLocalDay } from './nudge-policy.js';
 import type { Records } from './records.js';
@@ -51,12 +52,50 @@ export const weeklyReconnectState = z.object({
         })
         .optional()
         .catch(undefined),
+      noModelDispatch: z
+        .strictObject({
+          taskId: z.string().min(1),
+          digest: z.string().regex(/^[a-f0-9]{64}$/u),
+        })
+        .optional()
+        .catch(undefined),
     })
     .nullable(),
 });
 
 export type WeeklyReconnectState = z.infer<typeof weeklyReconnectState>;
 export type WeeklyReconnectSuggestion = z.infer<typeof suggestion>;
+
+/** Bind the scheduled writer to the immutable saved slice. Owner decisions may change later. */
+export function weeklyReconnectPublicationDigest(
+  agentId: string,
+  consentVersion: number,
+  taskId: string,
+  batch: NonNullable<WeeklyReconnectState['batch']>,
+) {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        agentId,
+        consentVersion,
+        taskId,
+        batch.week,
+        batch.occurrenceId,
+        batch.asOf,
+        [batch.coverage.email, batch.coverage.calendar, batch.coverage.message],
+        batch.suggestions.map((row) => [
+          row.personId,
+          row.elapsedDays,
+          row.reconnectEveryDays,
+          row.sourceRef,
+          row.sourceKind ?? 'email',
+          row.occurredAt,
+          row.ownerReported ?? false,
+        ]),
+      ]),
+    )
+    .digest('hex');
+}
 /** Latest saved batch state only. Accept and Never have no action timestamp. */
 export function weeklyReconnectDispositionCounts(
   batch: NonNullable<WeeklyReconnectState['batch']>,
@@ -111,6 +150,7 @@ export type WeeklyReconnectOccurrence = {
   scheduleId: string;
   occurrenceId: string;
   dueAt: Date;
+  taskId?: string;
 };
 
 export interface WeeklyReconnectRepository {

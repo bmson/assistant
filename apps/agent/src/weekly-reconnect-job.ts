@@ -63,6 +63,9 @@ export async function weeklyReconnectJob(
           calendarEnabled,
           textSource,
         );
-  const result = await repository.produce({ scheduleId, occurrenceId, dueAt }, now);
+  const result = await repository.produce(
+    { scheduleId, occurrenceId, dueAt, taskId: task.id },
+    now,
+  );
   return { done: true, summary: `Weekly reconnect ${result}` };
 }
