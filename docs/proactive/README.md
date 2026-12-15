@@ -283,3 +283,5 @@ In the debug-only G2 preview, a pending withdrawal pauses sample uploads across 
 A10 verifies the message, matching task receipts and conversation ownership in a single Firestore snapshot. Emulator tests cover a receipt replacement and an insertion between reads.
 
 E8 keeps restored reply-unavailable detail private on the lock screen and expanded Dynamic Island. The extension chooses fixed copy even if an older payload contains free text.
+
+H2 counts a repeated renewal audit observation once. Equally recent conflicting revisions, orphan rollbacks and receipts from other attempts stay unresolved.
