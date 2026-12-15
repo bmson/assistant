@@ -100,7 +100,8 @@ export function rankedMorningStack(message: RankedMorningMessage) {
   const { cards, timeZone, sections } = stack;
   const envelope = morningSourceRatingEnvelope(message.parts, message.taskId);
   const birthdays = markedMorningRows(envelope).filter(
-    ({ kind }) => kind === 'gift-ship-by' || kind === 'occasion-lead',
+    // Ranked cards are already counted below from their own mention.
+    ({ kind, standalone }) => !standalone && (kind === 'gift-ship-by' || kind === 'occasion-lead'),
   );
   // Only the saved shape supplies a delivery candidate. The receipt must
   // independently bind it to this exact scheduled publication below.
