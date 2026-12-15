@@ -1024,7 +1024,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 ({ taskId }) => taskId === first.task.id,
               );
               const claims = (await readClaims(agentId, asOf)).filter(
-                ({ momentKey }) => momentKey === firstKey,
+                ({ momentKey }) => momentKey === firstKey || momentKey === invoiceKey,
               );
               return {
                 publications,
@@ -1038,14 +1038,66 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               momentKey: firstKey,
               hasSavedNotice: true,
             });
+            expect(claims).toContainEqual({
+              kind: 'bill-due',
+              momentKey: invoiceKey,
+              hasSavedNotice: true,
+            });
             expect(publications).toHaveLength(1);
-            expect(publications[0]?.rankedCommitmentKeys).toEqual([firstKey]);
+            expect(publications[0]?.verifiedMorningKeys?.slice().sort()).toEqual(
+              [invoiceKey, firstKey].sort(),
+            );
+            expect(costs.briefing.saved).toBe(1);
+            expect(costs.byKind).toContainEqual({
+              label: 'Bills due',
+              saved: 1,
+              shared: 1,
+              unknown: 0,
+            });
             expect(costs.sharedWithoutDispatch).toEqual([]);
             const message = store.doc('messages', first.receipt.messageId);
             const parts = await partsFor(first.receipt.messageId);
             if (!Array.isArray(parts)) throw new Error('Missing ranked commitment parts');
             const part = parts.find((part) => part?.data?.id === morningPart?.id);
             if (!part) throw new Error('Missing ranked commitment');
+            const invoicePart = parts.find((part) => part?.data?.id === invoiceKey);
+            if (!invoicePart) throw new Error('Missing ranked invoice');
+            const invoiceRow = (
+              await store.collection('proactiveMoments').where('momentKey', '==', invoiceKey).get()
+            ).docs[0];
+            if (!invoiceRow) throw new Error('Missing invoice delivery evidence');
+            const savedInvoice = invoiceRow.data();
+            const invoiceTime = decodeRecord<Records['proactiveMoments']>(savedInvoice).deliveredAt;
+            if (!invoiceTime) throw new Error('Missing invoice delivery time');
+            const expectUnverifiedInvoice = async () => {
+              const current = await report();
+              expect(current.publications[0]?.verifiedMorningKeys).toEqual([firstKey]);
+              // Even an independent read that still sees the original delivery cannot
+              // attribute its cost from the raw bill ID on an unverified publication.
+              expect(
+                proactivePublishingCostsView(claims, current.publications).byKind,
+              ).toContainEqual({
+                label: 'Bills due',
+                saved: 1,
+                shared: 0,
+                unknown: 1,
+              });
+            };
+            try {
+              await invoiceRow.ref.delete();
+              await expectUnverifiedInvoice();
+              await invoiceRow.ref.set({
+                ...savedInvoice,
+                deliveredAt: new Date(+invoiceTime - 1),
+              });
+              await expectUnverifiedInvoice();
+              await invoiceRow.ref.set(savedInvoice);
+              await message.update(encodeRecord({ parts: [...parts, invoicePart] }));
+              await expectUnverifiedInvoice();
+            } finally {
+              await invoiceRow.ref.set(savedInvoice);
+              await message.update(encodeRecord({ parts }));
+            }
             const ref = (
               await store.collection('proactiveMoments').where('momentKey', '==', firstKey).get()
             ).docs[0]?.ref;
@@ -1053,10 +1105,10 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             if (!ref || !deliveredAt) throw new Error('Missing exact delivery time');
             try {
               await ref.update({ deliveredAt: new Date(+deliveredAt + 1) });
-              expect((await report()).publications[0]?.rankedCommitmentKeys).toBeUndefined();
+              expect((await report()).publications[0]?.verifiedMorningKeys).toEqual([invoiceKey]);
               await ref.update({ deliveredAt });
               await message.update(encodeRecord({ parts: [...parts, part] }));
-              expect((await report()).publications[0]?.rankedCommitmentKeys).toBeUndefined();
+              expect((await report()).publications[0]?.verifiedMorningKeys).toEqual([invoiceKey]);
               await message.update(
                 encodeRecord({
                   parts: parts.map((p) =>
@@ -1064,7 +1116,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                   ),
                 }),
               );
-              expect((await report()).publications[0]?.rankedCommitmentKeys).toBeUndefined();
+              expect((await report()).publications[0]?.verifiedMorningKeys).toEqual([invoiceKey]);
               await message.update(encodeRecord({ parts, hiddenAt: clock }));
               expect((await report()).publications).toEqual([]);
             } finally {
@@ -1109,13 +1161,43 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             const publications = await read(agentId, new Date(+clock + 1));
             expect(publications.some((row) => row.taskId === first.task.id)).toBe(false);
             const prior = await read(agentId, clock);
-            expect(prior.find((row) => row.taskId === first.task.id)?.rankedCommitmentKeys).toEqual(
-              [firstKey],
-            );
+            expect(
+              prior
+                .find((row) => row.taskId === first.task.id)
+                ?.verifiedMorningKeys?.slice()
+                .sort(),
+            ).toEqual([invoiceKey, firstKey].sort());
             expect(prior.some((row) => row.taskId === next.task.id)).toBe(false);
             expect(
-              publications.find((row) => row.taskId === next.task.id)?.rankedCommitmentKeys,
+              publications.find((row) => row.taskId === next.task.id)?.verifiedMorningKeys,
             ).toEqual([nextKey]);
+
+            // Copy the original invoice into a different, otherwise valid ranked stack.
+            // Its earlier delivery receipt cannot make it a child of this new briefing.
+            const original = await partsFor(first.receipt.messageId);
+            const copy =
+              Array.isArray(original) && original.find((p) => p?.data?.id === invoiceKey);
+            const parts = await partsFor(next.receipt.messageId);
+            const stack = savedMorningStackParts(parts, next.task.id);
+            if (!copy || !Array.isArray(parts) || !stack)
+              throw new Error('Missing ranked fixtures');
+            const message = store.doc('messages', next.receipt.messageId);
+            const copied = parts.slice();
+            const envelope = copied[stack.firstCardIndex - 1];
+            copied[stack.firstCardIndex - 1] = {
+              ...envelope,
+              data: { ...envelope.data, morningStackCount: stack.cards.length + 1 },
+            };
+            copied.splice(stack.firstCardIndex, 0, copy);
+            try {
+              await message.update(encodeRecord({ parts: copied }));
+              const current = (await read(agentId, new Date(+clock + 1))).find(
+                (row) => row.taskId === next.task.id,
+              );
+              expect(current?.verifiedMorningKeys).toEqual([nextKey]);
+            } finally {
+              await message.update(encodeRecord({ parts }));
+            }
           }
           console.log(
             'D14_SHARED_MORNING_READBACK',
