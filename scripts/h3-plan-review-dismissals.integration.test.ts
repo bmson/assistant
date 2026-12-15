@@ -640,6 +640,7 @@ async function dismissInChat(input: {
               .allTextContents(),
           )
           .toEqual(['1', '1', '0', '0', '$0.000000']);
+        // The combined Costs page includes one Morning commitment and one Pulse commitment.
         await expect
           .poll(() =>
             cost
@@ -648,7 +649,7 @@ async function dismissInChat(input: {
               .getByRole('cell')
               .allTextContents(),
           )
-          .toEqual(['1', '0', '1', '0', '—']);
+          .toEqual(['2', '0', '2', '0', '—']);
         await expect
           .poll(() =>
             cost
