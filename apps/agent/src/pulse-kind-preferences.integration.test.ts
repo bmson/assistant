@@ -313,6 +313,7 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
                 key: expect.stringMatching(/^[0-9a-f]{64}$/u),
                 kind: 'calendar-cancelled',
                 hold: expectedHold,
+                ...(expectedHold === null ? { outcome: 'saved' } : {}),
               },
               ...(stage.name === 'in-flight-off'
                 ? [
@@ -320,6 +321,7 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
                       key: expect.stringMatching(/^[0-9a-f]{64}$/u),
                       kind: 'commitment-due',
                       hold: null,
+                      outcome: 'saved',
                     },
                   ]
                 : []),
@@ -760,17 +762,34 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           version: 1,
           recordedAt: firstDay,
           candidates: expect.arrayContaining([
-            { kind: 'bill-due', key: momentReceiptId(agentId, first.billKey), hold: null },
+            {
+              kind: 'bill-due',
+              key: momentReceiptId(agentId, first.billKey),
+              hold: null,
+              outcome: 'saved',
+            },
             {
               kind: 'practice-change',
               key: momentReceiptId(agentId, first.practiceKey),
-              hold: 'another-pulse-card',
+              // Admission stops at the bill. The later candidate has no hold decision yet.
+              hold: null,
+              outcome: 'unresolved',
             },
           ]),
         },
       ]);
-      const practice = await run(new Date('2026-11-19T23:35:00Z'), 'practice-change');
+      const practiceAt = new Date('2026-11-19T23:35:00Z');
+      const practice = await run(practiceAt, 'practice-change');
       expectSaved(practice, first.practiceKey);
+      const nextRun = await readFirestorePulseActivity(f.store, agentId, new Date(+practiceAt + 1));
+      expect(
+        nextRun.find(({ recordedAt }) => +recordedAt === +practiceAt)?.candidates,
+      ).toContainEqual({
+        kind: 'practice-change',
+        key: momentReceiptId(agentId, first.practiceKey),
+        hold: null,
+        outcome: 'saved',
+      });
       const repeat = await run(new Date('2026-11-20T00:40:00Z'), 'kind-disabled');
       expect(repeat.notices).toEqual([]);
       expect(await f.readNotices(bill.taskId)).toEqual(bill.notices);
