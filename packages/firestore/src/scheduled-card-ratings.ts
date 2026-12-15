@@ -44,6 +44,7 @@ import { resolveFirestoreMorningCalendarChanges } from './morning-calendar-chang
 import {
   birthdayRowRevision,
   liveMorningSourceRatingKeys,
+  MAX_MORNING_SOURCE_RATING_IDS,
   type MorningSourceRatingProof,
   morningSourceRatingEnvelope,
   savedMorningSourceRatingRows,
@@ -133,6 +134,7 @@ export function prepareScheduledCardRatings(
   const sourceMarkers = new Set<number>();
   const embeddedSourceIds: string[] = [];
   const sources = (sourceEnvelope?.rows ?? []).flatMap(({ cardId, kind, standalone, row }) => {
+    if (!standalone && embeddedSourceIds.length >= MAX_MORNING_SOURCE_RATING_IDS) return [];
     let proof = sourceProofs?.get(cardId);
     if (proof?.kind !== kind) return [];
     if (proof.kind === 'gift-ship-by' || proof.kind === 'occasion-lead') {
