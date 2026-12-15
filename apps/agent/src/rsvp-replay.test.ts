@@ -1106,6 +1106,39 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect(inertDispatcher).not.toHaveBeenCalled();
           expect(phone).not.toHaveBeenCalled();
 
+          // A saved action is still visible in history after its response window closes.
+          // Its on-open availability must agree with the draft and request checks.
+          const expiringScope = {
+            conversationId: delivery.conversationId,
+            messageId: delivery.id,
+            signalId: current.id,
+          };
+          const restoreClock = now;
+          try {
+            setClock(new Date('2026-12-02T07:59:59.000Z'));
+            expect(await readInvitationRsvp(restarted, ownerId, expiringScope)).toMatchObject({
+              status: 'available',
+            });
+            setClock(new Date('2026-12-02T08:00:00.000Z'));
+            const expired = { scope: expiringScope, choice: 'accepted' } as const;
+            expect(await currentInvitationRsvpDraft(restarted, ownerId, expired, now)).toBeNull();
+            expect(await readInvitationRsvp(restarted, ownerId, expiringScope)).toMatchObject({
+              status: 'unavailable',
+            });
+            expect(await requestInvitationRsvp(restarted, ownerId, expired, now)).toMatchObject({
+              status: 'unavailable',
+            });
+            expect(
+              await restarted.tasks.findOwnerTaskByExternalEvent?.(
+                ownerId,
+                invitationRsvpEventId(ownerId, expiringScope),
+              ),
+            ).toBeNull();
+            expect(outbound).not.toHaveBeenCalled();
+          } finally {
+            setClock(restoreClock);
+          }
+
           // The action worker has one mail registry and no Calendar credentials or tools.
           const registry = new ToolRegistry();
           const reconciled = vi.fn((input: Parameters<typeof checkCurrentInvitationResponse>[1]) =>
