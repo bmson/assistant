@@ -387,16 +387,19 @@ final class FixtureTransport: URLProtocol, @unchecked Sendable {
             sharingReads += 1
             let off = ["state": "off"]
             let unavailable = ["state": "unavailable"]
+            let coverage = ["state": "busy", "calendar": "Care rota"]
             let status: [String: Any]
             switch sharingReads {
             case 1:
                 status = [
                     "state": "busy", "calendar": "School runs",
                     "agenda": ["state": "titles", "calendar": "Weekend plans"], "briefing": off,
+                    "coverage": coverage,
                 ]
-            case 2: status = ["state": "busy", "calendar": "School runs", "agenda": off, "briefing": off]
+            case 2:
+                status = ["state": "busy", "calendar": "School runs", "agenda": off, "briefing": off, "coverage": coverage]
             case 3: status = unavailable
-            default: status = ["state": "off", "agenda": off, "briefing": off]
+            default: status = ["state": "off", "agenda": off, "briefing": off, "coverage": off]
             }
             return try? JSONSerialization.data(withJSONObject: ["participantSharing": status])
         }

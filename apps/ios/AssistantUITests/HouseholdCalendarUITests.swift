@@ -143,8 +143,11 @@ final class HouseholdCalendarUITests: XCTestCase {
         household.tap()
         let settings = app.staticTexts["School runs · Busy times only"]
         let agenda = app.staticTexts["Weekend plans · Titles and times"]
+        let coverage = app.staticTexts["Care rota · Busy times only"]
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         XCTAssertTrue(agenda.exists)
+        XCTAssertTrue(app.staticTexts["Caregiver coverage"].exists)
+        XCTAssertTrue(coverage.exists)
         XCTAssertTrue(app.staticTexts["Off"].exists)
 
         let schoolPicker = app.buttons["household-calendar-source-school"]
@@ -159,12 +162,14 @@ final class HouseholdCalendarUITests: XCTestCase {
         reveal(settings, upwards: false)
         expectOffCount(2)
         XCTAssertFalse(agenda.exists)
+        XCTAssertTrue(coverage.exists)
         reveal(save)
         XCTAssertTrue(save.isEnabled, "Refreshing permissions must preserve pending picker edits")
 
         returnToPicker()
         reveal(app.staticTexts["Couldn’t check sharing"], upwards: false)
         XCTAssertFalse(settings.exists)
+        XCTAssertFalse(coverage.exists)
         reveal(save)
         XCTAssertTrue(save.isEnabled)
         save.tap()
@@ -180,7 +185,8 @@ final class HouseholdCalendarUITests: XCTestCase {
         reveal(household)
         household.tap()
         reveal(app.staticTexts["Off"].firstMatch)
-        expectOffCount(3)
+        expectOffCount(4)
+        XCTAssertFalse(coverage.exists)
         reveal(remaining)
         XCTAssertEqual(remaining.label, "2 calendars still need a choice")
         XCTAssertEqual(app.staticTexts["fixture.transport.violations"].label, "0")

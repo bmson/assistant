@@ -682,6 +682,7 @@ describe.each(drivers)('G4 household Calendar on %s', (driver) => {
         calendar: 'Owned calendar',
         agenda: { state: 'titles', calendar: 'Weekend plans' },
         briefing: { state: 'off', calendar: null },
+        coverage: { state: 'off', calendar: null },
       });
       sourceReads.length = 0;
       expect(await service().preview()).toEqual({ visibility: 'busy', rows: [interval] });
@@ -920,6 +921,13 @@ describe.each(drivers)('G4 household Calendar on %s', (driver) => {
         'Caregiver coverage · Weekend plans · Busy times only',
       );
       expect(await ownerPanel()).toContain('Weekend plans · Busy times only');
+      expect(await sharing()).toEqual({
+        state: 'titles',
+        calendar: 'Owned calendar',
+        agenda: { state: 'busy', calendar: 'Owned calendar' },
+        briefing: { state: 'titles', calendar: 'Owned calendar' },
+        coverage: { state: 'busy', calendar: 'Weekend plans' },
+      });
 
       const agenda = await service().consumerLink('agenda', upcoming);
       const briefing = await service().consumerLink('briefing', upcoming);
@@ -1185,6 +1193,10 @@ describe.each(drivers)('G4 household Calendar on %s', (driver) => {
       expect(await service().consumerLink('briefing', upcoming)).toBeTruthy();
       expect(await settings(session)).toContain('Caregiver coverage · Off');
       expect(await service().ownerSettings()).toMatchObject({ coverage: null });
+      expect(await sharing()).toMatchObject({
+        briefing: { state: 'titles', calendar: 'Owned calendar' },
+        coverage: { state: 'off', calendar: null },
+      });
       expect(await ownerPanel()).toMatch(/Caregiver coverage ·\s*(?:<!-- -->)?Off/);
       expect(ownerReads).toEqual([]);
       expect(calls).toEqual([]);

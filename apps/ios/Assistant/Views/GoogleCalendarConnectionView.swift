@@ -209,11 +209,13 @@ private struct GoogleHouseholdCalendarView: View {
                             LabeledContent("Scheduled briefing", value: briefing.readback)
                                 .accessibilityIdentifier("household-participant-sharing-briefing")
                         }
+                        LabeledContent("Caregiver coverage", value: sharing.coverageReadback)
+                            .accessibilityIdentifier("household-participant-sharing-coverage")
                     }
                     if let url = model.googleCalendarRequestContext()?.client.householdCalendarSharingSettingsURL {
                         Link("Manage sharing in web Settings", destination: url)
                     }
-                    Text("Only the adult who owns the calendar can choose what to share. Their choices apply separately to Settings preview, Agenda and Scheduled briefing.")
+                    Text("Only the adult who owns the calendar can choose what to share for each use. Caregiver coverage can share busy times only.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
             }
