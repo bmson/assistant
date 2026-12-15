@@ -255,15 +255,10 @@ function classification(entry: Entry, selection: Selection): PayrollTransaction[
   return 'other';
 }
 
-/** Build latest receipts from bank FITID lineages. Keep prior files through the receipt retention window. */
-export function ofxImportRequests(
-  files: Iterable<string>,
-  selection: Selection,
-  signingKey: KeyObject,
-  audience: string,
-  now: Date,
-) {
-  const grant = ofxGrant(selection, signingKey);
+// Resolve every correction before reporting a match or signing anything.
+// This also checks unrelated rows for an unsupported or incomplete history.
+function currentOfxEntries(files: Iterable<string>, selection: Selection, now: Date) {
+  if (!Number.isFinite(now.getTime())) throw new OfxInputError('Invalid observation time.');
   const entries = new Map<string, Entry>();
   const replacements = new Map<string, Entry>();
   for (const xml of files) {
@@ -284,7 +279,7 @@ export function ofxImportRequests(
   }
 
   const seen = new Set<string>();
-  const receipts = [];
+  const resolved = [];
   for (const root of entries.values()) {
     if (root.corrects) continue;
     seen.add(root.id);
@@ -293,8 +288,8 @@ export function ofxImportRequests(
       return (
         kind === 'payroll' ||
         (kind === 'purchase' &&
-          grant.chargeReview &&
-          -row.amountMinor > grant.chargeReview.thresholdMinor)
+          selection.usdChargeThresholdMinor !== undefined &&
+          -row.amountMinor > selection.usdChargeThresholdMinor)
       );
     };
     let current = root;
@@ -315,6 +310,43 @@ export function ofxImportRequests(
     }
     const age = now.getTime() - latestPosting;
     if (!relevant || age > (revision === 1 ? 7 : 90) * day) continue;
+    resolved.push({ root, current, revision, withdrawn });
+  }
+  if (seen.size !== entries.size)
+    throw new OfxInputError('OFX correction history is missing or cyclic.');
+  return resolved;
+}
+
+/** Check only the supplied exports and selection. No grant, signature or account access. */
+export function diagnoseOfxPayrollSelection(
+  files: Iterable<string>,
+  selection: Selection,
+  now: Date,
+) {
+  try {
+    const resolved = currentOfxEntries(files, selection, now);
+    const matched = resolved.some(
+      ({ current, withdrawn }) =>
+        !withdrawn &&
+        classification(current, selection) === 'payroll' &&
+        Date.parse(current.postedAt) >= now.getTime() - 7 * day,
+    );
+    return { status: matched ? 'payroll-match' : 'no-current-match' } as const;
+  } catch {
+    return { status: 'unsupported-statement' } as const;
+  }
+}
+
+/** Build latest receipts from bank FITID lineages. Keep prior files through the receipt retention window. */
+export function ofxImportRequests(
+  files: Iterable<string>,
+  selection: Selection,
+  signingKey: KeyObject,
+  audience: string,
+  now: Date,
+) {
+  const grant = ofxGrant(selection, signingKey);
+  return currentOfxEntries(files, selection, now).map(({ root, current, revision, withdrawn }) => {
     const kind = classification(current, selection);
     const row: PayrollTransaction = {
       version: 1,
@@ -333,15 +365,12 @@ export function ofxImportRequests(
       postedAt: current.postedAt,
     };
     const bytes = Buffer.from(JSON.stringify(row));
-    receipts.push({
+    return {
       action: 'import' as const,
       transaction: {
         payload: bytes.toString('base64url'),
         signature: sign(null, bytes, signingKey).toString('base64url'),
       },
-    });
-  }
-  if (seen.size !== entries.size)
-    throw new OfxInputError('OFX correction history is missing or cyclic.');
-  return receipts;
+    };
+  });
 }
