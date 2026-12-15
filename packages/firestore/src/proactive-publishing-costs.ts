@@ -123,7 +123,7 @@ export function firestoreBriefingCostPublications(
 
 export function firestoreBriefingPublicationEvidence(
   store: InstallationStore,
-  includePhoneOutcomes = false,
+  includeActivityEvidence = false,
 ) {
   return (agentId: string, asOf: Date) =>
     store.db.runTransaction(
@@ -171,6 +171,7 @@ export function firestoreBriefingPublicationEvidence(
           throw new Error('Briefing publication read exceeded its bound');
 
         const morningMessages = new Map<string, SavedMorningMessage | null>();
+        const weeklyCounts = new Map<string, { produced: number; capacityHeld: number } | null>();
         const result = await Promise.all(
           candidates.map(async (message) => {
             const [chat, taskDoc] = await tx.getAll(
@@ -204,6 +205,22 @@ export function firestoreBriefingPublicationEvidence(
                   +cursor.updatedAt === +message.createdAt
                 );
               });
+              const candidates = weekly.renewalCandidates;
+              if (
+                includeActivityEvidence &&
+                task.status === 'done' &&
+                !task.parentTaskId &&
+                !task.conversationId &&
+                candidates?.messageId === message.id &&
+                renewalKeys.length === weekly.renewalKeys.length
+              ) {
+                weeklyCounts.set(
+                  weekly.publicationKey,
+                  weeklyCounts.has(weekly.publicationKey)
+                    ? null
+                    : { produced: candidates.produced, capacityHeld: candidates.capacityHeld },
+                );
+              }
               const vehicleKeys =
                 weekly.kind === 'weekly-review' && !task.parentTaskId && !task.conversationId
                   ? await savedWeeklyVehicleServiceKeys(
@@ -254,7 +271,7 @@ export function firestoreBriefingPublicationEvidence(
             const publication = briefingCostPublication(message, task, agentId);
             if (!publication) return null;
             if (
-              includePhoneOutcomes &&
+              includeActivityEvidence &&
               publication.kind === 'morning-briefing' &&
               publication.canonicalPublication &&
               message.createdAt instanceof Date
@@ -315,7 +332,7 @@ export function firestoreBriefingPublicationEvidence(
               : readFirestorePublicationCosts(tx, store, costPublication);
           }),
         );
-        const morningPhoneOutcomes = includePhoneOutcomes
+        const morningPhoneOutcomes = includeActivityEvidence
           ? await assertPrivacyErasureInactiveInTransaction(tx, store, agentId)
               .then(() =>
                 readMorningBriefingPhoneOutcomes(
@@ -328,7 +345,21 @@ export function firestoreBriefingPublicationEvidence(
               )
               .catch(() => null)
           : null;
-        return { publications: result.filter((entry) => entry !== null), morningPhoneOutcomes };
+        const counts = [...weeklyCounts.values()].filter((entry) => entry !== null);
+        const weeklyRenewalCandidates = counts.length
+          ? counts.reduce(
+              (sum, row) => ({
+                produced: sum.produced + row.produced,
+                capacityHeld: sum.capacityHeld + row.capacityHeld,
+              }),
+              { produced: 0, capacityHeld: 0 },
+            )
+          : null;
+        return {
+          publications: result.filter((entry) => entry !== null),
+          morningPhoneOutcomes,
+          weeklyRenewalCandidates,
+        };
       },
       { readOnly: true },
     );

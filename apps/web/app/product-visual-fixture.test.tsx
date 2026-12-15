@@ -1322,6 +1322,22 @@ it('accounts for all 37 source routes and asserts the legacy person redirect', a
     );
 }, 30_000);
 
+it('shows verified Sunday renewal capacity holds in Activity', async () => {
+  state.path = '/tasks';
+  const { getActivityProactivePublications } = await import('@/lib/task-activity');
+  vi.mocked(getActivityProactivePublications).mockResolvedValueOnce({
+    deliveries: null,
+    publishingCosts: null,
+    pulsePhoneOutcomes: null,
+    morningPhoneOutcomes: null,
+    weeklyRenewalCandidates: { produced: 8, capacityHeld: 1 },
+  });
+  const { default: Page } = await import('./tasks/page');
+  const html = renderToString(await Page({ searchParams: Promise.resolve({}) }));
+  expect(html).toContain('Weekly renewal candidates');
+  expect(html.replace(/<!-- -->/g, '')).toContain('8 produced · 1 held (section limit)');
+});
+
 it('keeps unavailable Pulse delivery data separate from zero in Activity', async () => {
   state.path = '/tasks';
   state.empty = true;
@@ -1332,6 +1348,7 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
     publishingCosts: null,
     pulsePhoneOutcomes: null,
     morningPhoneOutcomes: null,
+    weeklyRenewalCandidates: null,
   });
   const { default: Page } = await import('./tasks/page');
   const html = renderToString(await Page({ searchParams: Promise.resolve({}) }));

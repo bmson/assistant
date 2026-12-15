@@ -166,6 +166,7 @@ export default async function TasksPage({
     showFirestoreActivity ? getActivityWatchTelemetry(now) : null,
   ]);
   const pulseDeliveries = proactivePublications?.deliveries ?? null;
+  const weeklyRenewalCandidates = proactivePublications?.weeklyRenewalCandidates;
   const pulsePhoneOutcomes = proactivePublications?.pulsePhoneOutcomes ?? null;
   const morningPhoneOutcomes = proactivePublications?.morningPhoneOutcomes ?? null;
   const reviewOwnerId =
@@ -357,6 +358,24 @@ export default async function TasksPage({
             ) : (
               <p className="mt-1 text-sm text-muted">
                 No verified Evening candidates in the last 24 hours.
+              </p>
+            )}
+          </section>
+          <section
+            aria-labelledby="weekly-renewal-candidates"
+            className="mt-4 border-t border-edge pt-4"
+          >
+            <h3 id="weekly-renewal-candidates" className="font-semibold text-strong">
+              Weekly renewal candidates
+            </h3>
+            {weeklyRenewalCandidates ? (
+              <p className="mt-1 text-sm text-strong">
+                {weeklyRenewalCandidates.produced} produced · {weeklyRenewalCandidates.capacityHeld}{' '}
+                held (section limit)
+              </p>
+            ) : (
+              <p className="mt-1 text-sm text-muted">
+                No verified Sunday renewal candidate counts in the last 24 hours.
               </p>
             )}
           </section>
