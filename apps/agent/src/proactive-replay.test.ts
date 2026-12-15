@@ -3,7 +3,11 @@ import { EventEmitter } from 'node:events';
 import { appendFileSync, writeFileSync } from 'node:fs';
 import type { ClientHttp2Session } from 'node:http2';
 import { join } from 'node:path';
-import { getChatConversationView, pulseCardRating } from '@assistant/application/chat';
+import {
+  dismissPulseCard,
+  getChatConversationView,
+  pulseCardRating,
+} from '@assistant/application/chat';
 import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { runBriefing, runDueSchedules } from '@assistant/core';
@@ -35,6 +39,7 @@ import {
   firestoreBillNotice,
   firestoreBriefingPublicationEvidence,
   firestoreDeliveryNotice,
+  firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
   firestoreSavedRankedMorningClaims,
   readFirestoreRenewalSource,
@@ -2395,6 +2400,24 @@ describe('frozen proactive replay', () => {
             expect((await receipt.get()).get('messageId')).toBe(messageId);
             const decoyId = `briefing:${randomUUID()}`;
             const decoy = store.doc('messages', decoyId);
+            const firestore = store;
+            const reopenShipment = (target: typeof firstTarget) =>
+              pulseCardRating(
+                new FirestoreApplicationChatPersistence(firestore, agentId),
+                new FirestorePulseCardRatingRepository(firestore),
+                target,
+              );
+            const readRatings = firestorePulseCardRatings(store);
+            const shipments = async (source?: 'morning-stack') =>
+              (
+                await readRatings({
+                  agentId,
+                  since: clock,
+                  until: new Date(+clock + 1),
+                  limit: 100,
+                  source,
+                })
+              ).filter(({ kind }) => kind === 'delivery-today');
             await checkShipmentReporting(store, agentId, clock, messageId, issued);
             try {
               await decoy.set({ ...original, id: decoyId });
@@ -2402,6 +2425,14 @@ describe('frozen proactive replay', () => {
               await checkShipmentReporting(store, agentId, clock, messageId, issued, [
                 siblingTarget.cardId,
               ]);
+              expect(await reopenShipment(firstTarget)).toBeNull();
+              expect(
+                await pulseCardRating(chat, ratingRepository, firstTarget, feedback),
+              ).toBeNull();
+              expect(
+                await dismissPulseCard(chat, ratingRepository, firstTarget, randomUUID()),
+              ).toBeNull();
+              expect(await shipments()).toEqual([{ kind: 'delivery-today', verdict: null }]);
               await receipt.update({ messageId });
               await message.update({ hiddenAt: clock });
               await checkShipmentReporting(store, agentId, clock, messageId, issued, []);
@@ -2442,6 +2473,50 @@ describe('frozen proactive replay', () => {
               status: 'active',
               version: 0,
             });
+            const operationId = randomUUID();
+            const dismissal = await dismissPulseCard(
+              chat,
+              ratingRepository,
+              firstTarget,
+              operationId,
+            );
+            expect(dismissal).toMatchObject({ operationId });
+            expect(await reopenShipment(firstTarget)).toEqual({ ...rated, dismissal });
+            const firstVote = { kind: 'delivery-today', verdict: 'not_useful' };
+            const siblingVote = { kind: 'delivery-today', verdict: 'useful' };
+            expect(await shipments('morning-stack')).toEqual([firstVote]);
+            try {
+              // A copied briefing cannot carry the vote or dismissal from the original message.
+              await decoy.set({ ...original, id: decoyId });
+              await receipt.update({ messageId: decoyId });
+              expect(await reopenShipment(firstTarget)).toBeNull();
+              expect(
+                await pulseCardRating(chat, ratingRepository, firstTarget, feedback),
+              ).toBeNull();
+              expect(
+                await dismissPulseCard(chat, ratingRepository, firstTarget, operationId),
+              ).toBeNull();
+              const useful = await pulseCardRating(chat, ratingRepository, siblingTarget, {
+                operationId: randomUUID(),
+                expectedRevision: 0,
+                verdict: 'useful',
+              });
+              expect(useful).toMatchObject({ receipt: { revision: 1, verdict: 'useful' } });
+              expect(await reopenShipment(siblingTarget)).toEqual(useful);
+              expect(await shipments()).toEqual([siblingVote]);
+              expect(await shipments('morning-stack')).toEqual([siblingVote]);
+            } finally {
+              await Promise.all([receipt.update({ messageId }), decoy.delete()]);
+            }
+            expect(await reopenShipment(firstTarget)).toEqual({ ...rated, dismissal });
+            const activity = await shipments();
+            expect(activity).toHaveLength(2);
+            expect(activity).toEqual(
+              expect.arrayContaining([{ ...firstVote, dismissed: true }, siblingVote]),
+            );
+            const preferences = await shipments('morning-stack');
+            expect(preferences).toHaveLength(2);
+            expect(preferences).toEqual(expect.arrayContaining([firstVote, siblingVote]));
           }
 
           clock = new Date(clock.getTime() + 60_000);
