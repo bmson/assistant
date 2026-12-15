@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { resetConfigForTest } from '@assistant/config';
 import * as firestore from '@assistant/firestore';
 import {
@@ -282,17 +283,13 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
       momentKey: `ship-day-${i}`,
       hasSavedNotice: true,
     }));
-    const briefings = vi
-      .spyOn(firestore, 'firestoreBriefingPublicationEvidence')
-      .mockReturnValue(
-        vi
-          .fn()
-          .mockResolvedValue({
-            ...baseline,
-            publications: [publication],
-            weeklyVehicleCandidates: counts,
-          }),
-      );
+    const briefings = vi.spyOn(firestore, 'firestoreBriefingPublicationEvidence').mockReturnValue(
+      vi.fn().mockResolvedValue({
+        ...baseline,
+        publications: [publication],
+        weeklyVehicleCandidates: counts,
+      }),
+    );
     const raw = vi
       .fn()
       .mockResolvedValueOnce([...ordinary.slice(1), gap])
@@ -342,7 +339,12 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
       const rawOverflow = await read(store, agentId, asOf, 'costs');
       expect(rawOverflow.pulseClaims).toEqual(ordinary);
       expect(rawOverflow.missingKinds).toContain('School care cards');
-      await expect(read(store, agentId, asOf, 'costs')).rejects.toThrow('Conflicting Pulse kinds');
+      // The Costs page isolates view errors. Reject contradictory evidence
+      // there without turning an optional read into a page-level failure.
+      const conflict = await read(store, agentId, asOf, 'costs');
+      expect(() =>
+        proactivePublishingCostsView(conflict.pulseClaims, conflict.publications ?? []),
+      ).toThrow('Conflicting Pulse kinds');
     } finally {
       cards.mockRestore();
       ledger.mockRestore();
