@@ -136,6 +136,149 @@ final class PhoneHealthSummaryTests: XCTestCase {
         XCTAssertFalse(observation.wakeKnownByCutoff(on: day))
     }
 
+    @MainActor func testUnchangedWakeKeepsFirstAvailabilityAndUpdatesFreshness() async throws {
+        let reader = SyntheticPhoneHealthReader()
+        let early = date("2026-11-19T14:55:00Z")
+        let late = date("2026-11-19T15:01:00Z")
+        let wake = date("2026-11-19T14:42:00Z")
+        let day = PhoneHealthDay(at: early, timeZone: zone)
+        var clock = early
+        let settings = PhoneHealthSettings(reader: reader, defaults: freshDefaults()) { clock }
+        reader.sleepResult = syntheticWake(wake)
+        await settings.enable(.sleepWake, timeZone: zone)
+
+        clock = late
+        reader.sleepResult = syntheticWake(wake, duration: 7 * 3600)
+        await settings.refresh(timeZone: zone)
+        let refreshed = try wakeObservation(in: settings)
+        XCTAssertEqual(refreshed.summary, reader.sleepResult)
+        XCTAssertEqual(refreshed.availableAt, late)
+        XCTAssertTrue(refreshed.wakeKnownByCutoff(on: day))
+
+        // Vancouver shares the same UTC offset and cutoff on this date.
+        let otherZone = TimeZone(identifier: "America/Vancouver")!
+        let otherDay = PhoneHealthDay(at: late, timeZone: otherZone)
+        XCTAssertFalse(refreshed.wakeKnownByCutoff(on: otherDay))
+        await settings.refresh(timeZone: otherZone)
+        let moved = try wakeObservation(in: settings)
+        XCTAssertFalse(moved.wakeKnownByCutoff(on: otherDay))
+
+        await settings.refresh(timeZone: zone)
+        let returned = try wakeObservation(in: settings)
+        XCTAssertFalse(returned.wakeKnownByCutoff(on: day))
+    }
+
+    @MainActor func testWakeEvidenceResetsAfterChangedOrUnavailableResult() async throws {
+        let early = date("2026-11-19T14:55:00Z")
+        let late = date("2026-11-19T15:01:00Z")
+        let wake = date("2026-11-19T14:42:00Z")
+        let day = PhoneHealthDay(at: early, timeZone: zone)
+        let original = syntheticWake(wake)
+        let changed = syntheticWake(wake.addingTimeInterval(-60))
+        let noWake = PhoneHealthSummary.sleep(.init(
+            window: DateInterval(start: wake.addingTimeInterval(-3600), end: wake), estimatedWake: nil
+        ))
+        for replacement in [changed, noWake, nil] {
+            let reader = SyntheticPhoneHealthReader()
+            var clock = early
+            let settings = PhoneHealthSettings(reader: reader, defaults: freshDefaults()) { clock }
+            reader.sleepResult = original
+            await settings.enable(.sleepWake, timeZone: zone)
+
+            clock = late
+            reader.sleepResult = replacement
+            await settings.refresh(timeZone: zone)
+            if replacement == nil {
+                XCTAssertEqual(settings.statuses[.sleepWake], .unavailable)
+            } else {
+                let result = try wakeObservation(in: settings)
+                XCTAssertFalse(result.wakeKnownByCutoff(on: day))
+            }
+
+            reader.sleepResult = original
+            await settings.refresh(timeZone: zone)
+            let restored = try wakeObservation(in: settings)
+            XCTAssertFalse(restored.wakeKnownByCutoff(on: day))
+        }
+    }
+
+    @MainActor func testNewOwnerLocalDayReplacesEarlierWakeEvidence() async throws {
+        let reader = SyntheticPhoneHealthReader()
+        let early = date("2026-11-19T14:55:00Z")
+        let wake = date("2026-11-19T14:42:00Z")
+        let day = PhoneHealthDay(at: early, timeZone: zone)
+        var clock = early
+        let settings = PhoneHealthSettings(reader: reader, defaults: freshDefaults()) { clock }
+        reader.sleepResult = syntheticWake(wake)
+        await settings.enable(.sleepWake, timeZone: zone)
+
+        clock = date("2026-11-20T15:01:00Z")
+        let tomorrow = PhoneHealthDay(at: clock, timeZone: zone)
+        reader.sleepResult = syntheticWake(date("2026-11-20T14:42:00Z"))
+        await settings.refresh(timeZone: zone)
+        let nextMorning = try wakeObservation(in: settings)
+        XCTAssertFalse(nextMorning.wakeKnownByCutoff(on: tomorrow))
+
+        // A clock correction back to the first day cannot revive its evidence.
+        clock = date("2026-11-19T15:01:00Z")
+        reader.sleepResult = syntheticWake(wake)
+        await settings.refresh(timeZone: zone)
+        let returned = try wakeObservation(in: settings)
+        XCTAssertFalse(returned.wakeKnownByCutoff(on: day))
+    }
+
+    @MainActor func testWakeEvidenceDoesNotSurviveWithdrawalOrNewSettingsInstance() async throws {
+        let reader = SyntheticPhoneHealthReader()
+        let defaults = freshDefaults()
+        let early = date("2026-11-19T14:55:00Z")
+        let late = date("2026-11-19T15:01:00Z")
+        let day = PhoneHealthDay(at: early, timeZone: zone)
+        var clock = early
+        let settings = PhoneHealthSettings(reader: reader, defaults: defaults) { clock }
+        reader.sleepResult = syntheticWake(date("2026-11-19T14:42:00Z"))
+        await settings.enable(.sleepWake, timeZone: zone)
+
+        clock = late
+        let reopened = PhoneHealthSettings(reader: reader, defaults: defaults) { clock }
+        XCTAssertTrue(reopened.isEnabled(.sleepWake))
+        await reopened.refresh(timeZone: zone)
+        let afterRelaunch = try wakeObservation(in: reopened)
+        XCTAssertFalse(afterRelaunch.wakeKnownByCutoff(on: day))
+
+        settings.disable(.sleepWake)
+        await settings.enable(.sleepWake, timeZone: zone)
+        let afterWithdrawal = try wakeObservation(in: settings)
+        XCTAssertFalse(afterWithdrawal.wakeKnownByCutoff(on: day))
+    }
+
+    @MainActor func testSupersededReadCannotReplaceCurrentWakeEvidence() async throws {
+        let reader = SyntheticPhoneHealthReader()
+        let early = date("2026-11-19T14:55:00Z")
+        let late = date("2026-11-19T15:01:00Z")
+        let day = PhoneHealthDay(at: early, timeZone: zone)
+        var clock = early
+        let settings = PhoneHealthSettings(reader: reader, defaults: freshDefaults()) { clock }
+        reader.sleepResult = syntheticWake(date("2026-11-19T14:42:00Z"))
+        await settings.enable(.sleepWake, timeZone: zone)
+
+        let (began, signal) = AsyncStream<Void>.makeStream()
+        reader.deferredRead = { signal.yield(()) }
+        let stale = Task { await settings.refresh(timeZone: zone) }
+        var updates = began.makeAsyncIterator()
+        _ = await updates.next()
+        let staleRead = try XCTUnwrap(reader.pendingRead)
+        reader.deferredRead = nil
+        clock = late
+        await settings.refresh(timeZone: zone)
+        staleRead.resume(returning: nil)
+        await stale.value
+
+        await settings.refresh(timeZone: zone)
+        let current = try wakeObservation(in: settings)
+        XCTAssertEqual(current.availableAt, late)
+        XCTAssertTrue(current.wakeKnownByCutoff(on: day))
+    }
+
     @MainActor func testPendingReadCannotRestoreWithdrawnSummary() async {
         let reader = SyntheticPhoneHealthReader()
         let (began, signal) = AsyncStream<Void>.makeStream()
@@ -173,6 +316,19 @@ final class PhoneHealthSummaryTests: XCTestCase {
         XCTAssertEqual(reader.reads, [])
     }
 
+    private func syntheticWake(_ wake: Date, duration: TimeInterval = 8 * 3600) -> PhoneHealthSummary {
+        .sleep(.init(window: DateInterval(start: wake.addingTimeInterval(-duration), end: wake), estimatedWake: wake))
+    }
+
+    @MainActor private func wakeObservation(in settings: PhoneHealthSettings) throws -> PhoneHealthObservation {
+        let result: PhoneHealthObservation? = if case .summary(let observation) = settings.statuses[.sleepWake] {
+            observation
+        } else {
+            nil
+        }
+        return try XCTUnwrap(result, "Expected a wake observation")
+    }
+
     private func date(_ value: String) -> Date {
         let formatter = ISO8601DateFormatter()
         if value.contains(".") { formatter.formatOptions.insert(.withFractionalSeconds) }
@@ -196,6 +352,7 @@ final class PhoneHealthSummaryTests: XCTestCase {
     let isAvailable = true
     private(set) var authorizations: [PhoneHealthKind] = []
     private(set) var reads: [PhoneHealthKind] = []
+    var sleepResult: PhoneHealthSummary?
     var deferredAuthorization: (() -> Void)?
     var deferredRead: (() -> Void)?
     var pendingAuthorization: CheckedContinuation<Void, Never>?
@@ -219,6 +376,10 @@ final class PhoneHealthSummaryTests: XCTestCase {
                 deferredRead()
             }
         }
-        return kind == .steps ? .steps(0) : nil
+        switch kind {
+        case .sleepWake: return sleepResult
+        case .steps: return .steps(0)
+        case .workouts: return nil
+        }
     }
 }

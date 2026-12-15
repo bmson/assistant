@@ -23,7 +23,7 @@ enum PhoneHealthKind: String, CaseIterable, Identifiable {
     }
 }
 
-struct PhoneHealthDay {
+struct PhoneHealthDay: Equatable {
     let timeZone: TimeZone
     let start: Date
     let end: Date
@@ -123,12 +123,27 @@ enum PhoneHealthSummary: Equatable {
 }
 
 struct PhoneHealthObservation: Equatable {
+    struct WakeEvidence: Equatable {
+        let day: PhoneHealthDay
+        let estimate: Date
+        let firstAvailableAt: Date
+    }
+
     let summary: PhoneHealthSummary
     let availableAt: Date
+    private let wakeEvidence: WakeEvidence?
+
+    init(summary: PhoneHealthSummary, availableAt: Date, wakeEvidence: WakeEvidence? = nil) {
+        self.summary = summary
+        self.availableAt = availableAt
+        self.wakeEvidence = wakeEvidence
+    }
 
     func wakeKnownByCutoff(on day: PhoneHealthDay) -> Bool {
         guard case .sleep(let sleep) = summary, let wake = sleep.estimatedWake else { return false }
-        return day.contains(wake) && wake <= availableAt && availableAt <= day.cutoff
+        if let wakeEvidence, wakeEvidence.day != day || wakeEvidence.estimate != wake { return false }
+        let knownAt = wakeEvidence?.firstAvailableAt ?? availableAt
+        return day.contains(wake) && wake <= knownAt && knownAt <= day.cutoff
     }
 }
 
@@ -151,7 +166,12 @@ final class PhoneHealthSettings {
     private let reader: any PhoneHealthReading
     private let defaults: UserDefaults
     private let now: () -> Date
-    private var currentTimeZone: TimeZone?
+    private var currentTimeZone: TimeZone? {
+        didSet {
+            if oldValue != currentTimeZone { wakeEvidence = nil }
+        }
+    }
+    private var wakeEvidence: PhoneHealthObservation.WakeEvidence?
     private var requests: [PhoneHealthKind: Task<Void, Never>] = [:]
     private var revisions: [PhoneHealthKind: UUID] = [:]
 
@@ -184,6 +204,7 @@ final class PhoneHealthSettings {
         defaults.removeObject(forKey: preferenceKey(kind))
         revisions[kind] = nil
         requests.removeValue(forKey: kind)?.cancel()
+        if kind == .sleepWake { wakeEvidence = nil }
         statuses[kind] = .off
     }
 
@@ -211,14 +232,32 @@ final class PhoneHealthSettings {
             let summary = isAvailable ? try await reader.summary(for: kind, day: day, asOf: asOf) : nil
             guard isCurrent(kind, revision) else { return }
             let availableAt = now()
-            if let summary, day.contains(availableAt) {
-                statuses[kind] = .summary(.init(summary: summary, availableAt: availableAt))
-            } else {
+            guard let summary, day.contains(availableAt), currentTimeZone == timeZone else {
+                if kind == .sleepWake { wakeEvidence = nil }
                 statuses[kind] = .unavailable
+                return
             }
+            if kind == .sleepWake {
+                rememberWake(in: summary, day: day, availableAt: availableAt)
+            }
+            statuses[kind] = .summary(.init(
+                summary: summary, availableAt: availableAt, wakeEvidence: kind == .sleepWake ? wakeEvidence : nil
+            ))
         } catch {
-            if isCurrent(kind, revision) { statuses[kind] = .failed }
+            guard isCurrent(kind, revision) else { return }
+            if kind == .sleepWake { wakeEvidence = nil }
+            statuses[kind] = .failed
         }
+    }
+
+    private func rememberWake(in summary: PhoneHealthSummary, day: PhoneHealthDay, availableAt: Date) {
+        guard case .sleep(let sleep) = summary, let wake = sleep.estimatedWake,
+              day.contains(wake), wake <= availableAt else {
+            wakeEvidence = nil
+            return
+        }
+        if wakeEvidence?.day == day, wakeEvidence?.estimate == wake { return }
+        wakeEvidence = .init(day: day, estimate: wake, firstAvailableAt: availableAt)
     }
 
     private func run(
