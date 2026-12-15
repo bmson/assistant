@@ -1,10 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import { resetConfigForTest } from '@assistant/config';
-import { buildReconnectBatch, type WeeklyReconnectCommand } from '@assistant/persistence';
+import {
+  buildReconnectBatch,
+  type WeeklyReconnectCommand,
+  type WeeklyReconnectView,
+} from '@assistant/persistence';
 import { NextRequest } from 'next/server';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { POST } from '@/app/api/people/weekly-reconnect/route';
-import { getRelationshipCadence } from '@/lib/server';
+import { type getFirestoreInstallationStore, getRelationshipCadence } from '@/lib/server';
 import { proxy } from '@/proxy';
 import { cadenceFixtureMailbox as mailbox } from '../../../../packages/tools/test-fixtures/c8-relationship-cadence.js';
 import { createWeeklyReconnectFixture } from '../../../../packages/tools/test-fixtures/d10-weekly-reconnect.js';
@@ -32,6 +37,47 @@ const post = (body: unknown, source = origin) =>
     }),
   );
 
+function signIn(driver: 'postgres' | 'firestore', agentId: string, installationId: string) {
+  for (const [key, value] of Object.entries({
+    PERSISTENCE_DRIVER: driver,
+    AUTH_URL: origin,
+    OWNER_EMAIL: 'owner@example.test',
+    ASSISTANT_MODULES: 'google',
+    EMAIL_INGEST_MODE: 'direct',
+    ASSISTANT_WORKSPACE_ID: installationId,
+    QUEUE_DRIVER: 'local',
+    CANARY_ENABLED: 'false',
+    LOCATION_PING_SECRET: '',
+    ASSISTANT_RELEASE_WRITES_PAUSED: 'false',
+    POSTGRES_SOURCE_WRITES_FENCED: 'false',
+    RESTORE_REHEARSAL: 'false',
+    ...(driver === 'firestore'
+      ? {
+          GCP_PROJECT: 'demo-assistant-test',
+          FIRESTORE_DATABASE_ID: '(default)',
+          FIRESTORE_AGENT_ID: agentId,
+          FIRESTORE_EMBEDDING_SPACE:
+            '{"provider":"vertex","model":"example-embedding","dimensions":768,"revision":"fixture-v1"}',
+          LLM_PROVIDER: 'vertex',
+          VERTEX_PROJECT: 'demo-assistant-test',
+          VERTEX_LOCATION: 'us-central1',
+        }
+      : {}),
+  }))
+    vi.stubEnv(key, value);
+  resetConfigForTest();
+  session.mockResolvedValue({ user: { email: 'owner@example.test' } });
+}
+
+afterEach(async () => {
+  const cache = globalThis as typeof globalThis & {
+    __assistantFirestoreStore?: ReturnType<typeof getFirestoreInstallationStore>;
+  };
+  const store = cache.__assistantFirestoreStore;
+  delete cache.__assistantFirestoreStore;
+  if (store) await store.db.terminate();
+});
+
 // The web's relationship cadence reads Firestore only (PostgreSQL retirement 2b).
 // The PostgreSQL branches left in this file go in stage 4.
 const drivers: readonly ('postgres' | 'firestore')[] = ['firestore'];
@@ -49,35 +95,7 @@ for (const driver of drivers) {
           .split('Weekly reconnect suggestions')[1]
           ?.split('</section>')[0];
       try {
-        for (const [key, value] of Object.entries({
-          PERSISTENCE_DRIVER: driver,
-          AUTH_URL: origin,
-          OWNER_EMAIL: 'owner@example.test',
-          ASSISTANT_MODULES: 'google',
-          EMAIL_INGEST_MODE: 'direct',
-          ASSISTANT_WORKSPACE_ID: installationId,
-          QUEUE_DRIVER: 'local',
-          CANARY_ENABLED: 'false',
-          LOCATION_PING_SECRET: '',
-          ASSISTANT_RELEASE_WRITES_PAUSED: 'false',
-          POSTGRES_SOURCE_WRITES_FENCED: 'false',
-          RESTORE_REHEARSAL: 'false',
-          ...(driver === 'firestore'
-            ? {
-                GCP_PROJECT: 'demo-assistant-test',
-                FIRESTORE_DATABASE_ID: '(default)',
-                FIRESTORE_AGENT_ID: agentId,
-                FIRESTORE_EMBEDDING_SPACE:
-                  '{"provider":"vertex","model":"example-embedding","dimensions":768,"revision":"fixture-v1"}',
-                LLM_PROVIDER: 'vertex',
-                VERTEX_PROJECT: 'demo-assistant-test',
-                VERTEX_LOCATION: 'us-central1',
-              }
-            : {}),
-        }))
-          vi.stubEnv(key, value);
-        resetConfigForTest();
-        session.mockResolvedValue({ user: { email: 'owner@example.test' } });
+        signIn(driver, agentId, installationId);
         vi.useFakeTimers({ toFake: ['Date'] });
         vi.setSystemTime(sunday - day);
         await write({ timezone: 'America/Los_Angeles', weeklyReconnect: null });
@@ -226,3 +244,184 @@ for (const driver of drivers) {
     60_000,
   );
 }
+
+it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+  'keeps explicit weekly reconnect feedback separate from decisions on Firestore',
+  async () => {
+    const f = await createWeeklyReconnectFixture('firestore');
+    try {
+      signIn('firestore', f.agentId, f.installationId);
+      const repository = await getRelationshipCadence();
+      const [first, second] = f.people;
+      if (!first || !second) throw new Error('Missing fictional contacts');
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(sunday - day);
+      await f.write({ timezone: 'America/Los_Angeles', weeklyReconnect: null });
+      const send = async (command: WeeklyReconnectCommand, ok = true) => {
+        const response = await post(command);
+        expect(response.status).toBe(ok ? 200 : 409);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        const { view } = (await response.json()) as { view: WeeklyReconnectView };
+        return view;
+      };
+      await send({ kind: 'consent', enabled: true, version: 0 });
+      for (const who of [first, second]) {
+        expect(
+          await repository.savePreference(
+            who.id,
+            {
+              mailbox,
+              sender: who.emails[0] as string,
+              closenessTier: 'close',
+              reconnectEveryDays: 30,
+            },
+            null,
+          ),
+        ).toBe(true);
+      }
+      const source = await f.admitFeedbackMail(first, new Date(sunday - 60 * day));
+      await f.admitFeedbackMail(second, new Date(sunday - 45 * day));
+      vi.setSystemTime(sunday);
+      const state = await f.persisted();
+      const batch = buildReconnectBatch(
+        state,
+        await repository.read(new Date()),
+        `schedule:${randomUUID()}:${new Date().toISOString()}`,
+      );
+      await f.write({ weeklyReconnect: { ...state, batch } });
+      const read = () => f.reopen((fresh) => fresh.readWeekly(new Date()));
+      const initial = await read();
+      const [target, sibling] = initial.suggestions;
+      if (!target?.feedbackToken || !sibling?.feedbackToken)
+        throw new Error('Missing feedback tokens');
+      expect(target.personId).toBe(first.id);
+      expect(sibling.personId).toBe(second.id);
+      const before = await f.activity();
+      const useful = {
+        kind: 'feedback',
+        week,
+        personId: first.id,
+        token: target.feedbackToken,
+        revision: target.feedbackRevision ?? 0,
+        action: 'useful',
+        operationId: randomUUID(),
+      } as const;
+      session.mockResolvedValueOnce(null);
+      expect((await post(useful)).status).toBe(401);
+      expect((await post(useful, 'https://example.test')).status).toBe(403);
+      expect((await post({ ...useful, sourceRef: source.admission })).status).toBe(400);
+      await send({ ...useful, token: sibling.feedbackToken }, false);
+      await send({ ...useful, week: '2026-03-01' }, false);
+      for (const mode of ['hidden', 'mismatch'] as const) {
+        await source.changeSource(mode);
+        const stale = await read();
+        expect(stale.suggestions[0]).not.toHaveProperty('feedbackToken');
+        expect(stale.suggestions[1]).toEqual(sibling);
+        const denied = await send(useful, false);
+        expect(denied).toEqual(stale);
+      }
+      expect((await f.persisted()).batch).toEqual(batch);
+      await source.changeSource('visible');
+      vi.setSystemTime(sunday + 1_000);
+      const rated = await send(useful);
+      expect(rated.suggestions[0]).toMatchObject({
+        status: 'pending',
+        version: 0,
+        actionable: true,
+        rating: 'useful',
+        feedbackRevision: 1,
+      });
+      expect(rated.suggestions[0]).not.toHaveProperty('dismissed');
+      expect(rated.suggestions[1]).toEqual(sibling);
+      expect(await read()).toEqual(rated);
+      for (const hidden of [
+        source.admission,
+        source.messageId,
+        source.channelMessageId,
+        useful.operationId,
+        'sourceRef',
+        'occurredAt',
+      ]) {
+        expect(JSON.stringify(rated)).not.toContain(hidden);
+      }
+      vi.setSystemTime(sunday + 2_000);
+      expect(await send(useful)).toEqual(rated);
+      await send({ ...useful, operationId: randomUUID(), action: 'not_useful' }, false);
+      await send({ ...useful, action: 'not_useful' }, false);
+      await source.changeSource('hidden');
+      await send(useful, false);
+      await source.changeSource('visible');
+      const dismiss = {
+        ...useful,
+        revision: 1,
+        action: 'dismiss',
+        operationId: randomUUID(),
+      } as const;
+      const dismissed = await send(dismiss);
+      expect(dismissed.suggestions[0]).toMatchObject({
+        status: 'pending',
+        version: 0,
+        rating: 'useful',
+        dismissed: true,
+        actionable: false,
+      });
+      expect(dismissed.suggestions[0]).not.toHaveProperty('feedbackToken');
+      expect(dismissed.suggestions[1]).toEqual(sibling);
+      vi.setSystemTime(sunday + 3_000);
+      expect(await send(dismiss)).toEqual(dismissed);
+      await send(useful, false);
+      await send({ ...dismiss, operationId: randomUUID(), revision: 2 }, false);
+      await send(
+        { kind: 'decision', week, personId: first.id, decision: 'accepted', version: 0 },
+        false,
+      );
+      expect(await read()).toEqual(dismissed);
+      const saved = await f.persisted();
+      expect(saved.never).toEqual([]);
+      expect(saved.batch?.suggestions).toEqual([
+        {
+          ...batch.suggestions[0],
+          feedback: {
+            token: useful.token,
+            revision: 2,
+            rating: {
+              operationId: useful.operationId,
+              verdict: 'useful',
+              at: new Date(sunday + 1_000).toISOString(),
+            },
+            dismissal: {
+              operationId: dismiss.operationId,
+              at: new Date(sunday + 2_000).toISOString(),
+            },
+          },
+        },
+        batch.suggestions[1],
+      ]);
+      expect(await f.activity()).toEqual(before);
+      await source.changeSource('missing');
+      await send(dismiss, false);
+      await send({
+        kind: 'decision',
+        week,
+        personId: second.id,
+        decision: 'accepted',
+        version: 0,
+      });
+      expect((await f.persisted()).batch?.suggestions[1]).toEqual({
+        ...batch.suggestions[1],
+        status: 'accepted',
+        version: 1,
+      });
+      await send({ kind: 'consent', enabled: false, version: 1 });
+      await send(dismiss, false);
+      expect((await read()).suggestions).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+      resetConfigForTest();
+      session.mockReset();
+      await f.dispose();
+    }
+  },
+  90_000,
+);

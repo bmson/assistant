@@ -370,6 +370,82 @@ for (const driver of ['postgres', 'firestore'] as const) {
             expect(await readCost()).toBe(0);
             const hidden = publishedMessages[0];
             if (!hidden) throw new Error('Missing synthetic source message');
+            const fresh = () => createFirestoreRelationshipCadenceRepository(store, agentId, true);
+            const voteAt = new Date(+due + 10);
+            const dismissAt = new Date(+voteAt + 10);
+            const feedbackAt = new Date(+dismissAt + 1);
+            const { week, suggestions } = await reloaded.readWeekly(voteAt);
+            const [person, sibling] = suggestions;
+            if (!week || !person?.feedbackToken || !sibling?.feedbackToken)
+              throw new Error('Missing scheduled Reconnect feedback targets');
+            expect(person.personId).toBe(second.id);
+            const useful = {
+              kind: 'feedback',
+              week,
+              personId: person.personId,
+              token: person.feedbackToken,
+              revision: person.feedbackRevision ?? 0,
+              action: 'useful',
+              operationId: randomUUID(),
+            } as const;
+            try {
+              expect(
+                await reloaded.updateWeekly({ ...useful, token: sibling.feedbackToken }, voteAt),
+              ).toMatchObject({ ok: false });
+              expect(await read()).toEqual(state);
+              expect(await reloaded.updateWeekly(useful, voteAt)).toMatchObject({ ok: true });
+              expect(await fresh().updateWeekly(useful, voteAt)).toMatchObject({ ok: true });
+              const [rated] = (await fresh().readWeekly(dismissAt)).suggestions;
+              if (!rated?.feedbackToken) throw new Error('Missing rated Reconnect suggestion');
+              expect(rated).toMatchObject({
+                personId: second.id,
+                rating: 'useful',
+                feedbackRevision: 1,
+              });
+              expect(rated.dismissed).toBeUndefined();
+              const ratedOnly = { eligible: 3, rated: 1, useful: 1, dismissed: 0 };
+              expect((await fresh().readWeeklyActivity(dismissAt))?.feedback).toEqual(ratedOnly);
+              const dismiss = {
+                ...useful,
+                token: rated.feedbackToken,
+                revision: rated.feedbackRevision ?? 0,
+                action: 'dismiss',
+                operationId: randomUUID(),
+              } as const;
+              await hidden.update({ hiddenAt: dismissAt });
+              expect(await fresh().updateWeekly(dismiss, dismissAt)).toMatchObject({ ok: false });
+              expect((await fresh().readWeeklyActivity(feedbackAt))?.feedback).toBeNull();
+              await hidden.update({ hiddenAt: null });
+              expect((await fresh().readWeeklyActivity(feedbackAt))?.feedback).toEqual(ratedOnly);
+              expect(await fresh().updateWeekly(dismiss, dismissAt)).toMatchObject({ ok: true });
+              expect(await fresh().updateWeekly(dismiss, dismissAt)).toMatchObject({ ok: true });
+              const reopened = fresh();
+              const [dismissed] = (await reopened.readWeekly(feedbackAt)).suggestions;
+              expect(dismissed).toMatchObject({
+                personId: second.id,
+                rating: 'useful',
+                dismissed: true,
+                feedbackRevision: 2,
+              });
+              expect(await reopened.readWeeklyActivity(feedbackAt)).toMatchObject({
+                ...counts,
+                feedback: { ...ratedOnly, dismissed: 1 },
+                suggestionModelCostMicros: 0,
+              });
+              const after = await read();
+              expect(after.never).toEqual(state.never);
+              expect(after.batch?.suggestions).toMatchObject(
+                state.batch.suggestions.map(({ personId }) => ({
+                  personId,
+                  status: 'pending',
+                  version: 0,
+                  snoozedUntil: null,
+                })),
+              );
+            } finally {
+              await hidden.update({ hiddenAt: null });
+              await setOwner({ weeklyReconnect: state });
+            }
             await hidden.update({ hiddenAt: activityAt });
             expect(await readCost()).toBeUndefined();
             await hidden.update({ hiddenAt: null });

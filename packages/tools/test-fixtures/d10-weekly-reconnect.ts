@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   agents,
   contacts,
@@ -31,6 +32,8 @@ import { createCadenceFixture } from './c8-relationship-cadence.js';
 export async function createWeeklyReconnectFixture(driver: 'postgres' | 'firestore') {
   const fixture = await createCadenceFixture(driver);
   const { db, store, agentId } = fixture;
+  const feedbackThread = randomUUID();
+  let hasFeedbackThread = false;
   const owner = async () =>
     (
       await db
@@ -95,6 +98,47 @@ export async function createWeeklyReconnectFixture(driver: 'postgres' | 'firesto
     installationId: fixture.installationId,
     people: fixture.people,
     admitMail: fixture.admitMail,
+    async admitFeedbackMail(person: (typeof fixture.people)[number], received: Date) {
+      if (!store) throw new Error('Missing Firestore fixture');
+      if (!hasFeedbackThread) {
+        const thread = { id: feedbackThread, agentId, channel: 'email', trust: 'known' };
+        await store.doc('conversations', feedbackThread).set(thread);
+        hasFeedbackThread = true;
+      }
+      const messageId = randomUUID();
+      const channelMessageId = `fake-mail:${randomUUID()}`;
+      const admission = await fixture.admitMail(person, received, {
+        admittedSourceId: messageId,
+        channelMessageId,
+        conversationId: feedbackThread,
+      });
+      const message = {
+        id: messageId,
+        conversationId: feedbackThread,
+        channelMessageId,
+        role: 'user',
+        origin: 'known_contact',
+        createdAt: received,
+        hiddenAt: null,
+      };
+      await store.doc('messages', messageId).set(message);
+      return {
+        admission,
+        messageId,
+        channelMessageId,
+        async changeSource(state: 'hidden' | 'mismatch' | 'visible' | 'missing') {
+          if (state === 'missing') {
+            await store.doc('messages', messageId).delete();
+            return;
+          }
+          const patch = {
+            hiddenAt: state === 'hidden' ? new Date() : null,
+            channelMessageId: state === 'mismatch' ? `fake-mail:${randomUUID()}` : channelMessageId,
+          };
+          await store.doc('messages', messageId).update(patch);
+        },
+      };
+    },
     updateEmails: fixture.updateEmails,
     async renamePerson(personId: string, name: string) {
       if (db) await db.update(contacts).set({ name }).where(eq(contacts.id, personId));

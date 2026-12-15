@@ -590,6 +590,13 @@ export default async function TasksPage({
                         : 'Model cost for creating this saved batch is unavailable.'}
                     </p>
                   ) : null}
+                  {weeklyReconnectCandidates.saved > 0 ? (
+                    <p className="mt-1 text-sm text-muted">
+                      {weeklyReconnectCandidates.feedback
+                        ? `Explicit feedback · ${weeklyReconnectCandidates.feedback.rated} rated · ${weeklyReconnectCandidates.feedback.useful} useful · ${weeklyReconnectCandidates.feedback.dismissed} dismissed this week`
+                        : 'Suggestion feedback is unavailable.'}
+                    </p>
+                  ) : null}
                   {weeklyReconnectCandidates.dispositions ? (
                     <p className="mt-1 text-sm text-muted">
                       Latest saved decisions · {weeklyReconnectCandidates.dispositions.accepted}{' '}
