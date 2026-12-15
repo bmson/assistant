@@ -1151,7 +1151,7 @@ final class AppModel {
             if let decision = destination.commitmentDecision {
                 await applyCommitmentNotification(decision, client: client, ownerID: bootstrap.identity.id,
                                                     navigationVersion: version)
-                return
+                continue
             }
             if let choice = destination.shipmentChoice, let conversationID = destination.conversationID {
                 await applyDeliveryNoticeNotification(
