@@ -3057,15 +3057,30 @@ final class NativeVisualReviewTests: XCTestCase {
             try ledger.check("window setup")
             window.rootViewController = host
             window.makeKeyAndVisible()
-            var previousSize: CGSize?
+            // Sample the mounted geometry. Asking SwiftUI to fit an alternate
+            // size on every frame recomputes the entire accessible Skills page.
+            func recordGeometry(_ view: UIView, in frames: inout [CGRect]) {
+                frames.append(view.frame)
+                frames.append(view.bounds)
+                frames.append(view.bounds.inset(by: view.safeAreaInsets))
+                if let scroll = view as? UIScrollView {
+                    frames.append(CGRect(origin: scroll.contentOffset, size: scroll.contentSize))
+                }
+                for child in view.subviews where !child.isHidden {
+                    recordGeometry(child, in: &frames)
+                }
+            }
+            var previousGeometry: [CGRect] = []
             var stable = 0
             for _ in 0..<40 {
                 try ledger.check("bounded settle")
                 try await Task.sleep(for: .milliseconds(50))
                 window.layoutIfNeeded()
-                let current = host.view.systemLayoutSizeFitting(window.bounds.size)
-                stable = current == previousSize ? stable + 1 : 0
-                previousSize = current
+                var current: [CGRect] = []
+                recordGeometry(host.view, in: &current)
+                stable = host.view.window === window && !host.view.bounds.isEmpty &&
+                    current == previousGeometry ? stable + 1 : 0
+                previousGeometry = current
                 if stable >= 3 { break }
             }
             guard stable >= 3 else { throw ConnectedToolCaptureLedger.Stop(reason: "settle-step-cap") }
