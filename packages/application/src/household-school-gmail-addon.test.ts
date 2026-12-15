@@ -64,6 +64,7 @@ afterEach(() => {
 
 function install() {
   const epoch = randomUUID();
+  let now = Date.now();
   let record: HouseholdMailConsent = {
     ...emptyHouseholdMailConsent(epoch),
     participant: {
@@ -90,6 +91,7 @@ function install() {
     assistantEmail: 'assistant@example.test',
     installation: 'household-school-addon-fixture',
     secret: 'fixture-only',
+    now: () => now,
     repository: { read, replace },
     oauth: { clientId: 'metadata-client-fixture', clientSecret: 'fixture', callbackUrl: endpoint },
   });
@@ -117,7 +119,13 @@ function install() {
       config,
       { fetcher },
     );
-  return { service, send, read, replace, fetcher };
+  const expire = (ms: number) => {
+    now += ms;
+  };
+  const unlink = () => {
+    record = { ...record, revision: randomUUID(), participant: null };
+  };
+  return { service, send, read, replace, fetcher, expire, unlink };
 }
 
 const invalidCases = [
@@ -239,3 +247,78 @@ it('uses signed deployment and participant tokens before issuing and accepting a
     ],
   });
 });
+
+it.each(['before body', 'before save'] as const)(
+  'rejects a school action that expires %s',
+  async (boundary) => {
+    const { service, send, fetcher, replace, expire } = install();
+    const ref = await service.prepareSchoolMessage(
+      { subject: participant.sub, email: participant.email },
+      messageId,
+    );
+    expect(ref).toBeTruthy();
+    const labels = () => Response.json({ id: messageId, labelIds: [labelId] });
+    fetcher
+      .mockResolvedValueOnce(Response.json(participant))
+      .mockImplementationOnce(async () => {
+        if (boundary === 'before body') expire(5 * 60_000);
+        return labels();
+      })
+      .mockResolvedValueOnce(schoolMessage())
+      .mockImplementationOnce(async () => {
+        expire(5 * 60_000);
+        return labels();
+      });
+    expect(await (await send(undefined, undefined, ref ?? '')).text()).toContain('was not shared');
+    expect(fetcher).toHaveBeenCalledTimes(boundary === 'before body' ? 2 : 4);
+    expect(replace).not.toHaveBeenCalled();
+    expect(await service.schoolForms()).toMatchObject({ state: 'active', forms: [] });
+  },
+);
+
+it('denies expired owner readback and blocks publication after mailbox unlink', async () => {
+  const { service, send, fetcher, replace, unlink, expire } = install();
+  const view = await service.schoolForms();
+  expect(view.state).toBe('active');
+  if (view.state !== 'active') throw Error('Missing active owner view');
+  expect(await service.permission(view.reference, 'school')).toBe('active');
+  expire(30 * 60_000);
+  expect(await service.permission(view.reference, 'school')).toBe('unavailable');
+  expect(fetcher).not.toHaveBeenCalled();
+
+  const ref = await service.prepareSchoolMessage(
+    { subject: participant.sub, email: participant.email },
+    messageId,
+  );
+  expect(ref).toBeTruthy();
+  const labels = () => Response.json({ id: messageId, labelIds: [labelId] });
+  fetcher
+    .mockResolvedValueOnce(Response.json(participant))
+    .mockResolvedValueOnce(labels())
+    .mockResolvedValueOnce(schoolMessage())
+    .mockImplementationOnce(async () => {
+      unlink();
+      return labels();
+    });
+  expect((await send(undefined, undefined, ref ?? '')).status).toBe(409);
+  expect(replace).toHaveBeenCalledTimes(1);
+  expect(await service.schoolForms()).toEqual({ state: 'off' });
+  expect(await service.permission(view.reference, 'school')).toBe('off');
+  fetcher.mockClear();
+  expect(await (await send(undefined, undefined, ref ?? '')).text()).toContain('was not shared');
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+function schoolMessage() {
+  return Response.json({
+    id: messageId,
+    payload: {
+      mimeType: 'text/plain',
+      body: {
+        data: Buffer.from(
+          'The school music show is next week.\nSubmit the music permission form by 2030-02-20.',
+        ).toString('base64url'),
+      },
+    },
+  });
+}
