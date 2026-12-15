@@ -26,7 +26,7 @@ import {
 } from '@assistant/firestore';
 import { feedsModule, installOwnerWebModules } from '@assistant/modules/owner-web';
 import {
-  calendarDigestChangeInHorizon,
+  groupedCalendarChanges,
   isBuiltInTomorrowCheck,
   type NewsBriefingRequest,
   type NewsBriefingResult,
@@ -2127,10 +2127,7 @@ export async function getCalendarChangeDigest() {
     const { id } = await getAgentIdentity();
     const { repository } = googleCalendarConnectionRuntime();
     const result = await repository.readCalendarDigest?.(id);
-    const now = Date.now();
-    return (result?.state.changes ?? []).filter((change) =>
-      calendarDigestChangeInHorizon(change, now),
-    );
+    return result ? groupedCalendarChanges(result, new Date()) : [];
   } catch {
     // A withdrawn or unavailable source must not block the Notifications view.
     return [];

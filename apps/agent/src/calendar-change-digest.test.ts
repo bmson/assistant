@@ -34,6 +34,7 @@ import {
   calendarDigestPulseKeys,
   currentMorningCalendarChanges,
   type GoogleCalendarConnectionState,
+  groupedCalendarChanges,
   type PulseNoticeInput,
   type Records,
   upcomingMorningCalendarChanges,
@@ -535,6 +536,15 @@ describe('D2 through the normal schedule and code job', () => {
           ).toBeLessThanOrEqual(20 * minute);
           expect(notifyOwner).not.toHaveBeenCalled();
 
+          if (!readback) throw new Error('Missing observed digest');
+          const detected = initial + 12 * minute;
+          expect(groupedCalendarChanges(readback, new Date(detected - 1))).toEqual([]);
+          expect(groupedCalendarChanges(readback, new Date(detected))).toEqual(
+            readback.state.changes,
+          );
+          expect(groupedCalendarChanges(readback, new Date(detected + 1))).toEqual(
+            readback.state.changes,
+          );
           const occurrence = readback?.state.changes[0]?.occurrence;
           expect(occurrence?.occurrenceId).toBe(
             baseline?.state.baseline.find((row) => row.providerEventId === 'practice')

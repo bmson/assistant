@@ -5,6 +5,7 @@ import {
   type CalendarDigestRead,
   calendarDigestInterrupts,
   currentMorningCalendarChanges,
+  groupedCalendarChanges,
   reconcileCalendarDigest,
   upcomingMorningCalendarChanges,
 } from './calendar-change-digest.js';
@@ -39,6 +40,57 @@ const moved = {
 };
 
 describe('two-week calendar digest reconciliation', () => {
+  it('admits only observed authorized revisions to the group, once each, in detection order', () => {
+    const change = {
+      previous: practice.event,
+      current: moved.event,
+      detectedAt: now,
+      occurrence: moved,
+    };
+    const cancelled = {
+      previous: { ...practice.event, start: new Date(now + 60000).toISOString() },
+      current: null,
+      detectedAt: now,
+      occurrence: { ...practice, occurrenceId: 'cancelled', event: null },
+    };
+    const snapshot: CalendarDigestRead = {
+      authority: {
+        sourceId: practice.sourceId,
+        selectionRevision: 'one',
+        calendarIds: [practice.calendarId],
+      },
+      erasureFence: null,
+      observedAt: now,
+      state: {
+        baseline: [],
+        changes: [
+          change,
+          change,
+          cancelled,
+          {
+            ...cancelled,
+            occurrence: {
+              ...cancelled.occurrence,
+              occurrenceId: 'other',
+              sourceId: 'another-owner',
+            },
+          },
+          {
+            ...change,
+            occurrence: { ...moved, occurrenceId: 'wrong-calendar', calendarId: 'other' },
+          },
+          { ...change, occurrence: { ...moved, occurrenceId: 'masked', redacted: true } },
+          { ...change, detectedAt: now + 1, occurrence: { ...moved, occurrenceId: 'future' } },
+        ],
+      },
+    };
+    expect(groupedCalendarChanges(snapshot, new Date(now))).toEqual([change, cancelled]);
+    expect(groupedCalendarChanges(snapshot, new Date(now - 1))).toEqual([]);
+    expect(groupedCalendarChanges({ ...snapshot, observedAt: now - 1 }, new Date(now))).toEqual([]);
+    expect(groupedCalendarChanges(snapshot, new Date(boundary + 3600001))).toEqual([]);
+    expect(groupedCalendarChanges(snapshot, new Date(now))).toEqual([change, cancelled]);
+  });
+
   it('keeps a change at the 24-hour boundary out of ranking and binds saved details to one revision', () => {
     const clock = new Date(now);
     const atBoundary = new Date(now + 24 * 3_600_000).toISOString();

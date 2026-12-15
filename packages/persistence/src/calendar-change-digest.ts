@@ -45,6 +45,10 @@ export function calendarDigestChangeInHorizon(change: CalendarDigestChange, now:
   );
 }
 
+export function groupedCalendarChanges(digest: CalendarDigestRead, at: Date) {
+  return digest.state.changes.filter((change) => calendarDigestChangeInHorizon(change, +at));
+}
+
 function changed(
   before: NonNullable<CalendarDigestOccurrence['event']>,
   after: CalendarDigestOccurrence['event'],
