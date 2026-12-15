@@ -203,7 +203,10 @@ export * from './pulse-plan-review-dismissals.js';
 export { FirestoreRecallFeedbackRepository } from './recall-feedback.js';
 export { FirestoreRecallMetricsRepository } from './recall-metrics.js';
 export { FirestoreRecallSurfacingRepository } from './recall-surfacing.js';
-export { createFirestoreRelationshipCadenceRepository } from './relationship-cadence.js';
+export {
+  createFirestoreRelationshipCadenceRepository,
+  readFirestoreWeeklyReconnectCandidates,
+} from './relationship-cadence.js';
 export { firestoreReminderOccurrenceActions } from './reminder-occurrence-actions.js';
 export { FirestoreReminderDeliveryRepository, FirestoreReminderRepository } from './reminders.js';
 export { firestoreRenewalAuditAllowed } from './renewal-audit-authority.js';

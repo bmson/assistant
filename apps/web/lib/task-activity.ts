@@ -40,6 +40,7 @@ import {
   readFirestoreMorningStackActivity,
   readFirestorePulseActivity,
   readFirestoreWatchSuggestionActivity,
+  readFirestoreWeeklyReconnectCandidates,
 } from '@assistant/firestore';
 import { firestoreReminderPhoneOutcomes } from '@assistant/firestore/reminder-cost-publications';
 import { firestoreWatchActivity } from '@assistant/firestore/watch-activity';
@@ -206,9 +207,10 @@ export async function getActivityProactivePublications(asOf: Date) {
   try {
     const store = getFirestoreInstallationStore();
     const { id } = await getAgentIdentity();
-    const [claims, evidence] = await Promise.allSettled([
+    const [claims, evidence, reconnect] = await Promise.allSettled([
       firestoreSavedPulseDeliveryClaims(store)(id, asOf),
       readFirestoreProactivePublicationEvidence(store, id, asOf, 'activity'),
+      readFirestoreWeeklyReconnectCandidates(store, id, asOf),
     ]);
     const pulsePhoneOutcomes =
       evidence.status === 'fulfilled'
@@ -223,6 +225,7 @@ export async function getActivityProactivePublications(asOf: Date) {
       evidence.status === 'fulfilled' ? evidence.value.weeklyRenewalCandidates : null;
     const weeklyBirthdayShippingCandidates =
       evidence.status === 'fulfilled' ? evidence.value.weeklyBirthdayShippingCandidates : null;
+    const weeklyReconnectCandidates = reconnect.status === 'fulfilled' ? reconnect.value : null;
     if (claims.status !== 'fulfilled')
       return {
         deliveries: null,
@@ -231,6 +234,7 @@ export async function getActivityProactivePublications(asOf: Date) {
         morningPhoneOutcomes,
         weeklyRenewalCandidates,
         weeklyBirthdayShippingCandidates,
+        ...(weeklyReconnectCandidates && { weeklyReconnectCandidates }),
       };
     const publications = evidence.status === 'fulfilled' ? evidence.value.publications : null;
     const missingKinds = evidence.status === 'fulfilled' ? evidence.value.missingKinds : [];
@@ -255,6 +259,7 @@ export async function getActivityProactivePublications(asOf: Date) {
       morningPhoneOutcomes,
       weeklyRenewalCandidates,
       weeklyBirthdayShippingCandidates,
+      ...(weeklyReconnectCandidates && { weeklyReconnectCandidates }),
       scheduledCoverageUnavailable: publications === null || missingKinds.length > 0,
       missingPublicationKinds: missingKinds,
     };

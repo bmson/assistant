@@ -1,7 +1,11 @@
 import { z } from 'zod';
 import { ownerLocalDay } from './nudge-policy.js';
 import type { Records } from './records.js';
-import { type CadenceRead, selectWeeklyReconnects } from './relationship-cadence.js';
+import {
+  type CadenceRead,
+  rankWeeklyReconnects,
+  weeklyReconnectCapacity,
+} from './relationship-cadence.js';
 
 export const WEEKLY_RECONNECT_SCHEDULE = {
   name: 'weekly-reconnect',
@@ -38,7 +42,14 @@ export const weeklyReconnectState = z.object({
         calendar: z.enum(['outside_permission', 'unavailable', 'observed_only']),
         message: z.enum(['outside_permission', 'unavailable', 'observed_only']),
       }),
-      suggestions: z.array(suggestion).max(3),
+      suggestions: z.array(suggestion).max(weeklyReconnectCapacity),
+      candidateCounts: z
+        .strictObject({
+          produced: z.number().int().nonnegative(),
+          consentVersion: z.number().int().nonnegative(),
+        })
+        .optional()
+        .catch(undefined),
     })
     .nullable(),
 });
@@ -116,6 +127,7 @@ export function buildReconnectBatch(
   state: WeeklyReconnectState,
   read: CadenceRead,
   occurrenceId: string,
+  includeCandidateCounts = false,
 ): NonNullable<WeeklyReconnectState['batch']> {
   const excluded = new Set(state.never);
   const evidence = new Map(
@@ -134,12 +146,16 @@ export function buildReconnectBatch(
       repeatedEvidence.add(previous.personId);
   }
   const people = read.people.filter((person) => !excluded.has(person.personId));
+  const ranked = rankWeeklyReconnects({ ...read, people }, repeatedEvidence);
   return {
     week: reconnectWeek(read.timeZone, new Date(read.asOf)),
     asOf: read.asOf,
     occurrenceId,
     coverage: read.coverage,
-    suggestions: selectWeeklyReconnects({ ...read, people }, repeatedEvidence).flatMap((person) => {
+    ...(includeCandidateCounts && !Object.values(read.coverage).includes('unavailable')
+      ? { candidateCounts: { produced: ranked.length, consentVersion: state.consentVersion } }
+      : {}),
+    suggestions: ranked.slice(0, weeklyReconnectCapacity).flatMap((person) => {
       const observed = evidence.get(person.personId);
       return observed
         ? [

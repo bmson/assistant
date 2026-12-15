@@ -20,6 +20,7 @@ import {
   FirestoreProfilePeopleCommandRepository,
   FirestoreProfilePeopleReadRepository,
   FirestoreScheduleRepository,
+  readFirestoreWeeklyReconnectCandidates,
 } from '@assistant/firestore';
 import {
   type ContactFieldImport,
@@ -240,11 +241,44 @@ for (const driver of ['postgres', 'firestore'] as const) {
           third.id,
           first.id,
         ]);
+        const activityAt = new Date(+due + 1);
+        const readActivity = (asOf = activityAt, ownerId = agentId) =>
+          store ? readFirestoreWeeklyReconnectCandidates(store, ownerId, asOf) : null;
+        const counts = { produced: 4, saved: 3, capacityHeld: 1 };
+        if (store && state.batch) {
+          expect(await readActivity()).toEqual(counts);
+          expect(await readActivity(activityAt, randomUUID())).toBeNull();
+          expect(await readActivity(due)).toBeNull();
+          expect(await readActivity(new Date(+due + day))).toEqual(counts);
+          expect(await readActivity(new Date(+due + day + 1))).toBeNull();
+          expect(await readActivity(new Date(+later + 1))).toBeNull();
+          const owner = store.doc('agents', agentId);
+          const { candidateCounts: _counts, ...legacyBatch } = state.batch;
+          await owner.update({ 'weeklyReconnect.batch': legacyBatch });
+          try {
+            expect(await readActivity()).toBeNull();
+            expect((await repository.readWeekly(activityAt)).suggestions).toHaveLength(3);
+            await owner.update({ 'weeklyReconnect.batch.candidateCounts': 'malformed' });
+            expect(await readActivity()).toBeNull();
+            expect((await repository.readWeekly(activityAt)).suggestions).toHaveLength(3);
+            await owner.update({
+              'weeklyReconnect.batch.candidateCounts': { produced: 2, consentVersion: 1 },
+            });
+            expect(await readActivity()).toBeNull();
+            await owner.update({
+              'weeklyReconnect.batch': { ...state.batch, occurrenceId: 'wrong' },
+            });
+            expect(await readActivity()).toBeNull();
+          } finally {
+            await setOwner({ weeklyReconnect: state });
+          }
+        }
         await fixture.admitMail(first, new Date(+due + 1));
         expect(await run(task, new Date(+due + 5))).toMatchObject({
           summary: 'Weekly reconnect saved',
         });
         expect(await read()).toEqual(state);
+        if (store) expect(await readActivity()).toEqual(counts);
         expect(await run(task, later)).toMatchObject({ summary: 'Weekly reconnect skipped' });
         const snoozeAt = new Date(+later - 23 * 60 * 60 * 1000);
         expect(
@@ -330,6 +364,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           ),
         ).toMatchObject({ ok: true });
         const afterWithdrawal = await read();
+        if (store) expect(await readActivity(new Date(+later + 1))).toBeNull();
         const nextWeek = new Date(+later + 7 * day);
         expect(await run(await taskFor(nextWeek), nextWeek)).toMatchObject({
           summary: 'Weekly reconnect skipped',

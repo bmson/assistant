@@ -168,6 +168,7 @@ export default async function TasksPage({
   const pulseDeliveries = proactivePublications?.deliveries ?? null;
   const weeklyRenewalCandidates = proactivePublications?.weeklyRenewalCandidates;
   const weeklyBirthdayShippingCandidates = proactivePublications?.weeklyBirthdayShippingCandidates;
+  const weeklyReconnectCandidates = proactivePublications?.weeklyReconnectCandidates;
   const pulsePhoneOutcomes = proactivePublications?.pulsePhoneOutcomes ?? null;
   const morningPhoneOutcomes = proactivePublications?.morningPhoneOutcomes ?? null;
   const reviewOwnerId =
@@ -398,6 +399,26 @@ export default async function TasksPage({
               ) : (
                 <p className="mt-1 text-sm text-muted">
                   No verified weekly birthday shipping candidate counts in the last 24 hours.
+                </p>
+              )}
+            </section>
+          ) : null}
+          {showFirestoreActivity ? (
+            <section
+              aria-labelledby="weekly-reconnect-candidates"
+              className="mt-4 border-t border-edge pt-4"
+            >
+              <h3 id="weekly-reconnect-candidates" className="font-semibold text-strong">
+                Weekly Reconnect candidates
+              </h3>
+              {weeklyReconnectCandidates ? (
+                <p className="mt-1 text-sm text-strong">
+                  {weeklyReconnectCandidates.produced} produced · {weeklyReconnectCandidates.saved}{' '}
+                  saved · {weeklyReconnectCandidates.capacityHeld} held (three-person limit)
+                </p>
+              ) : (
+                <p className="mt-1 text-sm text-muted">
+                  No verified Weekly Reconnect candidate counts in the last 24 hours.
                 </p>
               )}
             </section>
