@@ -1340,10 +1340,13 @@ it('shows verified Sunday renewal capacity holds in Activity', async () => {
     pulsePhoneOutcomes: null,
     morningPhoneOutcomes: null,
     weeklyRenewalCandidates: { produced: 8, capacityHeld: 1 },
+    weeklyBirthdayShippingCandidates: { produced: 7, capacityHeld: 1 },
   });
   const html = await renderActivityPage();
   expect(html).toContain('Weekly renewal candidates');
   expect(html.replace(/<!-- -->/g, '')).toContain('8 produced · 1 held (section limit)');
+  expect(html).toContain('Weekly birthday shipping candidates');
+  expect(html.replace(/<!-- -->/g, '')).toContain('7 produced · 1 held (section limit)');
 });
 
 it('keeps unavailable Pulse delivery data separate from zero in Activity', async () => {
@@ -1357,6 +1360,7 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
     pulsePhoneOutcomes: null,
     morningPhoneOutcomes: null,
     weeklyRenewalCandidates: null,
+    weeklyBirthdayShippingCandidates: null,
   });
   const html = await renderActivityPage();
   expect(html).not.toContain('Weekly renewal candidates');

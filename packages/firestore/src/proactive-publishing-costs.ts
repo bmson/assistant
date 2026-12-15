@@ -14,6 +14,7 @@ import {
   sameEveningWeatherTask,
   savedEveningWeatherOccurrences,
   savedWeeklyReviewEvidence,
+  weeklyLogisticsKindForKey,
   weeklyRenewalReceiptName,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
@@ -34,6 +35,23 @@ import {
   type InstallationStore,
   proactiveMomentDocumentId,
 } from './store.js';
+
+type WeeklyCandidateCounts = { produced: number; capacityHeld: number };
+
+function sumWeeklyCandidates(
+  countsByPublication: ReadonlyMap<string, WeeklyCandidateCounts | null>,
+) {
+  const counts = [...countsByPublication.values()].filter((entry) => entry !== null);
+  return counts.length
+    ? counts.reduce(
+        (sum, row) => ({
+          produced: sum.produced + row.produced,
+          capacityHeld: sum.capacityHeld + row.capacityHeld,
+        }),
+        { produced: 0, capacityHeld: 0 },
+      )
+    : null;
+}
 
 async function savedEveningWeatherKeys(
   tx: Transaction,
@@ -171,7 +189,8 @@ export function firestoreBriefingPublicationEvidence(
           throw new Error('Briefing publication read exceeded its bound');
 
         const morningMessages = new Map<string, SavedMorningMessage | null>();
-        const weeklyCounts = new Map<string, { produced: number; capacityHeld: number } | null>();
+        const weeklyCounts = new Map<string, WeeklyCandidateCounts | null>();
+        const shippingCounts = new Map<string, WeeklyCandidateCounts | null>();
         const result = await Promise.all(
           candidates.map(async (message) => {
             const [chat, taskDoc] = await tx.getAll(
@@ -235,6 +254,25 @@ export function firestoreBriefingPublicationEvidence(
                 weekly.kind === 'weekly-review' && !task.parentTaskId && !task.conversationId
                   ? await savedWeeklyLogisticsKeys(tx, store, agentId, message, task.id)
                   : [];
+              const shipping = weekly.birthdayShippingCandidates;
+              if (
+                includeActivityEvidence &&
+                task.status === 'done' &&
+                !task.parentTaskId &&
+                !task.conversationId &&
+                shipping?.messageId === message.id &&
+                logisticsKeys.filter(
+                  (key) => weeklyLogisticsKindForKey(key) === 'weekly-birthday-shipping',
+                ).length ===
+                  shipping.produced - shipping.capacityHeld
+              ) {
+                shippingCounts.set(
+                  weekly.publicationKey,
+                  shippingCounts.has(weekly.publicationKey)
+                    ? null
+                    : { produced: shipping.produced, capacityHeld: shipping.capacityHeld },
+                );
+              }
               return readFirestorePublicationCosts(tx, store, {
                 kind: weekly.kind,
                 publicationKey: weekly.publicationKey,
@@ -345,20 +383,11 @@ export function firestoreBriefingPublicationEvidence(
               )
               .catch(() => null)
           : null;
-        const counts = [...weeklyCounts.values()].filter((entry) => entry !== null);
-        const weeklyRenewalCandidates = counts.length
-          ? counts.reduce(
-              (sum, row) => ({
-                produced: sum.produced + row.produced,
-                capacityHeld: sum.capacityHeld + row.capacityHeld,
-              }),
-              { produced: 0, capacityHeld: 0 },
-            )
-          : null;
         return {
           publications: result.filter((entry) => entry !== null),
           morningPhoneOutcomes,
-          weeklyRenewalCandidates,
+          weeklyRenewalCandidates: sumWeeklyCandidates(weeklyCounts),
+          weeklyBirthdayShippingCandidates: sumWeeklyCandidates(shippingCounts),
         };
       },
       { readOnly: true },

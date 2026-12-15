@@ -62,6 +62,7 @@ import {
   WEEKLY_RENEWAL_LEAD_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
   weeklyBirthdayShippingReceipt,
+  weeklyBirthdayShippingSectionLimit,
   weeklyLogisticsRows,
   weeklyRenewalGrantKey,
   weeklyRenewalReceiptName,
@@ -772,8 +773,9 @@ async function runWeeklyReview(
       if (deferrable >= 0) items.splice(deferrable, 1);
     }
     const covered = complete && bindings.calendar && !expiredSources && !stalePickup;
-    const birthdays =
-      covered || items.length ? shipping.filter(({ key }) => !seen.has(key)).slice(0, 6) : [];
+    const eligibleShipping =
+      covered || items.length ? shipping.filter(({ key }) => !seen.has(key)) : [];
+    const birthdays = eligibleShipping.slice(0, weeklyBirthdayShippingSectionLimit);
     const currentRenewals = dueRenewals.slice(0, renewalCapacity);
     const holidayItem =
       bindings.holiday && holiday?.leadDay === ownerLocalDay(timeZone, at) ? holiday : null;
@@ -887,6 +889,7 @@ async function runWeeklyReview(
         : [];
     return {
       birthdays,
+      birthdayShippingCandidatesProduced: eligibleShipping.length,
       logistics:
         fullReview && store
           ? weeklyLogisticsRows(parts, task.id).filter(
@@ -1074,7 +1077,8 @@ async function runWeeklyReview(
           : [];
         const renewals = matching.filter((_, index) => !priorRenewals[index]?.exists);
         const birthdayRows = fullReview ? await firestoreWeeklyBirthdays(store, tx, agentId) : [];
-        const candidates = shippingFindings(birthdayRows, clock());
+        const shippingObservedAt = clock();
+        const candidates = shippingFindings(birthdayRows, shippingObservedAt);
         const shipping = [];
         for (let start = 0; start < candidates.length; start += 200) {
           const batch = candidates.slice(start, start + 200);
@@ -1163,6 +1167,15 @@ async function runWeeklyReview(
                       draft.renewals.map(({ key }) => key),
                       fullReview && draft.renewals.length > 0
                         ? { messageId: next.messageId, produced: draft.renewalCandidatesProduced }
+                        : undefined,
+                      fullReview &&
+                        draft.birthdays.length > 0 &&
+                        ownerLocalDay(timeZone, shippingObservedAt) ===
+                          ownerLocalDay(timeZone, clock())
+                        ? {
+                            messageId: next.messageId,
+                            produced: draft.birthdayShippingCandidatesProduced,
+                          }
                         : undefined,
                     ),
                   ]

@@ -25,6 +25,7 @@ import {
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
   firestoreBriefingCostPublications,
+  firestoreBriefingPublicationEvidence,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import { installModules } from '@assistant/modules';
@@ -92,15 +93,20 @@ describe('E3 scheduled weekly review', () => {
               .set({ enabled: true, nextRunAt: null })
               .where(eq(schedules.name, WEEKLY_REVIEW_SCHEDULE.name));
           }
-          const saveBirthday = async (name: string, ownerConfirmed: boolean) => {
+          const saveBirthday = async (
+            name: string,
+            ownerConfirmed: boolean,
+            day = 12,
+            month = 3,
+          ) => {
             const contact = { id: randomUUID(), name };
             const occasion = {
               id: randomUUID(),
               contactId: contact.id,
               agentId,
               kind: 'birthday',
-              month: 3,
-              day: 12,
+              month,
+              day,
               recurrence: 'annual',
               shippingLeadDays: 7,
               ownerConfirmed,
@@ -118,14 +124,14 @@ describe('E3 scheduled weekly review', () => {
           };
           const birthdayId = await saveBirthday('Confirmed birthday fixture', true);
           const unconfirmedId = await saveBirthday('Unconfirmed birthday fixture', false);
-          const birthdayReceiptName = (id: string) => {
+          const birthdayReceiptName = (id: string, occurrence = '2026-03-12') => {
             const key = createHash('sha256')
-              .update(JSON.stringify(['weekly-birthday-ship', id, '2026-03-12']))
+              .update(JSON.stringify(['weekly-birthday-ship', id, occurrence]))
               .digest('hex');
             return `weekly-birthday-ship:${agentId}:${key}`;
           };
-          const birthdayReceipt = async (id: string) => {
-            const name = birthdayReceiptName(id);
+          const birthdayReceipt = async (id: string, occurrence?: string) => {
+            const name = birthdayReceiptName(id, occurrence);
             return store
               ? (await store.doc('maintenanceCursors', name).get()).get('cursor')
               : (
@@ -135,6 +141,19 @@ describe('E3 scheduled weekly review', () => {
                     .where(eq(maintenanceCursors.name, name))
                 )[0]?.cursor;
           };
+          const overflowBirthdays: string[] = [];
+          let withdrawnBirthday: string | undefined;
+          if (store) {
+            for (let index = 0; index < 6; index++) {
+              overflowBirthdays.push(await saveBirthday(`Synthetic shipping ${index}`, true, 13));
+            }
+            withdrawnBirthday = await saveBirthday('Withdrawn shipping fixture', true);
+            const receivedBirthday = await saveBirthday('Previously saved shipping fixture', true);
+            const name = birthdayReceiptName(receivedBirthday);
+            await store
+              .doc('maintenanceCursors', name)
+              .create({ name, cursor: randomUUID(), updatedAt: now });
+          }
           resetConfigForTest();
           const config = loadConfig({
             PERSISTENCE_DRIVER: driver,
@@ -295,10 +314,12 @@ describe('E3 scheduled weekly review', () => {
               calendarPurpose: 'commitments',
             },
           ] as const;
-          const calendar: BriefingCalendarReader = async () => ({
-            events: [...overlap],
-            complete: false,
-          });
+          const calendar: BriefingCalendarReader = async () => {
+            if (store && withdrawnBirthday) {
+              await store.doc('occasions', withdrawnBirthday).update({ ownerConfirmed: false });
+            }
+            return { events: [...overlap], complete: false };
+          };
           await tick('2026-02-28T20:00:00Z');
           await tick('2026-03-02T01:59:00Z');
           expect((await findOccurrence('2026-03-02T02:00:00Z')).matches).toEqual([]);
@@ -340,7 +361,7 @@ describe('E3 scheduled weekly review', () => {
                   }),
                   expect.objectContaining({
                     title: 'Birthday shipping',
-                    items: [
+                    items: expect.arrayContaining([
                       expect.objectContaining({
                         title: 'Ship by March 5 · Confirmed birthday fixture’s birthday',
                         source: expect.objectContaining({
@@ -350,7 +371,7 @@ describe('E3 scheduled weekly review', () => {
                           due: '2026-03-05',
                         }),
                       }),
-                    ],
+                    ]),
                   }),
                 ],
               }),
@@ -366,7 +387,8 @@ describe('E3 scheduled weekly review', () => {
           if (store) {
             const read = async () => {
               const asOf = new Date(+now + 1);
-              const publications = await firestoreBriefingCostPublications(store)(agentId, asOf);
+              const { publications, weeklyBirthdayShippingCandidates } =
+                await firestoreBriefingPublicationEvidence(store, true)(agentId, asOf);
               const claims = await firestoreSavedPulseDeliveryClaims(store)(agentId, asOf);
               return {
                 deliveries: (
@@ -377,18 +399,30 @@ describe('E3 scheduled weekly review', () => {
                   )
                 ).byKind,
                 costs: proactivePublishingCostsView(claims, publications),
+                weeklyBirthdayShippingCandidates,
               };
             };
             const verified = await read();
+            expect(verified.weeklyBirthdayShippingCandidates).toEqual({
+              produced: 7,
+              capacityHeld: 1,
+            });
+            if (!withdrawnBirthday) throw new Error('Missing withdrawn shipping fixture');
+            expect(await birthdayReceipt(withdrawnBirthday)).toBeUndefined();
+            const overflowReceipts = await Promise.all(
+              overflowBirthdays.map((id) => birthdayReceipt(id, '2026-03-13')),
+            );
+            expect(overflowReceipts.filter((value) => value === initialMessage.id)).toHaveLength(5);
+            expect(overflowReceipts.filter((value) => value === undefined)).toHaveLength(1);
             expect(verified.deliveries).toContainEqual({
               label: 'Birthday shipping leads',
-              delivered: 1,
+              delivered: 6,
               recordOnly: 0,
             });
             expect(verified.costs.byKind).toContainEqual({
               label: 'Birthday shipping leads',
-              saved: 1,
-              shared: 1,
+              saved: 6,
+              shared: 6,
               unknown: 0,
             });
             expect(verified.costs.weeklyReviews).toMatchObject({
@@ -398,11 +432,32 @@ describe('E3 scheduled weekly review', () => {
             });
             const canonical = store.doc('messages', initialMessage.id);
             const original = (await canonical.get()).data();
+            const originalParts = original?.parts;
+            if (!Array.isArray(originalParts)) throw new Error('Missing saved publication parts');
+            await canonical.update({
+              parts: originalParts.map((part) =>
+                part.type === 'data-weekly-review-publication'
+                  ? {
+                      ...part,
+                      data: {
+                        ...part.data,
+                        birthdayShippingCandidates: { messageId: initialMessage.id, produced: 5 },
+                      },
+                    }
+                  : part,
+              ),
+            });
+            try {
+              const malformed = await read();
+              expect(malformed.weeklyBirthdayShippingCandidates).toBeNull();
+              expect(malformed.deliveries).toEqual(verified.deliveries);
+            } finally {
+              await canonical.update({ parts: originalParts });
+            }
             const copyId = randomUUID();
             const copy = store.doc('messages', copyId);
             await copy.create({ ...original, id: copyId });
             try {
-              const originalParts = original?.parts;
               const changedParts = (
                 initialMessage.parts as { type: string; data?: BriefingCard }[]
               ).map((part) => {
@@ -426,16 +481,18 @@ describe('E3 scheduled weekly review', () => {
                 };
               });
               await canonical.update({ parts: changedParts });
+              expect((await read()).weeklyBirthdayShippingCandidates).toBeNull();
               expect((await read()).deliveries).toContainEqual({
                 label: 'Birthday shipping leads',
                 delivered: 0,
-                recordOnly: 1,
+                recordOnly: 6,
               });
               await canonical.update({ parts: originalParts, hiddenAt: now });
+              expect((await read()).weeklyBirthdayShippingCandidates).toBeNull();
               expect((await read()).deliveries).toContainEqual({
                 label: 'Birthday shipping leads',
                 delivered: 0,
-                recordOnly: 1,
+                recordOnly: 6,
               });
             } finally {
               await canonical.update({ parts: original?.parts, hiddenAt: null });
@@ -445,18 +502,18 @@ describe('E3 scheduled weekly review', () => {
             const receipts = (
               await store.collection('proactiveMoments').where('agentId', '==', agentId).get()
             ).docs.filter((row) => row.get('kind') === 'weekly-birthday-shipping');
-            expect(receipts).toHaveLength(1);
+            expect(receipts).toHaveLength(6);
             const witness = receipts[0];
             if (!witness) throw new Error('Missing birthday shipping receipt');
             await witness.ref.delete();
             try {
               const legacy = await read();
-              expect(
-                legacy.deliveries.some(({ label }) => label === 'Birthday shipping leads'),
-              ).toBe(false);
-              expect(
-                legacy.costs.byKind.some(({ label }) => label === 'Birthday shipping leads'),
-              ).toBe(false);
+              expect(legacy.weeklyBirthdayShippingCandidates).toBeNull();
+              expect(legacy.deliveries).toContainEqual({
+                label: 'Birthday shipping leads',
+                delivered: 5,
+                recordOnly: 0,
+              });
             } finally {
               await witness.ref.set(witness.data());
             }
@@ -506,6 +563,9 @@ describe('E3 scheduled weekly review', () => {
 
           // Skip two stored Sundays. Monday 08:30 recovers the intended Monday.
           const late = await taskFor('2026-03-30T15:30:00Z', '2026-03-30T01:00:00Z');
+          const recoveryBirthday = store
+            ? await saveBirthday('Recovered shipping fixture', true, 9, 4)
+            : null;
           expect((await findOccurrence('2026-03-16T01:00:00Z')).matches).toEqual([]);
           const readPlan = vi.fn(async ({ weekStart }: CareWeekRequest) => {
             const day = weekStart === '2026-03-30' ? '2026-03-31' : '2026-04-14';
@@ -572,6 +632,18 @@ describe('E3 scheduled weekly review', () => {
           await reopen(recovered);
           const decision = await readDecision();
           expect(decision).toMatchObject({ week: '2026-03-30', messageId: recovered.id });
+          if (store && recoveryBirthday) {
+            const readRecoveredShipping = async () =>
+              (await firestoreBriefingPublicationEvidence(store, true)(agentId, new Date(+now + 1)))
+                .weeklyBirthdayShippingCandidates;
+            expect(await birthdayReceipt(recoveryBirthday, '2026-04-09')).toBe(recovered.id);
+            expect(await readRecoveredShipping()).toEqual({ produced: 1, capacityHeld: 0 });
+            expect(await careExecutor.weeklyReviewJob?.(late)).toMatchObject({
+              done: true,
+              summary: 'Weekly review saved',
+            });
+            expect(await readRecoveredShipping()).toEqual({ produced: 1, capacityHeld: 0 });
+          }
           const proofDirectory = process.env.ASSISTANT_SCHEMA152_PRODUCT_PROOF_DIR;
           if (proofDirectory) {
             await writeFile(
