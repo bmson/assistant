@@ -240,6 +240,8 @@ H3 reports the latest recorded decision for each monthly renewal digest in Fires
 
 New grouped Firestore “Reply sent” cards support Useful, Not useful and Dismiss. A vote and a dismissal can coexist. They count once for the visible group and require its original delivery receipt and a current privacy check. Older cards and individual obligations receive no retroactive feedback credit.
 
+On Firestore, Activity counts saved booking, cancellation and payment suggestions in the last 24 hours by their Morning Briefing publication. A dismissal counts once when its decision belongs to the saved suggestion and falls between publication and expiry, before the report cutoff. Inconsistent dismissal records show as unknown. Accepting or snoozing a suggestion does not record a usefulness vote.
+
 H3 counts completed email work by reply group in Activity. A reply that closes two obligations produces one group. Disabling the notice still resolves the obligations and records one hold. An incomplete group leaves totals unavailable while the delivery and cost receipts remain independent.
 
 On Firestore, a Morning alert shares the publishing cost of its exact briefing only when the saved occurrence and independent delivery evidence agree. This includes shipments in Other deliveries today, RSVP and school reminders, and Calendar changes. A missing or mismatched receipt leaves that alert’s share unknown without invalidating its siblings. A revised deadline is a separate occurrence. A verified publishing job with no model call can cover the card. The shared amount stays with the briefing, and the cost record alone never creates a delivery.
