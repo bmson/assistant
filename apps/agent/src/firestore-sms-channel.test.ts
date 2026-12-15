@@ -19,6 +19,14 @@ import {
 const OWNER_PHONE = '+14155550100';
 const SPACE = { provider: 'synthetic', model: 'sms-fixture', dimensions: 1536, revision: '1' };
 
+function deferred() {
+  let resolve = () => {};
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 function axis(index: number): number[] {
   const vector = new Array(1536).fill(0);
   vector[index] = 1;
@@ -301,8 +309,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
     it('does not spend yesterday’s reservation after concurrent notices fill the new day', async () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(new Date('2026-12-13T07:59:59Z'));
-      const reservedBeforeMidnight = Promise.withResolvers<void>();
-      const releaseReservation = Promise.withResolvers<void>();
+      const reservedBeforeMidnight = deferred();
+      const releaseReservation = deferred();
       let pending: ReturnType<typeof notifyOwnerBySms> | undefined;
       try {
         await store.doc('agents', agentId).update({ timezone: 'America/Los_Angeles' });
