@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { executeTask, runDueSchedules } from '@assistant/core';
 import {
@@ -668,34 +670,91 @@ for (const driver of ['postgres', 'firestore'] as const) {
           publication ? [publication.messageId] : [],
         );
         const savedBirthday = await readOccasion(saved.id);
+        const sourceEvidence = {
+          ageOnBirthday: 2031 - (source.year ?? 2031),
+          shippingLeadDays: shippingLeadRevision ? (source.shippingLeadDays ?? null) : null,
+          shippingLeadSupported: Boolean(shippingLeadRevision),
+          ownerConfirmed: source.ownerConfirmed,
+          distinctDailyMessages: publishedIds.length === new Set(publishedIds).size,
+          birthDate: '1942-12-15',
+          occasionId: saved.id,
+          shippingDeadline: '2031-12-01',
+          weekly: JSON.stringify({
+            execution: weeklyRun,
+            scheduleId: weekly.id,
+            taskId: weeklyTask.id,
+            occurrence: weeklyTask.externalEventId,
+            trigger: weeklyTask.trigger,
+            decision,
+            messages: weeklyMessages,
+          }),
+          daily: JSON.stringify(dailyReceipts),
+          checkpoints: JSON.stringify(checkpoints(savedBirthday)),
+          controls: JSON.stringify(controls),
+        };
         writeReplayEvidence(
           driver,
-          [
-            scoreReplayCase(birthdayReplayCase, ticks, {
-              ageOnBirthday: 2031 - (source.year ?? 2031),
-              shippingLeadDays: shippingLeadRevision ? (source.shippingLeadDays ?? null) : null,
-              shippingLeadSupported: Boolean(shippingLeadRevision),
-              ownerConfirmed: source.ownerConfirmed,
-              distinctDailyMessages: publishedIds.length === new Set(publishedIds).size,
-              birthDate: '1942-12-15',
-              occasionId: saved.id,
-              shippingDeadline: '2031-12-01',
-              weekly: JSON.stringify({
-                execution: weeklyRun,
-                scheduleId: weekly.id,
-                taskId: weeklyTask.id,
-                occurrence: weeklyTask.externalEventId,
-                trigger: weeklyTask.trigger,
-                decision,
-                messages: weeklyMessages,
-              }),
-              daily: JSON.stringify(dailyReceipts),
-              checkpoints: JSON.stringify(checkpoints(savedBirthday)),
-              controls: JSON.stringify(controls),
-            }),
-          ],
+          [scoreReplayCase(birthdayReplayCase, ticks, sourceEvidence)],
           'birthday',
         );
+
+        // Weekly planning and the due-day Stack reminder are separate product stages.
+        const productContract = scoreReplayCase(
+          {
+            ...birthdayReplayCase,
+            ticks: {
+              ...birthdayReplayCase.ticks,
+              [birthdayReplay.dailyShip.tick]: {
+                deliveries: 1,
+                kind: 'gift-ship-by',
+                channel: 'stack',
+                earliestMinutes: 0,
+                latestMinutes: 0,
+              },
+            },
+          },
+          ticks,
+          sourceEvidence,
+        );
+        expect(productContract.findings).toEqual([]);
+        expect(productContract).toMatchObject({
+          passed: true,
+          expected: 4,
+          delivered: 4,
+          matched: 4,
+          quietViolations: 0,
+        });
+
+        const output = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+        if (output !== undefined) {
+          const evidence = {
+            expected: productContract.expected,
+            delivered: productContract.delivered,
+            matched: productContract.matched,
+            shippingDeadline: sourceEvidence.shippingDeadline,
+            birthdayOccurrence: birthday,
+            shippingLeadDays: sourceEvidence.shippingLeadDays,
+            quietChecks: productContract.quietChecks,
+            deliveries: ticks.flatMap((observation) => {
+              const publication = observation.weeklyReview ?? observation.briefing;
+              if (!publication?.cards.length) return [];
+              return [
+                {
+                  tick: observation.name,
+                  scheduledAt: publication.occurrenceAt,
+                  savedMessages: observation.ownerNotices,
+                  pushCalls: observation.pushSinkCalls,
+                  cards: publication.cards,
+                },
+              ];
+            }),
+          };
+          writeFileSync(
+            join(output, `${driver}-S02-contract.json`),
+            `${JSON.stringify({ id: 'S02', driver, evidence }, null, 2)}\n`,
+            { flag: 'wx' },
+          );
+        }
       } finally {
         vi.restoreAllMocks();
         vi.useRealTimers();
