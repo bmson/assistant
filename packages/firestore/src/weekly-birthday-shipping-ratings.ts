@@ -159,6 +159,7 @@ export async function liveWeeklyBirthdayShippingRatings(
   if (
     schedule?.id !== publication.scheduleId ||
     schedule.agentId !== agentId ||
+    schedule.enabled !== true ||
     !isWeeklyReviewSchedule(schedule) ||
     (privacy?.exists &&
       (privacy.get('agentId') !== agentId || privacyErasureIsActive(privacy.get('status'))))

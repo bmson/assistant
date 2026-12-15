@@ -492,6 +492,25 @@ describe('E3 scheduled weekly review', () => {
               useful: 1,
               dismissed: 1,
             });
+            const schedule = await repository.getByName(agentId, WEEKLY_REVIEW_SCHEDULE.name);
+            if (!schedule?.enabled) throw new Error('Expected enabled Weekly Review');
+            const scheduleRef = store.doc('schedules', schedule.id);
+            await scheduleRef.update({ enabled: false });
+            try {
+              expect(await pulseCardRating(chat, rating, target)).toBeNull();
+              expect(await pulseCardRating(chat, rating, secondTarget, useful)).toBeNull();
+              expect(await dismissPulseCard(chat, rating, target, randomUUID())).toBeNull();
+              const paused = await pulseCardRatingsView(
+                firestorePulseCardRatings(store),
+                agentId,
+                new Date(+now + 1),
+              );
+              expect(paused).not.toBeNull();
+              expect(paused?.some((row) => row.label === 'Birthday shipping leads')).toBe(false);
+            } finally {
+              await scheduleRef.update({ enabled: true });
+            }
+            expect(await pulseCardRating(chat, rating, target)).toEqual(savedVote);
             const sourceRef = store.doc('occasions', birthdayId);
             const priorSource = (await sourceRef.get()).data();
             if (!priorSource) throw new Error('Missing saved birthday source');
