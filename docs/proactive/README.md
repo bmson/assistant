@@ -212,6 +212,8 @@ Activity shows candidate counts for scheduled Morning Stack briefings separately
 
 For a standalone Evening weather briefing, Firestore Activity counts each exact saved weather occurrence once. Costs shows one amount for the briefing and marks its weather items as shared. Without metering, the briefing cost is unknown.
 
+When more than seven logistics findings compete for the Weekly Review, verified early pickups and uncovered care periods take priority in deadline order. Other time-sensitive care follows before deferrable findings. Dedicated school break leads and reminders keep their existing independent delivery rules.
+
 Evening ranks tomorrow’s verified early pickups and rain impacts together. The first seven ranked findings determine which rain impacts fit. All verified pickups, uncovered care gaps and separate school deadlines stay visible even on crowded days. Only published rain events receive a weather receipt.
 
 Outage recovery ranks previously unreported Calendar changes, confirmed booking changes and important mail together before selecting up to six findings. An approved departure retains its own 60-second delivery window. At the three-day renewal lead, a verified increase with comparable prices effective on the renewal date takes priority over other eligible renewals. Unspecified or unrelated effective dates confer no priority.

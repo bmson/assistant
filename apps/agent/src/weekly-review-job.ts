@@ -50,6 +50,7 @@ import {
 import {
   CARE_LEAD_SCHEDULE,
   type GoogleCalendarConnectionState,
+  horizonUrgency,
   isCareLeadSchedule,
   isWeeklyRenewalLeadSchedule,
   isWeeklyReviewSchedule,
@@ -57,6 +58,7 @@ import {
   type Records,
   schoolBreakCoverageKind,
   schoolCareDeliveryReceiptName,
+  scoreEligibleMoment,
   WEEKLY_RENEWAL_LEAD_SCHEDULE,
   WEEKLY_REVIEW_SCHEDULE,
   weeklyLogisticsRows,
@@ -140,8 +142,23 @@ type Finding = {
   rotaBound?: true;
   onCall?: true;
   timeSensitiveCare?: true;
+  careDeadline?: { kind: 'break-coverage' | 'school-day-change'; at: string };
 };
 type Decision = { week: string; messageId: string | null; delivered: string[] };
+
+// Rank only current, authorized and previously unseen logistics under contention.
+// An uncovered interval already in progress needs attention immediately.
+function weeklyCarePriority(finding: Finding, at: Date) {
+  if (!finding.timeSensitiveCare) return 0;
+  const deadline = finding.careDeadline;
+  if (!deadline) return 1;
+  return scoreEligibleMoment(deadline.kind, {
+    urgency: horizonUrgency(new Date(Math.max(+at, Date.parse(deadline.at))), at, 'digest'),
+    confidence: 1,
+    novelty: 1,
+    preference: 1,
+  });
+}
 
 function findingKey(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -541,6 +558,7 @@ async function runWeeklyReview(
                     ]),
                     childId: day.childId,
                     title: identify('Care coverage needed'),
+                    careDeadline: { kind: 'break-coverage' as const, at: gap.start },
                     timeSensitiveCare: true as const,
                     ...(day.school === 'closed' ? { careGap: true as const } : {}),
                     detail: `${stamp(gap.start)} – ${stamp(gap.end)}. Confirm who can cover this time.`,
@@ -577,6 +595,7 @@ async function runWeeklyReview(
               key: findingKey(['early-pickup', day.childId, day.date, day.pickupAt]),
               childId: day.childId,
               title: identify('Early pickup'),
+              careDeadline: { kind: 'school-day-change', at: day.pickupAt },
               detail: `${stamp(day.pickupAt)}.${detail}`,
               timeSensitiveCare: true,
             });
@@ -721,6 +740,7 @@ async function runWeeklyReview(
             item.occurrences,
           ]),
           title: `Early dismissal all week, pickups at ${localTime}`,
+          careDeadline: { kind: 'school-day-change', at: first.pickupAt },
           detail: item.childLabel.replace(/\s+/g, ' ').trim().slice(0, 80),
           timeSensitiveCare: true,
         },
@@ -735,7 +755,10 @@ async function runWeeklyReview(
     const items = [...new Map(fresh.map((finding) => [finding.key, finding])).values()].filter(
       ({ key }) => !seen.has(key) && !received.has(key),
     );
-    if (!lead) items.splice(weeklyReviewItemLimit);
+    if (!lead && items.length > weeklyReviewItemLimit) {
+      items.sort((a, b) => weeklyCarePriority(b, at) - weeklyCarePriority(a, at));
+      items.splice(weeklyReviewItemLimit);
+    }
     const today = ownerLocalDay(timeZone, at);
     const dueRenewals = renewals.filter(({ day, key }) => day === today && !seen.has(key));
     // Sunday has no second T−3 slot. Give the renewal section the same
