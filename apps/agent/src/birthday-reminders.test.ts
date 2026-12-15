@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { dismissPulseCard, pulseCardRating } from '@assistant/application/chat';
 import { pulseCardRatingsView } from '@assistant/application/proactive-health';
+import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { runBriefing } from '@assistant/core';
 import { maybeFireWakeBrief, runScheduleBatch } from '@assistant/core/workflow/schedules';
@@ -92,6 +93,36 @@ async function checkOrdinaryBirthdayFeedback(
   const asOf = new Date(+createdAt + 1);
   const readRatings = firestorePulseCardRatings(store);
   const label = stage === 'ship' ? 'Gift shipping reminders' : 'Occasion reminders';
+  const readClaims = firestoreSavedPulseDeliveryClaims(store);
+  const readPublications = firestoreBriefingCostPublications(store);
+  const checkAttribution = async (state: 'verified' | 'invalid-row' | 'invalid-message') => {
+    const [claims, publications] = await Promise.all([
+      readClaims(agentId, asOf),
+      readPublications(agentId, asOf),
+    ]);
+    const parents = publications.filter((publication) => publication.messageId === saved.id);
+    const keys = parents.flatMap((parent) => parent.verifiedMorningKeys ?? []);
+    if (state !== 'verified') {
+      for (const { cardId, kind } of state === 'invalid-message' ? rows : [row]) {
+        expect(claims.filter((claim) => claim.kind === kind)).toEqual([]);
+        expect(keys).not.toContain(cardId);
+      }
+      return;
+    }
+    expect(parents).toHaveLength(1);
+    expect(parents[0]).toMatchObject({
+      taskId,
+      kind: 'morning-briefing',
+      canonicalPublication: true,
+    });
+    expect(keys.sort()).toEqual(rows.map(({ cardId }) => cardId).sort());
+    expect(claims.filter(({ momentKey }) => momentKey === row.cardId)).toEqual([
+      { kind, momentKey: row.cardId, hasSavedNotice: true },
+    ]);
+    const costs = proactivePublishingCostsView(claims, parents);
+    expect(costs.briefing.saved).toBe(1);
+    expect(costs.byKind).toContainEqual({ label, saved: 1, shared: 1, unknown: 0 });
+  };
   const activity = async () => {
     const totals = await pulseCardRatingsView(readRatings, agentId, asOf);
     if (!totals) throw new Error('Missing birthday Activity');
@@ -99,6 +130,7 @@ async function checkOrdinaryBirthdayFeedback(
   };
   expect(await reopen()).toMatchObject({ receipt: { revision: 0, verdict: null } });
   expect(await activity()).toEqual({ label, eligible: 1, rated: 0, useful: 0 });
+  await checkAttribution('verified');
   const choice = {
     expectedRevision: 0,
     operationId: randomUUID(),
@@ -112,6 +144,7 @@ async function checkOrdinaryBirthdayFeedback(
   expect(await reopen()).toEqual(vote);
   const voted = { label, eligible: 1, rated: 1, useful: Number(choice.verdict === 'useful') };
   expect(await activity()).toEqual(voted);
+  await checkAttribution('verified');
 
   const occasion = store.doc('occasions', occasionId);
   const field = {
@@ -122,15 +155,29 @@ async function checkOrdinaryBirthdayFeedback(
   const date = (await occasion.get()).get(field);
   expect(date).toBe('2030-12-20');
   const binding = store.doc('pulseCardRatings', saved.id);
-  const cards = (await binding.get()).get('cards');
+  const originalBinding = (await binding.get()).data();
+  if (!originalBinding) throw new Error('Missing birthday rating binding');
   const unavailable = async () => {
     expect(await reopen()).toBeNull();
     expect(await pulseCardRating(chat, repository, target, choice)).toBeNull();
     expect(await dismissPulseCard(chat, repository, target, randomUUID())).toBeNull();
     expect(await activity()).toBeUndefined();
-    expect((await binding.get()).get('cards')).toEqual(cards);
+    expect((await binding.get()).get('cards')).toEqual(originalBinding.cards);
+    await checkAttribution('invalid-row');
   };
   try {
+    // Check message-wide failures once per briefing, including both rows on the shared day.
+    if (stage !== 'prepare') {
+      await message.update({ hiddenAt: createdAt });
+      await checkAttribution('invalid-message');
+      await message.set(original);
+      await binding.update({ messageId: randomUUID() });
+      await checkAttribution('invalid-message');
+      await binding.delete();
+      await checkAttribution('invalid-message');
+      await binding.set(originalBinding);
+      await checkAttribution('verified');
+    }
     // On the shared ship/preparation day the sibling receipt must not authorize this row.
     await occasion.update({ [field]: '2029-12-20' });
     await unavailable();
@@ -157,15 +204,18 @@ async function checkOrdinaryBirthdayFeedback(
     await unavailable();
   } finally {
     await occasion.update({ [field]: date, ownerConfirmed: true });
-    await message.update({ parts: original.parts });
+    await message.set(original);
+    await binding.set(originalBinding);
   }
   expect(await reopen()).toEqual(vote);
+  await checkAttribution('verified');
   const operationId = randomUUID();
   const dismissal = await dismissPulseCard(chat, repository, target, operationId);
   expect(dismissal).toMatchObject({ operationId });
   expect(await dismissPulseCard(chat, repository, target, operationId)).toEqual(dismissal);
   expect(await reopen()).toEqual({ ...vote, dismissal });
   expect(await activity()).toEqual({ ...voted, dismissed: 1 });
+  await checkAttribution('verified');
   expect(
     await readRatings({
       agentId,
@@ -875,10 +925,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
             data?.category === 'occasion' && data.id ? [data.id] : [],
           );
           expect(ids).toHaveLength(3);
-          const claims = await firestoreSavedPulseDeliveryClaims(store)(
-            agentId,
-            new Date(+now + 1),
-          );
+          const asOf = new Date(+now + 1);
+          const claims = await firestoreSavedPulseDeliveryClaims(store)(agentId, asOf);
           for (const id of ids) {
             expect(claims).toContainEqual({
               kind: 'gift-ship-by',
@@ -898,6 +946,32 @@ for (const driver of ['postgres', 'firestore'] as const) {
               momentKey: `morning-birthday:${overflowBirthday.id}:2031-01-15:prepare`,
             }),
           );
+          const [overflow] = savedMorningSourceRatingRows(mixedMessage?.parts, mixedTask.id);
+          if (!overflow) throw new Error('Missing ordinary birthday overflow');
+          expect(overflow.row.title).toBe('Mixed Fixture 4’s birthday is tomorrow');
+          expect(overflow.cardId).toMatch(/^occasion-lead:prepare:[a-f0-9]{64}$/);
+          expect(claims.filter(({ kind }) => kind === 'occasion-lead')).toEqual([
+            { kind: 'occasion-lead', momentKey: overflow.cardId, hasSavedNotice: true },
+          ]);
+          const publications = await firestoreBriefingCostPublications(store)(agentId, asOf);
+          const parent = publications.find(({ taskId }) => taskId === mixedTask.id);
+          expect(parent?.verifiedMorningKeys?.slice().sort()).toEqual(
+            [...ids, overflow.cardId].sort(),
+          );
+          const costs = proactivePublishingCostsView(claims, publications);
+          expect(costs.briefing.saved).toBe(1);
+          expect(costs.byKind).toContainEqual({
+            label: 'Gift shipping reminders',
+            saved: 3,
+            shared: 3,
+            unknown: 0,
+          });
+          expect(costs.byKind).toContainEqual({
+            label: 'Occasion reminders',
+            saved: 1,
+            shared: 1,
+            unknown: 0,
+          });
         }
         expect(await taskMessages(mixedTask.id)).toEqual([mixed.outcome.messageId]);
         const pushesAfterMixed = notifyOwner.mock.calls.length;

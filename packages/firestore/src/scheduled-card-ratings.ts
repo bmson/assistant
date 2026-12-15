@@ -135,7 +135,7 @@ export function prepareScheduledCardRatings(
   const sources = (sourceEnvelope?.rows ?? []).flatMap(({ cardId, kind, standalone, row }) => {
     let proof = sourceProofs?.get(cardId);
     if (proof?.kind !== kind) return [];
-    if ('birthdayStage' in proof) {
+    if (proof.kind === 'gift-ship-by' || proof.kind === 'occasion-lead') {
       const rowRevision = birthdayRowRevision(row);
       if (!rowRevision) return [];
       proof = { ...proof, rowRevision };

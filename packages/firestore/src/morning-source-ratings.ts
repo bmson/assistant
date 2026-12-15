@@ -12,6 +12,7 @@ import {
   currentSchoolDeadlineCandidates,
   type InvitationReminderSlot,
   momentReceiptId,
+  morningBirthdayKey,
   ordinaryBirthdayRatingKey,
   ownerLocalDay,
   parseSignal,
@@ -28,6 +29,7 @@ import type { Transaction } from '@google-cloud/firestore';
 import { readFirestoreBirthdayOrderFeedbackAuthority } from './birthday-gift-idea.js';
 import { readFirestoreDeliveryText } from './briefing.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
+import type { ScheduledCardRatings } from './scheduled-card-ratings.js';
 import { readFirestoreSchoolDeadlines } from './school-deadline-briefing.js';
 import { readFirestoreSchoolDeadlinePreference } from './school-deadline-settings.js';
 import { readFirestoreInvitationReminderEvidence } from './signals.js';
@@ -57,12 +59,13 @@ export type MorningSourceRatingProof =
       since?: Date;
     }
   | { kind: 'rsvp-pending'; signalId: string; slot: InvitationReminderSlot }
-  | { kind: 'gift-ship-by'; reminder: BirthdayReminder; timeZone: string }
+  | { kind: 'gift-ship-by'; reminder: BirthdayReminder; timeZone: string; rowRevision?: string }
   | {
       kind: 'occasion-lead';
       reminder: BirthdayReminder;
       timeZone: string;
       gift: BirthdayGiftReference;
+      rowRevision?: string;
     };
 
 type Row = {
@@ -182,7 +185,10 @@ export function morningSourceRatingEnvelope(parts: readonly unknown[], taskId: s
 
 export function savedMorningSourceRatingRows(parts: unknown, taskId: string) {
   if (!Array.isArray(parts)) return [];
-  const envelope = morningSourceRatingEnvelope(parts, taskId);
+  return markedMorningRows(morningSourceRatingEnvelope(parts, taskId));
+}
+
+export function markedMorningRows(envelope: ReturnType<typeof morningSourceRatingEnvelope>) {
   const ids = envelope?.marker;
   if (!envelope) return [];
   const standalone = envelope.rows.filter(({ standalone }) => standalone?.available === true);
@@ -195,6 +201,48 @@ export function savedMorningSourceRatingRows(parts: unknown, taskId: string) {
 }
 
 type SavedRow = ReturnType<typeof savedMorningSourceRatingRows>[number];
+type MorningPublication = Pick<Records['messages'], 'id' | 'taskId' | 'createdAt'>;
+
+/** Only the issued rows are evidence. Verdict and dismissal are independent of delivery. */
+export async function verifiedBirthdayRows(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: MorningPublication,
+  rows: readonly SavedRow[],
+  rankedIds: ReadonlySet<string>,
+) {
+  if (!rows.length || !message.taskId || !(message.createdAt instanceof Date)) return [];
+  const saved = await tx.get(store.doc('pulseCardRatings', message.id));
+  const binding = decodeRecord<ScheduledCardRatings | undefined>(saved.data());
+  if (
+    binding?.source !== 'morning-stack' ||
+    binding.agentId !== agentId ||
+    binding.messageId !== message.id ||
+    binding.taskId !== message.taskId ||
+    !(binding.deliveredAt instanceof Date) ||
+    +binding.deliveredAt !== +message.createdAt ||
+    !Array.isArray(binding.cards)
+  )
+    return [];
+  const entries = rows.flatMap((row) => {
+    const matches = binding.cards.filter((card) => card?.cardId === row.cardId);
+    const proof = matches[0]?.morningSourceProof;
+    // Older advance and order receipts lack a revision of the actual displayed text.
+    if (
+      matches.length !== 1 ||
+      (proof?.kind !== 'gift-ship-by' && proof?.kind !== 'occasion-lead') ||
+      !proof.rowRevision ||
+      proof.rowRevision !== birthdayRowRevision(row.row)
+    )
+      return [];
+    return [{ row, proof }];
+  });
+  const live = await liveMorningSourceRatingKeys(tx, store, agentId, message, entries, rankedIds);
+  return entries.flatMap(({ row }) =>
+    live.has(row.cardId) ? [{ kind: row.kind, momentKey: row.cardId, hasSavedNotice: true }] : [],
+  );
+}
 
 export function birthdayRowRevision(row: Row) {
   if (typeof row.title !== 'string' || typeof row.detail !== 'string' || !row.detail.trim())
@@ -243,10 +291,11 @@ async function currentBirthdayRow(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
-  message: Records['messages'],
+  message: MorningPublication,
   row: SavedRow,
   proof: BirthdayRowProof,
   ownerTimeZone: string,
+  rankedIds?: ReadonlySet<string>,
 ) {
   const { contactId, birthdayStage, timeZone, rowRevision } = proof;
   if (
@@ -266,6 +315,7 @@ async function currentBirthdayRow(
     (reminder) => reminder.stage === birthdayStage,
   );
   return current &&
+    !rankedIds?.has(morningBirthdayKey(current)) &&
     current.occurrence === occasion[birthdayReminderReceiptField(birthdayStage)] &&
     ordinaryBirthdayRatingKey(current) === row.cardId
     ? row.cardId
@@ -276,8 +326,9 @@ export async function liveMorningSourceRatingKeys(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
-  message: Records['messages'],
+  message: MorningPublication,
   entries: readonly { row: SavedRow; proof?: MorningSourceRatingProof }[],
+  rankedIds?: ReadonlySet<string>,
 ) {
   const live = new Set<string>();
   if (!entries.length) return live;
@@ -296,7 +347,16 @@ export async function liveMorningSourceRatingKeys(
     entries.map(async ({ row, proof }) => {
       if (!proof || proof.kind !== row.kind) return null;
       if ('birthdayStage' in proof)
-        return currentBirthdayRow(tx, store, agentId, message, row, proof, owner.timezone);
+        return currentBirthdayRow(
+          tx,
+          store,
+          agentId,
+          message,
+          row,
+          proof,
+          owner.timezone,
+          rankedIds,
+        );
       const { cardId } = row;
       const momentKind =
         proof.kind === 'school-form-deadline' || proof.kind === 'delivery-today'
@@ -407,6 +467,8 @@ export async function liveMorningSourceRatingKeys(
       }
       const { reminder, timeZone } = proof;
       if (
+        !reminder ||
+        (proof.rowRevision !== undefined && proof.rowRevision !== birthdayRowRevision(row.row)) ||
         reminder.stage !== (proof.kind === 'occasion-lead' ? 'order' : 'ship-ahead') ||
         owner.timezone !== timeZone ||
         birthdayStackLeadMomentKey(reminder) !== cardId
