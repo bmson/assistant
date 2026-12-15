@@ -36,6 +36,8 @@ const householdRoles = new Set([
   'caregiver',
 ]);
 const normalized = (value: string) => value.normalize('NFKC').trim().toLowerCase();
+const maxAttributionTitleLength = 4096;
+const maxAttributionTitleSeparators = 64;
 
 export function canConfirmHouseholdRole(contact: CalendarRosterContact) {
   return (
@@ -82,6 +84,8 @@ export function calendarSourceSubject(input: {
   roles?: HouseholdCalendarSettings['roles'];
 }): CalendarSubjectAttribution {
   const { contacts, choice } = input;
+  // An unexamined title could contradict any proposed subject.
+  if (input.title.length > maxAttributionTitleLength) return { state: 'unknown' };
   const household = new Map(
     householdCalendarContacts(contacts, input.roles).map((contact) => [contact.id, contact]),
   );
@@ -95,25 +99,41 @@ export function calendarSourceSubject(input: {
       : { state: 'unknown' };
   }
 
-  const prefix = input.title.split(/\s+[–—-]\s+|:\s+/, 2);
-  let title: CalendarSubjectAttribution = { state: 'unknown' };
-  if (prefix.length === 2 && prefix[1]?.trim() && prefix[0]) {
-    const named = (name: string) =>
-      contacts.filter((contact) =>
-        [contact.name, ...(contact.aliases ?? [])].some(
-          (label) => normalized(label) === normalized(name),
-        ),
-      );
-    const exact = named(prefix[0]);
-    const names = exact.length ? [exact] : prefix[0].split(/\s+(?:and|&)\s+/iu).map(named);
+  const contactsByName = new Map<string, Set<string>>();
+  for (const { id, name, aliases } of contacts) {
+    for (const label of [name, ...(aliases ?? [])]) {
+      const key = normalized(label);
+      if (!key) continue;
+      const ids = contactsByName.get(key) ?? new Set<string>();
+      ids.add(id);
+      contactsByName.set(key, ids);
+    }
+  }
+  const named = (name: string) => contactsByName.get(normalized(name));
+  const titleClaims: CalendarSubjectAttribution[] = [];
+  const title = input.title.trimEnd();
+  let separators = 0;
+  // A separator may be part of a reviewed name or alias. Check every
+  // recognized prefix so a shorter match cannot hide a conflicting identity.
+  for (const { 0: separator, index } of title.matchAll(/(?<!\s)\s+[–—-]\s+|:\s+/g)) {
+    if (++separators > maxAttributionTitleSeparators) return { state: 'unknown' };
+    if (!index || index + separator.length === title.length) continue;
+    const prefix = title.slice(0, index);
+    const exact = named(prefix);
+    const names = exact ? [exact] : prefix.split(/\s+(?:and|&)\s+/iu).map(named);
     if (
-      names.some((matches) => matches.length > 1 && matches.some(({ id }) => household.has(id)))
+      names.some(
+        (matches) => matches && matches.size > 1 && [...matches].some((id) => household.has(id)),
+      )
     ) {
-      title = { state: 'conflict' };
-    } else if (names.every((matches) => matches.length === 1)) {
-      title = claim(
-        names.flatMap((matches) => matches.map(({ id }) => id)),
-        'title_prefix',
+      return { state: 'conflict' };
+    }
+    if (names.every((matches) => matches?.size === 1)) {
+      titleClaims.push(
+        claim(
+          names.flatMap((matches) => (matches ? [...matches] : [])),
+          'title_prefix',
+        ),
       );
     }
   }
@@ -141,7 +161,7 @@ export function calendarSourceSubject(input: {
       attendees.push(matches[0].id);
   }
   return combineCalendarSubjectAttributions([
-    title,
+    ...titleClaims,
     claim(attendees, 'attendee'),
     claim(choice.subjectContactIds ?? [], 'calendar'),
   ]);
