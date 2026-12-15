@@ -246,7 +246,7 @@ function syntheticCalendarApi(scenario: Scenario) {
 async function exercise(
   driver: Driver,
   scenario: Scenario,
-  { firstOpen = false, travelFeedback = false } = {},
+  { firstOpen = false, atCutoff = false, travelFeedback = false } = {},
 ) {
   let now = date(-1, 19, 29);
   const postgres = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
@@ -591,7 +591,8 @@ async function exercise(
       return { ...records, pushes: pushes.slice() };
     }
 
-    async function focusedTick(at: Date) {
+    const taskReader = persistence.tasks;
+    async function focusedTick(at: Date, foreground = false) {
       await scheduler.setOwnerEnabled(ownerId, schedule.id, false);
       clock(new Date(+at - 60_000));
       if (db)
@@ -600,12 +601,30 @@ async function exercise(
       expect(await runScheduleBatch(scheduler, zone, { now })).toEqual([]);
       clock(at);
       const before = await snapshot();
-      const due = await runScheduleBatch(scheduler, zone, { now });
-      expect(due).toEqual([{ schedule: schedule.name, taskId: expect.any(String) }]);
-      const taskId = due[0]?.taskId;
+      const occurrenceId = foreground
+        ? `schedule:${schedule.id}:wake:${ownerLocalDay(zone, at)}`
+        : `schedule:${schedule.id}:${at.toISOString()}`;
+      let taskId: string | undefined;
+      if (foreground) {
+        const opened = await recordOwnerForegroundWithRepository(
+          scheduler,
+          { id: ownerId, timezone: zone },
+          now,
+        );
+        expect(opened.wakeBriefFired).toBe(true);
+        const matches = (await taskReader.findDueTasks()).filter(
+          (row) => row.externalEventId === occurrenceId,
+        );
+        expect(matches).toHaveLength(1);
+        taskId = matches[0]?.id;
+      } else {
+        const due = await runScheduleBatch(scheduler, zone, { now });
+        expect(due).toEqual([{ schedule: schedule.name, taskId: expect.any(String) }]);
+        taskId = due[0]?.taskId;
+      }
       if (!taskId) throw new Error('No real scheduler task at this window');
-      const task = await persistence?.tasks.getTask(taskId);
-      expect(task?.externalEventId).toBe(`schedule:${schedule.id}:${at.toISOString()}`);
+      const task = await taskReader.getTask(taskId);
+      expect(task?.externalEventId).toBe(occurrenceId);
       const evening = schedule.name === TOMORROW_CHECK_SCHEDULE.name;
       if (evening) expect(task && hasEveningCommitmentCheck(task)).toBe(true);
       const readsBefore = fixture.requests.length;
@@ -615,7 +634,7 @@ async function exercise(
         scheduledCalendarReads.some(({ path }) => path.includes('/events')),
         'Ordinary worker must read the Calendar provider',
       ).toBe(true);
-      const completed = await persistence?.tasks.getTask(taskId);
+      const completed = await taskReader.getTask(taskId);
       expect(['done', 'needs_attention']).toContain(completed?.status);
       const cursor = briefingCursorName(ownerId, schedule.id);
       const raw = db
@@ -628,6 +647,16 @@ async function exercise(
         ? await readPostgresSavedBriefing(db, ownerId, taskId)
         : await readFirestoreSavedBriefing(fs(), ownerId, taskId);
       const after = await snapshot();
+      if (foreground) {
+        expect(
+          await recordOwnerForegroundWithRepository(
+            scheduler,
+            { id: ownerId, timezone: zone },
+            now,
+          ),
+        ).toEqual({ ok: true, wakeBriefFired: false });
+        clock(date(5, 7, 45));
+      }
       expect(await runScheduleBatch(scheduler, zone, { now })).toEqual([]);
       const replay = await executeAgentTask(worker, taskId);
       expect(replay.outcome).toBe('not_claimable');
@@ -835,7 +864,10 @@ async function exercise(
         : []),
     ];
     for (const [tick, kind, at, start] of kinds) {
-      const execution = await focusedTick(at);
+      // Only the companion has an actual foreground signal at the inclusive
+      // cutoff. Leave the frozen cron, delivery clock and score window intact.
+      const openedAtCutoff = atCutoff && tick === ticks.morningTravel;
+      const execution = await focusedTick(openedAtCutoff ? date(5, 7, 44) : at, openedAtCutoff);
       scheduled.push(execution);
       const value = delta(execution.before, execution.after);
       const result = observed(tick, null, value);
@@ -1085,6 +1117,22 @@ for (const driver of ['postgres', 'firestore'] as const) {
   it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
     `reopens the approved camp-to-clinic estimate after a real early foreground on ${driver}`,
     () => exercise(driver, 'S10', { firstOpen: true }),
+    60_000,
+  );
+  it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+    `delivers both travel warnings when the owner first opens at the morning cutoff on ${driver}`,
+    async () => {
+      const result = await exercise(driver, 'S10', { atCutoff: true });
+      expect(result).toMatchObject({ passed: true, matched: 2, delivered: 2, quietViolations: 0 });
+      expect(result?.ticks.find((tick) => tick.name === ticks.morningTravel)?.elapsedMinutes).toBe(
+        62,
+      );
+      const out = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
+      if (out)
+        writeFileSync(join(out, `${driver}-household-at-cutoff.json`), JSON.stringify(result), {
+          flag: 'wx',
+        });
+    },
     60_000,
   );
   it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
