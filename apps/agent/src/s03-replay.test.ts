@@ -34,7 +34,11 @@ import { ApnsClient } from '@assistant/tools/modules/push';
 import { and, eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { decodeRecord, encodeRecord } from '../../../packages/firestore/src/store.js';
-import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import {
+  disposeStore,
+  emulatorStore,
+  seedBudget,
+} from '../../../packages/firestore/src/test-store.js';
 import { approvedTripFixture } from './approved-trip.fixture.js';
 import { buildDeps, composeFirestoreAgent } from './deps.js';
 import { executorDeps } from './executor-deps.js';
@@ -49,6 +53,7 @@ import {
   householdConflictReplay,
   s03Controls,
 } from './s03-replay-case.js';
+import { readFirestoreSweepHealth, readPostgresSweepHealth } from './sweep-heartbeat.js';
 import { executeAgentTask } from './task-runner.js';
 
 const zone = 'America/Los_Angeles';
@@ -157,6 +162,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             .where(eq(agents.id, id));
           await db.update(schedules).set({ enabled: false });
         } else {
+          await seedBudget(store());
           await store()
             .doc('agents', id)
             .set(
@@ -314,6 +320,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
           if (url.pathname.endsWith('/calendars/s03-empty-primary/events')) return { items: [] };
           throw new Error('Unexpected assistant calendar read');
         });
+        vi.spyOn(runtime.router, 'embeddingSpace').mockResolvedValue(space);
+        vi.spyOn(runtime.router, 'embed').mockImplementation(async (texts) =>
+          texts.map(() => Array(space.dimensions).fill(0.01)),
+        );
         vi.spyOn(runtime.router, 'object').mockResolvedValue({
           ok: true,
           modelId: 'synthetic',
@@ -505,6 +515,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
             ? runFirestoreSweep(runtime, { clock: () => now })
             : runPostgresSweep(runtime, { clock: () => now, notifyDueTasks: false }));
           if ('ready' in sweep) expect(sweep.ready).toBe(true);
+          const health = db
+            ? await readPostgresSweepHealth(db, now)
+            : await readFirestoreSweepHealth(store(), id, now);
+          expect(health).toMatchObject({
+            state: 'healthy',
+            completedAt: now.toISOString(),
+            failedSteps: [],
+            skippedSteps: [],
+          });
           return { sweep, outcome };
         };
         clock(at(14, 37));
