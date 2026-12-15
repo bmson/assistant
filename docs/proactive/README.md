@@ -339,3 +339,7 @@ F6 checks the run, model, case and repeat for each evaluation reservation. The t
 A1 verifies a delayed cost receipt racing estimated settlement and duplicate retries. The emulator retained one corrected cost event and preserved an unrelated hold.
 
 D4 requires the morning travel card, saved publication and watchdog receipt to name the same message. A receipt copied from the earlier travel warning no longer earns delivery credit.
+
+### Morning section feedback
+
+On Firestore, the seven-card Morning Stack limit applies to ranked cards. Newly saved briefings can offer feedback on rows in longer sections. The web and iPhone clients accept up to 28 embedded feedback targets across the briefing. Sections with seven or fewer rows keep their existing controls first. Longer sections use the remaining slots in publication order. Duplicate row IDs and rows without matching evidence use no slots. Separate shipment cards retain their own controls.
