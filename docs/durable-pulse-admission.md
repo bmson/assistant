@@ -186,6 +186,19 @@ and older publications without an exact link stay unknown. A Briefing with
 durable no-dispatch evidence can record zero model cost. The amounts exclude
 intake, phone transport and infrastructure charges.
 
+The Firestore scheduler can retain a private digest of the saved Pulse or
+life awareness decision. It binds an owner, schedule occurrence, task,
+conversation, message, moment, timestamp and erasure generation. Activity and
+Costs require the completed task, its one saved candidate, one matching Chat
+message across the task's history and an empty call and cost ledger to show
+zero for that card. A missing digest gives no zero-cost credit. A priced
+execution stays at the job level even when only one card is visible.
+
+For day-of Calendar conflicts, both stores verify the original owned Chat
+message and its conflict card. A copy at the same timestamp cannot stand in
+for a hidden original. Other imported records without a stable message
+identity retain their existing matching rules.
+
 Explicit dismissals cover linked Plan needs review, trip and Thanksgiving
 suggestions. Chat supports revisioned ratings on atomically linked Pulse
 alert cards, including calendar changes, mail, bills, commitments and planning

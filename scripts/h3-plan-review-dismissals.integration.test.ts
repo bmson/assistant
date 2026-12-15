@@ -615,7 +615,8 @@ async function dismissInChat(input: {
         .poll(() =>
           cost.getByRole('row', { name: 'School closures' }).getByRole('cell').allTextContents(),
         )
-        .toEqual(['1', '0', '1', '0', '—']);
+        .toEqual(['1', '1', '0', '0', '$0.000000']);
+      await cost.getByText('School closures · 1 of 1 saved', { exact: true }).waitFor();
       if (input.pulseCosts) {
         await expect
           .poll(() =>

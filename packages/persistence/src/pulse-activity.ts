@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { momentReceiptId } from './moment-receipt.js';
 import { awarenessTaskSchedule } from './proactive-awareness.js';
 import { PULSE_SCHEDULE } from './proactive-canaries.js';
 import { isPulseMomentKind } from './pulse-kind-preferences.js';
@@ -67,4 +69,75 @@ export function isScheduledPulseActivityTask(
     ((payload.job === 'pulse.check' && payload.schedule === PULSE_SCHEDULE) ||
       awarenessTaskSchedule(task) !== null)
   );
+}
+
+export type PulsePublicationTask = Pick<
+  Records['tasks'],
+  | 'agentId'
+  | 'id'
+  | 'type'
+  | 'trust'
+  | 'trigger'
+  | 'parentTaskId'
+  | 'externalEventId'
+  | 'conversationId'
+>;
+
+/** The deterministic scheduled publisher and the cost reader independently
+ * bind the same saved candidate. No source key or Chat identifier is copied
+ * into task telemetry. */
+export function pulseNoModelPublicationDigest(
+  task: PulsePublicationTask,
+  candidates: readonly PulseCandidateObservation[],
+  saved: {
+    kind: string;
+    momentKey: string;
+    messageId: string;
+    conversationId: string;
+    deliveredAt: Date;
+    observationFence: string | null;
+  },
+): string | null {
+  const occurrence = task.externalEventId;
+  if (!occurrence || task.conversationId || !isScheduledPulseActivityTask(task)) return null;
+  const trigger = task.trigger as { payload: { scheduleId: string; taintedOrigin?: unknown } };
+  const prefix = `schedule:${trigger.payload.scheduleId}:`;
+  const due = new Date(occurrence.slice(prefix.length));
+  if (
+    trigger.payload.taintedOrigin ||
+    !Number.isFinite(+due) ||
+    occurrence !== prefix + due.toISOString() ||
+    !Number.isFinite(+saved.deliveredAt) ||
+    !saved.messageId ||
+    !saved.conversationId
+  )
+    return null;
+  const key = momentReceiptId(task.agentId, saved.momentKey);
+  const winners = candidates.filter((candidate) => candidate.outcome === 'saved');
+  const [winner] = winners;
+  if (
+    winners.length !== 1 ||
+    winner?.kind !== saved.kind ||
+    winner.hold !== null ||
+    winner.key !== key ||
+    candidates.filter((candidate) => candidate.key === key).length !== 1
+  )
+    return null;
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        'pulse:no-model:v1',
+        task.agentId,
+        task.id,
+        occurrence,
+        awarenessTaskSchedule(task) ? 'life-awareness.review' : 'pulse.check',
+        key,
+        saved.kind,
+        saved.conversationId,
+        saved.messageId,
+        +saved.deliveredAt,
+        saved.observationFence,
+      ]),
+    )
+    .digest('hex');
 }

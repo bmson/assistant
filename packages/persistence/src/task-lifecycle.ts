@@ -27,6 +27,7 @@ export interface TaskOutcome {
   briefingOutcome?: BriefingRunOutcome;
   pulseCompleted?: boolean;
   pulseCandidates?: PulseCandidateObservation[];
+  pulsePublicationDigest?: string;
   morningStackActivity?: MorningStackCandidateCounts;
   eveningActivity?: EveningActivityOutcome;
 }

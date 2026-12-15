@@ -533,7 +533,12 @@ export function firestoreBriefingPublicationEvidence(
 
 export async function readFirestorePublicationCosts<
   T extends Pick<ProactiveCostPublication, 'taskId' | 'taskDone' | 'noModelDispatch'>,
->(tx: Transaction, store: InstallationStore, publication: T) {
+>(
+  tx: Transaction,
+  store: InstallationStore,
+  publication: T,
+  options?: { requireEmptyLedger: boolean },
+) {
   const [events, attempts, calls] = await Promise.all([
     tx.get(
       store
@@ -563,7 +568,11 @@ export async function readFirestorePublicationCosts<
     events: [],
     attempts: [],
   };
-  if (events.size > briefingCostReadLimit || attempts.size > briefingCostReadLimit)
+  if (
+    events.size > briefingCostReadLimit ||
+    attempts.size > briefingCostReadLimit ||
+    (options?.requireEmptyLedger && (!events.empty || !attempts.empty))
+  )
     return unavailable;
   try {
     return {

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createSettingsFacade } from '@assistant/application/settings';
+import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { resetConfigForTest } from '@assistant/config';
 import { type ExecutorDeps, executeTask } from '@assistant/core';
 import { runScheduleBatch } from '@assistant/core/workflow/schedules';
@@ -12,6 +13,7 @@ import {
 import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
 import {
   billDueMomentKey,
+  commitmentDueMomentKey,
   type EmailContentProvenanceSnapshot,
   extractBillEmailEvidence,
   extractPracticeChangeMail,
@@ -19,6 +21,7 @@ import {
   notificationDeliveryKey,
   notificationLeg,
   notificationOutboxDeliveryKey,
+  PROACTIVE_AWARENESS_SCHEDULE,
   PULSE_SCHEDULE,
   type PulseRepository,
   type Records,
@@ -81,11 +84,10 @@ async function fixture() {
         createdAt: time,
         updatedAt: time,
       }),
-    seedCommitment: (now: Date) => {
+    seedCommitment: async (now: Date) => {
       const row = commitmentAt(now);
-      return store
-        .doc('commitments', row.id)
-        .set({ ...row, agentId, conversationId: randomUUID() });
+      await store.doc('commitments', row.id).set({ ...row, agentId, conversationId: randomUUID() });
+      return commitmentDueMomentKey(row.id, row.dueAt);
     },
     seedMail: (row: Partial<Records['emailIngest']> & { id: string }) => {
       return store.doc('emailIngest', row.id).set(encodeRecord(row));
@@ -331,6 +333,10 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         expect(sameRun[0]?.candidates).toHaveLength(stage.name === 'in-flight-off' ? 2 : 1);
         const notices = await f.readNotices(taskId);
         expect(notices).toHaveLength(stage.expected ? 1 : 0);
+        if (!stage.expected)
+          expect(
+            (await f.store.doc('tasks', taskId).get()).get('pulsePublicationDigest'),
+          ).toBeUndefined();
         const pings = await f.readPings();
         const admitted = observedAdmissions.at(-1);
         const call = notifyOwner.mock.calls.findIndex(
@@ -400,6 +406,154 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           JSON.stringify({ driver: 'firestore', agentId, evidence, observedAdmissions }),
       );
     } finally {
+      await f.close();
+    }
+  },
+);
+
+it
+  .skipIf(!process.env.FIRESTORE_EMULATOR_HOST)
+  .each([PULSE_SCHEDULE, PROACTIVE_AWARENESS_SCHEDULE.name])(
+  'proves one saved %s review without model dispatch only for its completed Firestore publication',
+  { timeout: 150_000 },
+  async (name) => {
+    const f = await fixture();
+    const { store, agentId } = f;
+    const now = new Date('2026-12-18T19:00:00Z');
+    const asOf = new Date(+now + 1);
+    vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
+    resetConfigForTest();
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    try {
+      const schedule = new FirestoreScheduleRepository(store);
+      const definition =
+        name === PULSE_SCHEDULE
+          ? { name, cron: '0 * * * *', taskTemplate: { type: 'scheduled', job: 'pulse.check' } }
+          : PROACTIVE_AWARENESS_SCHEDULE;
+      await schedule.ensure({ ...definition, agentId, enabled: true, nextRunAt: now });
+      const momentKey = await f.seedCommitment(now);
+      const [fired] = await runScheduleBatch(schedule, timezone, { now });
+      if (!fired || fired.schedule !== name) throw new Error('Missing scheduled review');
+      const { taskId } = fired;
+      expect(
+        await executeTask(
+          {
+            db: f.db,
+            persistence: f.execution,
+            router: {} as ExecutorDeps['router'],
+            dispatcher: {} as ExecutorDeps['dispatcher'],
+          },
+          taskId,
+        ),
+      ).toMatchObject({ outcome: 'done', detail: expect.stringContaining('commitment-due') });
+      const notices = await f.readNotices(taskId);
+      expect(notices).toHaveLength(1);
+      const [notice] = notices;
+      if (!notice) throw new Error('No saved review card');
+      const taskRef = store.doc('tasks', taskId);
+      const task = (await taskRef.get()).data();
+      if (!task) throw new Error('No saved review task');
+      expect(task).toMatchObject({ id: taskId, agentId, status: 'done' });
+      const { pulsePublicationDigest, ...legacy } = task;
+      expect(pulsePublicationDigest).toMatch(/^[0-9a-f]{64}$/u);
+      expect(JSON.stringify(notice.parts)).not.toContain(pulsePublicationDigest);
+      const read = async () => {
+        const { claims, publications } = await firestorePulseCostPublications(store, agentId, asOf);
+        return { claims, publications, costs: proactivePublishingCostsView(claims, publications) };
+      };
+      const verified = await read();
+      expect(verified.claims).toEqual([
+        { kind: 'commitment-due', momentKey, hasSavedNotice: true },
+      ]);
+      expect(verified.publications).toMatchObject([
+        {
+          kind: 'pulse-execution',
+          publicationKey: `pulse-execution:${taskId}`,
+          taskId,
+          messageId: notice.id,
+          cardKeys: [momentKey],
+          canonicalPublication: true,
+          taskDone: true,
+          noModelDispatch: true,
+          events: [],
+          attempts: [],
+        },
+      ]);
+      expect(verified.costs).toMatchObject({
+        pulseExecutions: { saved: 1, known: 1, provenZero: 1, unknown: 0 },
+        byKind: [{ label: 'Commitments due', saved: 1, shared: 1, unknown: 0 }],
+        sharedWithoutDispatch: [{ label: 'Commitments due', covered: 1, saved: 1 }],
+      });
+      expect(proactivePublishingCostsView([], verified.publications).sharedWithoutDispatch).toEqual(
+        [],
+      );
+      expect(await firestorePulseCostPublications(store, randomUUID(), asOf)).toMatchObject({
+        claims: [],
+        publications: [],
+      });
+      const expectUnpriced = async () => {
+        const disputed = await read();
+        expect(disputed.claims).toEqual(verified.claims);
+        expect(disputed.costs).toMatchObject({
+          pulseExecutions: { saved: 1, known: 0, provenZero: 0, unknown: 1 },
+          sharedWithoutDispatch: [],
+        });
+        return disputed.publications;
+      };
+      // Legacy tasks, altered proofs and changed saved candidates cannot establish zero.
+      try {
+        for (const replacement of [
+          legacy,
+          { ...task, pulsePublicationDigest: '0'.repeat(64) },
+          {
+            ...task,
+            pulseActivity: {
+              ...task.pulseActivity,
+              candidates: [
+                {
+                  key: 'f'.repeat(64),
+                  kind: 'commitment-due',
+                  hold: null,
+                  outcome: 'saved',
+                },
+              ],
+            },
+          },
+          { ...task, status: 'running' },
+        ]) {
+          await taskRef.set(replacement);
+          expect(await expectUnpriced()).toMatchObject([{ taskId, noModelDispatch: false }]);
+        }
+      } finally {
+        await taskRef.set(task);
+      }
+
+      // The task must be unique even when another message falls outside the read window.
+      const extraId = randomUUID();
+      const extra = store.doc('messages', extraId);
+      try {
+        const message = (await store.doc('messages', notice.id).get()).data();
+        if (!message) throw new Error('Missing saved review');
+        await extra.create({ ...message, id: extraId, createdAt: asOf });
+        await expectUnpriced();
+      } finally {
+        await extra.delete();
+      }
+      const id = randomUUID();
+      const call = store.doc('modelCalls', id);
+      try {
+        await call.create({ id, taskId: randomUUID() });
+        expect(await read()).toEqual(verified);
+        await call.update({ taskId });
+        expect(await expectUnpriced()).toMatchObject([{ taskId, modelCallObserved: true }]);
+      } finally {
+        await call.delete();
+      }
+      expect(await read()).toEqual(verified);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+      resetConfigForTest();
       await f.close();
     }
   },
@@ -548,6 +702,10 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       ]);
       expect(full.claims).toHaveLength(6);
       expect(full.publications).toHaveLength(6);
+      expect(proactivePublishingCostsView(full.claims, full.publications)).toMatchObject({
+        pulseExecutions: { saved: 6, provenZero: 6 },
+        sharedWithoutDispatch: [{ label: 'Commitments due', covered: 6, saved: 6 }],
+      });
       if (!hiddenMessageId) throw new Error('Missing acknowledged Pulse message');
       const corrupt = store.db.batch();
       for (const id of acknowledgedLegIds)
@@ -794,6 +952,41 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       expect(repeat.notices).toEqual([]);
       expect(await f.readNotices(bill.taskId)).toEqual(bill.notices);
       expect(await f.readNotices(practice.taskId)).toEqual(practice.notices);
+
+      // One execution can observe both kinds. Only its actual winner can receive cost coverage.
+      const readCosts = async () => {
+        const { claims, publications } = await firestorePulseCostPublications(
+          f.store,
+          agentId,
+          new Date('2026-11-20T00:41:00Z'),
+        );
+        return proactivePublishingCostsView(claims, publications);
+      };
+      const costs = await readCosts();
+      expect(costs).toMatchObject({
+        pulseExecutions: { saved: 2, provenZero: 2, unknown: 0 },
+        sharedWithoutDispatch: [
+          { label: 'Bills due', saved: 1, covered: 1 },
+          { label: 'Practice changes', saved: 1, covered: 1 },
+        ],
+      });
+      const billRef = f.store.doc('tasks', bill.taskId);
+      const billDigest = (await billRef.get()).get('pulsePublicationDigest');
+      const otherDigest = (await f.store.doc('tasks', practice.taskId).get()).get(
+        'pulsePublicationDigest',
+      );
+      expect(otherDigest).toMatch(/^[a-f0-9]{64}$/u);
+      try {
+        await billRef.update({ pulsePublicationDigest: otherDigest });
+        expect(await readCosts()).toMatchObject({
+          pulseExecutions: { saved: 2, provenZero: 1, unknown: 1 },
+          byKind: costs.byKind,
+          sharedWithoutDispatch: [{ label: 'Practice changes', saved: 1, covered: 1 }],
+        });
+      } finally {
+        await billRef.update({ pulsePublicationDigest: billDigest });
+      }
+      expect(await readCosts()).toEqual(costs);
 
       const laterDay = new Date('2026-11-26T22:30:00Z');
       const later = await seedSources(laterDay, 26);

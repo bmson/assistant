@@ -3,6 +3,7 @@ import {
   addMicros,
   briefingCostReadLimit,
   costBasis,
+  isPulseRatingKind,
   type ProactivePublishingCostEvidence,
   type PublicationModelCostEvidence,
   type PulseDeliveryClaim,
@@ -201,6 +202,18 @@ export function proactivePublishingCostsView(
       totals.unknown++;
       continue;
     }
+    // A completed, model-free Pulse task can cover only the specific card
+    // admitted by its saved decision. Never infer this from one visible row.
+    if (
+      publication.kind === 'pulse-execution' &&
+      publication.noModelDispatch &&
+      (publication.cardKeys.length !== 1 ||
+        !isPulseRatingKind(publication.verifiedPulseKind) ||
+        publication.attempts.length !== 0)
+    ) {
+      totals.unknown++;
+      continue;
+    }
     let cost: ReturnType<typeof publicationModelCost>;
     try {
       cost = publicationModelCost(publication);
@@ -224,6 +237,18 @@ export function proactivePublishingCostsView(
           for (const key of verified) {
             if (sharedKeys.has(key)) withoutDispatch.add(key);
           }
+        }
+        if (publication.kind === 'pulse-execution') {
+          const [key] = publication.cardKeys;
+          const claim = key && occurrences.get(key);
+          if (
+            key &&
+            claim &&
+            claim.hasSavedNotice &&
+            claim.kind === publication.verifiedPulseKind &&
+            sharedKeys.has(key)
+          )
+            withoutDispatch.add(key);
         }
         for (const card of savedScheduledCardClaims([publication])) {
           if (sharedKeys.has(card.momentKey)) withoutDispatch.add(card.momentKey);

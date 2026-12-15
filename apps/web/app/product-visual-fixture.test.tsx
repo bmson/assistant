@@ -1580,7 +1580,7 @@ it('shows the school care task once and leaves older cards unpriced in Activity'
     'School care briefings</th><td>1</td><td>1</td><td>0</td><td>0</td><td>$0.000000</td>',
   );
   expect(html).toContain(
-    'School closure leads</th><td>2</td><td>0</td><td>1</td><td>1</td><td>—</td>',
+    'School closure leads</th><td>2</td><td>1</td><td>0</td><td>1</td><td>$0.000000</td>',
   );
   expect(html).toContain('School closure leads · 1 of 2 saved');
   expect(html).toContain('School break coverage · 1 of 1 saved');
@@ -1646,7 +1646,57 @@ it('shows model-free publishing for only the supported subset of a shared card k
     );
   };
   expect(render(true)).toContain('School closures · 1 of 2 saved');
+  expect(render(true)).toContain(
+    'School closures</th><td>2</td><td>1</td><td>1</td><td>0</td><td>$0.000000</td>',
+  );
+  expect(render(false)).toContain(
+    'School closures</th><td>2</td><td>0</td><td>2</td><td>0</td><td>—</td>',
+  );
   expect(render(false)).not.toContain('Cards published without a model call');
+});
+
+it('keeps a billed review whole alongside a verified model-free Pulse card', async () => {
+  const { proactivePublishingCostsView } = await vi.importActual<
+    typeof import('@assistant/application/tasks')
+  >('@assistant/application/tasks');
+  const { ProactivePublishingCosts } = await import('./tasks/proactive-publications');
+  const claims = ['free', 'billed', 'older'].map((id) => ({
+    kind: 'commitment-due',
+    momentKey: 'commitment-due:private-' + id,
+    hasSavedNotice: true,
+  }));
+  const costs = proactivePublishingCostsView(
+    claims,
+    claims.slice(0, 2).map(({ momentKey, kind }, i) => ({
+      kind: 'pulse-execution' as const,
+      publicationKey: 'pulse-execution:' + i,
+      taskId: 'task:' + i,
+      messageId: 'm:' + i,
+      cardKeys: [momentKey],
+      canonicalPublication: true,
+      taskDone: true,
+      noModelDispatch: i === 0,
+      ...(i === 0 ? { verifiedPulseKind: kind } : {}),
+      events:
+        i === 0
+          ? []
+          : [{ id: 'cost', usd: '0.003000', evidence: { basis: 'provider_reported' as const } }],
+      attempts: [],
+    })),
+  );
+  const html = renderToString(<ProactivePublishingCosts publishingCosts={costs} />).replaceAll(
+    '<!-- -->',
+    '',
+  );
+  expect(html).toContain(
+    'Pulse review executions</th><td>2</td><td>2</td><td>0</td><td>0</td><td>$0.001500</td>',
+  );
+  expect(html).toContain(
+    'Commitments due</th><td>3</td><td>1</td><td>1</td><td>1</td><td>$0.000000</td>',
+  );
+  expect(html).toContain('Commitments due · 1 of 3 saved');
+  expect(html).toContain('Known Pulse execution totals · $0.003000 provider-reported');
+  expect(html).not.toContain('commitment-due:private-');
 });
 
 it('separates publishing model costs from Maps and phone delivery', async () => {

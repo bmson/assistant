@@ -81,7 +81,7 @@ import {
 import { monthlyPublicationHash } from './monthly-renewal-activity.js';
 import { prepareMonthlyRenewalRatings } from './monthly-renewal-ratings.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
-import { privacyErasureIsActive } from './privacy-erasure.js';
+import { pulseObservationGeneration as erasureGeneration } from './privacy-erasure.js';
 import { firestorePulseCardRatings } from './pulse-card-ratings.js';
 import { FirestoreSettingsRepository } from './settings.js';
 import { FirestoreSituationPackReadRepository } from './situation-packs.js';
@@ -112,19 +112,6 @@ function snapshotIdFor(agentId: string, calendarId: string, eventId: string): st
   return `calendar-snapshot:${createHash('sha256')
     .update(JSON.stringify([agentId, calendarId, eventId]))
     .digest('hex')}`;
-}
-
-function erasureGeneration(snapshot: DocumentSnapshot, agentId: string): string | null {
-  if (!snapshot.exists) return null;
-  const generation = snapshot.get('generation');
-  if (
-    snapshot.get('agentId') !== agentId ||
-    privacyErasureIsActive(snapshot.get('status')) ||
-    typeof generation !== 'string' ||
-    !generation
-  )
-    throw new Error('Privacy erasure is in progress or malformed');
-  return generation;
 }
 
 function assertOwnedIdentity(snapshot: DocumentSnapshot, agentId: string): void {

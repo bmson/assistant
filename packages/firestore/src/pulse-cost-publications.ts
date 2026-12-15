@@ -8,14 +8,20 @@ import {
   type LeaveByCostPublication,
   type ProactiveCostPublication,
   type PulseDeliveryClaim,
+  pulseActivityEvidence,
   pulseDeliveryReadLimit,
   pulseDeliveryWindowStart,
+  pulseNoModelPublicationDigest,
   pulseNoticeMessageId,
   type Records,
   recoveryCostPublication,
   renewalNoModelDispatchEvidence,
 } from '@assistant/persistence';
-import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
+import type { Transaction } from '@google-cloud/firestore';
+import {
+  assertPrivacyErasureInactiveInTransaction,
+  pulseObservationGeneration,
+} from './privacy-erasure.js';
 import { readFirestorePublicationCosts } from './proactive-publishing-costs.js';
 import { savedOwnedChatNotice } from './pulse-deliveries.js';
 import { pulsePhoneTarget, readPulsePhoneOutcomes } from './pulse-phone-outcomes.js';
@@ -45,11 +51,94 @@ function scheduledExecution(task: Records['tasks'], agentId: string, renewal: bo
     task.externalEventId.startsWith(`schedule:${payload.scheduleId}:`) &&
     task.externalEventId === trigger.externalEventId &&
     task.externalEventId === payload.occurrenceId &&
-    (renewal ? job === 'renewal.digest' : job === 'pulse.check' || job === 'life-awareness.review')
+    (renewal
+      ? job === 'renewal.digest'
+      : job === 'pulse.check' ||
+        job === 'life-awareness.review' ||
+        isScheduledPulseActivityTask(task))
   );
 }
 
 type Publication = Omit<ProactiveCostPublication, 'events' | 'attempts'>;
+
+type PulseTask = Records['tasks'] & { pulseActivity?: unknown; pulsePublicationDigest?: unknown };
+
+type PulseExecution = {
+  publication: Publication;
+  task: PulseTask;
+  message: Records['messages'];
+  moment: Records['proactiveMoments'];
+};
+
+async function verifiedPulsePublisher(
+  tx: Transaction,
+  store: InstallationStore,
+  { publication, task, message, moment }: PulseExecution,
+  observationFence: string | null | undefined,
+) {
+  if (
+    observationFence === undefined ||
+    typeof task.pulsePublicationDigest !== 'string' ||
+    task.status !== 'done' ||
+    task.archivedAt ||
+    publication.cardKeys.length !== 1 ||
+    !Array.isArray(message.parts) ||
+    message.parts.filter((part) => part?.type === 'data-card').length !== 1
+  )
+    return false;
+  const activity = pulseActivityEvidence.safeParse(task.pulseActivity);
+  if (
+    !activity.success ||
+    activity.data.recordedAt < message.createdAt ||
+    task.pulsePublicationDigest !==
+      pulseNoModelPublicationDigest(task, activity.data.candidates, {
+        kind: moment.kind,
+        momentKey: moment.momentKey,
+        messageId: message.id,
+        conversationId: message.conversationId,
+        deliveredAt: message.createdAt,
+        observationFence,
+      })
+  )
+    return false;
+
+  // A second publication can be hidden or outside the reporting window.
+  // A single visible card alone never establishes an exclusive operation.
+  const messages = await tx.get(
+    store.collection('messages').where('taskId', '==', task.id).select('id').limit(2),
+  );
+  return messages.size === 1 && messages.docs[0]?.id === documentKey(message.id);
+}
+
+async function readPulseExecutionCosts(
+  tx: Transaction,
+  store: InstallationStore,
+  execution: PulseExecution,
+  observationFence: string | null | undefined,
+): Promise<ProactiveCostPublication> {
+  const { publication, moment } = execution;
+  try {
+    const noModelDispatch = await verifiedPulsePublisher(tx, store, execution, observationFence);
+    const costs = await readFirestorePublicationCosts(
+      tx,
+      store,
+      { ...publication, noModelDispatch },
+      {
+        requireEmptyLedger: noModelDispatch,
+      },
+    );
+    if (
+      noModelDispatch &&
+      !('costEvidenceUnavailable' in costs && costs.costEvidenceUnavailable) &&
+      !('modelCallObserved' in costs && costs.modelCallObserved)
+    )
+      return { ...costs, verifiedPulseKind: moment.kind };
+    return costs;
+  } catch {
+    // The independent saved claim survives a failed optional cost read.
+    return { ...publication, costEvidenceUnavailable: true, events: [], attempts: [] };
+  }
+}
 
 export async function firestorePulseCostPublications(
   store: InstallationStore,
@@ -106,7 +195,7 @@ export async function firestorePulseCostPublications(
         }),
       );
 
-      const tasks = new Map<string, Records['tasks']>();
+      const tasks = new Map<string, PulseTask>();
       const taskIds = [
         ...new Set(
           bindings.flatMap((binding) => (binding?.message?.taskId ? [binding.message.taskId] : [])),
@@ -116,14 +205,14 @@ export async function firestorePulseCostPublications(
         const docs = await tx.getAll(...taskIds.map((id) => store.doc('tasks', id)));
         for (const doc of docs) {
           if (!doc.exists) continue;
-          const task = decodeRecord<Records['tasks']>(doc.data());
+          const task = decodeRecord<PulseTask>(doc.data());
           if (typeof task.id === 'string' && doc.id === documentKey(task.id))
             tasks.set(task.id, task);
         }
       }
       const claims: PulseDeliveryClaim[] = [];
       const phoneTargets: NonNullable<ReturnType<typeof pulsePhoneTarget>>[] = [];
-      const pulseExecutions = new Map<string, Publication>();
+      const pulseExecutions = new Map<string, PulseExecution>();
       const renewalPublications: Publication[] = [];
       const recoveryPublications = [];
       const departures: LeaveByCostPublication[] = [];
@@ -198,7 +287,7 @@ export async function firestorePulseCostPublications(
             );
             if (target) phoneTargets.push(target);
           }
-          const execution = pulseExecutions.get(task.id) ?? {
+          const publication: Publication = pulseExecutions.get(task.id)?.publication ?? {
             kind: 'pulse-execution',
             publicationKey: `pulse-execution:${task.id}`,
             messageId: message.id,
@@ -208,17 +297,29 @@ export async function firestorePulseCostPublications(
             taskDone: task.status === 'done',
             noModelDispatch: false,
           };
-          execution.cardKeys.push(moment.momentKey);
-          pulseExecutions.set(task.id, execution);
+          publication.cardKeys.push(moment.momentKey);
+          pulseExecutions.set(task.id, { publication, message, moment, task });
         }
       }
-      const publications = await Promise.all(
-        [...renewalPublications, ...pulseExecutions.values()].map((publication) =>
+      const executions = [...pulseExecutions.values()];
+      const observationFence = executions.some(
+        ({ task }) => typeof task.pulsePublicationDigest === 'string',
+      )
+        ? await tx
+            .get(store.doc('privacyErasureJobs', agentId))
+            .then((row) => pulseObservationGeneration(row, agentId))
+            .catch(() => undefined)
+        : undefined;
+      const publications = await Promise.all([
+        ...renewalPublications.map((publication) =>
           publication.costEvidenceUnavailable
             ? { ...publication, events: [], attempts: [] }
             : readFirestorePublicationCosts(tx, store, publication),
         ),
-      );
+        ...executions.map((execution) =>
+          readPulseExecutionCosts(tx, store, execution, observationFence),
+        ),
+      ]);
       const phoneOutcomes = includePhoneOutcomes
         ? await assertPrivacyErasureInactiveInTransaction(tx, store, agentId)
             .then(() => readPulsePhoneOutcomes(tx, store, agentId, asOf, phoneTargets))

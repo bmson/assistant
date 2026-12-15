@@ -662,6 +662,53 @@ it('joins only verified ranked commitments to one publisher and never creates a 
     expect(proactivePublishingCostsView([due], rows).sharedWithoutDispatch).toEqual([]);
 });
 
+it('attributes a model-free Pulse job only to its verified saved moment and leaves paid jobs whole', () => {
+  const saved = { kind: 'event-lead', momentKey: 'event-lead:fixture', hasSavedNotice: true };
+  const second = { ...saved, momentKey: 'event-lead:second' };
+  const pulse = {
+    ...publication,
+    kind: 'pulse-execution' as const,
+    publicationKey: 'pulse-execution:task',
+    cardKeys: [saved.momentKey],
+    noModelDispatch: true,
+    verifiedPulseKind: saved.kind,
+  };
+  const paid = {
+    ...pulse,
+    taskId: 'other',
+    publicationKey: 'pulse-execution:other',
+    messageId: 'second',
+    noModelDispatch: false,
+    verifiedPulseKind: undefined,
+    cardKeys: [second.momentKey],
+    events: [{ id: 'billed', usd: '0.002400', evidence: { basis: 'token_rate' as const } }],
+  };
+  expect(proactivePublishingCostsView([saved, saved, second], [pulse, pulse, paid])).toMatchObject({
+    pulseExecutions: { saved: 2, known: 2, provenZero: 1, estimatedMicros: 2400 },
+    byKind: [{ label: 'Upcoming events', saved: 2, shared: 2, unknown: 0 }],
+    sharedWithoutDispatch: [{ label: 'Upcoming events', saved: 2, covered: 1 }],
+  });
+  for (const claims of [
+    [],
+    [{ ...saved, hasSavedNotice: false }],
+    [{ ...saved, kind: 'bill-due' }],
+  ])
+    expect(proactivePublishingCostsView(claims, [pulse]).sharedWithoutDispatch).toEqual([]);
+  for (const rows of [
+    [paid],
+    [{ ...pulse, taskDone: false }],
+    [{ ...pulse, noModelDispatch: false }],
+    [{ ...pulse, verifiedPulseKind: undefined }],
+    [{ ...pulse, cardKeys: [saved.momentKey, second.momentKey] }],
+    [{ ...pulse, attempts: [{ id: 'r', status: 'released', attemptStartedAt: null }] }],
+    [{ ...pulse, modelCallObserved: true as const }],
+    [{ ...pulse, events: paid.events }],
+    [pulse, { ...paid, taskId: pulse.taskId }],
+    [pulse, { ...paid, cardKeys: pulse.cardKeys }],
+  ])
+    expect(proactivePublishingCostsView([saved, second], rows).sharedWithoutDispatch).toEqual([]);
+});
+
 it('shares mixed Morning costs only with independently delivered occurrences and a unique publisher', () => {
   const bill = { kind: 'bill-due', momentKey: `bill-due:${'a'.repeat(64)}`, hasSavedNotice: true };
   const paidBill = { ...bill, momentKey: `bill-due:${'b'.repeat(64)}` };
