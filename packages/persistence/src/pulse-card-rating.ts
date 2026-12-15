@@ -87,6 +87,20 @@ type PulseRankingFeedback = {
   snoozed?: true;
 };
 
+/** Only the latest vote is stored. An out-of-window vote supplies no known verdict. */
+export function pulseCardVerdictAt(
+  { verdict, ratedAt }: Pick<PulseCardRatingState, 'verdict' | 'ratedAt'>,
+  deliveredAt: Date,
+  until: Date,
+): PulseCardVerdict | null {
+  return isPulseCardVerdict(verdict) &&
+    ratedAt instanceof Date &&
+    +ratedAt >= +deliveredAt &&
+    +ratedAt < +until
+    ? verdict
+    : null;
+}
+
 /** Read feedback for visible, owner-bound Pulse deliveries. Explicit ratings take precedence. */
 export async function readPulseRankingFeedback(
   deliveries: readonly { rating: PulseCardRating; kind: string; message: Records['messages'] }[],
@@ -99,12 +113,9 @@ export async function readPulseRankingFeedback(
   const commitmentCards: { target: CommitmentReminderDecision; deliveredAt: Date }[] = [];
   const inWindow = (at: number, deliveredAt: Date) => at >= +deliveredAt && at < +until;
   for (const { rating, kind, message } of deliveries) {
-    if (
-      rating.ratedAt instanceof Date &&
-      inWindow(+rating.ratedAt, rating.deliveredAt) &&
-      isPulseCardVerdict(rating.verdict)
-    ) {
-      feedback.push({ kind, verdict: rating.verdict });
+    const verdict = pulseCardVerdictAt(rating, rating.deliveredAt, until);
+    if (verdict !== null) {
+      feedback.push({ kind, verdict });
     } else if (kind === 'mail-action') {
       const at = savedPulseMailSnoozedAt(message, rating.agentId);
       if (at !== undefined && inWindow(at, rating.deliveredAt))

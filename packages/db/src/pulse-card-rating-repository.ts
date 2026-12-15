@@ -4,6 +4,7 @@ import {
   matchesPulseRatingDelivery,
   type PulseCardRatingRepository,
   planPulseCardRatingWithReason,
+  pulseCardVerdictAt,
   pulseMailSource,
   type ReadPulseCardRatings,
   readPulseRankingFeedback,
@@ -118,7 +119,10 @@ export function postgresPulseCardRatings(db: Db): ReadPulseCardRatings {
             : [],
         );
         if (source !== 'pulse')
-          return visible.map(({ rating, kind }) => ({ kind, verdict: rating.verdict }));
+          return visible.map(({ rating, kind }) => ({
+            kind,
+            verdict: pulseCardVerdictAt(rating, rating.deliveredAt, until),
+          }));
         return readPulseRankingFeedback(visible, until, async (targets) => {
           const receipts = await tx
             .select({
