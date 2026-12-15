@@ -1,8 +1,8 @@
 import {
   commitmentClosedKind,
   curiosityPublication,
+  hasCalendarConflictNotice,
   hasRenewalDigestNotice,
-  isPulseRatingCard,
   isTextOnlyProactiveNotice,
   matchesCommitmentClosedReceipt,
   publishedPulseNoticeId,
@@ -234,7 +234,7 @@ export function postgresSavedPulseDeliveryClaims(db: Db): ReadSavedPulseDelivery
                   notice?.createdAt.getTime() === deliveredAt.getTime() &&
                   (claim.kind !== 'renewal' || hasRenewalDigestNotice(notice.parts)) &&
                   (claim.kind !== 'conflict-proposal' ||
-                    isPulseRatingCard(notice.parts, claim.momentKey, claim.kind)),
+                    hasCalendarConflictNotice(notice.parts, claim.momentKey)),
               };
             }),
           ...closed.map((receipt) => {

@@ -3,6 +3,7 @@ import {
   commitmentClosedKind,
   curiosityMessageId,
   curiosityPublication,
+  hasCalendarConflictNotice,
   hasPulseNoticeCard,
   hasRenewalDigestNotice,
   isCommitmentClosedGroup,
@@ -577,7 +578,9 @@ export function firestoreSavedPulseDeliveryClaims(
                 kind,
                 hasSavedNotice:
                   notice?.createdAt.getTime() === moment.deliveredAt.getTime() &&
-                  isPulseRatingCard(notice.parts, momentKey, kind),
+                  (kind === 'conflict-proposal'
+                    ? hasCalendarConflictNotice(notice.parts, momentKey)
+                    : isPulseRatingCard(notice.parts, momentKey, kind)),
               };
             }
             // Weekly rows require exact bindings from the saved publication reader.
