@@ -348,6 +348,15 @@ export interface InvitationResponseReadback {
   lifecycle: 'active' | 'cancelled' | 'unknown';
   organizerSaidAwaiting: boolean;
   responseStatus: 'accepted' | 'declined' | 'unknown';
+  /** Private, read-only projection of a complete thread. Never part of a persisted signal. */
+  acceptedEvent?: {
+    invitationMessageId: string;
+    sentMessageId: string;
+    title: string;
+    eventDate: string;
+    timeAndPlace?: { localTime: string; place: string };
+    calendarStatus: 'not_checked';
+  };
 }
 
 export interface InvitationResponseCheckpoint {

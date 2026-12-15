@@ -271,3 +271,5 @@ D7 supports a local field check with `pnpm exec tsx packages/application/scripts
 Household driving excludes private appointments when showing choices and when rechecking an approved plan. A saved destination does not override a later privacy change.
 
 D4 tests the travel conflict at the inclusive morning cutoff with a separate recorded foreground open. The scheduled fallback stays at its configured time. An earlier foreground event must actually occur to claim that delivery.
+
+For an accepted invitation, a complete two-message Gmail read can identify the invitation and the owner’s sent reply together. It shows an unambiguous organizer-supplied time and place when present. The assistant checks Calendar separately. Creating a personal event requires an explicit request and approval.
