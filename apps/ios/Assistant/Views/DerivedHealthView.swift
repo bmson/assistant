@@ -1,10 +1,7 @@
 #if DEBUG
 import SwiftUI
 
-enum DerivedHealthKind: String, CaseIterable, Codable, Identifiable {
-    case sleepWake, steps, workouts
-    var id: Self { self }
-
+extension DerivedHealthKind {
     var title: String {
         switch self {
         case .sleepWake: "Sleep & wake"
@@ -206,6 +203,8 @@ struct DerivedHealthView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var readback: DerivedHealthRead?
     @State private var confirmation: DerivedHealthKind?
+    @State private var readbackScope: DerivedHealthWithdrawals.Scope?
+    @State private var withdrawalsPending: Set<DerivedHealthKind> = []
     @State private var pending: [DerivedHealthKind: DerivedHealthConsent] = [:]
     @State private var changing = false
     @State private var uploading: DerivedHealthKind?
@@ -214,27 +213,39 @@ struct DerivedHealthView: View {
     @State private var checkingAdvice = false
     @State private var advice: String?
 
+    private let withdrawals = DerivedHealthWithdrawals()
+
+    private var currentReadback: DerivedHealthRead? {
+        guard let readback, let readbackScope,
+              model.derivedHealthWithdrawalScope(for: readback) == readbackScope else { return nil }
+        return readback
+    }
+
+    private func hasPendingChange(_ kind: DerivedHealthKind) -> Bool {
+        withdrawalsPending.contains(kind) || pending[kind] != nil
+    }
+
     var body: some View {
         AssistantSettingsList {
             Section {
                 Text("This preview uses sample data made on this iPhone. Shared summaries expire within 30 days.")
                     .foregroundStyle(.secondary)
                 if let error { AssistantInlineFailure(message: error) }
-                if let readback, readback.ownerId == model.bootstrap?.identity.id, model.canPreviewDerivedHealth {
+                if let readback = currentReadback {
                     ForEach(readback.kinds) { item in
                         Section {
                             Text(status(for: item))
                                 .accessibilityIdentifier("health-status-\(item.kind.rawValue)")
-                            if pending[item.kind] == nil, let entry = item.latest {
+                            if !hasPendingChange(item.kind), let entry = item.latest {
                                 Text(entry.date).foregroundStyle(.secondary)
                                 ForEach(entry.summary.displayValues, id: \.self) { Text($0) }
                             }
-                            if item.enabled && pending[item.kind] == nil {
-                                Button("Send sample") { Task { await publish(item) } }
+                            if item.enabled && !hasPendingChange(item.kind) {
+                                Button("Send sample") { Task { await publish(item.kind) } }
                                     .frame(minHeight: 44)
                                     .disabled(changing || uploading != nil)
                             }
-                            if item.kind == .sleepWake, item.enabled, pending[item.kind] == nil {
+                            if item.kind == .sleepWake, item.enabled, !hasPendingChange(item.kind) {
                                 let briefingEnabled = item.briefingEnabled == true
                                 Button(briefingEnabled ? "Stop using for morning briefings" : "Use for morning briefings") {
                                     Task { await change(.sleepWake, enabled: true, briefingEnabled: !briefingEnabled) }
@@ -253,7 +264,7 @@ struct DerivedHealthView: View {
                                     }
                                 }
                             }
-                            if item.enabled || pending[item.kind] != nil {
+                            if item.enabled || hasPendingChange(item.kind) {
                                 Button("Stop sharing", role: .destructive) {
                                     Task { await change(item.kind, enabled: false) }
                                 }
@@ -282,6 +293,8 @@ struct DerivedHealthView: View {
         .onChange(of: model.activityConnectionVersion) { _, _ in
             requestVersion += 1
             readback = nil
+            pending = [:]
+            withdrawalsPending = []
             advice = nil
             Task { await refresh() }
         }
@@ -300,9 +313,10 @@ struct DerivedHealthView: View {
     }
 
     private func status(for item: DerivedHealthRead.Kind) -> String {
-        if let command = pending[item.kind] {
-            return command.enabled ? "Sharing change unconfirmed" : "Uploads paused · removal pending"
+        if withdrawalsPending.contains(item.kind) || pending[item.kind]?.enabled == false {
+            return "Uploads paused · removal pending"
         }
+        if pending[item.kind] != nil { return "Sharing change unconfirmed" }
         if !item.enabled { return "Off" }
         return item.latest == nil ? "No summary available" : "Sharing"
     }
@@ -315,7 +329,7 @@ struct DerivedHealthView: View {
         do {
             let fresh = try await model.readDerivedHealth()
             guard requestVersion == version else { return }
-            apply(fresh)
+            try apply(fresh)
             error = nil
         } catch {
             guard requestVersion == version else { return }
@@ -328,30 +342,55 @@ struct DerivedHealthView: View {
         }
     }
 
-    private func apply(_ fresh: DerivedHealthRead) {
-        readback = fresh
+    private func apply(_ fresh: DerivedHealthRead) throws {
+        readback = nil
+        guard let scope = model.derivedHealthWithdrawalScope(for: fresh) else { throw APIError.unauthorized }
+        var unresolved: Set<DerivedHealthKind> = []
         for item in fresh.kinds {
+            if try withdrawals.reconcile(item.kind, in: scope, enabled: item.enabled,
+                                         operationId: item.revision == nil ? nil : item.operationId) {
+                unresolved.insert(item.kind)
+            }
             if let command = pending[item.kind],
                command.scope != fresh.scope || (command.operationId == item.operationId && command.enabled == item.enabled) {
                 pending[item.kind] = nil
             }
         }
+        withdrawalsPending = unresolved
+        readbackScope = scope
+        readback = fresh
     }
 
     private func change(_ kind: DerivedHealthKind, enabled: Bool, briefingEnabled: Bool? = nil) async {
-        guard let readback, !changing else { return }
+        guard let readback = currentReadback, let scope = readbackScope, !changing else { return }
         advice = nil
         let outstanding = pending[kind]
-        let command = readback.command(kind: kind, enabled: enabled, operation: UUID().uuidString.lowercased(),
+        let operation: UUID
+        do {
+            if enabled {
+                guard try withdrawals.pending(kind, in: scope) == nil, !hasPendingChange(kind) else { return }
+                operation = UUID()
+            } else {
+                operation = try withdrawals.begin(kind, in: scope, operation: UUID())
+                withdrawalsPending.insert(kind)
+            }
+        } catch {
+            self.readback = nil
+            self.error = "Couldn’t prepare the sharing change on this iPhone. Pull to refresh and try again."
+            return
+        }
+        let command = readback.command(kind: kind, enabled: enabled, operation: operation.uuidString.lowercased(),
                                        cancelling: outstanding?.enabled == true && !enabled ? outstanding?.operationId : nil,
                                        briefingEnabled: briefingEnabled)
         pending[kind] = command
         changing = true
         requestVersion += 1
+        let version = requestVersion
         defer { changing = false }
         do {
             let result = try await model.changeDerivedHealth(command)
-            apply(result.readback)
+            guard version == requestVersion else { return }
+            try apply(result.readback)
             let entry = result.readback.kinds.first { $0.kind == kind }
             guard entry?.operationId == command.operationId,
                   entry?.enabled == enabled,
@@ -362,12 +401,13 @@ struct DerivedHealthView: View {
             }
             error = nil
         } catch {
+            guard version == requestVersion else { return }
             self.error = "Couldn’t confirm that sharing change. Pull to refresh."
         }
     }
 
     private func checkAdvice() async {
-        guard !checkingAdvice, !changing else { return }
+        guard !checkingAdvice, !changing, !hasPendingChange(.sleepWake) else { return }
         checkingAdvice = true
         advice = nil
         defer { checkingAdvice = false }
@@ -375,7 +415,8 @@ struct DerivedHealthView: View {
         do {
             let fresh = try await model.readDerivedHealth()
             guard requestVersion == version, scenePhase == .active else { return }
-            apply(fresh)
+            try apply(fresh)
+            guard !hasPendingChange(.sleepWake) else { return }
             advice = fresh.suggestLighterDay == true
                 ? "Consider moving one flexible item to another day."
                 : "No suggestion available today."
@@ -386,13 +427,24 @@ struct DerivedHealthView: View {
         }
     }
 
-    private func publish(_ item: DerivedHealthRead.Kind) async {
-        guard uploading == nil, !changing, pending[item.kind] == nil else { return }
-        guard let command = readback?.sample(for: item) else {
+    private func publish(_ kind: DerivedHealthKind) async {
+        guard uploading == nil, !changing, let readback = currentReadback, let scope = readbackScope,
+              !hasPendingChange(kind), let item = readback.kinds.first(where: { $0.kind == kind }) else { return }
+        do {
+            if try withdrawals.pending(kind, in: scope) != nil {
+                withdrawalsPending.insert(kind)
+                return
+            }
+        } catch {
+            self.readback = nil
+            self.error = "Couldn’t verify sharing on this iPhone. Pull to refresh."
+            return
+        }
+        guard let command = readback.sample(for: item) else {
             error = "Today’s sample isn’t available yet."
             return
         }
-        uploading = item.kind
+        uploading = kind
         let version = requestVersion
         defer { uploading = nil }
         do {

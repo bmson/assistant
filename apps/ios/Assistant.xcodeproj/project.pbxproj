@@ -108,6 +108,7 @@
 		B000000000000000000000B3 /* System/PhoneCalendarStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000B3 /* System/PhoneCalendarStore.swift */; };
 		B000000000000000000000B4 /* Views/PhoneCalendarsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000B4 /* Views/PhoneCalendarsView.swift */; };
 		B07401640000000000000001 /* Views/DerivedHealthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07401640000000000000001 /* Views/DerivedHealthView.swift */; };
+		B07401640000000000000002 /* Models/DerivedHealthWithdrawals.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07401640000000000000002 /* Models/DerivedHealthWithdrawals.swift */; };
 		B000000000000000000000B5 /* PhoneCalendarStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000B5 /* PhoneCalendarStoreTests.swift */; };
 		B00000000000000000000B41 /* ContactBirthdayImportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000B41 /* ContactBirthdayImportTests.swift */; };
 		B000000000000000000000C2 /* Models/PhoneCalendarSharing.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000C2 /* Models/PhoneCalendarSharing.swift */; };
@@ -121,6 +122,7 @@
 		B10000000000000000000001 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000002 /* AppModel.swift */; };
 		B10000000000000000000002 /* Views/PhoneCalendarsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000B4 /* Views/PhoneCalendarsView.swift */; };
 		B17401640000000000000001 /* Views/DerivedHealthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07401640000000000000001 /* Views/DerivedHealthView.swift */; };
+		B17401640000000000000002 /* Models/DerivedHealthWithdrawals.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07401640000000000000002 /* Models/DerivedHealthWithdrawals.swift */; };
 		B10000000000000000000003 /* System/PhoneCalendarStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000B3 /* System/PhoneCalendarStore.swift */; };
 		B10000000000000000000004 /* System/PhoneCalendarSharingCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000000C3 /* System/PhoneCalendarSharingCoordinator.swift */; };
 		B100000000000000000011B3 /* System/PhoneCalendarBackgroundRefresh.swift in Sources */ = {isa = PBXBuildFile; fileRef = C000000000000000000011B3 /* System/PhoneCalendarBackgroundRefresh.swift */; };
@@ -213,6 +215,7 @@
 		B0B800000000000000000003 /* Views/PhoneHealthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0B800000000000000000003 /* Views/PhoneHealthView.swift */; };
 		B1B800000000000000000003 /* Views/PhoneHealthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0B800000000000000000003 /* Views/PhoneHealthView.swift */; };
 		B0B800000000000000000004 /* PhoneHealthSummaryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0B800000000000000000004 /* PhoneHealthSummaryTests.swift */; };
+		B07401640000000000000003 /* DerivedHealthWithdrawalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07401640000000000000003 /* DerivedHealthWithdrawalTests.swift */; };
 		B1B800000000000000000005 /* PhoneHealthUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0B800000000000000000005 /* PhoneHealthUITests.swift */; };
 /* End PBXBuildFile section */
 
@@ -358,6 +361,7 @@
 		C000000000000000000000B3 /* System/PhoneCalendarStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = System/PhoneCalendarStore.swift; sourceTree = "<group>"; };
 		C000000000000000000000B4 /* Views/PhoneCalendarsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/PhoneCalendarsView.swift; sourceTree = "<group>"; };
 		C07401640000000000000001 /* Views/DerivedHealthView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/DerivedHealthView.swift; sourceTree = "<group>"; };
+		C07401640000000000000002 /* Models/DerivedHealthWithdrawals.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models/DerivedHealthWithdrawals.swift; sourceTree = "<group>"; };
 		C000000000000000000000B5 /* PhoneCalendarStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCalendarStoreTests.swift; sourceTree = "<group>"; };
 		C00000000000000000000B41 /* ContactBirthdayImportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactBirthdayImportTests.swift; sourceTree = "<group>"; };
 		C000000000000000000000C2 /* Models/PhoneCalendarSharing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models/PhoneCalendarSharing.swift; sourceTree = "<group>"; };
@@ -380,6 +384,7 @@
 		C0B800000000000000000002 /* System/PhoneHealthKitReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = System/PhoneHealthKitReader.swift; sourceTree = "<group>"; };
 		C0B800000000000000000003 /* Views/PhoneHealthView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/PhoneHealthView.swift; sourceTree = "<group>"; };
 		C0B800000000000000000004 /* PhoneHealthSummaryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneHealthSummaryTests.swift; sourceTree = "<group>"; };
+		C07401640000000000000003 /* DerivedHealthWithdrawalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DerivedHealthWithdrawalTests.swift; sourceTree = "<group>"; };
 		C0B800000000000000000005 /* PhoneHealthUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneHealthUITests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -464,6 +469,7 @@
 				C0B800000000000000000002 /* System/PhoneHealthKitReader.swift */,
 				C0B800000000000000000001 /* Models/PhoneHealthSummary.swift */,
 				C07401640000000000000001 /* Views/DerivedHealthView.swift */,
+				C07401640000000000000002 /* Models/DerivedHealthWithdrawals.swift */,
 				C000000000000000000000B3 /* System/PhoneCalendarStore.swift */,
 				C000000000000000000000C3 /* System/PhoneCalendarSharingCoordinator.swift */,
 				C000000000000000000011B3 /* System/PhoneCalendarBackgroundRefresh.swift */,
@@ -559,6 +565,7 @@
 				C000000000000000000000B5 /* PhoneCalendarStoreTests.swift */,
 				C00000000000000000000B41 /* ContactBirthdayImportTests.swift */,
 				C0B800000000000000000004 /* PhoneHealthSummaryTests.swift */,
+				C07401640000000000000003 /* DerivedHealthWithdrawalTests.swift */,
 				C000000000000000000000A2 /* ConversationDraftsTests.swift */,
 				C000000000000000000000A3 /* NativeVisualReviewTests.swift */,
 				C000000000000000000000C1 /* ConversationScrollPerformanceTests.swift */,
@@ -808,6 +815,7 @@
 				B0B800000000000000000002 /* System/PhoneHealthKitReader.swift in Sources */,
 				B0B800000000000000000001 /* Models/PhoneHealthSummary.swift in Sources */,
 				B07401640000000000000001 /* Views/DerivedHealthView.swift in Sources */,
+				B07401640000000000000002 /* Models/DerivedHealthWithdrawals.swift in Sources */,
 				B000000000000000000000B3 /* System/PhoneCalendarStore.swift in Sources */,
 				B000000000000000000000C3 /* System/PhoneCalendarSharingCoordinator.swift in Sources */,
 				B000000000000000000011B3 /* System/PhoneCalendarBackgroundRefresh.swift in Sources */,
@@ -896,6 +904,7 @@
 				B000000000000000000000B5 /* PhoneCalendarStoreTests.swift in Sources */,
 				B00000000000000000000B41 /* ContactBirthdayImportTests.swift in Sources */,
 				B0B800000000000000000004 /* PhoneHealthSummaryTests.swift in Sources */,
+				B07401640000000000000003 /* DerivedHealthWithdrawalTests.swift in Sources */,
 				B000000000000000000000A2 /* ConversationDraftsTests.swift in Sources */,
 				B000000000000000000000A3 /* NativeVisualReviewTests.swift in Sources */,
 				B000000000000000000000C1 /* ConversationScrollPerformanceTests.swift in Sources */,
@@ -937,6 +946,7 @@
 				B1B800000000000000000003 /* Views/PhoneHealthView.swift in Sources */,
 				B1B800000000000000000001 /* Models/PhoneHealthSummary.swift in Sources */,
 				B17401640000000000000001 /* Views/DerivedHealthView.swift in Sources */,
+				B17401640000000000000002 /* Models/DerivedHealthWithdrawals.swift in Sources */,
 				B10000000000000000000003 /* System/PhoneCalendarStore.swift in Sources */,
 				B10000000000000000000004 /* System/PhoneCalendarSharingCoordinator.swift in Sources */,
 				B100000000000000000011B3 /* System/PhoneCalendarBackgroundRefresh.swift in Sources */,

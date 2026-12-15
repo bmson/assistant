@@ -928,6 +928,12 @@ final class AppModel {
         client?.configuration.token.hasPrefix("asd1_") == true && bootstrap?.identity.id != nil
     }
 
+    func derivedHealthWithdrawalScope(for readback: DerivedHealthRead) -> DerivedHealthWithdrawals.Scope? {
+        guard let client else { return nil }
+        return .signedIn(owner: bootstrap?.identity.id, pairedToken: client.configuration.token,
+                         readbackOwner: readback.ownerId, authority: readback.scope)
+    }
+
     func readDerivedHealth() async throws -> DerivedHealthRead {
         guard let client, let owner = bootstrap?.identity.id, canPreviewDerivedHealth else { throw APIError.unauthorized }
         let version = connectionVersion
