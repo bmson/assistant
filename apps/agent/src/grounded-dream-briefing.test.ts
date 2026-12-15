@@ -56,6 +56,7 @@ import {
   birthdayGiftPlanOrigin,
   birthdayGiftReceipt,
   type CalendarDigestOccurrence,
+  calendarDigestInterrupts,
   commitmentDueMomentKey,
   currentMorningCalendarChanges,
   DAILY_BRIEFING,
@@ -1363,7 +1364,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           if (store) {
             vi.stubEnv('CALENDAR_CHANGE_DIGEST_PREVIEW_ENABLED', 'true');
             resetConfigForTest();
-            setClock('2027-02-01T14:00:00Z');
+            setClock('2027-02-01T15:40:00Z');
             const digestPersistence = createFirestoreExecutionPersistence(
               store,
               agentId,
@@ -1434,7 +1435,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             const practice = observation(
               'practice',
               'Example practice',
-              '2027-02-05T19:00:00.000Z',
+              '2027-02-02T15:55:00.000Z',
             );
             const canceled = observation(
               'cancelled-class',
@@ -1497,7 +1498,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 momentKey: pulseKey,
                 kind: 'calendar-moved',
                 summary: 'Older fixture Pulse',
-                deliveredAt: clock,
+                deliveredAt: new Date(+clock - 2 * 3_600_000),
                 pinged: false,
               }),
             );
@@ -1612,6 +1613,74 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                 })
               ).outcome,
             ).toEqual({ kind: 'delivered', messageId: ranked.receipt.messageId });
+
+            // At 07:45 the original slot was 24h10m away. At 08:00 it
+            // enters Pulse's interrupt window while the same update is fresh.
+            const receipt = store.doc(
+              'commitmentDigestMentions',
+              momentReceiptId(agentId, neighbor.id),
+            );
+            expect((await receipt.get()).get('messageId')).toBe(ranked.receipt.messageId);
+            const pulse = digestPersistence.pulse;
+            if (!pulse) throw new Error('Missing Calendar interrupt repository');
+            const interruptPractice = async () => {
+              const snapshot = await digest.readCalendarDigest?.(agentId);
+              const candidate =
+                snapshot &&
+                calendarDigestInterrupts(snapshot, clock).find(
+                  ({ change }) => change.occurrence.occurrenceId === practice.occurrenceId,
+                );
+              if (!candidate) throw new Error('Missing fresh practice move');
+              const outcome = await pulse.admitNotice({
+                agentId,
+                now: clock,
+                observationFence: await pulse.observationFence(agentId),
+                pacing: {
+                  gapSince: new Date(+clock - 3_600_000),
+                  windowSince: new Date(+clock - 86_400_000),
+                  dailyCap: 5,
+                },
+                moment: {
+                  kind: candidate.kind,
+                  key: candidate.momentKey,
+                  summary: 'Practice moved',
+                },
+                notice: { text: 'Practice moved', extraParts: [] },
+                calendarDigestInterrupt: candidate.witness,
+              });
+              return { candidate, outcome };
+            };
+            setClock('2027-02-01T16:00:00Z');
+            const repeat = await interruptPractice();
+            expect(repeat.candidate.witness.digestKey).toBe(neighbor.id);
+            expect(repeat.outcome.status).toBe('already-said');
+            expect(
+              (
+                await store
+                  .collection('proactiveMoments')
+                  .where('momentKey', '==', repeat.candidate.momentKey)
+                  .get()
+              ).empty,
+            ).toBe(true);
+            expect((await receipt.get()).get('messageId')).toBe(ranked.receipt.messageId);
+
+            // A genuinely new revision of this very occurrence can still interrupt.
+            setClock('2027-02-01T16:05:00Z');
+            expect(
+              await digest.commitCalendarDigest(agentId, {
+                ...context,
+                observedAt: +clock,
+                revokedCalendarIds: [],
+                occurrences: [
+                  { ...move(practice, '2027-02-01T22:00:00.000Z'), revision: 'now-today' },
+                ],
+              }),
+            ).toBe(true);
+            const newer = await interruptPractice();
+            expect(newer.candidate.witness.digestKey).not.toBe(neighbor.id);
+            expect(newer.outcome.status).toBe('persisted');
+            expect((await interruptPractice()).outcome.status).toBe('already-said');
+            setClock('2027-02-01T16:10:00Z');
 
             const after = {
               ...move(practice, '2027-02-05T21:00:00.000Z'),

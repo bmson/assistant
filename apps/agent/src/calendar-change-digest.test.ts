@@ -9,6 +9,7 @@ import { resetQueueNotifierForTest } from '@assistant/core/queue';
 import { type ExecutorDeps, executeTask } from '@assistant/core/workflow/executor';
 import {
   agents,
+  commitmentDigestMentions,
   createPostgresApplicationChatPersistence,
   createPostgresExecutionPersistence,
   createPostgresScheduleRepository,
@@ -35,6 +36,7 @@ import {
   currentMorningCalendarChanges,
   type GoogleCalendarConnectionState,
   groupedCalendarChanges,
+  momentReceiptId,
   type PulseNoticeInput,
   type Records,
   upcomingMorningCalendarChanges,
@@ -898,6 +900,36 @@ describe('D2 through the normal schedule and code job', () => {
             expect(await morning()).toEqual([
               { key: revision.key, startsAt: instant(replacementAt) },
             ]);
+          }
+          if (driver === 'postgres') {
+            // The legacy admission adapter must also honor an imported exact
+            // digest receipt. The current Morning publisher runs on Firestore.
+            const at = new Date(checkedAt + 1);
+            const [candidate] = calendarDigestInterrupts(committed, at);
+            if (!candidate) throw new Error('Missing current Calendar revision');
+            const momentKey = candidate.witness.digestKey;
+            await db.insert(commitmentDigestMentions).values({
+              id: momentReceiptId(id, momentKey),
+              agentId: id,
+              momentKey,
+              messageId: randomUUID(),
+              deliveredAt: at,
+            });
+            const pulse = postgresPulseRepository(db);
+            const admitted = await pulse.admitNotice({
+              agentId: id,
+              now: at,
+              observationFence: await pulse.observationFence(id),
+              pacing: {
+                gapSince: new Date(+at - 60 * minute),
+                windowSince: new Date(+at - 24 * 60 * minute),
+                dailyCap: 5,
+              },
+              moment: { kind: candidate.kind, key: candidate.momentKey, summary: 'Practice moved' },
+              notice: { text: 'Practice moved', extraParts: [] },
+              calendarDigestInterrupt: candidate.witness,
+            });
+            expect(admitted.status).toBe('already-said');
           }
           // A later ordinary sequence uses the actual D2 scan, normal task
           // issuance, and the existing interrupt transaction on both stores.

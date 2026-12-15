@@ -43,6 +43,7 @@ import { postgresLeaveTripAuthority, readPostgresLeaveTrip } from './leave-trips
 import { postgresPrivacyObservationFence } from './privacy-erasure-repository.js';
 import {
   agents,
+  commitmentDigestMentions,
   commitments,
   conversations,
   emailBookingOccurrences,
@@ -128,6 +129,18 @@ export function createPostgresPulseAdmissionRepository(
             )
           : undefined;
         if (input.calendarDigestInterrupt && !calendar) return { status: 'stale-source' as const };
+        if (calendar) {
+          const [mentioned] = await tx
+            .select({ id: commitmentDigestMentions.id })
+            .from(commitmentDigestMentions)
+            .where(
+              and(
+                eq(commitmentDigestMentions.agentId, input.agentId),
+                eq(commitmentDigestMentions.momentKey, calendar.witness.digestKey),
+              ),
+            );
+          if (mentioned) return { status: 'already-said' as const };
+        }
         if (
           input.calendarConflictInterrupt &&
           !currentPulseCalendarConflict(
