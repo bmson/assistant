@@ -1,3 +1,4 @@
+import { proactiveCohortWithinLimit } from '@assistant/application/tasks';
 import {
   firestoreBriefingPublicationEvidence,
   firestoreCommitmentClosurePublicationEvidence,
@@ -56,8 +57,8 @@ export async function readFirestoreProactivePublicationEvidence(
   if (surface === 'costs') {
     const supplement = cards.status === 'fulfilled' ? cards.value : null;
     const scheduled = savedScheduledCardClaims(publications ?? []);
-    // The view bounds the cohort before deduplication. Preserve the existing
-    // Morning allocation and omit a failed or oversized group in full.
+    // Preserve Morning priority and omit a failed or oversized group in full.
+    // Keep rows intact so the Costs view can reject conflicting evidence.
     for (const [label, claims] of [
       ['Morning cards', supplement?.morning],
       ['School care cards', supplement?.school],
@@ -65,7 +66,8 @@ export async function readFirestoreProactivePublicationEvidence(
       if (
         !claims ||
         (claims.length &&
-          pulseClaims.length + claims.length + scheduled.length > pulseDeliveryReadLimit)
+          (pulseClaims.length + claims.length > pulseDeliveryReadLimit ||
+            !proactiveCohortWithinLimit([...pulseClaims, ...claims], scheduled)))
       ) {
         missingKinds.push(label);
       } else {
