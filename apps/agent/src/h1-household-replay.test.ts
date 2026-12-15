@@ -246,7 +246,7 @@ function syntheticCalendarApi(scenario: Scenario) {
 async function exercise(
   driver: Driver,
   scenario: Scenario,
-  { firstOpen = false, atCutoff = false, travelFeedback = false } = {},
+  { firstOpen = false, atCutoff = false, crossLinkedReceipt = false, travelFeedback = false } = {},
 ) {
   let now = date(-1, 19, 29);
   const postgres = driver === 'postgres' ? await createIsolatedTestDatabase() : null;
@@ -835,7 +835,7 @@ async function exercise(
         );
       return;
     }
-    const scheduled = [];
+    const scheduled: Awaited<ReturnType<typeof focusedTick>>[] = [];
     const sweeps = [];
     const earliest = scenario === 'S10' ? date(2, 7, 45) : date(-1, 19, 30);
     const earlier = await focusedTick(earliest);
@@ -868,6 +868,21 @@ async function exercise(
       // cutoff. Leave the frozen cron, delivery clock and score window intact.
       const openedAtCutoff = atCutoff && tick === ticks.morningTravel;
       const execution = await focusedTick(openedAtCutoff ? date(5, 7, 44) : at, openedAtCutoff);
+      if (crossLinkedReceipt && openedAtCutoff) {
+        const advance = scheduled[0]?.checkpoint?.outcome;
+        const morning = execution.checkpoint;
+        if (
+          advance?.kind !== 'delivered' ||
+          morning?.outcome.kind !== 'delivered' ||
+          advance.messageId === morning.outcome.messageId
+        )
+          throw new Error('Missing distinct advance and morning receipts');
+        // Keep the morning task and timestamp, changing only the delivered message identity.
+        execution.checkpoint = {
+          ...morning,
+          outcome: { ...morning.outcome, messageId: advance.messageId },
+        };
+      }
       scheduled.push(execution);
       const value = delta(execution.before, execution.after);
       const result = observed(tick, null, value);
@@ -986,6 +1001,7 @@ async function exercise(
               ? /overlap|conflict/i.test(text)
               : conference;
         const recorded = execution.checkpoint?.recordedAtMs ?? +execution.at;
+        const outcome = execution.checkpoint?.outcome;
         result.selected = kind;
         result.moments.push({
           kind,
@@ -995,7 +1011,8 @@ async function exercise(
             saved.id &&
               (scenario !== 'S10' ||
                 (saved.id === execution.publication?.messageId &&
-                  execution.checkpoint?.outcome.kind === 'delivered')),
+                  outcome?.kind === 'delivered' &&
+                  outcome.messageId === saved.id)),
           ),
           durablePushAcknowledged: result.pushAcknowledged,
           groundedCard,
@@ -1149,6 +1166,29 @@ for (const driver of ['postgres', 'firestore'] as const) {
           { flag: 'wx' },
         );
       }
+    },
+    60_000,
+  );
+  it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+    `rejects a cross-linked advance receipt for the S10 morning card on ${driver}`,
+    async () => {
+      const result = await exercise(driver, 'S10', { atCutoff: true, crossLinkedReceipt: true });
+      expect(result).toMatchObject({
+        passed: false,
+        matched: 1,
+        delivered: 2,
+        quietViolations: 0,
+        findings: [
+          `${ticks.morningTravel}: expected exact-source conflict-proposal with a durable card`,
+        ],
+      });
+      const morning = result?.ticks.find((tick) => tick.name === ticks.morningTravel);
+      expect(morning).toMatchObject({
+        elapsedMinutes: 62,
+        ownerNotices: 1,
+        pushSinkCalls: 0,
+        moments: [{ exactSource: true, groundedCard: true, durableCard: false }],
+      });
     },
     60_000,
   );
