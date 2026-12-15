@@ -47,6 +47,7 @@ import { firestoreReminderPhoneOutcomes } from '@assistant/firestore/reminder-co
 import { firestoreWatchActivity } from '@assistant/firestore/watch-activity';
 import type {
   ActivityArchiveScope,
+  CatchUpCandidateCounts,
   PendingChecklistCancellationInput,
   PendingChecklistCancellationOutcome,
   PendingChecklistCorrectionInput,
@@ -204,6 +205,26 @@ export async function getActivityPlanReviewDismissals(asOf: Date) {
   }
 }
 
+function catchUpCandidateActivity(
+  evidence: Awaited<ReturnType<typeof readFirestoreProactivePublicationEvidence>> | null,
+): CatchUpCandidateCounts | null {
+  let totals: CatchUpCandidateCounts | null = null;
+  for (const publication of evidence?.publications ?? []) {
+    if (publication.kind !== 'sweep-recovery' || !('catchUpCounts' in publication)) continue;
+    const counts = publication.catchUpCounts;
+    if (!counts) continue;
+    totals = {
+      candidates: (totals?.candidates ?? 0) + counts.candidates,
+      saved: (totals?.saved ?? 0) + counts.saved,
+      alreadyReported: (totals?.alreadyReported ?? 0) + counts.alreadyReported,
+      calendarOverlap: (totals?.calendarOverlap ?? 0) + counts.calendarOverlap,
+      sameMailThread: (totals?.sameMailThread ?? 0) + counts.sameMailThread,
+      digestLimit: (totals?.digestLimit ?? 0) + counts.digestLimit,
+    };
+  }
+  return totals;
+}
+
 export async function getActivityProactivePublications(asOf: Date) {
   try {
     const store = getFirestoreInstallationStore();
@@ -238,6 +259,9 @@ export async function getActivityProactivePublications(asOf: Date) {
     const weeklyReconnectCandidates = reconnect.status === 'fulfilled' ? reconnect.value : null;
     const commitmentClosureCandidates =
       evidence.status === 'fulfilled' ? evidence.value.commitmentClosureCandidates : null;
+    const catchUpCandidates = catchUpCandidateActivity(
+      evidence.status === 'fulfilled' ? evidence.value : null,
+    );
     if (claims.status !== 'fulfilled')
       return {
         deliveries: null,
@@ -252,6 +276,7 @@ export async function getActivityProactivePublications(asOf: Date) {
         weeklySchoolCandidates,
         weeklyReconnectCandidates,
         commitmentClosureCandidates,
+        catchUpCandidates,
       };
     const publications = evidence.status === 'fulfilled' ? evidence.value.publications : null;
     const missingKinds = evidence.status === 'fulfilled' ? evidence.value.missingKinds : [];
@@ -282,6 +307,7 @@ export async function getActivityProactivePublications(asOf: Date) {
       weeklySchoolCandidates,
       weeklyReconnectCandidates,
       commitmentClosureCandidates,
+      catchUpCandidates,
       scheduledCoverageUnavailable: publications === null || missingKinds.length > 0,
       missingPublicationKinds: missingKinds,
     };
@@ -299,6 +325,7 @@ export async function getActivityProactivePublications(asOf: Date) {
       weeklySchoolCandidates: null,
       weeklyReconnectCandidates: null,
       commitmentClosureCandidates: null,
+      catchUpCandidates: null,
     };
   }
 }

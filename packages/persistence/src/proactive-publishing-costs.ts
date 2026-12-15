@@ -117,6 +117,7 @@ export function isRecoveryPublicationKind(kind: string): kind is RecoveryPublica
 export type RecoveryCostPublication = Omit<ProactiveCostPublication, 'kind' | 'taskId'> & {
   kind: RecoveryPublicationKind;
   taskId: null;
+  catchUpCounts?: CatchUpCandidateCounts;
 };
 export type GeneratedMailCardCostPublication = Omit<
   ProactiveCostPublication,
@@ -164,6 +165,67 @@ export type ProactivePublishingCostEvidence =
   | RecoveryCostPublication
   | GeneratedMailCardCostPublication;
 
+const catchUpCountsPart = 'data-catch-up-candidate-counts';
+// The scanner reads at most 500 emails and 512 retained Calendar observations.
+const catchUpCandidateReadLimit = 500 + 512;
+export const catchUpDigestLimit = 6;
+
+export interface CatchUpCandidateCounts {
+  candidates: number;
+  saved: number;
+  alreadyReported: number;
+  calendarOverlap: number;
+  sameMailThread: number;
+  digestLimit: number;
+}
+
+export function catchUpCandidateWitness(
+  momentKey: string,
+  publishedAt: Date,
+  counts: CatchUpCandidateCounts,
+) {
+  return { type: catchUpCountsPart, data: { momentKey, publishedAtMs: +publishedAt, counts } };
+}
+
+function readCatchUpCandidateCounts(
+  parts: unknown[],
+  momentKey: string,
+  publishedAt: Date,
+  text: string | null,
+): CatchUpCandidateCounts | undefined {
+  const witnesses = parts.filter(
+    (
+      part,
+    ): part is {
+      type: string;
+      data?: {
+        momentKey?: unknown;
+        publishedAtMs?: unknown;
+        counts?: CatchUpCandidateCounts;
+      };
+    } => !!part && typeof part === 'object' && 'type' in part && part.type === catchUpCountsPart,
+  );
+  if (witnesses.length !== 1) return;
+  const data = witnesses[0]?.data;
+  if (data?.momentKey !== momentKey || data.publishedAtMs !== +publishedAt) return;
+  const counts = data.counts;
+  if (!counts || typeof counts !== 'object') return;
+  const { candidates, saved, alreadyReported, calendarOverlap, sameMailThread, digestLimit } =
+    counts;
+  if (
+    ![candidates, saved, alreadyReported, calendarOverlap, sameMailThread, digestLimit].every(
+      (count) => Number.isSafeInteger(count) && count >= 0 && count <= catchUpCandidateReadLimit,
+    ) ||
+    !saved ||
+    saved > catchUpDigestLimit ||
+    (digestLimit > 0 && saved !== catchUpDigestLimit) ||
+    candidates !== saved + alreadyReported + calendarOverlap + sameMailThread + digestLimit ||
+    text?.split('\n').filter((line) => line.startsWith('- ')).length !== saved
+  )
+    return;
+  return { candidates, saved, alreadyReported, calendarOverlap, sameMailThread, digestLimit };
+}
+
 const recoveryNoModelDispatchPart = 'data-recovery-no-model-dispatch';
 
 export function recoveryNoModelDispatchWitness(kind: RecoveryPublicationKind, momentKey: string) {
@@ -195,11 +257,16 @@ export function recoveryCostPublication(
   )
     return null;
   const witnesses = message.parts.filter((part) => part?.type === recoveryNoModelDispatchPart);
+  const catchUpCounts =
+    kind === 'sweep-recovery'
+      ? readCatchUpCandidateCounts(message.parts, momentKey, moment.deliveredAt, message.text)
+      : undefined;
   return {
     kind,
     publicationKey: momentKey,
     messageId: message.id,
     taskId: null,
+    ...(catchUpCounts ? { catchUpCounts } : {}),
     cardKeys: [],
     canonicalPublication: true,
     taskDone: true,

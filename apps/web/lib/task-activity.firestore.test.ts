@@ -3,10 +3,15 @@ import { resetConfigForTest } from '@assistant/config';
 import {
   createFirestoreExecutionPersistence,
   createInstallationStore,
+  FirestorePulseRepository,
   FirestoreReminderRepository,
   FirestoreScheduleRepository,
 } from '@assistant/firestore';
-import { briefingCostReadLimit, momentReceiptId } from '@assistant/persistence';
+import {
+  briefingCostReadLimit,
+  catchUpCandidateWitness,
+  momentReceiptId,
+} from '@assistant/persistence';
 import { Timestamp } from '@google-cloud/firestore';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -132,6 +137,41 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
     await cachedStore.db.terminate();
     vi.unstubAllEnvs();
     resetConfigForTest();
+  });
+
+  it('reads catch-up counts only from the visible canonical Firestore receipt in Activity', async () => {
+    const now = new Date('2026-08-01T13:00:00Z');
+    const asOf = new Date(+now + 1);
+    const key = `sweep-recovery:${+now - 3_600_000}`;
+    const counts = {
+      candidates: 2,
+      saved: 1,
+      alreadyReported: 1,
+      calendarOverlap: 0,
+      sameMailThread: 0,
+      digestLimit: 0,
+    };
+    const pulse = new FirestorePulseRepository(store);
+    const result = await pulse.admitNotice({
+      agentId,
+      now,
+      observationFence: await pulse.observationFence(agentId),
+      pacing: { gapSince: now, windowSince: now, dailyCap: 0 },
+      moment: { kind: 'sweep-recovery', key, summary: 'Scheduled checks resumed' },
+      notice: {
+        text: 'While I was away\n- Important mail · Synthetic notice',
+        extraParts: [
+          { type: 'data-card', data: { kind: 'proactive-alert', id: key } },
+          catchUpCandidateWitness(key, now, counts),
+        ],
+      },
+    });
+    if (result.status !== 'persisted') throw new Error('Missing Firestore catch-up notice');
+    expect((await activity.getActivityProactivePublications(asOf)).catchUpCandidates).toEqual(
+      counts,
+    );
+    await store.doc('messages', result.messageId).update({ hiddenAt: now });
+    expect((await activity.getActivityProactivePublications(asOf)).catchUpCandidates).toBeNull();
   });
 
   it('lists and opens owner-scoped Activity detail without touching PostgreSQL', async () => {
