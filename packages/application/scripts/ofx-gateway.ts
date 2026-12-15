@@ -2,6 +2,7 @@ import { createPrivateKey } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { z } from 'zod';
 import {
+  diagnoseOfxPayrollFields,
   MAX_OFX_BYTES,
   OfxInputError,
   ofxGrant,
@@ -17,11 +18,25 @@ const imported = z.object({
   }),
 });
 
+async function readStatement(path: string) {
+  if ((await stat(path)).size > MAX_OFX_BYTES)
+    throw new OfxInputError('OFX export exceeds the size limit.');
+  return new TextDecoder('utf-8', { fatal: true }).decode(await readFile(path));
+}
+
 async function main() {
   const [action, selectionPath, keyPath, audience, ...statementPaths] = process.argv.slice(2);
+  if (action === 'diagnose') {
+    if (!selectionPath || keyPath) throw new OfxInputError('Usage: ofx-gateway.ts diagnose OFX');
+    const xml = await readStatement(selectionPath).catch(() => null);
+    console.log(
+      JSON.stringify(xml === null ? { status: 'unreadable-file' } : diagnoseOfxPayrollFields(xml)),
+    );
+    return;
+  }
   if (!selectionPath || !keyPath || (action !== 'configure' && action !== 'import'))
     throw new OfxInputError(
-      'Usage: ofx-gateway.ts configure SELECTION KEY or import SELECTION KEY AUDIENCE OFX...',
+      'Usage: ofx-gateway.ts diagnose OFX, configure SELECTION KEY, or import SELECTION KEY AUDIENCE OFX...',
     );
   const selection = ofxSelection.safeParse(JSON.parse(await readFile(selectionPath, 'utf8')));
   if (!selection.success) throw new OfxInputError('Invalid OFX owner selection.');
@@ -48,11 +63,7 @@ async function main() {
   if (!token)
     throw new OfxInputError('Set the installation owner credential in ASSISTANT_OFX_OWNER_TOKEN.');
   const files = [];
-  for (const path of statementPaths) {
-    if ((await stat(path)).size > MAX_OFX_BYTES)
-      throw new OfxInputError('OFX export exceeds the size limit.');
-    files.push(new TextDecoder('utf-8', { fatal: true }).decode(await readFile(path)));
-  }
+  for (const path of statementPaths) files.push(await readStatement(path));
 
   const requests = ofxImportRequests(files, selection.data, signingKey, audience, new Date());
   const url = new URL('/api/mobile/v1/payroll', origin);
