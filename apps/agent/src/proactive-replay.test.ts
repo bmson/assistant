@@ -2480,21 +2480,44 @@ describe('frozen proactive replay', () => {
             const publicationId = overflow.outcome.messageId;
             const asOf = new Date(+clock + 1);
             const report = async () => {
-              const publications = (await firestoreBriefingPublicationEvidence(store)(agentId, asOf)).publications.filter(({ messageId }) => messageId === publicationId);
-              const claims = (await firestoreSavedPulseDeliveryClaims(store)(agentId, asOf)).filter(({ momentKey })=> momentKey === overflowCardId);
-              return { publications, claims, costs: proactivePublishingCostsView(claims, publications) };
+              const publications = (
+                await firestoreBriefingPublicationEvidence(store)(agentId, asOf)
+              ).publications.filter(({ messageId }) => messageId === publicationId);
+              const claims = (await firestoreSavedPulseDeliveryClaims(store)(agentId, asOf)).filter(
+                ({ momentKey }) => momentKey === overflowCardId,
+              );
+              return {
+                publications,
+                claims,
+                costs: proactivePublishingCostsView(claims, publications),
+              };
             };
             const verified = await report();
-            expect(verified.claims.filter(({hasSavedNotice})=>hasSavedNotice)).toEqual([
-              { kind:'delivery-today', momentKey:overflowCardId, hasSavedNotice:true }
+            expect(verified.claims.filter(({ hasSavedNotice }) => hasSavedNotice)).toEqual([
+              { kind: 'delivery-today', momentKey: overflowCardId, hasSavedNotice: true },
             ]);
-            expect(verified.costs.byKind).toContainEqual({label:'Delivery expected today',saved:1,shared:1,unknown:0});
-            const shipmentRef = store.doc('proactiveMoments',proactiveMomentDocumentId(agentId,overflowCardId));
+            expect(verified.costs.byKind).toContainEqual({
+              label: 'Delivery expected today',
+              saved: 1,
+              shared: 1,
+              unknown: 0,
+            });
+            const shipmentRef = store.doc(
+              'proactiveMoments',
+              proactiveMomentDocumentId(agentId, overflowCardId),
+            );
             try {
-              await shipmentRef.update({ messageId: 'briefing:'+randomUUID() });
+              await shipmentRef.update({ messageId: 'briefing:' + randomUUID() });
               const stale = await report();
-              expect(stale.claims.some(({hasSavedNotice})=>hasSavedNotice)).toBe(false);
-              expect(proactivePublishingCostsView(verified.claims, stale.publications).byKind).toContainEqual({label:'Delivery expected today',saved:1,shared:0,unknown:1});
+              expect(stale.claims.some(({ hasSavedNotice }) => hasSavedNotice)).toBe(false);
+              expect(
+                proactivePublishingCostsView(verified.claims, stale.publications).byKind,
+              ).toContainEqual({
+                label: 'Delivery expected today',
+                saved: 1,
+                shared: 0,
+                unknown: 1,
+              });
             } finally {
               await shipmentRef.update({ messageId: publicationId });
             }

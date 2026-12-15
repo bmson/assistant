@@ -573,7 +573,7 @@ it('joins only verified ranked commitments to one publisher and never creates a 
   const witness = {
     ...publication,
     cardKeys: [],
-    rankedCommitmentKeys: [key],
+    verifiedMorningKeys: [key],
     noModelDispatch: true,
   };
   expect(proactivePublishingCostsView([], [witness]).byKind).toEqual([]);
@@ -600,7 +600,7 @@ it('joins only verified ranked commitments to one publisher and never creates a 
     [{ ...witness, modelCallObserved: true as const }],
     [{ ...witness, canonicalPublication: false }],
     [{ ...witness, taskDone: false }],
-    [{ ...witness, rankedCommitmentKeys: [key + '-other'] }],
+    [{ ...witness, verifiedMorningKeys: [key + '-other'] }],
   ])
     expect(proactivePublishingCostsView([due], rows).sharedWithoutDispatch).toEqual([]);
 });
