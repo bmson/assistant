@@ -871,6 +871,17 @@ describe('C2 invitation mail admission', () => {
                   { agentId, taskId: task.id, trigger, now: due },
                 );
               const momentKey = `rsvp-pending:first:${duePending.invitationIdentity}`;
+              // The quoted acceptance is not a reply. Its Monday invitation
+              // is already at T−3, before the first 48-hour mention.
+              const shortNotice = await readInvitation(quotedRef, due);
+              if (shortNotice?.kind !== 'invitation')
+                throw new Error('Missing short-notice invitation');
+              expect(shortNotice).toMatchObject({
+                responseStatus: 'awaiting',
+                reply: null,
+                rsvpDeadline: '2026-12-10',
+              });
+              const deadlineKey = `rsvp-pending:deadline:${shortNotice.invitationIdentity}:2026-12-10`;
               const readReceipts = async () =>
                 store
                   ? (
@@ -887,42 +898,43 @@ describe('C2 invitation mail admission', () => {
                       .where(eq(commitmentDigestMentions.agentId, agentId));
               const result = await run();
               const receipts = await readReceipts();
-              expect(receipts).toEqual([
-                expect.objectContaining({
-                  id: invitationReminderReceiptId(agentId, momentKey),
-                  agentId,
-                  momentKey,
-                  deliveredAt: due,
-                }),
-              ]);
-              const receipt = receipts[0];
+              const receipt = receipts.find((row) => row.momentKey === momentKey);
               if (!receipt) throw new Error('Missing reminder receipt');
               expect(result.outcome).toEqual({ kind: 'delivered', messageId: receipt.messageId });
+              expect(receipts).toHaveLength(2);
+              for (const key of [momentKey, deadlineKey]) {
+                expect(receipts.find((row) => row.momentKey === key)).toMatchObject({
+                  id: invitationReminderReceiptId(agentId, key),
+                  agentId,
+                  momentKey: key,
+                  messageId: receipt.messageId,
+                  deliveredAt: due,
+                });
+              }
               const saved = store
                 ? (await store.doc('messages', receipt.messageId).get()).data()
                 : (await db.select().from(messages).where(eq(messages.id, receipt.messageId)))[0];
-              expect(saved?.parts).toEqual(
-                expect.arrayContaining([
+              if (!saved || !Array.isArray(saved.parts))
+                throw new Error('Missing saved RSVP briefing');
+              const sections = (
+                saved.parts as Array<{
+                  type: string;
+                  data?: { sections?: Array<{ title: string; items: unknown[] }> };
+                }>
+              ).flatMap((part) => (part.type === 'data-card' ? (part.data?.sections ?? []) : []));
+              const reminders = sections.filter(({ title }) => title === 'RSVP reminders');
+              expect(reminders).toHaveLength(1);
+              const items = reminders[0]?.items;
+              expect(items).toHaveLength(2);
+              for (const mail of [dueMail, quotedRoot])
+                expect(items).toContainEqual(
                   expect.objectContaining({
-                    type: 'data-card',
-                    data: expect.objectContaining({
-                      sections: expect.arrayContaining([
-                        expect.objectContaining({
-                          title: 'RSVP reminders',
-                          items: [
-                            expect.objectContaining({
-                              source: {
-                                label: 'Review invitation',
-                                href: `https://mail.google.com/mail/u/0/#all/${dueMail.id}`,
-                              },
-                            }),
-                          ],
-                        }),
-                      ]),
-                    }),
+                    source: {
+                      label: 'Review invitation',
+                      href: `https://mail.google.com/mail/u/0/#all/${mail.id}`,
+                    },
                   }),
-                ]),
-              );
+                );
               expect((await run()).outcome).toEqual(result.outcome);
               expect(await readReceipts()).toEqual(receipts);
             } finally {
@@ -1069,10 +1081,20 @@ describe('C2 invitation mail admission', () => {
                 .collection('commitmentDigestMentions')
                 .where('agentId', '==', agentId)
                 .get();
-              expect(delivered.size).toBe(1);
-              const restoredNotice = await destination
-                .doc('messages', delivered.docs[0]!.get('messageId'))
-                .get();
+              const originals = await db
+                .select()
+                .from(commitmentDigestMentions)
+                .where(eq(commitmentDigestMentions.agentId, agentId));
+              expect(originals).toHaveLength(2);
+              const original = originals[0];
+              if (!original) throw new Error('Missing pre-transfer RSVP receipt');
+              expect(delivered.size).toBe(2);
+              for (const row of originals) {
+                expect(row.messageId).toBe(original.messageId);
+                const restoredReceipt = delivered.docs.find((doc) => doc.get('id') === row.id);
+                expect(decodeRecord(restoredReceipt?.data())).toEqual(row);
+              }
+              const restoredNotice = await destination.doc('messages', original.messageId).get();
               expect(restoredNotice.exists).toBe(true);
               expect(
                 (await destination.doc('tasks', restoredNotice.get('taskId')).get()).exists,
