@@ -2592,7 +2592,13 @@ describe('frozen proactive replay', () => {
               };
             };
             const verified = await report();
-            await checkShipmentReporting(reportingStore, agentId, clock, publicationId, overflowIds);
+            await checkShipmentReporting(
+              reportingStore,
+              agentId,
+              clock,
+              publicationId,
+              overflowIds,
+            );
             expect(verified.claims.filter(({ hasSavedNotice }) => hasSavedNotice)).toEqual([
               { kind: 'delivery-today', momentKey: overflowCardId, hasSavedNotice: true },
             ]);

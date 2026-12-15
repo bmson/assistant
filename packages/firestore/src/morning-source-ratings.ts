@@ -16,6 +16,7 @@ import {
   ordinaryBirthdayRatingKey,
   ownerLocalDay,
   parseSignal,
+  pulseDeliveryReadLimit,
   type Records,
   readDeliveryNoticeCard,
   type SchoolDeadlineCandidate,
@@ -107,6 +108,9 @@ const sectionsForRating = [
   },
 ] as const;
 
+// Both clients validate this limit across all embedded Morning sections.
+export const MAX_MORNING_SOURCE_RATING_IDS = 28;
+
 type MorningSourceRow = {
   cardId: string;
   kind: MorningSourceRatingProof['kind'];
@@ -132,14 +136,19 @@ export function morningSourceRatingEnvelope(parts: readonly unknown[], taskId: s
     if (Array.isArray(section?.items))
       for (const row of section.items) count(row?.publishedMomentKey);
   }
-  const rows: MorningSourceRow[] = sections.flatMap((section) => {
+  // Preserve existing controls first. Previously sections over seven rows
+  // were skipped entirely, so they can use the remaining slots.
+  const extended = (section: (typeof sections)[number]) =>
+    Array.isArray(section?.items) && section.items.length > 7;
+  const ordered = [...sections].sort((a, b) => Number(extended(a)) - Number(extended(b)));
+  const rows: MorningSourceRow[] = ordered.flatMap((section) => {
     const matches = sectionsForRating.filter(
       ({ type, title }) => section?.type === type && section.title === title,
     );
     if (
       !matches.length ||
       !Array.isArray(section?.items) ||
-      section.items.length > 7 ||
+      section.items.length > pulseDeliveryReadLimit ||
       sections.filter(
         (candidate) => candidate?.type === section.type && candidate?.title === section.title,
       ).length !== 1
@@ -192,7 +201,12 @@ export function markedMorningRows(envelope: ReturnType<typeof morningSourceRatin
   const ids = envelope?.marker;
   if (!envelope) return [];
   const standalone = envelope.rows.filter(({ standalone }) => standalone?.available === true);
-  if (!Array.isArray(ids) || !ids.length || ids.length > 28 || new Set(ids).size !== ids.length)
+  if (
+    !Array.isArray(ids) ||
+    !ids.length ||
+    ids.length > MAX_MORNING_SOURCE_RATING_IDS ||
+    new Set(ids).size !== ids.length
+  )
     return standalone;
   const rows = envelope.rows.filter(
     ({ cardId, standalone }) => !standalone && ids.includes(cardId),
