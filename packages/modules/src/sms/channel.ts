@@ -27,6 +27,7 @@ import {
   type OwnerNoticePurpose,
   type ProactiveSmsAttemptDecision,
   type Records,
+  readProactiveSmsQuota,
   type SmsChannelRepository,
   type SmsDeliveryAccounting,
   type SmsUsageReconciliationOutcome,
@@ -55,7 +56,7 @@ export interface SmsChannelDeps {
     executionContext?: ExecutionPersistence['executionContext'];
   };
   /** The owner an inbound SMS belongs to. */
-  owner: () => Promise<{ id: string }>;
+  owner: () => Promise<{ id: string; timezone: string }>;
 }
 
 const PROACTIVE_SMS_TTL_MS = 15 * 60_000;
@@ -141,6 +142,8 @@ class ProactiveSmsHeldError extends Error {
   }
 }
 
+class ProactiveSmsDayChangedError extends Error {}
+
 class SmsChannelRateLimitError extends Error {
   constructor() {
     super('SMS channel rate limit exceeded');
@@ -156,7 +159,7 @@ async function sendMeteredSms(
     taskId?: string;
     description: string;
     critical?: boolean;
-    proactiveAttempt?: { agentId: string; attemptKey: string; now: Date };
+    proactiveAttempt?: { agentId: string; attemptKey: string; now: Date; timezone: string };
   },
 ): Promise<{
   deliveryStatus: 'accepted' | 'unknown';
@@ -204,23 +207,29 @@ async function sendMeteredSms(
   let result: { sid: string };
   let sent: Awaited<ReturnType<typeof submitSms>>;
   try {
+    let sender: Parameters<typeof submitSms>[0] = deps.twilio;
     if (input.proactiveAttempt) {
-      const { agentId, attemptKey, now } = input.proactiveAttempt;
+      const { agentId, attemptKey, now, timezone } = input.proactiveAttempt;
+      const reservedAt = new Date(Math.max(now.getTime(), Date.now()));
       const decision = await deps.persistence.smsChannel.reserveProactiveAttempt(
         agentId,
         attemptKey,
-        new Date(Math.max(now.getTime(), Date.now())),
+        reservedAt,
       );
       if (decision !== 'reserved') throw new ProactiveSmsHeldError(decision);
+      const reservedDay = readProactiveSmsQuota(null, timezone, reservedAt).day;
+      sender = {
+        // The outbox owns retries so every provider POST takes a quota slot.
+        send: (to, body) => {
+          // A reservation can finish after midnight. Retry through the outbox with a new slot.
+          const sendAt = new Date(Math.max(now.getTime(), Date.now()));
+          if (readProactiveSmsQuota(null, timezone, sendAt).day !== reservedDay)
+            throw new ProactiveSmsDayChangedError();
+          return deps.twilio.send(to, body, undefined, { retryRejected: false });
+        },
+        getMessageUsage: deps.twilio.getMessageUsage?.bind(deps.twilio),
+      };
     }
-    const sender = input.proactiveAttempt
-      ? {
-          // The outbox owns retries so every provider POST takes a quota slot.
-          send: (to: string, body: string) =>
-            deps.twilio.send(to, body, undefined, { retryRejected: false }),
-          getMessageUsage: deps.twilio.getMessageUsage?.bind(deps.twilio),
-        }
-      : deps.twilio;
     sent = await submitSms(sender, input.to, input.text);
     result = { sid: sent.sid };
   } catch (error) {
@@ -469,7 +478,7 @@ async function enqueueOwnerSms(
           },
           now: new Date(),
         },
-        (leg) => sendSmsOutboxLeg(deps, leg, new Date()),
+        (leg) => sendSmsOutboxLeg(deps, leg, new Date(), owner.timezone),
       ),
     ],
   };
@@ -487,6 +496,7 @@ async function sendSmsOutboxLeg(
   deps: SmsChannelDeps,
   leg: NotificationOutboxLeg,
   now: Date,
+  timezone: string,
 ): Promise<NotificationOutboxSendResult> {
   const destination = leg.destination as { recipientHash?: unknown } | null;
   const payload = leg.payload as {
@@ -536,6 +546,7 @@ async function sendSmsOutboxLeg(
               agentId: leg.agentId,
               attemptKey: notificationDeliveryKey('sms-attempt', leg.id, String(leg.attempts)),
               now,
+              timezone,
             },
           }
         : {}),
@@ -566,7 +577,9 @@ async function sendSmsOutboxLeg(
           ? 'budget-reservation-deferred'
           : error instanceof SmsChannelRateLimitError
             ? 'channel-rate-limit'
-            : 'definitive-send-rejection',
+            : error instanceof ProactiveSmsDayChangedError
+              ? 'proactive-sms-day-changed'
+              : 'definitive-send-rejection',
     };
   }
 }
@@ -584,7 +597,8 @@ export async function drainSmsNotificationOutbox(
     loadTask: (agentId, taskId) =>
       deps.persistence.executionContext?.getTask(agentId, taskId) ?? Promise.resolve(null),
     limit: 100,
-    send: (leg) => sendSmsOutboxLeg(deps, leg, new Date(Math.max(now.getTime(), Date.now()))),
+    send: (leg) =>
+      sendSmsOutboxLeg(deps, leg, new Date(Math.max(now.getTime(), Date.now())), owner.timezone),
   });
 }
 
@@ -644,7 +658,7 @@ export async function notifyApprovalsBySms(
             },
             now: new Date(),
           },
-          (leg) => sendSmsOutboxLeg(deps, leg, new Date()),
+          (leg) => sendSmsOutboxLeg(deps, leg, new Date(), owner.timezone),
         ),
       );
     } catch {

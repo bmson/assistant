@@ -71,7 +71,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           },
         } as unknown as SmsChannelDeps['twilio'],
         persistence: { ...persistence, smsChannel },
-        owner: async () => ({ id: agentId }),
+        owner: async () => ({
+          id: agentId,
+          timezone: (await store.doc('agents', agentId).get()).get('timezone'),
+        }),
       };
       await store.doc('agents', agentId).set({ id: agentId, name: 'Ada', timezone: 'UTC' });
       await store.doc('coordination', 'budget-policy').set({
@@ -293,6 +296,89 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       expect(sent.map((sms) => sms.body).join(' ')).not.toContain('Private details');
       await notify('retry-worker-one');
       expect(sent).toHaveLength(3);
+    });
+
+    it('does not spend yesterday’s reservation after concurrent notices fill the new day', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-12-13T07:59:59Z'));
+      const reservedBeforeMidnight = Promise.withResolvers<void>();
+      const releaseReservation = Promise.withResolvers<void>();
+      let pending: ReturnType<typeof notifyOwnerBySms> | undefined;
+      try {
+        await store.doc('agents', agentId).update({ timezone: 'America/Los_Angeles' });
+        const smsChannel = deps.persistence.smsChannel;
+        const reserve = smsChannel.reserveProactiveAttempt.bind(smsChannel);
+        vi.spyOn(smsChannel, 'reserveProactiveAttempt').mockImplementationOnce(async (...args) => {
+          const decision = await reserve(...args);
+          reservedBeforeMidnight.resolve();
+          await releaseReservation.promise;
+          return decision;
+        });
+        const provider = vi.spyOn(deps.twilio, 'send');
+        provider.mockRejectedValueOnce(new Error('Synthetic provider rejection'));
+        const notify = (deliveryKey: string) =>
+          notifyOwnerBySms(deps, {
+            purpose: 'task-attention',
+            text: 'Synthetic failure',
+            deliveryKey,
+          });
+        pending = notify('reserved-yesterday');
+        await Promise.race([
+          reservedBeforeMidnight.promise,
+          pending.then(() => {
+            throw new Error('Expected a pending quota reservation');
+          }),
+        ]);
+
+        vi.setSystemTime(new Date('2026-12-13T08:00:00Z'));
+        const approval = { taskId: randomUUID(), shortCode: 'A9', summary: 'Review this action' };
+        await store.doc('tasks', approval.taskId).set({
+          id: approval.taskId,
+          agentId,
+          spentUsd: '0',
+          budgetUsdLimit: '1.00',
+        });
+        const approve = () => notifyApprovalsBySms(deps, [approval]);
+        const outcomes = await Promise.all([approve(), notify('failure-1'), notify('failure-2')]);
+        expect(outcomes.flatMap((outcome) => outcome.legs.map((leg) => leg.status)).sort()).toEqual(
+          ['delivered', 'delivered', 'failed'],
+        );
+        expect(provider).toHaveBeenCalledTimes(3);
+
+        releaseReservation.resolve();
+        await expect(pending).resolves.toMatchObject({
+          legs: [{ status: 'failed', reason: 'proactive-sms-day-changed' }],
+        });
+        expect(provider).toHaveBeenCalledTimes(3);
+
+        vi.setSystemTime(new Date('2026-12-13T08:01:00Z'));
+        await Promise.all([
+          approve(),
+          notify('failure-1'),
+          notify('failure-2'),
+          notify('reserved-yesterday'),
+          drainSmsNotificationOutbox(deps),
+          drainSmsNotificationOutbox(deps),
+        ]);
+        expect(provider).toHaveBeenCalledTimes(3);
+        const legs = await store
+          .collection('notificationOutbox')
+          .where('adapter', '==', 'sms')
+          .get();
+        expect(legs.docs.map((leg) => leg.get('status')).sort()).toEqual([
+          'delivered',
+          'delivered',
+          'skipped',
+          'skipped',
+        ]);
+        expect(
+          legs.docs.filter((leg) => leg.get('result.reason') === 'proactive-sms-daily-cap'),
+        ).toHaveLength(2);
+      } finally {
+        releaseReservation.resolve();
+        await pending;
+        vi.useRealTimers();
+      }
     });
 
     it('counts definitive provider rejections and holds later sweeps at the same cap', async () => {

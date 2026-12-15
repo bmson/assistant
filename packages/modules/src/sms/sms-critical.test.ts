@@ -137,7 +137,7 @@ function fakeDeps(): SmsChannelDeps {
       messages: {} as SmsChannelDeps['persistence']['messages'],
       tasks: {} as SmsChannelDeps['persistence']['tasks'],
     },
-    owner: async () => ({ id: 'owner' }),
+    owner: async () => ({ id: 'owner', timezone: 'UTC' }),
     twilio: {
       configured: () => true,
       send: async () => ({ sid: 'SM-fake' }),
