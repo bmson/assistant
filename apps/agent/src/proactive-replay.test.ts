@@ -2678,6 +2678,24 @@ describe('frozen proactive replay', () => {
             expect(
               await pulseCardRating(chat, ratingRepository, overflowTarget, choice),
             ).toBeNull();
+            const siblingId = overflowIds.at(-1);
+            if (!siblingId || siblingId === overflowCardId)
+              throw new Error('Missing sibling shipment');
+            const lastTarget = { ...overflowTarget, cardId: siblingId };
+            const useful = {
+              verdict: 'useful',
+              expectedRevision: 0,
+              operationId: randomUUID(),
+            } as const;
+            const saved = await pulseCardRating(chat, ratingRepository, lastTarget, useful);
+            expect(saved).toMatchObject({
+              receipt: { verdict: 'useful', revision: 1 },
+              conflict: false,
+            });
+            expect(await pulseCardRating(chat, ratingRepository, lastTarget, useful)).toEqual(
+              saved,
+            );
+            expect(await pulseCardRating(chat, ratingRepository, lastTarget)).toEqual(saved);
             expect(await readMessageParts(overflow.outcome.messageId)).toEqual(overflowParts);
           }
           if (briefingEvidence) {
