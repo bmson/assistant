@@ -801,15 +801,41 @@ export async function hydrateChatApprovals(
       ...message,
       parts: message.parts.map((part) => {
         const candidate = part as unknown as { type: string; data?: Record<string, unknown> };
-        const card =
-          candidate.type === 'data-card' && candidate.data?.kind === 'generated-card'
-            ? current.get(String(candidate.data.id))
-            : undefined;
-        if (!card) return part;
+        const { data } = candidate;
+        if (
+          candidate.type !== 'data-card' ||
+          data?.kind !== 'generated-card' ||
+          typeof data.id !== 'string' ||
+          !UUID_RE.test(data.id)
+        ) {
+          return part;
+        }
+        const card = current.get(data.id);
+        if (!card) {
+          // The chat snapshot remains readable after dismissal, but it cannot start a refresh.
+          if (!data.spec || typeof data.spec !== 'object' || Array.isArray(data.spec)) return part;
+          const spec = data.spec as { actions?: Array<{ type?: unknown } | null> };
+          return {
+            ...part,
+            data: {
+              ...data,
+              refreshState: 'idle',
+              refreshTaskId: undefined,
+              refreshError: undefined,
+              spec: {
+                ...spec,
+                refreshable: false,
+                actions: Array.isArray(spec.actions)
+                  ? spec.actions.filter((action) => action?.type !== 'refresh')
+                  : [],
+              },
+            },
+          } as unknown as typeof part;
+        }
         return {
           ...candidate,
           data: {
-            ...candidate.data,
+            ...data,
             revisionId: card.revisionId,
             spec: card.spec,
             updatedAt: card.updatedAt.toISOString(),
