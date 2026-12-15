@@ -69,21 +69,34 @@ describe('persistNextPulseMoment', () => {
     'a concurrent %s admission cannot create a second notice',
     async (status) => {
       const admitNotice = vi.fn(async () => ({ status }));
+      const decisions = new Map<string, string>();
       const result = await persistNextPulseMoment(
-        { admitNotice },
+        { admitNotice, rankingState: async () => ({ disabledKinds: [], saidKeys: ['old'] }) },
         {
           ...options,
-          candidates: [moment('top', 100), moment('next', 40)],
+          rankingDedupeV2: true,
+          candidates: [
+            moment('top', 100),
+            { ...moment('next', 60), sourceConfidence: 0 },
+            moment('next', 40),
+            moment('old', 20),
+          ],
+          onDecision: ({ key }, outcome) => decisions.set(key, outcome),
         },
       );
       expect(result).toEqual({
         moment: null,
         notice: null,
-        alreadySaidKeys: [],
+        alreadySaidKeys: ['old'],
         disabledKeys: [],
         heldBy: status,
       });
       expect(admitNotice).toHaveBeenCalledTimes(1);
+      expect(Object.fromEntries(decisions)).toEqual({
+        top: status,
+        next: 'unresolved',
+        old: 'already-said',
+      });
     },
   );
   it('keeps security alerts independent of recent ratings', async () => {
@@ -328,10 +341,30 @@ describe('calendar changes survive pulse pacing', () => {
 
   it('delivers two cancellations in separate paced runs without losing the second', async () => {
     const fixture = pulseFixture();
-    const first = await runPulse(fixture.deps, { agentId: 'owner', now });
+    const first = await runPulse(fixture.deps, {
+      agentId: 'owner',
+      now,
+      taskId: 'synthetic-pulse',
+      recordCandidateActivity: true,
+    });
     expect(first.delivered).toBe('calendar-cancelled');
     expect(fixture.snapshot().map((row) => row.eventId)).toEqual(['b']);
     expect(fixture.post).toHaveBeenCalledTimes(1);
+    expect(first.candidateObservations).toEqual([
+      {
+        key: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        kind: 'calendar-cancelled',
+        hold: null,
+        outcome: 'saved',
+      },
+      {
+        key: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        kind: 'calendar-cancelled',
+        hold: null,
+        outcome: 'unresolved',
+      },
+    ]);
+    expect(first.candidateObservations?.[0]?.key).not.toBe(first.candidateObservations?.[1]?.key);
 
     const held = await runPulse(fixture.deps, { agentId: 'owner', now });
     expect(held.heldBy).toBe('min-gap');

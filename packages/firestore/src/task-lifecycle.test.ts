@@ -1,6 +1,8 @@
+import { PULSE_SCHEDULE, type PulseCandidateObservation } from '@assistant/persistence';
 import { taskFixture } from '@assistant/persistence/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FirestoreLocationPingRepository } from './location-pings.js';
+import { readFirestorePulseActivity } from './pulse-activity.js';
 import type { InstallationStore } from './store.js';
 import { FirestoreTaskRepository } from './task-lifecycle.js';
 import { disposeStore, emulatorStore } from './test-store.js';
@@ -45,6 +47,39 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       expect(await repo.wakeTask('task')).toMatchObject({ queueGeneration: 2 });
       expect((await store.collection('outbox').get()).size).toBe(2);
       expect((await repo.findDueTasks()).map((t) => t.id)).toEqual(['task']);
+    });
+    it('persists distinct Pulse outcomes for the scheduled task owner', async () => {
+      const occurrenceId = 'schedule:synthetic-pulse:2026-12-14';
+      await store.doc('schedules', 'synthetic-pulse').set({ id: 'synthetic-pulse', enabled: true });
+      await store.doc('tasks', 'task').update({
+        type: 'scheduled',
+        trust: 'assistant',
+        externalEventId: occurrenceId,
+        trigger: {
+          source: 'schedule',
+          externalEventId: occurrenceId,
+          payload: {
+            schedule: PULSE_SCHEDULE,
+            scheduleId: 'synthetic-pulse',
+            job: 'pulse.check',
+            occurrenceId,
+          },
+        },
+      });
+      const lease = await repo.claim('task');
+      if (!lease) throw new Error('Missing Pulse lease');
+      const pulseCandidates = [
+        { key: 'a'.repeat(64), kind: 'event-lead', hold: 'ranking-score' },
+        { key: 'b'.repeat(64), kind: 'event-lead', hold: null, outcome: 'invalid' },
+        { key: 'c'.repeat(64), kind: 'event-lead', hold: null, outcome: 'unresolved' },
+        { key: 'd'.repeat(64), kind: 'event-lead', hold: null, outcome: 'saved' },
+      ] satisfies PulseCandidateObservation[];
+      expect(await repo.completeTask(lease, { status: 'done', pulseCandidates })).toBe(true);
+      const asOf = new Date(Date.now() + 60_000);
+      expect(await readFirestorePulseActivity(store, 'agent', asOf)).toEqual([
+        { version: 1, recordedAt: expect.any(Date), candidates: pulseCandidates },
+      ]);
+      expect(await readFirestorePulseActivity(store, 'another-agent', asOf)).toEqual([]);
     });
     it('preserves retry and reclaim budgets for metadata-only checkpoints', async () => {
       await store.doc('tasks', 'task').update({ attempt: 7, reclaimCount: 4 });

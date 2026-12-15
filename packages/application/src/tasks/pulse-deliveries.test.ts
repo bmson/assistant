@@ -1,9 +1,58 @@
-import { pulseDeliveryReadLimit } from '@assistant/persistence';
+import {
+  type PulseCandidateObservation,
+  pulseActivityEvidence,
+  pulseDeliveryReadLimit,
+} from '@assistant/persistence';
 import { expect, it } from 'vitest';
-import { savedPulseDeliveriesView } from './pulse-deliveries.js';
+import { pulseCandidateActivityView, savedPulseDeliveriesView } from './pulse-deliveries.js';
 
 const now = new Date('2026-12-03T12:00:00Z');
 const upcoming = { momentKey: 'event-lead:test', kind: 'event-lead', hasSavedNotice: true };
+
+it('counts exact Pulse dispositions and excludes duplicates and legacy unverified holds', () => {
+  const candidate = (
+    id: number,
+    evidence: Pick<PulseCandidateObservation, 'hold' | 'outcome'>,
+  ): PulseCandidateObservation => ({
+    key: id.toString(16).padStart(64, '0'),
+    kind: 'event-lead',
+    ...evidence,
+  });
+  const evidence = (elapsed: number, candidates: PulseCandidateObservation[]) =>
+    pulseActivityEvidence.parse({ version: 1, recordedAt: new Date(+now + elapsed), candidates });
+  const first = evidence(0, [
+    candidate(1, { hold: 'min-gap' }),
+    candidate(2, { hold: 'min-gap' }),
+    candidate(3, { hold: null, outcome: 'invalid' }),
+    candidate(4, { hold: 'ranking-score' }),
+    candidate(5, { hold: null }),
+    candidate(6, { hold: 'another-pulse-card' }),
+    candidate(7, { hold: 'daily-cap' }),
+    candidate(8, { hold: 'daily-cap' }),
+  ]);
+  const later = evidence(1, [
+    candidate(1, { hold: null, outcome: 'saved' }),
+    candidate(2, { hold: null, outcome: 'already-said' }),
+    candidate(7, { hold: null, outcome: 'unresolved' }),
+  ]);
+  const latest = evidence(2, [
+    candidate(1, { hold: null, outcome: 'already-said' }),
+    candidate(4, { hold: 'ranking-score' }),
+  ]);
+  expect(pulseCandidateActivityView([latest, first, later])).toEqual([
+    {
+      label: 'Upcoming events',
+      produced: 7,
+      invalid: 1,
+      unresolved: 3,
+      held: [
+        { label: 'Ranking score', count: 1 },
+        { label: 'Daily Pulse limit', count: 1 },
+      ],
+    },
+  ]);
+  expect(() => evidence(0, [candidate(1, { hold: 'daily-cap', outcome: 'saved' })])).toThrow();
+});
 
 it('separates record-only claims and deduplicates occurrences backed by Chat', async () => {
   const rows = [

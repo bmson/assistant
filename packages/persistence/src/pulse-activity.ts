@@ -7,6 +7,7 @@ import type { Records } from './records.js';
 export const pulseCandidateHoldReasons = [
   'another-pulse-card',
   'kind-disabled',
+  'ranking-score',
   'daily-cap',
   'min-gap',
   'stale-source',
@@ -17,19 +18,22 @@ export type PulseCandidateHold = (typeof pulseCandidateHoldReasons)[number];
 
 export const pulseCandidateLimit = 256;
 
-const candidate = z.strictObject({
-  key: z.string().regex(/^[0-9a-f]{64}$/u),
-  kind: z
-    .string()
-    .refine(
-      (kind) =>
-        isPulseMomentKind(kind) ||
-        kind === 'conflict-proposal' ||
-        kind === 'trip-pack' ||
-        kind === 'thanksgiving-pack',
-    ),
-  hold: z.enum(pulseCandidateHoldReasons).nullable(),
-});
+const candidate = z
+  .strictObject({
+    key: z.string().regex(/^[0-9a-f]{64}$/u),
+    kind: z
+      .string()
+      .refine(
+        (kind) =>
+          isPulseMomentKind(kind) ||
+          kind === 'conflict-proposal' ||
+          kind === 'trip-pack' ||
+          kind === 'thanksgiving-pack',
+      ),
+    hold: z.enum(pulseCandidateHoldReasons).nullable(),
+    outcome: z.enum(['saved', 'already-said', 'invalid', 'unresolved']).optional(),
+  })
+  .refine(({ hold, outcome }) => hold === null || outcome === undefined);
 
 export type PulseCandidateObservation = z.infer<typeof candidate>;
 

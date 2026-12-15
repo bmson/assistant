@@ -229,7 +229,7 @@ describe('pulse ranking and duplicate suppression', () => {
   });
 
   it.each([false, true])(
-    'holds invalid and zero lead factors before admission with rankingState=%s',
+    'distinguishes invalid and zero lead factors before admission with rankingState=%s',
     async (hasRankingState) => {
       const leadFactors = { consequence: 2, urgency: 0.5, confidence: 1 } as const;
       const candidates = [
@@ -239,6 +239,7 @@ describe('pulse ranking and duplicate suppression', () => {
         moment({ key: 'eligible', leadFactors, priority: 1 }),
       ];
       const admitNotice = vi.fn(async () => ({ status: 'already-said' as const }));
+      const decisions = new Map<string, string>();
       const result = await persistNextPulseMoment(
         {
           admitNotice,
@@ -253,9 +254,16 @@ describe('pulse ranking and duplicate suppression', () => {
           observationFence: null,
           dailyCap: 6,
           candidates,
+          onDecision: ({ key }, outcome) => decisions.set(key, outcome),
         },
       );
       expect(result.alreadySaidKeys).toEqual(['eligible']);
+      expect(Object.fromEntries(decisions)).toEqual({
+        'invalid-confidence': 'invalid',
+        'out-of-range': 'invalid',
+        'zero-confidence': 'ranking-score',
+        eligible: 'already-said',
+      });
       expect(admitNotice).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ moment: expect.objectContaining({ key: 'eligible' }) }),
       );

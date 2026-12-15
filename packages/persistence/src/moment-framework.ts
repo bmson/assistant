@@ -17,14 +17,18 @@ export function weightMomentScore(score: number, preference: number): number {
 }
 
 export function scoreMoment(factors: MomentFactors): number {
+  return evaluateMomentScore(factors) ?? 0;
+}
+
+function evaluateMomentScore(factors: MomentFactors): number | null {
   const { consequence, urgency, confidence, novelty, preference } = factors;
   if (
     !Number.isInteger(consequence) ||
     consequence < 0 ||
     consequence > 3 ||
-    ![urgency, confidence, novelty].every(isUnitFactor)
+    ![urgency, confidence, novelty, preference].every(isUnitFactor)
   )
-    return 0;
+    return null;
   return weightMomentScore(consequence * urgency * confidence * novelty, preference);
 }
 
@@ -92,7 +96,15 @@ export function scoreEligibleMoment(
   kind: ScoredMomentKind,
   evidence: Omit<MomentFactors, 'consequence'> & { consequence?: MomentFactors['consequence'] },
 ) {
-  return scoreMoment({
+  return evaluateEligibleMomentScore(kind, evidence) ?? 0;
+}
+
+/** Null identifies malformed factors. Zero is a valid decision to withhold. */
+export function evaluateEligibleMomentScore(
+  kind: ScoredMomentKind,
+  evidence: Omit<MomentFactors, 'consequence'> & { consequence?: MomentFactors['consequence'] },
+): number | null {
+  return evaluateMomentScore({
     ...evidence,
     consequence: evidence.consequence ?? momentConsequences[kind],
   });

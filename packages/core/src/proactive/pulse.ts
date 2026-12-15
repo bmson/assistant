@@ -35,6 +35,7 @@ import {
   commitmentDueMomentKey,
   type EmailThreadHeadReader,
   type ExecutionPersistence,
+  evaluateEligibleMomentScore,
   horizonUrgency,
   isCalendarObservationDate,
   isPulseKindDisabled,
@@ -64,7 +65,6 @@ import {
   pulseDailyCap,
   pulseMailCandidatePool,
   type PulseMomentKind as RoutinePulseMomentKind,
-  scoreEligibleMoment,
   weightMomentScore,
 } from '@assistant/persistence';
 import {
@@ -339,8 +339,12 @@ function comparePulseMoments(a: PulseMoment, b: PulseMoment): number {
   );
 }
 
-function pulseFrameworkScore(moment: PulseMoment, novelty: number, preference: number): number {
-  return scoreEligibleMoment(moment.kind, {
+function pulseFrameworkScore(
+  moment: PulseMoment,
+  novelty: number,
+  preference: number,
+): number | null {
+  return evaluateEligibleMomentScore(moment.kind, {
     ...(moment.securityIncident ? { consequence: 3 as const } : {}),
     urgency: 0.5 + 0.5 * (moment.urgency ?? 0),
     confidence: moment.sourceConfidence ?? 1,
@@ -356,7 +360,11 @@ function timeUrgency(iso: string, now: Date, horizonMinutes: number): number {
   return Math.max(0, Math.min(1, 1 - away / horizonMinutes));
 }
 
-type PulseCandidateDecision = PulseNoticeOutcome['status'] | 'another-pulse-card';
+type PulseCandidateDecision =
+  | PulseNoticeOutcome['status']
+  | 'ranking-score'
+  | 'invalid'
+  | 'unresolved';
 
 /**
  * Persist the best unsaid candidate. Historical duplicates cannot hide fresh
@@ -446,7 +454,9 @@ export async function persistNextPulseMoment(
       if (disabled) disabledKeys.push(moment.key);
       if (said) input.onDecision?.(moment, 'already-said');
       else if (disabled) input.onDecision?.(moment, 'kind-disabled');
-      if (score <= 0) return [];
+      else if (score === null) input.onDecision?.(moment, 'invalid');
+      else if (score === 0) input.onDecision?.(moment, 'ranking-score');
+      if (score === null || score <= 0) return [];
       return [ranking ? { ...moment, frameworkScore: score } : { ...moment, leadScore: score / 3 }];
     })
     .sort(comparePulseMoments)
@@ -456,8 +466,12 @@ export async function persistNextPulseMoment(
       seenCandidateKeys.add(moment.key);
       return true;
     });
+  if (input.onDecision) {
+    // Ranking establishes neither current admission authority nor a hold.
+    for (const moment of ranked) input.onDecision(moment, 'unresolved');
+  }
   let staleSource = false;
-  for (const [index, moment] of ranked.entries()) {
+  for (const moment of ranked) {
     const notice = await store.admitNotice({
       agentId: input.agentId,
       ...(input.taskId ? { taskId: input.taskId } : {}),
@@ -557,11 +571,6 @@ export async function persistNextPulseMoment(
     });
     input.onDecision?.(moment, notice.status);
     if (notice.status === 'persisted') {
-      if (ranking && input.onDecision) {
-        for (const deferred of ranked.slice(index + 1)) {
-          input.onDecision(deferred, 'another-pulse-card');
-        }
-      }
       return { moment, notice, alreadySaidKeys, disabledKeys, heldBy: null };
     }
     if (notice.status === 'stale-source' || notice.status === 'permission-revoked') {
@@ -2070,7 +2079,7 @@ export async function runPulse(
             row,
             disabled,
             security,
-            score: rankingDedupeV2 ? pulseFrameworkScore(moment, 1, disabled ? 0 : 1) : 0,
+            score: rankingDedupeV2 ? (pulseFrameworkScore(moment, 1, disabled ? 0 : 1) ?? 0) : 0,
           };
         })
         .sort(
@@ -2213,10 +2222,9 @@ export async function runPulse(
     // The ledger, message and inert proposal are one atomic admission. A
     // rejected write leaves the candidate eligible for retry.
     const unverifiedAuditKeys = deps.weeklyCommitmentObserver ? new Set<string>() : undefined;
-    const candidateIdentity = ({ kind, key }: PulseMoment) => JSON.stringify([kind, key]);
     const decisions =
       opts.recordCandidateActivity && opts.taskId
-        ? new Map<string, PulseCandidateDecision>()
+        ? new Map<string, { kind: PulseMoment['kind']; outcome: PulseCandidateDecision }>()
         : undefined;
     const { moment, notice, alreadySaidKeys, disabledKeys, heldBy } = await persistNextPulseMoment(
       store,
@@ -2231,10 +2239,14 @@ export async function runPulse(
         unverifiedAuditKeys,
         ...(decisions
           ? {
-              onDecision: (candidate, outcome) => {
-                const identity = candidateIdentity(candidate);
-                // Retain a successful admission if a compatibility candidate shared its key.
-                if (decisions.get(identity) !== 'persisted') decisions.set(identity, outcome);
+              onDecision: ({ kind, key }, outcome) => {
+                const previous = decisions.get(key)?.outcome;
+                if (
+                  previous === 'persisted' ||
+                  (previous === 'already-said' && outcome !== 'persisted')
+                )
+                  return;
+                decisions.set(key, { kind, outcome });
               },
             }
           : {}),
@@ -2247,21 +2259,22 @@ export async function runPulse(
       },
     );
     if (decisions) {
-      const unique = new Map(
-        candidates.map((candidate) => [candidateIdentity(candidate), candidate]),
-      );
+      const unique = new Map(candidates.map(({ key, kind }) => [key, kind]));
       if (unique.size <= pulseCandidateLimit) {
-        result.candidateObservations = [...unique].flatMap(([identity, candidate]) => {
-          const outcome = decisions.get(identity);
-          return outcome === 'already-said'
-            ? []
-            : [
-                {
-                  key: momentReceiptId(agent.id, candidate.key),
-                  kind: candidate.kind,
-                  hold: outcome === undefined || outcome === 'persisted' ? null : outcome,
-                },
-              ];
+        result.candidateObservations = [...unique].map<PulseCandidateObservation>(([key, kind]) => {
+          const decision = decisions.get(key);
+          const identity = { key: momentReceiptId(agent.id, key), kind: decision?.kind ?? kind };
+          const outcome = decision?.outcome ?? 'unresolved';
+          switch (outcome) {
+            case 'persisted':
+              return { ...identity, hold: null, outcome: 'saved' };
+            case 'already-said':
+            case 'invalid':
+            case 'unresolved':
+              return { ...identity, hold: null, outcome };
+            default:
+              return { ...identity, hold: outcome };
+          }
         });
       }
     }

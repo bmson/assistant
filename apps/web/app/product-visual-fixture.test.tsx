@@ -644,7 +644,15 @@ vi.mock('@/lib/task-activity', () => ({
   getActivityPulseCandidates: async () =>
     state.empty
       ? []
-      : [{ label: 'Commitments due', produced: 2, held: [{ label: 'Kind turned off', count: 1 }] }],
+      : [
+          {
+            label: 'Commitments due',
+            produced: 5,
+            invalid: 1,
+            unresolved: 2,
+            held: [{ label: 'Kind turned off', count: 1 }],
+          },
+        ],
   getActivityWatchTelemetry: async () => ({
     matches: state.empty
       ? []
@@ -1514,7 +1522,10 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   expect(html).toContain('No verified Sunday renewal candidate counts in the last 24 hours.');
   expect(html).toContain('Pulse candidates');
   expect(html).toContain('produced');
-  expect(html.replaceAll('<!-- -->', '')).toContain('1 held (Kind turned off)');
+  expect(html.replaceAll('<!-- -->', '').replace(/<\/?span>/g, '')).toContain(
+    'Commitments due · 5 produced · 1 invalid · 2 unresolved · 1 held (Kind turned off)',
+  );
+  expect(html).not.toContain('Another check may have delivered the card');
   expect(html).toContain('Morning Stack candidates');
   expect(html.replaceAll('<!-- -->', '')).toContain(
     'Morning calendar cards · 8 produced · 1 held (briefing limit)',

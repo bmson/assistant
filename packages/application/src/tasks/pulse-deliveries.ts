@@ -5,6 +5,7 @@ import {
   type MorningStackCandidateCounts,
   type PulseActivityEvidence,
   type PulseCandidateHold,
+  type PulseCandidateObservation,
   type PulseDeliveryClaim,
   pulseDeliveryReadLimit,
   type ReadSavedPulseDeliveryClaims,
@@ -172,32 +173,47 @@ export async function savedPulseDeliveriesView(
 }
 
 const candidateHoldLabels = {
-  'another-pulse-card': 'Another Pulse card was saved',
   'kind-disabled': 'Kind turned off',
+  'ranking-score': 'Ranking score',
   'daily-cap': 'Daily Pulse limit',
   'min-gap': 'Minimum time between Pulse cards',
   'stale-source': 'Source changed',
   'permission-revoked': 'Permission ended',
-} satisfies Record<PulseCandidateHold, string>;
+} satisfies Record<Exclude<PulseCandidateHold, 'another-pulse-card'>, string>;
 
 export function pulseCandidateActivityView(runs: readonly PulseActivityEvidence[]) {
-  const byKind = new Map<string, Map<string, PulseCandidateHold | null>>();
+  const occurrences = new Map<string, PulseCandidateObservation>();
   for (const run of [...runs].sort((left, right) => +left.recordedAt - +right.recordedAt)) {
-    for (const { kind, key, hold } of run.candidates) {
-      const observed = byKind.get(kind) ?? new Map<string, PulseCandidateHold | null>();
-      observed.set(key, hold ?? observed.get(key) ?? null);
-      byKind.set(kind, observed);
+    for (const candidate of run.candidates) {
+      const previous = occurrences.get(candidate.key)?.outcome;
+      if (previous === 'saved' || (previous === 'already-said' && candidate.outcome !== 'saved'))
+        continue;
+      occurrences.set(candidate.key, candidate);
     }
+  }
+  const byKind = new Map<string, PulseCandidateObservation[]>();
+  for (const candidate of occurrences.values()) {
+    if (candidate.outcome === 'already-said') continue;
+    const observed = byKind.get(candidate.kind) ?? [];
+    observed.push(candidate);
+    byKind.set(candidate.kind, observed);
   }
   return [...byKind.entries()]
     .map(([kind, observed]) => {
-      const counts = new Map<PulseCandidateHold, number>();
-      for (const hold of observed.values()) {
-        if (hold) counts.set(hold, (counts.get(hold) ?? 0) + 1);
+      const counts = new Map<keyof typeof candidateHoldLabels, number>();
+      let invalid = 0;
+      let unresolved = 0;
+      for (const { hold, outcome } of observed) {
+        if (hold && hold !== 'another-pulse-card') counts.set(hold, (counts.get(hold) ?? 0) + 1);
+        else if (outcome === 'invalid') invalid++;
+        // Older undifferentiated nulls and deferred ranks have no admission witness.
+        else if (outcome !== 'saved') unresolved++;
       }
       return {
         label: proactiveKindLabel(kind),
-        produced: observed.size,
+        produced: observed.length,
+        invalid,
+        unresolved,
         held: [...counts.entries()].map(([hold, count]) => ({
           label: candidateHoldLabels[hold],
           count,
