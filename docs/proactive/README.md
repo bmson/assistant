@@ -263,3 +263,5 @@ With household preview enabled, Settings can compare tomorrow’s busy times on 
 H2 checks each scheduled observation against the enrolled cadence before attributing a missed signal. Incomplete, duplicate or off-schedule evidence remains unresolved.
 
 A10 verifies that a saved Morning briefing has one matching message for its task. Recovery stops for review if an older copy and a canonical copy both exist.
+
+On Firestore, Activity counts school closure leads only when the visible scheduled card still matches its saved binding and delivery receipt. A successful scheduler run alone earns no delivery credit.
