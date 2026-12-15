@@ -281,3 +281,5 @@ A Weekly Review recovered on the local shipping deadline suppresses a second Mor
 In the debug-only G2 preview, a pending withdrawal pauses sample uploads across restarts. The iPhone checks the same operation against the owner, paired publisher, workspace authority and summary category before resuming. The preview remains limited to synthetic data.
 
 A10 verifies the message, matching task receipts and conversation ownership in a single Firestore snapshot. Emulator tests cover a receipt replacement and an insertion between reads.
+
+E8 keeps restored reply-unavailable detail private on the lock screen and expanded Dynamic Island. The extension chooses fixed copy even if an older payload contains free text.

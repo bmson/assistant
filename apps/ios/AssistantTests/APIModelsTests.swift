@@ -4401,6 +4401,26 @@ final class APIModelsTests: XCTestCase {
         XCTAssertEqual(content.relevanceScore, 0.65)
     }
 
+    func testReplyUnavailableLiveActivityUsesFixedSystemDetail() throws {
+        let syntheticDetail = "Fictional private appointment and reference number"
+        let state = AssistantActivityAttributes.ContentState(
+            thought: .replyUnavailable, detail: syntheticDetail, pendingCount: 0,
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        let restored = try JSONDecoder().decode(
+            AssistantActivityAttributes.ContentState.self, from: JSONEncoder().encode(state)
+        )
+        XCTAssertEqual(restored.detail, syntheticDetail)
+        XCTAssertEqual(restored.systemDisplayDetail,
+                       "This task is marked complete, but its reply has not appeared yet.")
+
+        let ordinary = AssistantActivityAttributes.ContentState(
+            thought: .thinking, detail: "Preparing a response", pendingCount: 0,
+            updatedAt: state.updatedAt
+        )
+        XCTAssertEqual(ordinary.systemDisplayDetail, ordinary.detail)
+    }
+
     /// The race behind "the Island stays after I approve": a present suspended
     /// mid-way while the dismiss for the decision ran to completion, then
     /// finished and put the Island back.
