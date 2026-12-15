@@ -2,7 +2,10 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { getChatConversationView, pulseCardRating } from '@assistant/application/chat';
 import { revokeLeaveTrip, saveLeaveTrip } from '@assistant/application/leave-trip';
 import { updateSavedPlace } from '@assistant/application/saved-places';
-import { savedPulseDeliveriesView } from '@assistant/application/tasks';
+import {
+  proactivePublishingCostsView,
+  savedPulseDeliveriesView,
+} from '@assistant/application/tasks';
 import { type Config, loadConfig, resetConfigForTest } from '@assistant/config';
 import { clearMapsTokenCache } from '@assistant/core/maps';
 import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
@@ -1037,6 +1040,20 @@ describe.each([
           expect(await readActivity()).toEqual(expected);
           expect(await readActivity(randomUUID())).toBeUndefined();
 
+          const publicationCosts = async (ownerId = agentId) => {
+            const { claims, publications } = await firestorePulseCostPublications(
+              store,
+              ownerId,
+              new Date(Date.now() + 1),
+            );
+            const view = proactivePublishingCostsView(claims, publications);
+            expect(view.byKind.filter(({ label }) => label.startsWith('Leave-by'))).toEqual([]);
+            return view.leaveBy;
+          };
+          const twoSaved = { saved: 2, known: 2, provenZero: 2, unknown: 0 };
+          expect(await publicationCosts()).toMatchObject(twoSaved);
+          expect(await publicationCosts(randomUUID())).toMatchObject({ saved: 0 });
+
           const messageRef = store.doc('messages', deliveredTarget.messageId);
           const savedMessage = (await messageRef.get()).data();
           if (!savedMessage) throw new Error('Missing exact held leave-by notice');
@@ -1045,7 +1062,32 @@ describe.each([
           await copyRef.create({ ...savedMessage, id: copyId });
           try {
             expect(await readActivity()).toEqual(expected);
+            expect(await publicationCosts()).toMatchObject(twoSaved);
+            const markers = savedMessage.parts.filter(
+              (part: { type?: string }) => part.type === 'data-leave-by-no-model-dispatch',
+            );
+            expect(markers).toHaveLength(1);
+            const otherParts = savedMessage.parts.filter(
+              (part: { type?: string }) => part.type !== 'data-leave-by-no-model-dispatch',
+            );
+            const marker = markers[0];
+            for (const invalid of [
+              [],
+              [marker, marker],
+              [{ ...marker, data: { ...marker.data, momentKey: 'different' } }],
+              [{ ...marker, data: { ...marker.data, publishedAtMs: 0 } }],
+            ]) {
+              await messageRef.update({ parts: [...otherParts, ...invalid] });
+              expect(await publicationCosts()).toMatchObject({
+                saved: 2,
+                known: 1,
+                provenZero: 1,
+                unknown: 1,
+              });
+            }
+            await messageRef.set(savedMessage);
             await messageRef.update({ hiddenAt: new Date() });
+            expect(await publicationCosts()).toMatchObject({ saved: 1, known: 1, provenZero: 1 });
             expect(await readActivity()).toEqual({ ...expected, delivered: 1, recordOnly: 1 });
           } finally {
             await messageRef.set(savedMessage);

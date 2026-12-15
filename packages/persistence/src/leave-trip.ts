@@ -297,6 +297,8 @@ export function matchesLeaveTripPush(
 }
 
 export type LeaveTripAdmission = {
+  /** Evidence about composing this alert only, independent of the route provider. */
+  modelDispatch?: 'none';
   revision: string;
   leaveBy: string;
   sampledAt: string;

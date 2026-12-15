@@ -27,6 +27,7 @@ import {
   type CalendarRecoveryObservation,
   calendarRecoveryFact,
   calendarRecoveryHash,
+  isRecoveryPublicationKind,
   type NotificationOutboxRepository,
   type NudgePolicyRepository,
   type PulseRepository,
@@ -385,7 +386,8 @@ async function firestore(): Promise<Fixture> {
     admit: (input) => new FirestorePulseRepository(store).admitNotice(input),
     async recoveryCosts(owner, asOf) {
       return (await firestorePulseCostPublications(store, owner, asOf)).publications.filter(
-        (publication): publication is RecoveryCostPublication => publication.taskId === null,
+        (publication): publication is RecoveryCostPublication =>
+          isRecoveryPublicationKind(publication.kind),
       );
     },
     async removeCostWitness(messageId) {

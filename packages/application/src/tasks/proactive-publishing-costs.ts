@@ -135,6 +135,7 @@ export function proactivePublishingCostsView(
   const emailCards = empty();
   const catchUp = empty();
   const watchdog = empty();
+  const leaveBy = empty();
   const totalsByKind = {
     'morning-briefing': briefing,
     'evening-look-ahead': evening,
@@ -149,6 +150,7 @@ export function proactivePublishingCostsView(
     'generated-email-card': emailCards,
     'sweep-recovery': catchUp,
     'watchdog-outage': watchdog,
+    'leave-by': leaveBy,
   };
   const sharedKeys = new Set<string>();
   for (const candidates of byOccurrence.values()) {
@@ -204,6 +206,7 @@ export function proactivePublishingCostsView(
     'curiosity',
     'sweep-recovery',
     'watchdog-outage',
+    'leave-by',
   ]);
   const distinctPublications = new Map<string, Set<string>>();
   for (const { kind, canonicalPublication, publicationKey } of publications) {
@@ -238,6 +241,7 @@ export function proactivePublishingCostsView(
     emailCards,
     catchUp,
     watchdog,
+    leaveBy,
     byKind: [...byKind.entries()]
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([label, count]) => ({ label, ...count })),

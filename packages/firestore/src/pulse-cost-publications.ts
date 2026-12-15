@@ -1,9 +1,11 @@
 import {
+  hasLeaveByNoModelDispatchWitness,
   hasRenewalDigestNotice,
   isPulseRatingCard,
   isPulseRatingKind,
   isRecoveryPublicationKind,
   isScheduledPulseActivityTask,
+  type LeaveByCostPublication,
   type ProactiveCostPublication,
   type PulseDeliveryClaim,
   pulseDeliveryReadLimit,
@@ -124,6 +126,7 @@ export async function firestorePulseCostPublications(
       const pulseExecutions = new Map<string, Publication>();
       const renewalPublications: Publication[] = [];
       const recoveryPublications = [];
+      const departures: LeaveByCostPublication[] = [];
       for (const binding of bindings) {
         if (!binding) continue;
         if (binding.recovery) {
@@ -138,6 +141,24 @@ export async function firestorePulseCostPublications(
         if (!renewal || !task || !scheduledExecution(task, agentId, renewal))
           claims.push({ momentKey: moment.momentKey, kind: moment.kind, hasSavedNotice: true });
         if (moment.kind === 'leave-by') {
+          if (message.taskId == null) {
+            departures.push({
+              kind: 'leave-by',
+              publicationKey: moment.momentKey,
+              messageId: message.id,
+              taskId: null,
+              cardKeys: [],
+              taskDone: true,
+              canonicalPublication: true,
+              noModelDispatch: hasLeaveByNoModelDispatchWitness(
+                message.parts,
+                moment.momentKey,
+                moment.deliveredAt,
+              ),
+              events: [],
+              attempts: [],
+            });
+          }
           if (includePhoneOutcomes) {
             const target = pulsePhoneTarget(
               { momentKey: moment.momentKey, kind: moment.kind },
@@ -203,7 +224,11 @@ export async function firestorePulseCostPublications(
             .then(() => readPulsePhoneOutcomes(tx, store, agentId, asOf, phoneTargets))
             .catch(() => null)
         : null;
-      return { claims, publications: [...publications, ...recoveryPublications], phoneOutcomes };
+      return {
+        claims,
+        publications: [...publications, ...recoveryPublications, ...departures],
+        phoneOutcomes,
+      };
     },
     { readOnly: true },
   );
