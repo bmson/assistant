@@ -4,6 +4,7 @@ struct PhoneHealthView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var settings: PhoneHealthSettings
     @State private var confirmation: PhoneHealthKind?
+    @State private var confirmingWakeRefresh = false
     let timeZone: TimeZone
 
     init(timeZone: TimeZone, settings: PhoneHealthSettings) {
@@ -69,6 +70,27 @@ struct PhoneHealthView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             summaryRows(observation)
+        }
+
+        if kind == .sleepWake, settings.isEnabled(kind) {
+            Toggle("Refresh Sleep & wake on open", isOn: Binding(
+                get: { settings.refreshesSleepOnOpen },
+                set: { enabled in
+                    if enabled { confirmingWakeRefresh = true }
+                    else { settings.setRefreshSleepOnOpen(false) }
+                }
+            ))
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("phone-health.refresh-on-open")
+            .alert("Refresh Sleep & wake when Assistant opens?", isPresented: $confirmingWakeRefresh) {
+                Button("Turn on") { settings.setRefreshSleepOnOpen(true) }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Assistant will read sleep analysis when you open or return to the app, even outside Settings. The summary stays on this iPhone.")
+            }
+            Text("Checks sleep when you open or return to Assistant. No background checks.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
 
         if settings.isEnabled(kind) || status == .requesting {

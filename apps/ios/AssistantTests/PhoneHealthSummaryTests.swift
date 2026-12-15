@@ -341,6 +341,120 @@ final class PhoneHealthSummaryTests: XCTestCase {
         XCTAssertEqual(reader.reads, [])
     }
 
+    @MainActor func testAppOpenRequiresSeparateConsentAndOnlyRefreshesSleep() async throws {
+        let defaults = freshDefaults()
+        let reader = SyntheticPhoneHealthReader()
+        var clock = date("2026-11-19T14:55:00Z")
+        let original = PhoneHealthSettings(reader: reader, defaults: defaults) { clock }
+        original.setRefreshSleepOnOpen(true)
+        XCTAssertFalse(original.refreshesSleepOnOpen)
+        await original.refreshWakeOnOpen(timeZone: zone)
+        XCTAssertTrue(reader.authorizations.isEmpty)
+        XCTAssertTrue(reader.reads.isEmpty)
+        for kind in PhoneHealthKind.allCases { await original.enable(kind, timeZone: zone) }
+        let legacy = PhoneHealthSettings(reader: reader, defaults: defaults) { clock }
+        await legacy.refreshWakeOnOpen(timeZone: zone)
+        XCTAssertFalse(legacy.refreshesSleepOnOpen)
+        XCTAssertEqual(reader.reads, PhoneHealthKind.allCases)
+        original.setRefreshSleepOnOpen(true)
+
+        let reopened = PhoneHealthSettings(reader: reader, defaults: defaults) { clock }
+        XCTAssertTrue(reopened.refreshesSleepOnOpen)
+        reader.sleepResult = syntheticWake(date("2026-11-19T14:42:00Z"))
+        let day = PhoneHealthDay(at: clock, timeZone: zone)
+        await reopened.refreshWakeOnOpen(timeZone: zone)
+        XCTAssertEqual(reader.reads, PhoneHealthKind.allCases + [.sleepWake])
+        XCTAssertEqual(reader.authorizations, PhoneHealthKind.allCases)
+        XCTAssertEqual(try wakeObservation(in: reopened).wakeTiming(on: day)?.firstAvailableAt, clock)
+        clock = date("2026-11-19T15:01:00Z")
+        await reopened.refresh(timeZone: zone)
+        XCTAssertTrue(try wakeObservation(in: reopened).wakeKnownByCutoff(on: day))
+
+        reopened.disable(.sleepWake)
+        XCTAssertFalse(reopened.refreshesSleepOnOpen)
+        await reopened.enable(.sleepWake, timeZone: zone)
+        let again = PhoneHealthSettings(reader: reader, defaults: defaults) { clock }
+        XCTAssertFalse(again.refreshesSleepOnOpen)
+        XCTAssertTrue(again.statuses.isEmpty)
+        let reads = reader.reads
+        await again.refreshWakeOnOpen(timeZone: zone)
+        XCTAssertEqual(reader.reads, reads)
+    }
+
+    @MainActor func testAppOpenSharesPendingReadAndUsesCompletionForCutoff() async throws {
+        let reader = SyntheticPhoneHealthReader()
+        var clock = date("2026-11-19T14:55:00Z")
+        let settings = PhoneHealthSettings(reader: reader, defaults: freshDefaults()) { clock }
+        await settings.enable(.sleepWake, timeZone: zone)
+        settings.setRefreshSleepOnOpen(true)
+        let (began, signal) = AsyncStream<Void>.makeStream()
+        reader.deferredRead = { signal.yield(()) }
+        let first = Task { await settings.refreshWakeOnOpen(timeZone: zone) }
+        var events = began.makeAsyncIterator()
+        _ = await events.next()
+        reader.deferredRead = nil
+        await settings.refreshWakeOnOpen(timeZone: zone)
+        XCTAssertEqual(reader.reads, [.sleepWake, .sleepWake])
+        clock = date("2026-11-19T15:01:00Z")
+        reader.pendingRead?.resume(returning: syntheticWake(date("2026-11-19T14:42:00Z")))
+        await first.value
+        let day = PhoneHealthDay(at: clock, timeZone: zone)
+        let observation = try wakeObservation(in: settings)
+        XCTAssertEqual(observation.wakeTiming(on: day)?.firstAvailableAt, clock)
+        XCTAssertFalse(observation.wakeKnownByCutoff(on: day))
+    }
+
+    @MainActor func testInactiveOrWithdrawnAppOpenIgnoresDelayedSleep() async {
+        for action in ["inactive", "disable automatic", "withdraw"] {
+            let reader = SyntheticPhoneHealthReader()
+            let now = date("2026-11-19T14:55:00Z")
+            let settings = PhoneHealthSettings(reader: reader, defaults: freshDefaults()) { now }
+            await settings.enable(.sleepWake, timeZone: zone)
+            settings.setRefreshSleepOnOpen(true)
+            let (began, signal) = AsyncStream<Void>.makeStream()
+            reader.deferredRead = { signal.yield(()) }
+            let pending = Task { await settings.refreshWakeOnOpen(timeZone: zone) }
+            var events = began.makeAsyncIterator()
+            _ = await events.next()
+            switch action {
+            case "inactive": await settings.refreshWakeOnOpen(timeZone: nil)
+            case "withdraw": settings.disable(.sleepWake)
+            default: settings.setRefreshSleepOnOpen(false)
+            }
+            reader.pendingRead?.resume(returning: syntheticWake(date("2026-11-19T14:42:00Z")))
+            await pending.value
+            XCTAssertEqual(settings.statuses[.sleepWake], action == "withdraw" ? .off : .unavailable)
+            XCTAssertEqual(settings.refreshesSleepOnOpen, action == "inactive")
+            XCTAssertEqual(settings.isEnabled(.sleepWake), action != "withdraw")
+            reader.deferredRead = nil
+            await settings.refreshWakeOnOpen(timeZone: zone)
+            XCTAssertEqual(reader.reads.count, action == "inactive" ? 3 : 2)
+        }
+    }
+
+    @MainActor func testAppOpenZoneChangeDiscardsLateOldZoneResult() async throws {
+        let reader = SyntheticPhoneHealthReader()
+        let clock = date("2026-11-19T14:55:00Z")
+        let settings = PhoneHealthSettings(reader: reader, defaults: freshDefaults()) { clock }
+        await settings.enable(.sleepWake, timeZone: zone)
+        settings.setRefreshSleepOnOpen(true)
+        let (began, signal) = AsyncStream<Void>.makeStream()
+        reader.deferredRead = { signal.yield(()) }
+        let old = Task { await settings.refreshWakeOnOpen(timeZone: zone) }
+        var events = began.makeAsyncIterator()
+        _ = await events.next()
+        let currentZone = try XCTUnwrap(TimeZone(identifier: "America/Denver"))
+        reader.deferredRead = nil
+        reader.sleepResult = syntheticWake(date("2026-11-19T14:42:00Z"))
+        await settings.refreshWakeOnOpen(timeZone: currentZone)
+        reader.pendingRead?.resume(returning: nil)
+        await old.value
+        let result = try wakeObservation(in: settings)
+        XCTAssertFalse(result.wakeKnownByCutoff(on: PhoneHealthDay(at: clock, timeZone: currentZone)))
+        XCTAssertEqual(result.summary, reader.sleepResult)
+        XCTAssertEqual(reader.authorizations, [.sleepWake])
+    }
+
     private func syntheticWake(_ wake: Date, duration: TimeInterval = 8 * 3600) -> PhoneHealthSummary {
         .sleep(.init(window: DateInterval(start: wake.addingTimeInterval(-duration), end: wake), estimatedWake: wake))
     }

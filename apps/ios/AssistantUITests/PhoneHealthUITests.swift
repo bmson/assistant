@@ -63,10 +63,29 @@ final class PhoneHealthUITests: XCTestCase {
         }
         capture(app, name: "\(scene)-wake-readback")
 
+        let refresh = app.switches["phone-health.refresh-on-open"]
+        if scene == "phone-health" {
+            for _ in 0..<3 where !refresh.isHittable { app.swipeUp() }
+            XCTAssertTrue(refresh.isHittable)
+            XCTAssertEqual(refresh.value as? String, "0")
+            refresh.tap()
+            XCTAssertTrue(alert.waitForExistence(timeout: 5))
+            alert.buttons["Cancel"].tap()
+            XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(refresh.value as? String, "0")
+            refresh.tap()
+            XCTAssertTrue(alert.waitForExistence(timeout: 5))
+            alert.buttons["Turn on"].tap()
+            XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(refresh.value as? String, "1")
+            capture(app, name: "phone-health-refresh-enabled")
+        }
+
         let off = app.buttons["Turn off Sleep & wake"]
         if !off.isHittable { app.swipeUp() }
         off.tap()
         XCTAssertTrue(optIn.waitForExistence(timeout: 5))
+        XCTAssertFalse(refresh.exists)
         XCTAssertFalse(wake.exists)
         XCTAssertFalse(wakeCutoff.exists)
         XCTAssertFalse(firstRead.exists)

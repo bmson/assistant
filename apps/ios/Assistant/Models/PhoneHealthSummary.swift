@@ -173,6 +173,9 @@ final class PhoneHealthSettings {
     }
 
     private(set) var statuses: [PhoneHealthKind: Status] = [:]
+    private static let wakeOnOpenKey = "phoneHealth.refreshSleepOnOpen"
+    private(set) var refreshesSleepOnOpen: Bool
+    private var automaticWakeRevision: UUID?
     private let reader: any PhoneHealthReading
     private let defaults: UserDefaults
     private let now: () -> Date
@@ -188,12 +191,14 @@ final class PhoneHealthSettings {
     init(reader: any PhoneHealthReading, defaults: UserDefaults, now: @escaping () -> Date = Date.init) {
         self.reader = reader
         self.defaults = defaults
+        refreshesSleepOnOpen = defaults.bool(forKey: Self.wakeOnOpenKey)
+            && defaults.bool(forKey: Self.preferenceKey(.sleepWake))
         self.now = now
     }
 
     var isAvailable: Bool { reader.isAvailable }
 
-    func isEnabled(_ kind: PhoneHealthKind) -> Bool { defaults.bool(forKey: preferenceKey(kind)) }
+    func isEnabled(_ kind: PhoneHealthKind) -> Bool { defaults.bool(forKey: Self.preferenceKey(kind)) }
 
     func enable(_ kind: PhoneHealthKind, timeZone: TimeZone) async {
         guard isAvailable, !isEnabled(kind), statuses[kind] != .requesting else { return }
@@ -202,7 +207,7 @@ final class PhoneHealthSettings {
             do {
                 try await self.reader.requestReadAccess(for: kind)
                 guard self.isCurrent(kind, revision) else { return }
-                self.defaults.set(true, forKey: self.preferenceKey(kind))
+                self.defaults.set(true, forKey: Self.preferenceKey(kind))
                 await self.read(kind, timeZone: self.currentTimeZone ?? timeZone, revision: revision)
             } catch {
                 if self.isCurrent(kind, revision) { self.statuses[kind] = .failed }
@@ -210,8 +215,43 @@ final class PhoneHealthSettings {
         }
     }
 
+    func setRefreshSleepOnOpen(_ enabled: Bool) {
+        guard !enabled || isEnabled(.sleepWake) else { return }
+        refreshesSleepOnOpen = enabled
+        if enabled {
+            defaults.set(true, forKey: Self.wakeOnOpenKey)
+        } else {
+            defaults.removeObject(forKey: Self.wakeOnOpenKey)
+            cancelAutomaticWakeRead()
+        }
+    }
+
+    // Only an active scene supplies a zone. This path cannot request authorization.
+    func refreshWakeOnOpen(timeZone: TimeZone?) async {
+        guard !Task.isCancelled else { return }
+        guard let timeZone else {
+            cancelAutomaticWakeRead()
+            return
+        }
+        guard refreshesSleepOnOpen, isEnabled(.sleepWake) else { return }
+        if currentTimeZone == timeZone, requests[.sleepWake] != nil { return }
+        currentTimeZone = timeZone
+        await run(.sleepWake, status: .loading, automatic: true) { revision in
+            await self.read(.sleepWake, timeZone: timeZone, revision: revision)
+        }
+    }
+
+    private func cancelAutomaticWakeRead() {
+        guard let revision = automaticWakeRevision, revisions[.sleepWake] == revision else { return }
+        automaticWakeRevision = nil
+        revisions[.sleepWake] = nil
+        requests.removeValue(forKey: .sleepWake)?.cancel()
+        statuses[.sleepWake] = .unavailable
+    }
+
     func disable(_ kind: PhoneHealthKind) {
-        defaults.removeObject(forKey: preferenceKey(kind))
+        if kind == .sleepWake { setRefreshSleepOnOpen(false) }
+        defaults.removeObject(forKey: Self.preferenceKey(kind))
         revisions[kind] = nil
         requests.removeValue(forKey: kind)?.cancel()
         if kind == .sleepWake { wakeEvidence = nil }
@@ -219,6 +259,7 @@ final class PhoneHealthSettings {
     }
 
     func refresh(timeZone: TimeZone) async {
+        if currentTimeZone != timeZone { cancelAutomaticWakeRead() }
         currentTimeZone = timeZone
         await withTaskGroup(of: Void.self) { group in
             for kind in PhoneHealthKind.allCases where isEnabled(kind) {
@@ -229,6 +270,11 @@ final class PhoneHealthSettings {
 
     private func refresh(_ kind: PhoneHealthKind, timeZone: TimeZone) async {
         guard isEnabled(kind) else { return }
+        // Settings and the app can become active together. Share that sleep read.
+        if kind == .sleepWake, automaticWakeRevision != nil, let request = requests[kind] {
+            await request.value
+            return
+        }
         await run(kind, status: .loading) { revision in
             await self.read(kind, timeZone: self.currentTimeZone ?? timeZone, revision: revision)
         }
@@ -271,11 +317,13 @@ final class PhoneHealthSettings {
     }
 
     private func run(
-        _ kind: PhoneHealthKind, status: Status, operation: @escaping @MainActor (UUID) async -> Void
+        _ kind: PhoneHealthKind, status: Status, automatic: Bool = false,
+        operation: @escaping @MainActor (UUID) async -> Void
     ) async {
         requests[kind]?.cancel()
         let revision = UUID()
         revisions[kind] = revision
+        if kind == .sleepWake { automaticWakeRevision = automatic ? revision : nil }
         statuses[kind] = status
         let task = Task {
             guard isCurrent(kind, revision) else { return }
@@ -283,12 +331,15 @@ final class PhoneHealthSettings {
         }
         requests[kind] = task
         await task.value
-        if revisions[kind] == revision { requests[kind] = nil }
+        if revisions[kind] == revision {
+            requests[kind] = nil
+            if automaticWakeRevision == revision { automaticWakeRevision = nil }
+        }
     }
 
     private func isCurrent(_ kind: PhoneHealthKind, _ revision: UUID) -> Bool {
         revisions[kind] == revision && !Task.isCancelled
     }
 
-    private func preferenceKey(_ kind: PhoneHealthKind) -> String { "phoneHealth.enabled.\(kind.rawValue)" }
+    private static func preferenceKey(_ kind: PhoneHealthKind) -> String { "phoneHealth.enabled.\(kind.rawValue)" }
 }

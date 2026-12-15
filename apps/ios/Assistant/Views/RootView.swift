@@ -16,6 +16,11 @@ struct RootView: View {
         url.relativeString == "/costs" && url.baseURL == nil
     }
 
+    private var activeHealthTimeZone: TimeZone? {
+        guard scenePhase == .active else { return nil }
+        return model.bootstrap.flatMap { TimeZone(identifier: $0.conversation.agentTimezone) } ?? .current
+    }
+
     var body: some View {
         GeometryReader { geometry in
 #if DEBUG
@@ -244,6 +249,17 @@ struct RootView: View {
             reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86),
             value: model.errorMessage
         )
+#if !ASSISTANT_UI_TEST_FIXTURES
+        .task(id: activeHealthTimeZone) {
+#if DEBUG
+            let environment = ProcessInfo.processInfo.environment
+            guard environment["ASSISTANT_VISUAL_REVIEW"] != "1",
+                  environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1",
+                  environment["XCTestConfigurationFilePath"] == nil, !localPendingReview else { return }
+#endif
+            await PhoneHealthSettings.live.refreshWakeOnOpen(timeZone: activeHealthTimeZone)
+        }
+#endif
         .task(id: model.composerDraftScope?.session) {
             guard model.bootstrap != nil else { return }
             await model.prefetchSecondaryScreens()

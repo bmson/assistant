@@ -103,7 +103,7 @@ struct MoreView: View {
                             NavigationLink {
                                 PhoneHealthView(
                                     timeZone: model.bootstrap.flatMap { TimeZone(identifier: $0.conversation.agentTimezone) }
-                                        ?? .autoupdatingCurrent,
+                                        ?? .current,
                                     settings: phoneHealthSettings
                                 )
                             } label: {
