@@ -118,7 +118,7 @@ export function createHouseholdMailConsentService({
       session.expires <= now()
     )
       throw new Error('Sign in again.');
-    return { record, participant: record.participant };
+    return { record, participant: record.participant, expires: session.expires };
   };
   const exchange = async (params: Record<string, string>) =>
     z
@@ -233,19 +233,25 @@ export function createHouseholdMailConsentService({
     record: HouseholdMailConsent,
     participant: Participant,
     message: OpenHouseholdSchoolMessage,
+    expires: number,
   ) {
     const grant = matchingSchoolGrant(participant, message.account);
     if (!grant || !householdSchoolMessageId.safeParse(message.id).success) return false;
 
     const onSelectedLabel = async () => {
       await current(record);
+      if (expires <= now()) return false;
       const labels = await message.readLabelIds();
       return (
-        labels.includes(grant.labelId) && !labels.includes('SPAM') && !labels.includes('TRASH')
+        expires > now() &&
+        labels.includes(grant.labelId) &&
+        !labels.includes('SPAM') &&
+        !labels.includes('TRASH')
       );
     };
     if (!(await onSelectedLabel())) return false;
     await current(record);
+    if (expires <= now()) return false;
     const lines = await message.readSenderLines();
     const evidence = z.array(z.string().max(2000)).max(200).safeParse(lines);
     const deadline = evidence.success ? extractSchoolFormDeadline(evidence.data) : null;
@@ -257,9 +263,11 @@ export function createHouseholdMailConsentService({
     const prior = grant.forms.find((form) => form.source === source);
     if (prior) {
       await current(record);
-      return prior.formName === deadline.formName && prior.cutoffDate === deadline.iso;
+      return (
+        expires > now() && prior.formName === deadline.formName && prior.cutoffDate === deadline.iso
+      );
     }
-    if (grant.forms.length >= 50) return false;
+    if (expires <= now() || grant.forms.length >= 50) return false;
     await save(record, {
       ...record,
       participant: {
@@ -448,8 +456,8 @@ export function createHouseholdMailConsentService({
       await save(record, { ...record, participant: updated });
     },
     async admitSchoolForm(cookie: string, revision: string, message: OpenHouseholdSchoolMessage) {
-      const { record, participant } = await readSession(cookie);
-      return revision === record.revision && admitSchoolForm(record, participant, message);
+      const { record, participant, expires } = await readSession(cookie);
+      return revision === record.revision && admitSchoolForm(record, participant, message, expires);
     },
     async prepareSchoolMessage(account: OpenHouseholdSchoolMessage['account'], messageId: string) {
       const record = await read();
@@ -476,7 +484,7 @@ export function createHouseholdMailConsentService({
         action.messageId !== message.id
       )
         return false;
-      return admitSchoolForm(record, participant, message);
+      return admitSchoolForm(record, participant, message, action.expires);
     },
     async schoolForms() {
       const record = await read();
