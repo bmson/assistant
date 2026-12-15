@@ -4,7 +4,6 @@ import {
   isScheduledPulseActivityTask,
   leaveTripActivity,
   momentReceiptId,
-  type PulseActivityEvidence,
   pulseActivityEvidence,
   pulseDeliveryReadLimit,
   pulseDeliveryWindowStart,
@@ -26,7 +25,7 @@ export function readFirestoreLeaveTripActivity(
   asOf: Date,
 ) {
   return store.db.runTransaction(
-    async (tx): Promise<PulseActivityEvidence[]> => {
+    async (tx) => {
       const row = await tx.get(store.doc('leaveTrips', agentId));
       if (row.get('agentId') !== agentId) return [];
       const raw = row.get('leaveTripActivity');
