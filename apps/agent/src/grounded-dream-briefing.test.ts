@@ -1685,6 +1685,24 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               .filter(({ id }) => id.startsWith('change-digest:'))
               .map(({ id }) => id);
             expect(changeKeys).toHaveLength(2);
+            const costReader = firestoreBriefingCostPublications(store);
+            const coveredChanges = async () =>
+              (await costReader(agentId, new Date(+clock + 1)))
+                .find(({ taskId }) => taskId === ranked.task.id)
+                ?.verifiedMorningKeys?.filter((key) => key.startsWith('change-digest:'))
+                .sort();
+            expect(await coveredChanges()).toEqual([...changeKeys].sort());
+            const changedReceipt = store.doc(
+              'commitmentDigestMentions',
+              momentReceiptId(agentId, changeKeys[0]!),
+            );
+            await changedReceipt.update({ messageId: 'briefing:unrelated' });
+            try {
+              expect(await coveredChanges()).toEqual([changeKeys[1]]);
+            } finally {
+              await changedReceipt.update({ messageId: ranked.receipt.messageId });
+            }
+
             expect(JSON.stringify(raw)).not.toMatch(
               /Example practice|Example class|New fixture hall|verified-selected-calendar/,
             );

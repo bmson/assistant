@@ -991,9 +991,18 @@ for (const driver of ['postgres', 'firestore'] as const) {
               ).filter(({ messageId }) => messageId === delivery.id);
               return proactivePublishingCostsView(deliveryClaims, publications).byKind;
             };
-            const labels = ['RSVP reminders', 'School form deadlines'];
-            for (const label of labels)
-              expect(await readCosts()).toContainEqual({ label, saved: 1, shared: 1, unknown: 0 });
+            const labels = [
+              ['RSVP reminders', 2],
+              ['School form deadlines', 1],
+            ] as const;
+            // The review-only invitation retains its independent section receipt.
+            expect(deliveryClaims).toContainEqual({
+              kind: 'rsvp-pending',
+              momentKey: `rsvp-pending:first:${overflow.invitationIdentity}`,
+              hasSavedNotice: true,
+            });
+            for (const [label, saved] of labels)
+              expect(await readCosts()).toContainEqual({ label, saved, shared: saved, unknown: 0 });
             expect(schoolReceipt).toMatchObject({ messageId: delivery.id });
             const invitationRef = store.doc(
               'commitmentDigestMentions',
@@ -1017,8 +1026,13 @@ for (const driver of ['postgres', 'firestore'] as const) {
               ]),
             );
             // A previously read claim cannot lend coverage to a different publication.
-            for (const label of labels)
-              expect(await readCosts()).toContainEqual({ label, saved: 1, shared: 0, unknown: 1 });
+            for (const [label, saved] of labels)
+              expect(await readCosts()).toContainEqual({
+                label,
+                saved,
+                shared: saved - 1,
+                unknown: 1,
+              });
             await Promise.all([
               invitationRef.update({ messageId: delivery.id }),
               schoolRef.update({ messageId: delivery.id }),

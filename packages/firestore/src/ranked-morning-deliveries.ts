@@ -368,21 +368,31 @@ export async function verifiedMorningCostKeys(
     ...stack.schoolKeys,
     ...cards.filter(({ category }) => category === 'school').map(({ id }) => id),
   ].filter((key) => unique(key) && /^school-form-deadline:[a-f0-9]{64}$/.test(key));
-  if (schoolKeys.length <= 7) {
-    for (const key of schoolKeys) {
-      if (await boundMorningMoment(tx, store, agentId, message, key, 'school-form-deadline'))
-        verified.push(key);
-    }
-  }
-  for (const [key, num] of counts) {
-    if (
-      num !== 1 ||
-      !key.startsWith('delivery-today:') ||
-      !readDeliveryNoticeCard(message.parts, key)
-    )
-      continue;
-    if (await boundMorningMoment(tx, store, agentId, message, key, 'delivery-today'))
-      verified.push(key);
-  }
+  const shipmentKeys = message.parts.flatMap((part) => {
+    if (part?.type !== 'data-card') return [];
+    const id = part.data?.id;
+    return typeof id === 'string' &&
+      unique(id) &&
+      id.startsWith('delivery-today:') &&
+      readDeliveryNoticeCard([part], id)
+      ? [id]
+      : [];
+  });
+  const candidates = [
+    ...(schoolKeys.length <= 7 ? schoolKeys : []).map((key) => ({
+      key,
+      kind: 'school-form-deadline' as const,
+    })),
+    ...(shipmentKeys.length <= 7 ? shipmentKeys : []).map((key) => ({
+      key,
+      kind: 'delivery-today' as const,
+    })),
+  ];
+  const bound = await Promise.all(
+    candidates.map(async ({ key, kind }) =>
+      (await boundMorningMoment(tx, store, agentId, message, key, kind)) ? [key] : [],
+    ),
+  );
+  verified.push(...bound.flat());
   return [...new Set(verified)];
 }

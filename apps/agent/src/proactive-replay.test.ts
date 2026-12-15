@@ -2477,15 +2477,16 @@ describe('frozen proactive replay', () => {
             messageKind: 'briefing',
           });
           if (store) {
+            const reportingStore = store;
             const publicationId = overflow.outcome.messageId;
             const asOf = new Date(+clock + 1);
             const report = async () => {
               const publications = (
-                await firestoreBriefingPublicationEvidence(store)(agentId, asOf)
+                await firestoreBriefingPublicationEvidence(reportingStore)(agentId, asOf)
               ).publications.filter(({ messageId }) => messageId === publicationId);
-              const claims = (await firestoreSavedPulseDeliveryClaims(store)(agentId, asOf)).filter(
-                ({ momentKey }) => momentKey === overflowCardId,
-              );
+              const claims = (
+                await firestoreSavedPulseDeliveryClaims(reportingStore)(agentId, asOf)
+              ).filter(({ momentKey }) => momentKey === overflowCardId);
               return {
                 publications,
                 claims,
