@@ -1,13 +1,59 @@
 import {
   briefingCostReadLimit,
+  briefingMessageKey,
   isWeeklyVehicleServiceKey,
+  nextCivilDay,
+  ownerLocalDay,
   type Records,
+  sameEveningWeatherTask,
   scheduledRatingCards,
   vehicleServiceKind,
   weeklyLogisticsRows,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
 import { decodeRecord, type InstallationStore, proactiveMomentDocumentId } from './store.js';
+
+/** Use the same canonical dedicated task and local day for delivery and feedback. */
+export function standaloneWeatherDay(
+  message: Pick<Records['messages'], 'id' | 'parts' | 'createdAt'>,
+  task: Records['tasks'],
+  agentId: string,
+): string | null {
+  if (message.id !== briefingMessageKey(task.id) || !(message.createdAt instanceof Date))
+    return null;
+  const scheduleId = (task.trigger as { payload?: { scheduleId?: unknown } } | null)?.payload
+    ?.scheduleId;
+  if (typeof scheduleId !== 'string' || !scheduleId) return null;
+
+  // The dedicated writer appends just the weather envelope after optional plain text.
+  const parts = message.parts;
+  if (!Array.isArray(parts)) return null;
+  const offset = parts[0]?.type === 'text' ? 1 : 0;
+  const envelope = parts[offset];
+  if (
+    parts.length !== offset + 1 ||
+    envelope?.type !== 'data-card' ||
+    envelope.data?.kind !== 'briefing' ||
+    envelope.data.id !== `briefing-${task.id}` ||
+    typeof envelope.data.timeZone !== 'string' ||
+    envelope.data.sections?.length !== 1
+  )
+    return null;
+  const timeZone = envelope.data.timeZone;
+  try {
+    const tomorrow = nextCivilDay(ownerLocalDay(timeZone, message.createdAt));
+    return sameEveningWeatherTask(
+      task,
+      agentId,
+      { weatherScheduleId: scheduleId, timeZone, tomorrow },
+      message.createdAt,
+    )
+      ? tomorrow
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 function matchesWeeklyDecision(value: unknown, week: string, messageId: string): boolean {
   if (typeof value !== 'string') return false;

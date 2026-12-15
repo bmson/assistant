@@ -1,7 +1,7 @@
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { pulseCardRating } from '@assistant/application/chat';
+import { dismissPulseCard, pulseCardRating } from '@assistant/application/chat';
 import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import { updateSavedPlace } from '@assistant/application/saved-places';
 import {
@@ -1518,6 +1518,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       'evening Calendar revoked at append',
       'evening forecast expired at append',
       'combined weather feedback',
+      'standalone weather feedback',
       'standalone priority capacity',
       'combined priority capacity',
       'pickup overflow priority capacity',
@@ -1534,7 +1535,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const morningAppend = scenario === 'ranked venue withdrawn at append';
       const olderReceipt = scenario === 'older D5 receipt after a custom time';
       const eveningChange = scenario.startsWith('evening ');
-      const weatherFeedback = scenario === 'combined weather feedback';
+      const weatherFeedback = scenario.endsWith('weather feedback');
       const crowded = scenario.endsWith('priority capacity');
       const pickupOverflow = scenario === 'pickup overflow priority capacity';
       const combinedCapacity = scenario === 'combined priority capacity' || pickupOverflow;
@@ -1543,7 +1544,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         scenario === 'built-in replacement' ||
         olderReceipt ||
         eveningChange ||
-        weatherFeedback ||
+        scenario === 'combined weather feedback' ||
         combinedCapacity;
       const morning = new Date('2026-11-20T15:45:00Z');
       const wake = new Date('2026-11-20T14:10:00Z');
@@ -2388,7 +2389,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         }
 
         if (weatherFeedback) {
-          if (!eveningSaved || !combinedKey) throw new Error('Missing exact combined notice');
+          if (!eveningSaved) throw new Error('Missing saved Evening notice');
           const weather = (
             eveningSaved.parts as Array<{
               data?: BriefingCard & { eveningWeatherRatingIds?: string[] };
@@ -2419,6 +2420,8 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect(weather.eveningWeatherRatingIds).toEqual(expect.arrayContaining(cardIds));
           expect(weather.eveningWeatherRatingIds).toHaveLength(2);
 
+          const messageId = combinedKey ?? `briefing:${eveningTask}`;
+          expect(eveningSaved.messageId).toBe(messageId);
           const chats = {
             chat: new FirestoreApplicationChatPersistence(store, agentId),
             generatedCards: state.persistence.generatedCards,
@@ -2426,7 +2429,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           const repository = new FirestorePulseCardRatingRepository(store);
           const [target, siblingTarget] = cardIds.map((cardId) => ({
             conversationId: eveningSaved.conversationId,
-            messageId: combinedKey,
+            messageId,
             cardId,
           }));
           if (!target || !siblingTarget) throw new Error('Missing rating targets');
@@ -2449,9 +2452,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             };
           };
           const metrics = await readPublicationMetrics();
-          expect(
-            metrics.publications.filter(({ messageId }) => messageId === combinedKey),
-          ).toHaveLength(1);
+          expect(metrics.publications.filter((row) => row.messageId === messageId)).toHaveLength(1);
           expect(metrics.costs.byKind).toContainEqual({
             label: 'Weather impact',
             saved: 2,
@@ -2496,6 +2497,99 @@ for (const driver of ['postgres', 'firestore'] as const) {
             await pulseCardRatingsView(firestorePulseCardRatings(store), agentId, asOf),
           ).toContainEqual({ label: 'Weather impact', eligible: 2, rated: 1, useful: 0 });
 
+          if (!combinedKey) {
+            const useful = {
+              verdict: 'useful',
+              expectedRevision: 1,
+              operationId: randomUUID(),
+            } as const;
+            const vote = await pulseCardRating(chats, repository, target, useful);
+            expect(vote).toMatchObject({ receipt: { verdict: 'useful', revision: 2 } });
+            expect(await pulseCardRating(chats, repository, target, useful)).toEqual(vote);
+            const operationId = randomUUID();
+            const dismissal = await dismissPulseCard(chats, repository, target, operationId);
+            expect(dismissal).toMatchObject({ operationId });
+            expect(await dismissPulseCard(chats, repository, target, operationId)).toEqual(
+              dismissal,
+            );
+            const reopen = () =>
+              pulseCardRating(
+                new FirestoreApplicationChatPersistence(store, agentId),
+                new FirestorePulseCardRatingRepository(store),
+                target,
+              );
+            expect(await reopen()).toEqual({ ...vote, dismissal });
+            const feedback = await pulseCardRatingsView(
+              firestorePulseCardRatings(store),
+              agentId,
+              asOf,
+            );
+            expect(feedback).toContainEqual({
+              label: 'Weather impact',
+              eligible: 2,
+              rated: 1,
+              useful: 1,
+              dismissed: 1,
+            });
+            expect(await pulseCardRating(chats, repository, siblingTarget)).toEqual(initialSibling);
+            expect(
+              await repository.rating({ ...target, agentId: randomUUID() }, useful),
+            ).toBeNull();
+            const receipt = store.doc(
+              'proactiveMoments',
+              proactiveMomentDocumentId(agentId, target.cardId),
+            );
+            const savedReceipt = (await receipt.get()).data();
+            if (!savedReceipt || savedReceipt.messageId !== messageId)
+              throw new Error('Weather receipt does not identify the message');
+            const message = store.doc('messages', messageId);
+            const original = (await message.get()).data();
+            if (!original) throw new Error('Missing original weather message');
+            const task = store.doc('tasks', eveningTask);
+            const status = (await task.get()).get('status');
+            const denied = async () => {
+              expect(await reopen()).toBeNull();
+              expect(await dismissPulseCard(chats, repository, target, randomUUID())).toBeNull();
+            };
+            try {
+              await receipt.update({ messageId: randomUUID() });
+              await denied();
+              const { messageId: _prior, ...legacy } = savedReceipt;
+              await receipt.set(legacy);
+              await denied();
+              expect((await readPublicationMetrics()).deliveries).toEqual(metrics.deliveries);
+              await receipt.set(savedReceipt);
+              await task.update({ status: 'failed' });
+              await denied();
+              await task.update({ status });
+              await message.update({ hiddenAt: evening });
+              await denied();
+              await message.update({
+                hiddenAt: null,
+                parts: original.parts.map(
+                  (part: { type: string; data?: Record<string, unknown> }) =>
+                    part.type === 'data-card'
+                      ? {
+                          ...part,
+                          data: { ...part.data, eveningWeatherRatingIds: [siblingTarget.cardId] },
+                        }
+                      : part,
+                ),
+              });
+              await denied();
+            } finally {
+              await message.set(original);
+              await task.update({ status });
+              await receipt.set(savedReceipt);
+            }
+            expect(await reopen()).toEqual({ ...vote, dismissal });
+            const output = process.env.ASSISTANT_D5_EVIDENCE_DIR;
+            if (output)
+              await writeFile(
+                join(output, 'firestore-standalone-weather-decisions.json'),
+                JSON.stringify({ target, useful, vote, dismissal, feedback }, null, 2),
+              );
+          }
           await removeVenue();
           expect(await pulseCardRating(chats, repository, target, choice)).toBeNull();
           expect(await pulseCardRating(chats, repository, siblingTarget)).toEqual(initialSibling);
@@ -2512,12 +2606,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
           const output = process.env.ASSISTANT_D5_EVIDENCE_DIR;
           if (output)
             await writeFile(
-              join(output, 'firestore-combined-weather-feedback.json'),
-              JSON.stringify(
-                { messageId: combinedKey, taskId: eveningTask, cardIds, result, metrics },
-                null,
-                2,
+              join(
+                output,
+                `firestore-${combinedKey ? 'combined' : 'standalone'}-weather-feedback.json`,
               ),
+              JSON.stringify({ messageId, taskId: eveningTask, cardIds, result, metrics }, null, 2),
             );
           return;
         }

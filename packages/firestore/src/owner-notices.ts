@@ -1069,6 +1069,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         ref: this.store.doc('proactiveMoments', proactiveMomentDocumentId(this.agentId, key)),
       }));
       let inactiveWeatherAt: ((at: Date) => string[]) | undefined;
+      let standaloneWeatherTask: Records['tasks'] | undefined;
       if (weatherEvidence?.occurrences.length) {
         const { base: calendar } = await readFirestoreHouseholdCalendarInTransaction(
           tx,
@@ -1110,10 +1111,20 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             .where('externalEventId', '<=', range.last)
             .limit(EVENING_WEATHER_RECEIPT_TASK_LIMIT + 1),
         );
-        const priorIds = priorTasks.docs
-          .map((doc) => decodeRecord<Records['tasks']>(doc.data()))
-          .filter((task) => sameEveningWeatherTask(task, this.agentId, weather, checkedAt))
-          .map(({ id }) => id);
+        const matchingTasks = priorTasks.docs
+          .map((doc) => ({ id: doc.id, task: decodeRecord<Records['tasks']>(doc.data()) }))
+          .filter(({ task }) => sameEveningWeatherTask(task, this.agentId, weather, checkedAt));
+        // The deduplication query already reads this occurrence in the same transaction.
+        if (
+          !input.evening &&
+          input.deduplicateBriefing &&
+          input.taskId &&
+          weather.scheduleId === weather.weatherScheduleId
+        )
+          standaloneWeatherTask = matchingTasks.find(
+            ({ id, task }) => task.id === input.taskId && id === documentKey(task.id),
+          )?.task;
+        const priorIds = matchingTasks.map(({ task }) => task.id);
         const priorMessages =
           priorIds.length && priorTasks.size <= EVENING_WEATHER_RECEIPT_TASK_LIMIT
             ? await tx.getAll(
@@ -1881,11 +1892,12 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       checkedShipment = deliveryMoments.length > 0;
       if (auditPhase && auditFacts.length)
         attemptedSchool.value = { phase: auditPhase, facts: auditFacts };
-      const ratingSource = input.evening?.combined
-        ? 'evening-look-ahead'
-        : !eveningKey && input.deduplicateBriefing
-          ? 'morning-stack'
-          : null;
+      const ratingSource =
+        input.evening?.combined || standaloneWeatherTask
+          ? 'evening-look-ahead'
+          : !weather && !eveningKey && input.deduplicateBriefing
+            ? 'morning-stack'
+            : null;
       const noticeParts = [
         ...(input.extraParts ?? []),
         ...(gift ? [birthdayGiftPart(gift)] : []),
@@ -1908,7 +1920,11 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
               publicationNow,
               ordinaryTaskMatches ? ordinaryCommitmentRatings : undefined,
               ordinaryTaskMatches ? morningSourceRatings : undefined,
-              eveningRatingTaskMatches ? combinedWeather : undefined,
+              standaloneWeatherTask && weather
+                ? { ...weather, standaloneTask: standaloneWeatherTask }
+                : eveningRatingTaskMatches
+                  ? combinedWeather
+                  : undefined,
               liveTravelRating,
             )
           : null;

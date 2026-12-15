@@ -1,7 +1,6 @@
 import {
   briefingCostPublication,
   briefingMessageKey,
-  type EveningWeatherFence,
   isPulseCardVerdict,
   isPulseMailFeedbackReason,
   isScheduledMorningStackActivityTask,
@@ -32,6 +31,7 @@ import {
 import type { Transaction } from '@google-cloud/firestore';
 import { readFirestoreBirthdayGift } from './birthday-gift-idea.js';
 import {
+  type EveningWeatherRatingFence,
   type EveningWeatherRatingProof,
   liveEveningWeatherRatingKeys,
   prepareEveningWeatherRatingCards,
@@ -113,7 +113,7 @@ export function prepareScheduledCardRatings(
   deliveredAt: Date,
   ordinaryProofs?: ReadonlyMap<string, OrdinaryCommitmentRatingProof>,
   sourceProofs?: ReadonlyMap<string, MorningSourceRatingProof>,
-  eveningWeather?: EveningWeatherFence,
+  eveningWeather?: EveningWeatherRatingFence,
   eveningTravel?: { cardId: string; grantId: string },
 ) {
   const selected = scheduledRatingCards(source, parts, taskId).filter(
@@ -150,6 +150,7 @@ export function prepareScheduledCardRatings(
         )
       : null;
   const weather = weatherEnvelope?.cards ?? [];
+  if (eveningWeather?.standaloneTask && (!weather.length || selected.length)) return null;
   if (!selected.length && !ordinary.length && !sources.length && !weather.length) return null;
   const targets = new Map(selected.map((card) => [card.index, card]));
   const binding: ScheduledCardRatings = {
@@ -387,7 +388,9 @@ export async function readScheduledCardRatings(
       ? savedWeeklyOnCallRatingRows(message.parts, task, message.id)
       : null;
   const weather =
-    binding.source === 'evening-look-ahead' ? savedEveningWeatherRatingRows(message, agentId) : [];
+    binding.source === 'evening-look-ahead'
+      ? savedEveningWeatherRatingRows(message, agentId, task)
+      : [];
   const selected = [
     ...primary,
     ...ordinary.map(({ cardId }) => ({ cardId, kind: 'commitment-due', ordinary: true as const })),
@@ -456,9 +459,14 @@ export async function readScheduledCardRatings(
     if (briefingMessageKey(binding.taskId) !== message.id || !scheduledBriefingIdentity(task))
       return [];
   } else if (binding.source === 'evening-look-ahead') {
-    const publication = briefingCostPublication(message, task, agentId);
-    if (publication?.kind !== 'evening-look-ahead' || publication.publicationKey !== message.id)
-      return [];
+    if (message.id === briefingMessageKey(task.id)) {
+      // Only the single weather section of a verified dedicated job can use this identity.
+      if (task.status !== 'done' || primary.length || !weather.length) return [];
+    } else {
+      const publication = briefingCostPublication(message, task, agentId);
+      if (publication?.kind !== 'evening-look-ahead' || publication.publicationKey !== message.id)
+        return [];
+    }
   } else if (binding.source === 'scheduled-reminder') {
     const payload = (
       task.trigger as {
