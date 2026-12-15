@@ -222,7 +222,6 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
   const candidate = witness?.renewalCandidates;
   const produced = candidate?.produced;
   const renewalCandidates =
-    !lead &&
     typeof candidate?.messageId === 'string' &&
     candidate.messageId &&
     typeof produced === 'number' &&

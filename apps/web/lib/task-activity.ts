@@ -223,6 +223,8 @@ export async function getActivityProactivePublications(asOf: Date) {
       evidence.status === 'fulfilled' ? evidence.value.morningPhoneOutcomes : null;
     const weeklyRenewalCandidates =
       evidence.status === 'fulfilled' ? evidence.value.weeklyRenewalCandidates : null;
+    const weekdayRenewalCandidates =
+      evidence.status === 'fulfilled' ? evidence.value.weekdayRenewalCandidates : null;
     const weeklyBirthdayShippingCandidates =
       evidence.status === 'fulfilled' ? evidence.value.weeklyBirthdayShippingCandidates : null;
     const weeklyOnCallCandidates =
@@ -237,6 +239,7 @@ export async function getActivityProactivePublications(asOf: Date) {
         pulsePhoneOutcomes,
         morningPhoneOutcomes,
         weeklyRenewalCandidates,
+        ...(weekdayRenewalCandidates && { weekdayRenewalCandidates }),
         weeklyBirthdayShippingCandidates,
         weeklyOnCallCandidates,
         weeklySchoolCandidates,
@@ -264,6 +267,7 @@ export async function getActivityProactivePublications(asOf: Date) {
       pulsePhoneOutcomes,
       morningPhoneOutcomes,
       weeklyRenewalCandidates,
+      ...(weekdayRenewalCandidates && { weekdayRenewalCandidates }),
       weeklyBirthdayShippingCandidates,
       weeklyOnCallCandidates,
       weeklySchoolCandidates,

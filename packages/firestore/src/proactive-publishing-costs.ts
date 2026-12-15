@@ -40,6 +40,7 @@ import {
   type InstallationStore,
   proactiveMomentDocumentId,
 } from './store.js';
+import { savedWeeklyRenewalRatingCards } from './weekly-renewal-ratings.js';
 
 type WeeklyCandidateCounts = { produced: number; capacityHeld: number };
 
@@ -195,6 +196,7 @@ export function firestoreBriefingPublicationEvidence(
 
         const morningMessages = new Map<string, SavedMorningMessage | null>();
         const weeklyCounts = new Map<string, WeeklyCandidateCounts | null>();
+        const weekdayRenewalCounts = new Map<string, WeeklyCandidateCounts | null>();
         const onCallCounts = new Map<string, WeeklyCandidateCounts | null>();
         const schoolCounts: Record<
           WeeklySchoolCapacityKind,
@@ -244,11 +246,15 @@ export function firestoreBriefingPublicationEvidence(
                 !task.parentTaskId &&
                 !task.conversationId &&
                 candidates?.messageId === message.id &&
-                renewalKeys.length === weekly.renewalKeys.length
+                renewalKeys.length === weekly.renewalKeys.length &&
+                (weekly.kind === 'weekly-review' ||
+                  savedWeeklyRenewalRatingCards(message.parts, task) !== null)
               ) {
-                weeklyCounts.set(
+                const counts =
+                  weekly.kind === 'weekly-renewal-lead' ? weekdayRenewalCounts : weeklyCounts;
+                counts.set(
                   weekly.publicationKey,
-                  weeklyCounts.has(weekly.publicationKey)
+                  counts.has(weekly.publicationKey)
                     ? null
                     : { produced: candidates.produced, capacityHeld: candidates.capacityHeld },
                 );
@@ -453,6 +459,7 @@ export function firestoreBriefingPublicationEvidence(
           publications: result.filter((entry) => entry !== null),
           morningPhoneOutcomes,
           weeklyRenewalCandidates: sumWeeklyCandidates(weeklyCounts),
+          weekdayRenewalCandidates: sumWeeklyCandidates(weekdayRenewalCounts),
           weeklyBirthdayShippingCandidates: sumWeeklyCandidates(shippingCounts),
           weeklyOnCallCandidates: sumWeeklyCandidates(onCallCounts),
           weeklySchoolCandidates: {

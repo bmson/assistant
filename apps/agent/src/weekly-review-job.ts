@@ -1191,7 +1191,7 @@ async function runWeeklyReview(
                       task.id,
                       occurrenceId,
                       draft.renewals.map(({ key }) => key),
-                      fullReview && draft.renewals.length > 0
+                      draft.renewals.length > 0
                         ? { messageId: next.messageId, produced: draft.renewalCandidatesProduced }
                         : undefined,
                       fullReview &&
