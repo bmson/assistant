@@ -452,6 +452,29 @@ export function firestoreBriefingPublicationEvidence(
               : readFirestorePublicationCosts(tx, store, costPublication);
           }),
         );
+        if (includeActivityEvidence) {
+          // A visible copy can share the Sunday publication key without matching
+          // any row receipt. Check all reviews after the parallel reads so neither
+          // arrival order nor a missing witness can make a hold look verified.
+          const seen = new Set<string>();
+          const sundayCounts = [
+            weeklyCounts,
+            shippingCounts,
+            onCallCounts,
+            ...Object.values(schoolCounts),
+            holidayCounts,
+          ];
+          for (const publication of result) {
+            if (publication?.kind !== 'weekly-review') continue;
+            const key = publication.publicationKey;
+            if (seen.has(key)) {
+              for (const counts of sundayCounts) {
+                if (counts.has(key)) counts.set(key, null);
+              }
+            }
+            seen.add(key);
+          }
+        }
         const activityAllowed =
           includeActivityEvidence &&
           (await assertPrivacyErasureInactiveInTransaction(tx, store, agentId)

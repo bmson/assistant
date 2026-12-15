@@ -171,6 +171,8 @@ const catchUpCountsPart = 'data-catch-up-candidate-counts';
 // The scanner reads at most 500 emails and 512 retained Calendar observations.
 const catchUpCandidateReadLimit = 500 + 512;
 export const catchUpDigestLimit = 6;
+export const catchUpNoAdditionalMail =
+  'I found no additional booking changes or important mail in the records I checked.';
 
 export interface CatchUpCandidateCounts {
   candidates: number;
@@ -218,7 +220,7 @@ function readCatchUpCandidateCounts(
     ![candidates, saved, alreadyReported, calendarOverlap, sameMailThread, digestLimit].every(
       (count) => Number.isSafeInteger(count) && count >= 0 && count <= catchUpCandidateReadLimit,
     ) ||
-    !saved ||
+    !candidates ||
     saved > catchUpDigestLimit ||
     (digestLimit > 0 && saved !== catchUpDigestLimit) ||
     candidates !== saved + alreadyReported + calendarOverlap + sameMailThread + digestLimit ||
@@ -226,6 +228,23 @@ function readCatchUpCandidateCounts(
     text.split('\n').filter((line) => line.startsWith('- ')).length !== saved
   )
     return;
+  if (!saved) {
+    // A thread hold requires a selected first item. A Calendar overlap can be
+    // the only other hold when its corresponding change was already reported.
+    const prose = parts.filter(
+      (part): part is { type: 'text'; text?: unknown } =>
+        !!part && typeof part === 'object' && 'type' in part && part.type === 'text',
+    );
+    if (
+      !alreadyReported ||
+      sameMailThread ||
+      !text.startsWith('While I was away\n') ||
+      !text.endsWith(`\n${catchUpNoAdditionalMail}`) ||
+      prose.length !== 1 ||
+      prose[0]?.text !== text
+    )
+      return;
+  }
   return { candidates, saved, alreadyReported, calendarOverlap, sameMailThread, digestLimit };
 }
 

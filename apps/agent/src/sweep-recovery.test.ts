@@ -32,6 +32,7 @@ import {
   type CalendarRecoveryObservation,
   calendarRecoveryFact,
   calendarRecoveryHash,
+  catchUpCandidateWitness,
   isRecoveryPublicationKind,
   type NotificationOutboxRepository,
   type NudgePolicyRepository,
@@ -464,6 +465,112 @@ async function firestore(): Promise<Fixture> {
     close: () => disposeStore(store),
   };
 }
+
+it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+  'counts a previously reported mail item once when the saved catch-up contains no new items',
+  async () => {
+    const store = emulatorStore(() => end);
+    const agentId = randomUUID();
+    try {
+      await store.doc('agents', agentId).set({ id: agentId, timezone: 'UTC' });
+      const mail = records(agentId).mail.find((row) => row.channelMessageId === 'gmail:reported');
+      if (!mail) throw new Error('Missing previously reported fixture');
+      await store.doc('emailIngest', mail.id).create(mail);
+      const pulse = new FirestorePulseRepository(store);
+      expect(
+        await pulse.admitNotice({
+          agentId,
+          now: between,
+          observationFence: null,
+          pacing: { gapSince: between, windowSince: start, dailyCap: 6 },
+          moment: { kind: 'mail-action', key: 'mail-action:gmail:reported', summary: mail.subject },
+          notice: { text: mail.subject, extraParts: [] },
+        }),
+      ).toMatchObject({ status: 'persisted' });
+      const notify = vi.fn<OwnerNotifier['notifyOwner']>();
+      const publish = () => publishFirestoreSweepRecovery(store, agentId, elapsed, end, notify);
+      const saved = await publish();
+      if (saved.status !== 'persisted') throw new Error('Missing saved recovery summary');
+      expect(await publish()).toEqual({ status: 'already-said' });
+      expect(notify).toHaveBeenCalledOnce();
+      const key = `sweep-recovery:${elapsed.fromMs}`;
+      const counts = {
+        candidates: 1,
+        saved: 0,
+        alreadyReported: 1,
+        calendarOverlap: 0,
+        sameMailThread: 0,
+        digestLimit: 0,
+      };
+      const summary = [
+        'While I was away',
+        'Scheduled checks resumed after a gap of 180 minutes.',
+        'No complete Calendar read was recorded during this gap.',
+        'From the authenticated mail available for that period:',
+        'I found no additional booking changes or important mail in the records I checked.',
+      ].join('\n');
+      const chat = new FirestoreApplicationChatPersistence(store, agentId);
+      const view = await getChatConversationView(chat, saved.conversationId, {
+        savedMessageTarget: {
+          kind: 'pulse-review',
+          agentId,
+          messageId: saved.messageId,
+          conversationId: saved.conversationId,
+        },
+      });
+      expect(view?.notificationMessageId).toBe(saved.messageId);
+      const visible = view?.messages.find((row) => row.id === saved.messageId);
+      expect(visible?.parts).toContainEqual(
+        expect.objectContaining({ type: 'text', text: summary }),
+      );
+      expect(JSON.stringify(visible)).not.toContain(mail.subject);
+      const read = async () => {
+        const { publications } = await firestorePulseCostPublications(
+          store,
+          agentId,
+          new Date(+end + 1),
+        );
+        return publications.filter((row) => row.kind === 'sweep-recovery');
+      };
+      const verified = await read();
+      expect(verified).toEqual([
+        expect.objectContaining({
+          messageId: saved.messageId,
+          publicationKey: key,
+          noModelDispatch: true,
+          catchUpCounts: counts,
+        }),
+      ]);
+      const message = store.doc('messages', saved.messageId);
+      const parts: unknown = (await message.get()).get('parts');
+      if (!Array.isArray(parts)) throw new Error('Missing saved summary parts');
+      const withoutCounts = parts.filter((part) => part?.type !== 'data-catch-up-candidate-counts');
+      for (const invalid of [
+        { ...counts, candidates: 0, alreadyReported: 0 },
+        { ...counts, candidates: 2, sameMailThread: 1 },
+        { ...counts, alreadyReported: 0, calendarOverlap: 1 },
+      ]) {
+        await message.update({
+          parts: [...withoutCounts, catchUpCandidateWitness(key, end, invalid)],
+        });
+        expect((await read())[0]).not.toHaveProperty('catchUpCounts');
+      }
+      await message.update({
+        parts: parts.map((part) =>
+          part?.type === 'text' ? { ...part, text: 'Other summary' } : part,
+        ),
+      });
+      expect((await read())[0]).not.toHaveProperty('catchUpCounts');
+      await message.update({ parts, hiddenAt: end });
+      expect(await read()).toEqual([]);
+      await message.update({ hiddenAt: null });
+      expect(await read()).toEqual(verified);
+    } finally {
+      await disposeStore(store);
+    }
+  },
+  90_000,
+);
 
 it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
   'finds outage mail and its booking after a backlog of unrelated records',
