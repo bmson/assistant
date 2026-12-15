@@ -195,6 +195,53 @@ function statementEntries(xml: string, selection: Selection): Entry[] {
     });
 }
 
+/** Local shape check only. Return fixed statuses and allowlisted OFX field names. */
+export function diagnoseOfxPayrollFields(xml: string) {
+  try {
+    const root = parseXml(xml);
+    const signon = child(child(root, 'SIGNONMSGSRSV1'), 'SONRS');
+    const response = child(child(root, 'BANKMSGSRSV1'), 'STMTTRNRS');
+    requireSuccess(signon);
+    requireSuccess(response);
+    const statement = child(response, 'STMTRS');
+    const institution = optionalChild(signon, 'FI');
+    const account = optionalChild(statement, 'BANKACCTFROM');
+    const missing = new Set<string>();
+    const check = (node: Element | undefined, fields: readonly string[]) => {
+      for (const field of fields) {
+        if (!node || !value(node, field)) missing.add(field);
+      }
+    };
+    check(institution, ['ORG', 'FID']);
+    check(account, ['BANKID', 'ACCTID', 'ACCTTYPE']);
+    check(statement, ['CURDEF']);
+    const currency = value(statement, 'CURDEF');
+    const accountType = account && value(account, 'ACCTTYPE');
+    if ((currency && currency !== 'USD') || (accountType && accountType !== 'CHECKING'))
+      return { status: 'unsupported-statement' } as const;
+
+    let foundDeposit = false;
+    for (const row of optionalChild(statement, 'BANKTRANLIST')?.children ?? []) {
+      if (row.name !== 'STMTTRN') continue;
+      const type = value(row, 'TRNTYPE');
+      if (!type) missing.add('TRNTYPE');
+      if (type !== 'DIRECTDEP' || value(row, 'CORRECTACTION') === 'DELETE') continue;
+      const amount = value(row, 'TRNAMT');
+      if (!amount) {
+        missing.add('TRNAMT');
+        continue;
+      }
+      if (cents(amount) <= 0) continue;
+      foundDeposit = true;
+      check(row, ['FITID', 'DTPOSTED', 'PAYEEID', 'NAME']);
+    }
+    if (missing.size) return { status: 'missing-fields', fields: [...missing].sort() } as const;
+    return { status: foundDeposit ? 'fields-present' : 'no-posted-direct-deposit' } as const;
+  } catch {
+    return { status: 'unsupported-statement' } as const;
+  }
+}
+
 function classification(entry: Entry, selection: Selection): PayrollTransaction['classification'] {
   if (
     entry.type === 'DIRECTDEP' &&

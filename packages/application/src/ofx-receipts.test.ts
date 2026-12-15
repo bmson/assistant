@@ -1,7 +1,12 @@
+import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { verifyPayrollEnvelope } from '@assistant/persistence';
 import { describe, expect, it } from 'vitest';
-import { ofxGrant, ofxImportRequests } from './ofx-receipts.js';
+import { diagnoseOfxPayrollFields, ofxGrant, ofxImportRequests } from './ofx-receipts.js';
 import {
   fictionalOfxPending,
   fictionalOfxRow as row,
@@ -88,6 +93,76 @@ describe('OFX bank export gateway', () => {
       good.replace('<OFX>', '<!DOCTYPE OFX [<!ENTITY sample "fictional">]><OFX>'),
     ]) {
       expect(() => requests([mismatch])).toThrow();
+    }
+  });
+});
+
+describe('local OFX payroll field diagnosis', () => {
+  it('reports only allowlisted missing fields for positive direct deposits', () => {
+    const input = statement([
+      row('private-fixture')
+        .replace(/<PAYEEID>.*?<\/PAYEEID>/, '')
+        .replace(/<NAME>.*?<\/NAME>/, ''),
+      row('private-credit', { type: 'CREDIT' }).replace(/<FITID>.*?<\/FITID>/, ''),
+    ]);
+    expect(diagnoseOfxPayrollFields(input)).toEqual({
+      status: 'missing-fields',
+      fields: ['NAME', 'PAYEEID'],
+    });
+    expect(
+      requests([statement([row('private-fixture').replace(/<PAYEEID>.*?<\/PAYEEID>/, '')])]),
+    ).toEqual([]);
+  });
+
+  it('distinguishes fields present from pending, unrelated, and negative observations', () => {
+    expect(diagnoseOfxPayrollFields(statement([row('private-fixture')]))).toEqual({
+      status: 'fields-present',
+    });
+    expect(
+      diagnoseOfxPayrollFields(
+        statement(
+          [
+            row('private-credit', { type: 'CREDIT' }),
+            row('private-negative', { amount: '-30.00' }),
+          ],
+          fictionalOfxPending,
+        ),
+      ),
+    ).toEqual({ status: 'no-posted-direct-deposit' });
+  });
+
+  it('suppresses raw parser errors and arbitrary element names', () => {
+    expect(diagnoseOfxPayrollFields('<OFX><private-fixture>')).toEqual({
+      status: 'unsupported-statement',
+    });
+    expect(
+      diagnoseOfxPayrollFields(statement([]).replace('<CURDEF>USD</CURDEF>', '<PRIVATE/>')),
+    ).toEqual({
+      status: 'missing-fields',
+      fields: ['CURDEF'],
+    });
+  });
+  it('runs the opt-in CLI without a key, token, or network destination', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ofx-diagnosis-test-'));
+    const path = join(dir, 'private-fictional-path.ofx');
+    const cli = fileURLToPath(new URL('../scripts/ofx-gateway.ts', import.meta.url));
+    const diagnose = (file: string) =>
+      execFileSync(process.execPath, ['--import', 'tsx', cli, 'diagnose', file], {
+        encoding: 'utf8',
+        env: { ...process.env, ASSISTANT_OFX_ORIGIN: '', ASSISTANT_OFX_OWNER_TOKEN: '' },
+      });
+    try {
+      writeFileSync(
+        path,
+        statement([row('private-fixture').replace(/<PAYEEID>.*?<\/PAYEEID>/, '')]),
+      );
+      expect(JSON.parse(diagnose(path))).toEqual({ status: 'missing-fields', fields: ['PAYEEID'] });
+      expect(JSON.parse(diagnose(join(dir, 'unreadable-private-path')))).toEqual({
+        status: 'unreadable-file',
+      });
+    } finally {
+      for (const file of readdirSync(dir)) unlinkSync(join(dir, file));
+      rmdirSync(dir);
     }
   });
 });

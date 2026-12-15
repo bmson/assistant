@@ -265,3 +265,5 @@ H2 checks each scheduled observation against the enrolled cadence before attribu
 A10 verifies that a saved Morning briefing has one matching message for its task. Recovery stops for review if an older copy and a canonical copy both exist.
 
 On Firestore, Activity counts school closure leads only when the visible scheduled card still matches its saved binding and delivery receipt. A successful scheduler run alone earns no delivery credit.
+
+D7 supports a local field check with `pnpm exec tsx packages/application/scripts/ofx-gateway.ts diagnose FILE`. It prints only a status and missing field names. A positive result establishes field presence alone. Payroll admission still requires the verified source and owner selection.
