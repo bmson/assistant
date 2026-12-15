@@ -47,8 +47,8 @@ type WeeklyCandidateCounts = { produced: number; capacityHeld: number };
 function sumWeeklyCandidates(
   countsByPublication: ReadonlyMap<string, WeeklyCandidateCounts | null>,
 ) {
-  const counts = [...countsByPublication.values()].filter((entry) => entry !== null);
-  return counts.length
+  const counts = [...countsByPublication.values()];
+  return counts.length && counts.every((entry) => entry !== null)
     ? counts.reduce(
         (sum, row) => ({
           produced: sum.produced + row.produced,
@@ -240,24 +240,24 @@ export function firestoreBriefingPublicationEvidence(
                 );
               });
               const candidates = weekly.renewalCandidates;
-              if (
-                includeActivityEvidence &&
-                task.status === 'done' &&
-                !task.parentTaskId &&
-                !task.conversationId &&
-                candidates?.messageId === message.id &&
-                renewalKeys.length === weekly.renewalKeys.length &&
-                (weekly.kind === 'weekly-review' ||
-                  savedWeeklyRenewalRatingCards(message.parts, task) !== null)
-              ) {
-                const counts =
-                  weekly.kind === 'weekly-renewal-lead' ? weekdayRenewalCounts : weeklyCounts;
-                counts.set(
-                  weekly.publicationKey,
-                  counts.has(weekly.publicationKey)
-                    ? null
-                    : { produced: candidates.produced, capacityHeld: candidates.capacityHeld },
-                );
+              const weekdayRenewal = weekly.kind === 'weekly-renewal-lead';
+              if (includeActivityEvidence && !task.parentTaskId && !task.conversationId) {
+                const verified =
+                  task.status === 'done' &&
+                  candidates?.messageId === message.id &&
+                  renewalKeys.length === weekly.renewalKeys.length &&
+                  (!weekdayRenewal || savedWeeklyRenewalRatingCards(message.parts, task) !== null)
+                    ? { produced: candidates.produced, capacityHeld: candidates.capacityHeld }
+                    : null;
+                // Every saved weekday renewal lead belongs to this cohort, even
+                // while its task is still running or its capacity witness is absent.
+                if (weekdayRenewal || verified) {
+                  const counts = weekdayRenewal ? weekdayRenewalCounts : weeklyCounts;
+                  counts.set(
+                    weekly.publicationKey,
+                    counts.has(weekly.publicationKey) ? null : verified,
+                  );
+                }
               }
               const vehicleKeys =
                 weekly.kind === 'weekly-review' && !task.parentTaskId && !task.conversationId
