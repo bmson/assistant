@@ -5,6 +5,7 @@ import {
   hasPulseNoticeCard,
   hasRenewalDigestNotice,
   isCommitmentClosedGroup,
+  isPulseRatingCard,
   isTextOnlyProactiveNotice,
   isWeeklyLogisticsKind,
   matchesCommitmentClosedReceipt,
@@ -37,7 +38,12 @@ import {
   hasWeeklySchoolPublicationRows,
   savedSchoolPublicationClaims,
 } from './school-lead-ratings.js';
-import { decodeRecord, documentKey, type InstallationStore } from './store.js';
+import {
+  decodeRecord,
+  documentKey,
+  type InstallationStore,
+  proactiveMomentDocumentId,
+} from './store.js';
 
 // Briefing cards have no separate message reference on historical claims.
 const shipmentMessageReadLimit = 2_000;
@@ -336,6 +342,24 @@ export function firestoreSavedPulseDeliveryClaims(
             }
 
             const { momentKey, kind } = moment;
+            if (kind === 'leave-by') {
+              const notice =
+                moment.id === proactiveMomentDocumentId(agentId, momentKey)
+                  ? await savedOwnedChatNotice(
+                      tx,
+                      store,
+                      pulseNoticeMessageId(agentId, momentKey),
+                      agentId,
+                    )
+                  : null;
+              return {
+                momentKey,
+                kind,
+                hasSavedNotice:
+                  notice?.createdAt.getTime() === moment.deliveredAt.getTime() &&
+                  isPulseRatingCard(notice.parts, momentKey, kind),
+              };
+            }
             // Weekly rows require exact bindings from the saved publication reader.
             if (kind === vehicleServiceKind || isWeeklyLogisticsKind(kind))
               return { momentKey, kind, hasSavedNotice: false };

@@ -2,6 +2,7 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { getChatConversationView, pulseCardRating } from '@assistant/application/chat';
 import { revokeLeaveTrip, saveLeaveTrip } from '@assistant/application/leave-trip';
 import { updateSavedPlace } from '@assistant/application/saved-places';
+import { savedPulseDeliveriesView } from '@assistant/application/tasks';
 import { type Config, loadConfig, resetConfigForTest } from '@assistant/config';
 import { clearMapsTokenCache } from '@assistant/core/maps';
 import { encryptStoredCredential } from '@assistant/core/mcp-secrets';
@@ -31,6 +32,7 @@ import {
   FirestorePulseCardRatingRepository,
   FirestorePulseRepository,
   FirestoreSettingsRepository,
+  firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
 import {
@@ -1023,6 +1025,33 @@ describe.each([
           );
           expect(deliveryOnly.claims.filter(({ kind }) => kind === 'leave-by')).toHaveLength(2);
           expect(deliveryOnly.phoneOutcomes).toBeNull();
+          const readActivity = async (ownerId = agentId) =>
+            (
+              await savedPulseDeliveriesView(
+                firestoreSavedPulseDeliveryClaims(store),
+                ownerId,
+                new Date(Date.now() + 1),
+              )
+            ).byKind.find(({ label }) => label === 'Leave-by alerts');
+          const expected = { label: 'Leave-by alerts', delivered: 2, recordOnly: 0 };
+          expect(await readActivity()).toEqual(expected);
+          expect(await readActivity(randomUUID())).toBeUndefined();
+
+          const messageRef = store.doc('messages', deliveredTarget.messageId);
+          const savedMessage = (await messageRef.get()).data();
+          if (!savedMessage) throw new Error('Missing exact held leave-by notice');
+          const copyId = randomUUID();
+          const copyRef = store.doc('messages', copyId);
+          await copyRef.create({ ...savedMessage, id: copyId });
+          try {
+            expect(await readActivity()).toEqual(expected);
+            await messageRef.update({ hiddenAt: new Date() });
+            expect(await readActivity()).toEqual({ ...expected, delivered: 1, recordOnly: 1 });
+          } finally {
+            await messageRef.set(savedMessage);
+            await copyRef.delete();
+          }
+          expect(await readActivity()).toEqual(expected);
         }
         raw.location = 'Different Fictional Hall';
         const beforeVenueChange = requests.length;
