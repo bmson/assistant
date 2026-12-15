@@ -289,3 +289,5 @@ H2 counts a repeated renewal audit observation once. Equally recent conflicting 
 H3 includes Weekly Review school changes and care gaps with saved, visible rows and source-bound delivery receipts. Hidden rows and copies cannot increase Activity counts.
 
 G2 restricts restored Live Activity labels and details to known status copy and bounded step counts. It preserves the pending approval indicator.
+
+D1 gives the next Morning thank-you slot to the confirmed People-note arrival closest to expiry. The following morning can still surface the newer eligible note.

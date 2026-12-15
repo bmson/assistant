@@ -440,6 +440,48 @@ for (const driver of ['postgres', 'firestore'] as const) {
         ]);
         expect(provider).toHaveBeenCalledTimes(1);
 
+        // A later-entered arrival must not crowd out one on its last eligible morning.
+        setDay('2032-01-08');
+        const expiring = await note(
+          'Older Gift Fixture',
+          'Gift from Older Gift Fixture arrived on 2032-01-06.',
+        );
+        setDay('2032-01-09');
+        const remaining = await note(
+          'Newer Gift Fixture',
+          'Gift from Newer Gift Fixture arrived on 2032-01-09.',
+        );
+        for (const [day, arrival, expected] of [
+          ['2032-01-09', '2032-01-06', expiring],
+          ['2032-01-10', '2032-01-09', remaining],
+        ] as const) {
+          const scheduled = await fire(day);
+          await run(scheduled);
+          const posted = await publication(scheduled.id);
+          if (!posted) throw new Error('Missing durable competing gift publication');
+          const [stored] = await chat.listMessagesByIds(ownerId, posted.conversationId, [
+            posted.messageId,
+          ]);
+          const part = (stored?.parts as Array<{ type: string; data?: unknown }> | undefined)?.find(
+            ({ type }) => type === giftThankYouPartType,
+          );
+          const reference = parseGiftThankYouReference(part?.data);
+          expect(reference).toMatchObject({
+            contactId: expected.id,
+            memoryId: expected.row.id,
+            arrival,
+          });
+          if (!reference) throw new Error('Missing source-bound competing gift reference');
+          expect(
+            await Promise.all(giftThankYouReceiptKeys(ownerId, reference).map(cursor)),
+          ).toEqual([posted.messageId, posted.messageId]);
+          expect((await run(scheduled)).outcome).toEqual({
+            kind: 'delivered',
+            messageId: posted.messageId,
+          });
+        }
+        await quiet(await fire('2032-01-11'));
+
         expect(notifyOwner).not.toHaveBeenCalled();
         expect(draft).not.toHaveBeenCalled();
         console.log(
