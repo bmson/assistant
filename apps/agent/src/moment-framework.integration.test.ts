@@ -20,6 +20,7 @@ import {
   messages,
   postgresSavedPulseDeliveryClaims,
   proactiveMoments,
+  pulseMailFeedback,
   schedules,
 } from '@assistant/db';
 import {
@@ -448,6 +449,65 @@ describe('D1 moment framework', () => {
           expect(await conflictClaims()).toEqual([conflictClaim]);
           await replaceParts(originalParts);
           expect(await pulseCardRating(chat, ratings, ratingTarget)).toEqual(result);
+          // Both clients omit the reason when switching back to Not useful.
+          const positive = await pulseCardRating(chat, ratings, ratingTarget, {
+            operationId: randomUUID(),
+            expectedRevision: 1,
+            verdict: 'useful',
+          });
+          expect(positive).toEqual({
+            receipt: { revision: 2, verdict: 'useful' },
+            feedback: result?.feedback,
+            conflict: false,
+          });
+          const revisit = { ...vote, operationId: randomUUID(), expectedRevision: 2 };
+          if (!result?.feedback) throw new Error('Missing saved Calendar feedback');
+          const bindReason = async (cardId: string, savedAt: Date) => {
+            if (store)
+              await store.doc('pulseMailFeedback', target.messageId).update({ cardId, savedAt });
+            else
+              await db
+                .update(pulseMailFeedback)
+                .set({ cardId, savedAt })
+                .where(eq(pulseMailFeedback.messageId, target.messageId));
+          };
+          await bindReason(`calendar-conflict:${'e'.repeat(64)}`, result.feedback.savedAt);
+          try {
+            expect(await pulseCardRating(chat, ratings, ratingTarget, revisit)).toBeNull();
+            await bindReason(key, new Date(0));
+            expect(await pulseCardRating(chat, ratings, ratingTarget, revisit)).toBeNull();
+          } finally {
+            await bindReason(key, result.feedback.savedAt);
+          }
+          expect(
+            await chat.setMessageHidden(agentId, target.conversationId, target.messageId, true),
+          ).toBe(true);
+          try {
+            expect(await pulseCardRating(chat, ratings, ratingTarget, revisit)).toBeNull();
+          } finally {
+            expect(
+              await chat.setMessageHidden(agentId, target.conversationId, target.messageId, false),
+            ).toBe(true);
+          }
+          expect(
+            await pulseCardRating(chat, ratings, ratingTarget, {
+              ...revisit,
+              operationId: randomUUID(),
+              reason: 'not_relevant',
+            }),
+          ).toEqual({ ...positive, conflict: true });
+          expect(await pulseCardRating(chat, ratings, ratingTarget)).toEqual(positive);
+          const revised = await pulseCardRating(chat, ratings, ratingTarget, revisit);
+          expect(revised).toEqual({
+            receipt: { revision: 3, verdict: 'not_useful' },
+            feedback: result?.feedback,
+            conflict: false,
+          });
+          const freshRatings = store
+            ? new FirestorePulseCardRatingRepository(store)
+            : createPostgresPulseCardRatingRepository(db);
+          expect(await pulseCardRating(chat, freshRatings, ratingTarget)).toEqual(revised);
+          expect(await pulseCardRating(chat, freshRatings, ratingTarget, revisit)).toEqual(revised);
           if (store) await store.doc('messages', copyId).delete();
           else await db.delete(messages).where(eq(messages.id, copyId));
           for (const privateDetail of [

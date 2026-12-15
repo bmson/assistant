@@ -53,12 +53,6 @@ export function createPostgresPulseCardRatingRepository(db: Db): PulseCardRating
         const [row] = await (choice ? query.for('update') : query);
         if (!row || !matchesPulseRatingDelivery(row.rating, row.moment, row.message)) return null;
 
-        if (
-          isReasonedCalendarPulseKind(row.moment.kind) &&
-          choice?.verdict === 'not_useful' &&
-          !choice.reason
-        )
-          return null;
         const boundMail = pulseMailSource(row.message) !== undefined;
         if (boundMail && choice?.reason) return null;
         const [stored] = boundMail
@@ -72,6 +66,18 @@ export function createPostgresPulseCardRatingRepository(db: Db): PulseCardRating
           stored && isPulseMailFeedbackReason(stored.reason)
             ? { reason: stored.reason, operationId: stored.operationId, savedAt: stored.savedAt }
             : undefined;
+        if (
+          isReasonedCalendarPulseKind(row.moment.kind) &&
+          choice?.verdict === 'not_useful' &&
+          !choice.reason &&
+          (!feedback ||
+            !row.rating.ratedAt ||
+            !(
+              +feedback.savedAt >= +row.rating.deliveredAt &&
+              +feedback.savedAt <= +row.rating.ratedAt
+            ))
+        )
+          return null;
         const { result, update, newFeedback } = planPulseCardRatingWithReason(
           row.rating,
           choice,
