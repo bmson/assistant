@@ -1202,11 +1202,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
         if (beforeDetail) expect(sourceChecks).toContain(OWNER_SOURCE);
         if (duringAgenda) {
           expect(agenda).toBeUndefined();
-          for (const title of [EARLY, 'Regular overlap A', 'Regular overlap B']) {
+          for (const title of [EARLY, EARLY_FORECAST, 'Regular overlap A', 'Regular overlap B']) {
             expect(JSON.stringify(saved)).not.toContain(title);
           }
         } else {
           expect(agenda?.complete).toBe(true);
+          expect(JSON.stringify(agenda)).not.toContain(EARLY_FORECAST);
           expect(agenda?.items.filter((item) => item.title === EARLY)).toHaveLength(1);
           expect(agenda?.items.find((item) => item.title === EARLY)).toMatchObject({
             time: '11:00 AM – 11:15 AM',
@@ -1223,7 +1224,6 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(saved?.text).not.toContain('Late routine');
         expect(saved?.text).not.toContain('Outdoor equipment inventory');
         expect(saved?.text).not.toContain('Outdoor walk at cutoff');
-        expect(JSON.stringify(agenda)).not.toContain(EARLY_FORECAST);
         if (full) {
           expect(saved?.text).toContain(EARLY_FORECAST);
           expect(lookAhead && 'items' in lookAhead ? lookAhead.items : []).toEqual(
