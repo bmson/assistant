@@ -1382,11 +1382,13 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
     weeklyRenewalCandidates: null,
     weeklyBirthdayShippingCandidates: null,
     weeklyOnCallCandidates: null,
+    weeklySchoolCandidates: null,
     weeklyReconnectCandidates: null,
   });
   const html = await renderActivityPage();
   expect(html).not.toContain('Weekly renewal candidates');
   expect(html).not.toContain('Weekly on-call shifts');
+  expect(html).not.toContain('Weekly Review school candidates');
   expect(html).not.toContain('Weekly Reconnect candidates');
   expect(html).toContain('Pulse delivery counts are unavailable.');
   expect(html).toContain('Morning Briefing push results are unavailable.');
