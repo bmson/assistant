@@ -31,6 +31,7 @@ import {
   FirestoreApplicationChatPersistence,
   FirestoreModelRoutingRepository,
   FirestorePulseCardRatingRepository,
+  FirestorePulseRepository,
   FirestoreScheduleRepository,
   FirestoreWorkspaceImprovementRepository,
   firestoreBriefingCostPublications,
@@ -38,6 +39,7 @@ import {
   firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
   firestoreWeeklyRenewalSettings,
+  readFirestoreMonthlyRenewalActivity,
 } from '@assistant/firestore';
 import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
 import { googleModule, installModules, type OwnerNotifier } from '@assistant/modules';
@@ -454,6 +456,10 @@ describe('monthly and weekly renewals through the scheduler', () => {
             ]),
           );
           const januaryDigest = await readDigest();
+          const monthlyActivity = async () =>
+            store ? readFirestoreMonthlyRenewalActivity(store, agentId, new Date(+now + 1)) : null;
+          const noMonthlyHolds = { sourceChanged: 0, permission: 0, dailyCap: 0, minGap: 0 };
+          const januaryCounts = { produced: 3, saved: 3, held: noMonthlyHolds };
           const readActivityClaims = store
             ? firestoreSavedPulseDeliveryClaims(store)
             : postgresSavedPulseDeliveryClaims(db);
@@ -467,6 +473,21 @@ describe('monthly and weekly renewals through the scheduler', () => {
           expect(januaryDigest).toHaveLength(1);
           const [january] = januaryDigest;
           if (store) {
+            expect(await monthlyActivity()).toEqual(januaryCounts);
+            expect(
+              await readFirestoreMonthlyRenewalActivity(store, randomUUID(), new Date(+now + 1)),
+            ).toBeNull();
+            const ref = store.doc('tasks', first);
+            const receipt = (await ref.get()).get('monthlyRenewalActivity');
+            await ref.update({ monthlyRenewalActivity: null });
+            try {
+              expect(await monthlyActivity()).toBeNull();
+              await ref.update({ monthlyRenewalActivity: { ...receipt, produced: 2 } });
+              expect(await monthlyActivity()).toBeNull();
+              expect(await readDigest()).toEqual(januaryDigest);
+            } finally {
+              await ref.update({ monthlyRenewalActivity: receipt });
+            }
             const { claims, publications } = await firestorePulseCostPublications(
               store,
               agentId,
@@ -608,6 +629,19 @@ describe('monthly and weekly renewals through the scheduler', () => {
             const notice = store.doc('messages', january.id);
             await notice.update({
               parts: originalParts.map((part) =>
+                part?.type === 'data-renewal-digest'
+                  ? { ...part, data: { ...part.data, items: [...part.data.items].reverse() } }
+                  : part,
+              ),
+            });
+            try {
+              expect(await monthlyActivity()).toBeNull();
+            } finally {
+              await notice.update({ parts: originalParts });
+            }
+            expect(await monthlyActivity()).toEqual(januaryCounts);
+            await notice.update({
+              parts: originalParts.map((part) =>
                 part?.type === 'data-card' && part.data?.id === neighbor.cardId
                   ? { ...part, data: { ...part.data, id: firstTarget.cardId } }
                   : part,
@@ -648,6 +682,7 @@ describe('monthly and weekly renewals through the scheduler', () => {
             outcome: 'not_claimable',
           });
           expect(await readDigest()).toEqual(januaryDigest);
+          if (store) expect(await monthlyActivity()).toEqual(januaryCounts);
           expect(await ledger()).toEqual(['renewal:digest:2026-01']);
           expect(await nextRun()).toBe('2026-02-01T17:00:00.000Z');
 
@@ -1414,13 +1449,37 @@ describe('monthly and weekly renewals through the scheduler', () => {
             });
           }
           await withdraw(oldPrice);
-          await withdraw(withdrawnMail);
-          expect(
-            await executeTask(executorDeps(deps, clock), next, queuedFebruary.queueGeneration),
-          ).toMatchObject({
-            outcome: 'done',
-            detail: 'Renewal digest: 1 saved',
-          });
+          const originalAdmission = FirestorePulseRepository.prototype.admitNotice;
+          const monthlyWithdrawal = store
+            ? vi
+                .spyOn(FirestorePulseRepository.prototype, 'admitNotice')
+                .mockImplementationOnce(async function (this: FirestorePulseRepository, input) {
+                  expect(
+                    input.renewalDigest?.some(
+                      ({ fence }) => fence.providerMessageId === withdrawnMail,
+                    ),
+                  ).toBe(true);
+                  await withdraw(withdrawnMail);
+                  return originalAdmission.call(this, input);
+                })
+            : null;
+          if (!store) await withdraw(withdrawnMail);
+          try {
+            expect(
+              await executeTask(executorDeps(deps, clock), next, queuedFebruary.queueGeneration),
+            ).toMatchObject({
+              outcome: 'done',
+              detail: 'Renewal digest: 1 saved',
+            });
+          } finally {
+            monthlyWithdrawal?.mockRestore();
+          }
+          if (store)
+            expect(await monthlyActivity()).toEqual({
+              produced: 3,
+              saved: 2,
+              held: { ...noMonthlyHolds, sourceChanged: 1 },
+            });
           const february = await readDigest();
           expect(february).toHaveLength(2);
           expect(february.find(({ taskId }) => taskId === first)).toEqual(january);
@@ -1644,12 +1703,54 @@ describe('monthly and weekly renewals through the scheduler', () => {
 
           const revokedMail = await admit('SYN-MAR-01', '2026-03-21');
           const march = await runSlot('2026-03-01T17:00:00Z');
+          if (store) {
+            const prefs = store.doc('notificationPrefs', agentId);
+            const prior = (await prefs.get()).data();
+            await prefs.set({ agentId, ambientDailyCap: 0 }, { merge: true });
+            try {
+              expect(await executeTask(executorDeps(deps, clock), march)).toMatchObject({
+                outcome: 'sleeping',
+                detail: 'Renewal digest: 0 saved, paused by notice pacing',
+              });
+              const held = { produced: 1, saved: 0, held: { ...noMonthlyHolds, dailyCap: 1 } };
+              expect(await monthlyActivity()).toEqual(held);
+              expect(await executeTask(executorDeps(deps, clock), march)).toMatchObject({
+                outcome: 'not_claimable',
+              });
+              expect(await monthlyActivity()).toEqual(held);
+              expect(await readDigest()).toEqual(february);
+              const output = process.env.H3_MONTHLY_RENEWAL_EVIDENCE;
+              if (output)
+                writeFileSync(
+                  join(output, 'monthly-counts.json'),
+                  JSON.stringify(
+                    {
+                      january: { taskId: first, ...januaryCounts },
+                      february: {
+                        taskId: next,
+                        produced: 3,
+                        saved: 2,
+                        held: { ...noMonthlyHolds, sourceChanged: 1 },
+                      },
+                      march: { taskId: march, ...held },
+                    },
+                    null,
+                    2,
+                  ),
+                );
+            } finally {
+              if (prior) await prefs.set(prior);
+              else await prefs.delete();
+            }
+            now = new Date('2026-03-02T17:00:02.000Z');
+          }
           await withdraw(revokedMail);
           expect(await executeTask(executorDeps(deps, clock), march)).toMatchObject({
             outcome: 'done',
             detail: 'Renewal digest: 0 saved',
           });
           expect(await readDigest()).toEqual(february);
+          if (store) expect(await monthlyActivity()).toBeNull();
           expect(await ledger()).toEqual(['renewal:digest:2026-01', 'renewal:digest:2026-02']);
           expect(await nextRun()).toBe('2026-04-01T16:00:00.000Z');
 

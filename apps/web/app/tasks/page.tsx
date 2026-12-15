@@ -169,6 +169,7 @@ export default async function TasksPage({
   const closureCandidates = proactivePublications?.commitmentClosureCandidates;
   const weeklyRenewalCandidates = proactivePublications?.weeklyRenewalCandidates;
   const weekdayRenewalCandidates = proactivePublications?.weekdayRenewalCandidates;
+  const monthlyRenewalCandidates = proactivePublications?.monthlyRenewalCandidates;
   const weeklyBirthdayShippingCandidates = proactivePublications?.weeklyBirthdayShippingCandidates;
   const weeklyOnCallCandidates = proactivePublications?.weeklyOnCallCandidates;
   const weeklySchoolCandidates = proactivePublications?.weeklySchoolCandidates;
@@ -536,6 +537,38 @@ export default async function TasksPage({
                   </p>
                 );
               })}
+            </section>
+          ) : null}
+          {showFirestoreActivity ? (
+            <section
+              aria-labelledby="monthly-renewal-candidates"
+              className="mt-4 border-t border-edge pt-4"
+            >
+              <h3 id="monthly-renewal-candidates" className="font-semibold text-strong">
+                Monthly renewal digest candidates
+              </h3>
+              {monthlyRenewalCandidates ? (
+                <p className="mt-1 text-sm text-strong">
+                  {monthlyRenewalCandidates.produced} produced · {monthlyRenewalCandidates.saved}{' '}
+                  saved · {monthlyRenewalCandidates.produced - monthlyRenewalCandidates.saved} held
+                  {monthlyRenewalCandidates.held.sourceChanged
+                    ? ` · ${monthlyRenewalCandidates.held.sourceChanged} source changed`
+                    : null}
+                  {monthlyRenewalCandidates.held.permission
+                    ? ` · ${monthlyRenewalCandidates.held.permission} permission ended`
+                    : null}
+                  {monthlyRenewalCandidates.held.dailyCap
+                    ? ` · ${monthlyRenewalCandidates.held.dailyCap} at the daily notice limit`
+                    : null}
+                  {monthlyRenewalCandidates.held.minGap
+                    ? ` · ${monthlyRenewalCandidates.held.minGap} within the minimum time between notices`
+                    : null}
+                </p>
+              ) : (
+                <p className="mt-1 text-sm text-muted">
+                  No verified monthly renewal candidate counts in the last 24 hours.
+                </p>
+              )}
             </section>
           ) : null}
           <section aria-labelledby="pulse-phone-holds" className="mt-4 border-t border-edge pt-4">
