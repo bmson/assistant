@@ -32,6 +32,7 @@ import {
 } from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
 import { expect, it } from 'vitest';
+import { FirestoreTaskRepository } from '../../../packages/firestore/src/task-lifecycle.js';
 import {
   cadenceFixtureMailbox,
   createCadenceFixture,
@@ -325,6 +326,111 @@ for (const driver of ['postgres', 'firestore'] as const) {
           store ? readFirestoreWeeklyReconnectCandidates(store, ownerId, asOf) : null;
         const counts = { produced: 4, saved: 3, capacityHeld: 1, dispositions: null };
         if (store && state.batch) {
+          const activityRepository = createFirestoreRelationshipCadenceRepository(
+            store,
+            agentId,
+            true,
+          );
+          const readCost = async () =>
+            (await activityRepository.readWeeklyActivity(activityAt))?.suggestionModelCostMicros;
+          expect(await readCost()).toBeUndefined();
+          const taskRepository = new FirestoreTaskRepository(store);
+          const lease = await taskRepository.claim(task.id);
+          if (!lease) throw new Error('Missing scheduled Reconnect task lease');
+          expect(await taskRepository.completeTask(lease, { status: 'done' })).toBe(true);
+          const publishedMessages = await Promise.all(
+            state.batch.suggestions.map(async ({ sourceRef }) => {
+              const ingest = await store.doc('emailIngest', sourceRef).get();
+              const id = ingest.get('admittedSourceId') as string;
+              const ref = store.doc('messages', id);
+              await ref.set({
+                id,
+                channelMessageId: ingest.get('channelMessageId'),
+                hiddenAt: null,
+              });
+              return ref;
+            }),
+          );
+          try {
+            expect(await readCost()).toBe(0);
+            const reloaded = createFirestoreRelationshipCadenceRepository(store, agentId, true);
+            expect((await reloaded.readWeeklyActivity(activityAt))?.suggestionModelCostMicros).toBe(
+              0,
+            );
+            expect(
+              await createFirestoreRelationshipCadenceRepository(
+                store,
+                randomUUID(),
+                true,
+              ).readWeeklyActivity(activityAt),
+            ).toBeNull();
+            expect(await run(task, new Date(+due + 5))).toMatchObject({
+              summary: 'Weekly reconnect saved',
+            });
+            expect(await readCost()).toBe(0);
+            const hidden = publishedMessages[0];
+            if (!hidden) throw new Error('Missing synthetic source message');
+            await hidden.update({ hiddenAt: activityAt });
+            expect(await readCost()).toBeUndefined();
+            await hidden.update({ hiddenAt: null });
+            const ownerRef = store.doc('agents', agentId);
+            const witness = state.batch.noModelDispatch;
+            if (!witness) throw new Error('Missing Reconnect model dispatch evidence');
+            for (const invalid of [
+              null,
+              { ...witness, digest: '0'.repeat(64) },
+              { ...witness, taskId: randomUUID() },
+            ]) {
+              await ownerRef.update({ 'weeklyReconnect.batch.noModelDispatch': invalid });
+              expect(await readCost()).toBeUndefined();
+              expect((await readActivity())?.saved).toBe(3);
+            }
+            await ownerRef.update({ 'weeklyReconnect.batch.noModelDispatch': witness });
+            expect(await readCost()).toBe(0);
+            const call = store.doc('modelCalls', 'reconnect-contradiction');
+            await call.set({ id: 'reconnect-contradiction', taskId: 'other-synthetic-task' });
+            expect(await readCost()).toBe(0);
+            await call.set({ id: 'reconnect-contradiction', taskId: task.id });
+            expect(await readCost()).toBeUndefined();
+            await call.delete();
+            const taskRef = store.doc('tasks', task.id);
+            await taskRef.update({ parentTaskId: 'other-synthetic-task' });
+            expect(await readCost()).toBeUndefined();
+            await taskRef.update({ parentTaskId: null });
+            expect(
+              await activityRepository.updateWeekly(
+                { kind: 'consent', enabled: false, version: 1 },
+                activityAt,
+              ),
+            ).toMatchObject({ ok: true });
+            expect(await activityRepository.readWeeklyActivity(activityAt)).toBeNull();
+            expect(
+              await activityRepository.updateWeekly(
+                { kind: 'consent', enabled: true, version: 2 },
+                activityAt,
+              ),
+            ).toMatchObject({ ok: true });
+            expect(await activityRepository.readWeeklyActivity(activityAt)).toBeNull();
+            await setOwner({ weeklyReconnect: state });
+            const erasure = store.doc('privacyErasureJobs', agentId);
+            await erasure.set({ agentId, status: 'running' });
+            try {
+              await expect(readCost()).rejects.toThrow('Privacy erasure is in progress');
+            } finally {
+              await erasure.delete();
+            }
+            expect(await readCost()).toBe(0);
+            const { noModelDispatch: _witness, ...historicalBatch } = state.batch;
+            await setOwner({ weeklyReconnect: { ...state, batch: historicalBatch } });
+            expect(await run(task, new Date(+due + 5))).toMatchObject({
+              summary: 'Weekly reconnect saved',
+            });
+            expect(await readCost()).toBeUndefined();
+            expect((await readActivity())?.saved).toBe(3);
+          } finally {
+            await setOwner({ weeklyReconnect: state });
+            await Promise.all(publishedMessages.map((ref) => ref.delete()));
+          }
           expect(await readActivity()).toEqual(counts);
           expect(await readActivity(activityAt, randomUUID())).toBeNull();
           expect(await readActivity(due)).toBeNull();

@@ -51,12 +51,20 @@ export const weeklyReconnectState = z.object({
         })
         .optional()
         .catch(undefined),
+      noModelDispatch: z
+        .strictObject({
+          taskId: z.string().min(1),
+          digest: z.string().regex(/^[a-f0-9]{64}$/u),
+        })
+        .optional()
+        .catch(undefined),
     })
     .nullable(),
 });
 
 export type WeeklyReconnectState = z.infer<typeof weeklyReconnectState>;
 export type WeeklyReconnectSuggestion = z.infer<typeof suggestion>;
+
 /** Latest saved batch state only. Accept and Never have no action timestamp. */
 export function weeklyReconnectDispositionCounts(
   batch: NonNullable<WeeklyReconnectState['batch']>,
@@ -111,6 +119,7 @@ export type WeeklyReconnectOccurrence = {
   scheduleId: string;
   occurrenceId: string;
   dueAt: Date;
+  taskId?: string;
 };
 
 export interface WeeklyReconnectRepository {

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   buildReconnectBatch,
   CADENCE_MAIL_LIMIT,
@@ -31,7 +32,9 @@ import {
   type TextReceiptRepository,
   textReceiptView,
   updateWeeklyReconnect,
+  WEEKLY_RECONNECT_SCHEDULE,
   type WeeklyReconnectRepository,
+  type WeeklyReconnectState,
   weeklyReconnectCapacity,
   weeklyReconnectDispositionCounts,
   weeklyReconnectNeedsEvidence,
@@ -42,12 +45,25 @@ import {
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import { readFirestoreEncounterCalendar } from './google-calendar-connections.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
+import { readFirestorePublicationCosts } from './proactive-publishing-costs.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
 
-export async function readFirestoreWeeklyReconnectCandidates(
+export function readFirestoreWeeklyReconnectCandidates(
   store: InstallationStore,
   agentId: string,
   asOf: Date,
+) {
+  return readWeeklyReconnectCandidateEvidence(store, agentId, asOf);
+}
+
+async function readWeeklyReconnectCandidateEvidence(
+  store: InstallationStore,
+  agentId: string,
+  asOf: Date,
+  isVisible?: (
+    tx: Transaction,
+    batch: NonNullable<WeeklyReconnectState['batch']>,
+  ) => Promise<boolean>,
 ) {
   if (!Number.isFinite(+asOf)) return null;
   return store.db.runTransaction(
@@ -92,6 +108,19 @@ export async function readFirestoreWeeklyReconnectCandidates(
         )
       )
         return null;
+      const noModelDispatch =
+        saved && isVisible
+          ? await verifiedReconnectNoModelDispatch(
+              tx,
+              store,
+              agentId,
+              scheduleId,
+              state.data,
+              batch,
+            )
+              .then((verified) => verified && isVisible(tx, batch))
+              .catch(() => false)
+          : false;
       return {
         produced: counts.produced,
         saved,
@@ -102,9 +131,97 @@ export async function readFirestoreWeeklyReconnectCandidates(
           owner.updateTime?.toMillis(),
           asOf,
         ),
+        ...(noModelDispatch ? { suggestionModelCostMicros: 0 as const } : {}),
       };
     },
     { readOnly: true },
+  );
+}
+
+/** Bind the scheduled writer to the immutable saved slice. Owner decisions may change later. */
+function weeklyReconnectPublicationDigest(
+  agentId: string,
+  consentVersion: number,
+  taskId: string,
+  batch: NonNullable<WeeklyReconnectState['batch']>,
+) {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        agentId,
+        consentVersion,
+        taskId,
+        batch.week,
+        batch.occurrenceId,
+        batch.asOf,
+        [batch.coverage.email, batch.coverage.calendar, batch.coverage.message],
+        batch.suggestions.map((row) => [
+          row.personId,
+          row.elapsedDays,
+          row.reconnectEveryDays,
+          row.sourceRef,
+          row.sourceKind ?? 'email',
+          row.occurredAt,
+          row.ownerReported ?? false,
+        ]),
+      ]),
+    )
+    .digest('hex');
+}
+
+async function verifiedReconnectNoModelDispatch(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  scheduleId: string,
+  state: WeeklyReconnectState,
+  batch: NonNullable<WeeklyReconnectState['batch']>,
+) {
+  const witness = batch.noModelDispatch;
+  if (
+    !witness ||
+    witness.digest !==
+      weeklyReconnectPublicationDigest(agentId, state.consentVersion, witness.taskId, batch)
+  )
+    return false;
+  const snapshot = await tx.get(store.doc('tasks', witness.taskId));
+  const task = decodeRecord<Records['tasks'] | undefined>(snapshot.data());
+  const trigger = task?.trigger as
+    | {
+        source?: string;
+        externalEventId?: string;
+        payload?: { scheduleId?: string; occurrenceId?: string; job?: string; schedule?: string };
+      }
+    | null
+    | undefined;
+  if (
+    task?.id !== witness.taskId ||
+    task.agentId !== agentId ||
+    task.type !== 'scheduled' ||
+    task.trust !== 'assistant' ||
+    task.status !== 'done' ||
+    task.conversationId ||
+    task.parentTaskId ||
+    task.archivedAt ||
+    task.externalEventId !== batch.occurrenceId ||
+    trigger?.source !== 'schedule' ||
+    trigger.externalEventId !== batch.occurrenceId ||
+    trigger.payload?.occurrenceId !== batch.occurrenceId ||
+    trigger.payload.scheduleId !== scheduleId ||
+    trigger.payload.schedule !== WEEKLY_RECONNECT_SCHEDULE.name ||
+    trigger.payload.job !== WEEKLY_RECONNECT_SCHEDULE.taskTemplate.job
+  )
+    return false;
+  const ledger = await readFirestorePublicationCosts(tx, store, {
+    taskId: task.id,
+    taskDone: true,
+    noModelDispatch: true,
+  });
+  return (
+    !('costEvidenceUnavailable' in ledger) &&
+    !('modelCallObserved' in ledger) &&
+    !ledger.events.length &&
+    !ledger.attempts.length
   );
 }
 
@@ -117,7 +234,9 @@ export function createFirestoreRelationshipCadenceRepository(
 ): RelationshipCadenceRepository &
   WeeklyReconnectRepository &
   EncounterRepository &
-  TextReceiptRepository {
+  TextReceiptRepository & {
+    readWeeklyActivity(asOf: Date): ReturnType<typeof readFirestoreWeeklyReconnectCandidates>;
+  } {
   async function loadOwner(tx: Transaction) {
     const rows = await tx.get(store.collection('agents').limit(2));
     const owner = rows.docs[0];
@@ -278,6 +397,48 @@ export function createFirestoreRelationshipCadenceRepository(
         return weeklyReconnectView(state, owner.timeZone, available, now, cadence);
       });
     },
+    readWeeklyActivity(asOf) {
+      return readWeeklyReconnectCandidateEvidence(store, agentId, asOf, async (tx, batch) => {
+        const owner = await loadOwner(tx);
+        if (!owner.mailbox) return false;
+        const state = readWeeklyReconnectState(owner.weeklyReconnect);
+        const view = weeklyReconnectView(
+          state,
+          owner.timeZone,
+          true,
+          asOf,
+          await readCadence(tx, owner, asOf),
+        );
+        if (view.suggestions.length !== batch.suggestions.length) return false;
+        // The cadence index can outlive a hidden admitted message.
+        for (const row of batch.suggestions) {
+          if ((row.sourceKind ?? 'email') !== 'email') continue;
+          const [ingest] = await tx.getAll(store.doc('emailIngest', row.sourceRef), {
+            fieldMask: ['id', 'agentId', 'admittedSourceId', 'channelMessageId'],
+          });
+          const messageId = ingest?.get('admittedSourceId');
+          const channelId = ingest?.get('channelMessageId');
+          if (
+            ingest?.get('id') !== row.sourceRef ||
+            ingest.get('agentId') !== agentId ||
+            typeof messageId !== 'string' ||
+            typeof channelId !== 'string'
+          )
+            return false;
+          const [message] = await tx.getAll(store.doc('messages', messageId), {
+            fieldMask: ['id', 'hiddenAt', 'channelMessageId'],
+          });
+          if (
+            !message ||
+            message.get('id') !== messageId ||
+            message.get('hiddenAt') != null ||
+            message.get('channelMessageId') !== channelId
+          )
+            return false;
+        }
+        return true;
+      });
+    },
     updateWeekly(command, now) {
       return store.db.runTransaction(async (tx) => {
         const owner = await loadOwner(tx);
@@ -331,6 +492,17 @@ export function createFirestoreRelationshipCadenceRepository(
           occurrence.occurrenceId,
           true,
         );
+        if (occurrence.taskId && batch.suggestions.length) {
+          batch.noModelDispatch = {
+            taskId: occurrence.taskId,
+            digest: weeklyReconnectPublicationDigest(
+              agentId,
+              state.consentVersion,
+              occurrence.taskId,
+              batch,
+            ),
+          };
+        }
         tx.update(owner.ref, { weeklyReconnect: encodeRecord({ ...state, batch }) });
         return batch.suggestions.length ? 'saved' : 'quiet';
       });

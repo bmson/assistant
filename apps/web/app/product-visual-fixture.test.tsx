@@ -1380,6 +1380,7 @@ it('shows verified grouped closure and weekly capacity holds in Activity', async
       produced: 4,
       saved: 3,
       capacityHeld: 1,
+      suggestionModelCostMicros: 0,
       dispositions: { accepted: 1, snoozed: 1, never: 1 },
     },
   });
@@ -1409,6 +1410,7 @@ it('shows verified grouped closure and weekly capacity holds in Activity', async
     '8 eligible · 5 saved · 3 held (shared weekly limit)',
   );
   expect(html).toContain('Weekly Reconnect candidates');
+  expect(html).toContain('$0.00 in model costs for creating this saved batch.');
   expect(html.replace(/<!-- -->/g, '')).toContain(
     '4 produced · 3 saved · 1 held (three-person limit)',
   );

@@ -228,6 +228,8 @@ H3 records an explicit **Dismiss card** in web Chat for supported, visible Fires
 
 Activity and Costs show how many saved scheduled cards of each kind came from a completed publication that made no model calls. Those cards remain in the shared count. No billed job is split across cards, and a zero-dollar invoice alone cannot establish that no call was made. Conflicting records for the same publication or cost event leave the amount unknown. This evidence covers publishing only.
 
+For a saved Sunday Reconnect batch, Activity shows zero model cost only when the current owner can still see the suggestions and the completed schedule, original batch proof and model ledger agree. Earlier processing is separate. Missing, historical or inconsistent cost evidence leaves the amount unavailable without changing the recorded suggestion counts.
+
 H3 counts candidates for verified Firestore catch-up digests. Held items include previously reported changes, Calendar matches, repeat mail threads and items beyond the six-item limit. Only the saved attempt contributes. Quiet gaps and digests without valid counts add no candidate evidence.
 
 H3 reports the latest recorded decision for each monthly renewal digest in Firestore. Counts cover previously unseen items checked at publication. Activity separates saved items from holds for changed sources, lost permission, the daily limit, or minimum spacing. Saved totals require a matching message, delivery ledger and ordered item revisions. A saved item does not establish phone delivery or usefulness.

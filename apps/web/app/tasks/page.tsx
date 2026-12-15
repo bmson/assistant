@@ -520,6 +520,13 @@ export default async function TasksPage({
                     {weeklyReconnectCandidates.saved} saved ·{' '}
                     {weeklyReconnectCandidates.capacityHeld} held (three-person limit)
                   </p>
+                  {weeklyReconnectCandidates.saved > 0 ? (
+                    <p className="mt-1 text-sm text-muted">
+                      {weeklyReconnectCandidates.suggestionModelCostMicros === 0
+                        ? '$0.00 in model costs for creating this saved batch. Earlier processing is separate.'
+                        : 'Model cost for creating this saved batch is unavailable.'}
+                    </p>
+                  ) : null}
                   {weeklyReconnectCandidates.dispositions ? (
                     <p className="mt-1 text-sm text-muted">
                       Latest saved decisions · {weeklyReconnectCandidates.dispositions.accepted}{' '}
