@@ -2,6 +2,28 @@ import XCTest
 
 @MainActor
 final class HouseholdCalendarUITests: XCTestCase {
+    private func openHouseholdCalendar(_ app: XCUIApplication) {
+        let household = app.buttons["Household calendar"]
+        // XCTest can report a clipped row as hittable even when its center is
+        // in the Home gesture area. Scroll it fully into the content area.
+        let navigationBar = app.navigationBars["Google Calendar"]
+        XCTAssertTrue(navigationBar.waitForExistence(timeout: 5))
+        let window = app.windows.firstMatch.frame
+        let contentTop = navigationBar.frame.maxY
+        let visibleContent = CGRect(x: window.minX, y: contentTop, width: window.width,
+                                    height: window.maxY - contentTop - 44)
+        func isReadyToTap() -> Bool {
+            household.isHittable && visibleContent.contains(household.frame)
+        }
+        for _ in 0..<5 {
+            if isReadyToTap() { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(isReadyToTap(), "Expected the Household calendar row to be fully visible")
+        household.tap()
+        XCTAssertTrue(app.navigationBars["Household calendar"].waitForExistence(timeout: 5))
+    }
+
     func testHouseholdCalendarChoicesReopenAndPreview() throws {
         continueAfterFailure = false
         executionTimeAllowance = 240
@@ -11,28 +33,7 @@ final class HouseholdCalendarUITests: XCTestCase {
                                "--fixture-text-size", "default", "--fixture-nonce", UUID().uuidString]
         app.launch()
         XCTAssertTrue(app.staticTexts["fixture.ready"].waitForExistence(timeout: 8))
-        let household = app.buttons["Household calendar"]
-        func openHouseholdCalendar() {
-            // XCTest can report a clipped row as hittable even when its center is
-            // in the Home gesture area. Scroll it fully into the content area.
-            let navigationBar = app.navigationBars["Google Calendar"]
-            XCTAssertTrue(navigationBar.waitForExistence(timeout: 5))
-            let window = app.windows.firstMatch.frame
-            let contentTop = navigationBar.frame.maxY
-            let visibleContent = CGRect(x: window.minX, y: contentTop, width: window.width,
-                                        height: window.maxY - contentTop - 44)
-            func isReadyToTap() -> Bool {
-                household.isHittable && visibleContent.contains(household.frame)
-            }
-            for _ in 0..<5 {
-                if isReadyToTap() { break }
-                app.swipeUp()
-            }
-            XCTAssertTrue(isReadyToTap(), "Expected the Household calendar row to be fully visible")
-            household.tap()
-            XCTAssertTrue(app.navigationBars["Household calendar"].waitForExistence(timeout: 5))
-        }
-        openHouseholdCalendar()
+        openHouseholdCalendar(app)
         let remaining = app.staticTexts["household-calendar-remaining"]
         func expectCount(_ label: String) {
             XCTAssertTrue(remaining.wait(for: \.label, toEqual: label, timeout: 5),
@@ -94,7 +95,7 @@ final class HouseholdCalendarUITests: XCTestCase {
         reveal(remaining, scrollingUp: false)
         expectCount("All calendars classified")
         app.navigationBars["Household calendar"].buttons.firstMatch.tap()
-        openHouseholdCalendar()
+        openHouseholdCalendar(app)
         expectCount("All calendars classified")
         previewEvents(showExtended: true)
 
@@ -130,46 +131,49 @@ final class HouseholdCalendarUITests: XCTestCase {
             app.activate()
         }
 
-        func expectOffCount(_ count: Int) {
-            let off = app.staticTexts.matching(identifier: "Off")
-            let expected = XCTNSPredicateExpectation(
-                predicate: NSPredicate { _, _ in off.count == count }, object: nil
-            )
-            XCTAssertEqual(XCTWaiter.wait(for: [expected], timeout: 8), .completed)
+        // SwiftUI exposes each labeled value as a single accessibility element.
+        // Check the use and its own status together, including each separate Off.
+        func row(_ id: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: "household-participant-sharing-" + id).firstMatch
         }
-
-        let household = app.buttons["Household calendar"]
-        reveal(household)
-        household.tap()
-        let settings = app.staticTexts["School runs · Busy times only"]
-        let agenda = app.staticTexts["Weekend plans · Titles and times"]
-        let coverage = app.staticTexts["Care rota · Busy times only"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
-        XCTAssertTrue(agenda.exists)
-        XCTAssertTrue(app.staticTexts["Caregiver coverage"].exists)
-        XCTAssertTrue(coverage.exists)
-        XCTAssertTrue(app.staticTexts["Off"].exists)
+        func expectSharing(_ id: String, _ label: String) {
+            let element = row(id)
+            XCTAssertTrue(element.waitForExistence(timeout: 8), "Missing sharing row " + id)
+            XCTAssertTrue(element.wait(for: \.label, toEqual: label, timeout: 8), element.debugDescription)
+        }
+        let settings = "Settings preview, School runs · Busy times only"
+        let coverage = "Caregiver coverage, Care rota · Busy times only"
+        openHouseholdCalendar(app)
+        expectSharing("state", settings)
+        expectSharing("agenda", "Agenda, Weekend plans · Titles and times")
+        expectSharing("briefing", "Scheduled briefing, Off")
+        expectSharing("coverage", coverage)
 
         let schoolPicker = app.buttons["household-calendar-source-school"]
         reveal(schoolPicker)
         schoolPicker.tap()
-        app.buttons["School"].firstMatch.tap()
+        let school = app.buttons["School"].firstMatch
+        XCTAssertTrue(school.waitForExistence(timeout: 5))
+        school.tap()
         let save = app.buttons["Save choices"]
         reveal(save)
         XCTAssertTrue(save.isEnabled)
 
         returnToPicker()
-        reveal(settings, upwards: false)
-        expectOffCount(2)
-        XCTAssertFalse(agenda.exists)
-        XCTAssertTrue(coverage.exists)
+        reveal(row("state"), upwards: false)
+        expectSharing("state", settings)
+        expectSharing("agenda", "Agenda, Off")
+        expectSharing("briefing", "Scheduled briefing, Off")
+        expectSharing("coverage", coverage)
         reveal(save)
         XCTAssertTrue(save.isEnabled, "Refreshing permissions must preserve pending picker edits")
 
         returnToPicker()
-        reveal(app.staticTexts["Couldn’t check sharing"], upwards: false)
-        XCTAssertFalse(settings.exists)
-        XCTAssertFalse(coverage.exists)
+        reveal(row("state"), upwards: false)
+        expectSharing("state", "Couldn’t check sharing")
+        XCTAssertFalse(row("agenda").exists)
+        XCTAssertFalse(row("briefing").exists)
+        XCTAssertFalse(row("coverage").exists)
         reveal(save)
         XCTAssertTrue(save.isEnabled)
         save.tap()
@@ -182,11 +186,11 @@ final class HouseholdCalendarUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 6), .completed)
 
         app.navigationBars["Household calendar"].buttons.firstMatch.tap()
-        reveal(household)
-        household.tap()
-        reveal(app.staticTexts["Off"].firstMatch)
-        expectOffCount(4)
-        XCTAssertFalse(coverage.exists)
+        openHouseholdCalendar(app)
+        expectSharing("state", "Settings preview, Off")
+        expectSharing("agenda", "Agenda, Off")
+        expectSharing("briefing", "Scheduled briefing, Off")
+        expectSharing("coverage", "Caregiver coverage, Off")
         reveal(remaining)
         XCTAssertEqual(remaining.label, "2 calendars still need a choice")
         XCTAssertEqual(app.staticTexts["fixture.transport.violations"].label, "0")

@@ -199,18 +199,14 @@ private struct GoogleHouseholdCalendarView: View {
                         Text("Couldn’t check sharing")
                             .accessibilityIdentifier("household-participant-sharing-state")
                     } else {
-                        LabeledContent("Settings preview", value: sharing.settings.readback)
-                            .accessibilityIdentifier("household-participant-sharing-state")
+                        sharingRow("Settings preview", value: sharing.settings.readback, id: "state")
                         if let agenda = sharing.agenda {
-                            LabeledContent("Agenda", value: agenda.readback)
-                                .accessibilityIdentifier("household-participant-sharing-agenda")
+                            sharingRow("Agenda", value: agenda.readback, id: "agenda")
                         }
                         if let briefing = sharing.briefing {
-                            LabeledContent("Scheduled briefing", value: briefing.readback)
-                                .accessibilityIdentifier("household-participant-sharing-briefing")
+                            sharingRow("Scheduled briefing", value: briefing.readback, id: "briefing")
                         }
-                        LabeledContent("Caregiver coverage", value: sharing.coverageReadback)
-                            .accessibilityIdentifier("household-participant-sharing-coverage")
+                        sharingRow("Caregiver coverage", value: sharing.coverageReadback, id: "coverage")
                     }
                     if let url = model.googleCalendarRequestContext()?.client.householdCalendarSharingSettingsURL {
                         Link("Manage sharing in web Settings", destination: url)
@@ -428,6 +424,13 @@ private struct GoogleHouseholdCalendarView: View {
             preview = nil
             rotaReadback = nil
         }
+    }
+
+    private func sharingRow(_ title: String, value: String, id: String) -> some View {
+        LabeledContent(title, value: value)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text("\(title), \(value)"))
+            .accessibilityIdentifier("household-participant-sharing-\(id)")
     }
 
     private func refreshSharing() async {
