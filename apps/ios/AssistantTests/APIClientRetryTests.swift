@@ -4719,8 +4719,9 @@ private actor AppModelCardFormDraftMemoryStorage: CardFormDraftStorage {
 private final class PhoneCalendarSharingMemoryRecordStore: PhoneCalendarSharingRecordStore {
     private(set) var records: [String: PhoneCalendarSharingLocalRecord] = [:]
     var failNextSave = false
+    var isReadable = true
 
-    func load(scope: String) -> PhoneCalendarSharingLocalRecord? { records[scope] }
+    func load(scope: String) -> PhoneCalendarSharingLocalRecord? { isReadable ? records[scope] : nil }
     func save(_ record: PhoneCalendarSharingLocalRecord, scope: String) -> Bool {
         if failNextSave { failNextSave = false; return false }
         records[scope] = record
@@ -12876,11 +12877,12 @@ private actor NativeCorrectionStorageFixture: NativeMemoryCorrectionStorage {
 extension APIClientRetryTests {
     @MainActor
     func testB3BackgroundCalendarColdStartVerifiesBindingAndReadsBackLostReceipt() async throws {
-        let owner = "owner-a"
+        let owner = "b3-background-\(UUID().uuidString)"
         let path = "/api/mobile/v1/calendars"
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-22T18:00:00Z"))
         let freshCapture = "2026-10-22T18:00:00.000Z"
         let scope = phoneCalendarScope(owner: owner)
+        defer { UserDefaults.standard.removeObject(forKey: "assistant.phoneCalendarSharing.permissionPause.\(scope)") }
         let installation = "synthetic-installation"
         let binding = PhoneCalendarBackgroundBinding(ownerID: owner, scope: scope, publisherID: "phone-a", generation: 1)
         let roster = [SharedPhoneCalendar(id: "work", name: "Work", purpose: .unspecified, timeZone: "UTC")]
@@ -12911,22 +12913,53 @@ extension APIClientRetryTests {
         _ = store.save(initial, scope: scope)
         let source = PhoneCalendarSharingFixtureSource()
         var secureToken = ""
-        func newModel() -> AppModel {
-            AppModel(apiClient: makeClient(), defaults: defaults, storeConnectionToken: { _ in },
+        var successors: [Date] = []
+        let scheduler = PhoneCalendarBackgroundRefresh(
+            hasPendingRequest: { false }, submit: { successors.append($0) }, cancelPendingRequest: {}, now: { now }
+        )
+        scheduler.register { _ in true }
+        func newModel(token: String = "t", scheduler: PhoneCalendarBackgroundRefresh? = nil) -> AppModel {
+            AppModel(apiClient: makeClient(token: token), defaults: defaults, storeConnectionToken: { _ in },
                      scheduleLocalNotification: { _, _, _, _, _, _ in true }, registerNotificationHandlers: { _ in },
                      phoneCalendarSharing: PhoneCalendarSharingCoordinator(
                         source: source, recordStore: store, now: { now }, installationID: installation
-                     ), readCalendarBackgroundToken: { secureToken })
+                     ), calendarBackgroundRefresh: scheduler, readCalendarBackgroundToken: { secureToken })
         }
         let model = newModel()
         XCTAssertNil(model.bootstrap, "Calendar background launch should not require a foreground bootstrap")
         StubURLProtocol.prime([])
-        let locked = await model.runPhoneCalendarBackgroundRefresh()
+        let locked = await model.runPhoneCalendarBackgroundRefresh(waitForProtectedStorage: {})
         XCTAssertFalse(locked)
         XCTAssertTrue(StubURLProtocol.requests.isEmpty)
-        secureToken = "t"
 
         let encoder = JSONEncoder()
+        StubURLProtocol.prime([], paths: [
+            path: [.success(status: 200, body: try encoder.encode(read(publisher: "other-phone")))]
+        ])
+        let cold = newModel(token: "", scheduler: scheduler)
+        let blockedPublisher = await cold.runPhoneCalendarBackgroundRefresh {
+            XCTAssertTrue(successors.isEmpty)
+            XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+            secureToken = "t"
+        }
+        XCTAssertFalse(blockedPublisher)
+        XCTAssertEqual(successors, [now.addingTimeInterval(6 * 60 * 60)])
+        XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET"])
+        XCTAssertEqual(source.shareQueryCount, 0)
+
+        store.isReadable = false
+        StubURLProtocol.prime([], paths: [
+            path: [.success(status: 200, body: try encoder.encode(read(publisher: "other-phone")))]
+        ])
+        let delayedRecord = await newModel(scheduler: scheduler).runPhoneCalendarBackgroundRefresh {
+            XCTAssertEqual(successors.count, 1)
+            XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+            store.isReadable = true
+        }
+        XCTAssertFalse(delayedRecord)
+        XCTAssertEqual(successors.count, 2)
+        XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET"])
+
         StubURLProtocol.prime([], paths: [
             path: [.success(status: 200, body: try encoder.encode(read(publisher: "other-phone")))]
         ])
@@ -12972,6 +13005,38 @@ extension APIClientRetryTests {
         let optedOut = await newModel().runPhoneCalendarBackgroundRefresh()
         XCTAssertFalse(optedOut)
         XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET"])
+
+        defaults.set(try encoder.encode(binding), forKey: "assistant.phoneCalendarSharing.backgroundBinding")
+        StubURLProtocol.prime([])
+        secureToken = ""
+        let withdrawnModel = newModel(token: "", scheduler: scheduler)
+        let withdrawn = await withdrawnModel.runPhoneCalendarBackgroundRefresh {
+            withdrawnModel.setPhoneCalendarBackgroundRefresh(false)
+            secureToken = "t"
+        }
+        XCTAssertFalse(withdrawn)
+        XCTAssertEqual(successors.count, 2)
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+
+        defaults.set(try encoder.encode(binding), forKey: "assistant.phoneCalendarSharing.backgroundBinding")
+        secureToken = ""
+        let expiringModel = newModel(token: "", scheduler: scheduler)
+        let expiring = Task {
+            await expiringModel.runPhoneCalendarBackgroundRefresh {
+                secureToken = "t"
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+        let expiredDuringWait = await expiring.value
+        XCTAssertFalse(expiredDuringWait)
+        XCTAssertEqual(successors.count, 2)
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+
+        source.access = .denied
+        let denied = await newModel(scheduler: scheduler).runPhoneCalendarBackgroundRefresh(waitForProtectedStorage: {})
+        XCTAssertFalse(denied)
+        XCTAssertEqual(successors.count, 2)
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
     }
 
     @MainActor

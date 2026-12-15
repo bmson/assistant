@@ -2892,9 +2892,14 @@ final class AppModel {
         guard defaults.bool(forKey: configuredKey), let client,
               let savedURL = defaults.string(forKey: serverKey),
               let saved = try? Self.configuration(urlString: savedURL, token: readCalendarBackgroundToken()),
-              !saved.token.isEmpty, saved == client.configuration,
+              !saved.token.isEmpty,
               bootstrap == nil || bootstrap?.identity.id == binding.ownerID else { return nil }
-        return client
+        if saved == client.configuration { return client }
+        // A cold launch can construct the client before the saved credential is
+        // readable. Recover only a tokenless client for the exact same server.
+        guard bootstrap == nil, client.configuration.token.isEmpty,
+              saved.baseURL == client.configuration.baseURL else { return nil }
+        return client.replacingConfiguration(saved)
     }
 
     private func schedulePhoneCalendarBackgroundRefresh() {
@@ -2905,13 +2910,29 @@ final class AppModel {
         }
     }
 
-    func runPhoneCalendarBackgroundRefresh() async -> Bool {
-        guard let binding = calendarBackgroundBinding, let client = backgroundCalendarClient(for: binding),
-              phoneCalendarSharing.backgroundRecordIsEligible(binding, client: client) else { return false }
+    func runPhoneCalendarBackgroundRefresh(
+        waitForProtectedStorage: () async -> Void = { try? await Task.sleep(for: .seconds(2)) }
+    ) async -> Bool {
+        guard !Task.isCancelled, let binding = calendarBackgroundBinding else { return false }
+        func eligibleClient() -> APIClient? {
+            guard !Task.isCancelled, calendarBackgroundBinding == binding,
+                  let client = backgroundCalendarClient(for: binding),
+                  phoneCalendarSharing.backgroundRecordIsEligible(binding, client: client) else { return nil }
+            return client
+        }
+        var candidate = eligibleClient()
+        // A transient cold-start read can consume the pending OS request.
+        // Recheck once within this task's lifetime before giving up.
+        if candidate == nil, bootstrap == nil {
+            await waitForProtectedStorage()
+            candidate = eligibleClient()
+        }
+        guard !Task.isCancelled, let client = candidate else { return false }
         calendarBackgroundRefresh?.scheduleSuccessor()
         guard phoneCalendarSyncTask == nil else { return false }
         return await phoneCalendarSharing.refreshInBackground(client: client, binding: binding) {
-            self.calendarBackgroundBinding == binding && self.backgroundCalendarClient(for: binding) != nil
+            self.calendarBackgroundBinding == binding
+                && self.backgroundCalendarClient(for: binding)?.configuration == client.configuration
         }
     }
 
