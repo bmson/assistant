@@ -750,7 +750,7 @@ function BriefingList({
   weeklyLogisticsRatings?: ReadonlyMap<Raw, string>;
   weeklyBirthdayShippingRatingIds?: ReadonlySet<string>;
   morningSourceRatingIds?: ReadonlySet<string>;
-  eveningWeatherRatingIds?: ReadonlySet<string>;
+  eveningWeatherRatingIds?: ReadonlyMap<string, string>;
 }) {
   return (
     <div>
@@ -773,9 +773,9 @@ function BriefingList({
             const sourceRatingId =
               sourceKey && morningSourceRatingIds?.has(sourceKey) ? sourceKey : undefined;
             const weatherOccurrence = briefingEveningWeatherOccurrence(section, item);
-            const weatherKey = briefingEveningWeatherKey(weatherOccurrence, messageId);
-            const weatherRatingId =
-              weatherKey && eveningWeatherRatingIds?.has(weatherKey) ? weatherKey : undefined;
+            const weatherRatingId = weatherOccurrence
+              ? eveningWeatherRatingIds?.get(weatherOccurrence)
+              : undefined;
             const ratingId =
               cardId && commitmentRatingIds?.has(cardId)
                 ? cardId
@@ -1285,11 +1285,6 @@ function briefingEveningWeatherOccurrence(section: Raw, item: Raw) {
     return occurrence;
 }
 
-function briefingEveningWeatherKey(occurrence?: string, messageId?: string) {
-  const day = /^evening-look-ahead:combined:[^:]+:(\d{4}-\d{2}-\d{2})$/.exec(messageId ?? '')?.[1];
-  if (day && occurrence) return `weather-impact:evening:${day}:${occurrence}`;
-}
-
 function briefingEveningWeatherRatingIds(data: Raw, sections: Raw[], messageId?: string) {
   const ids = data.eveningWeatherRatingIds;
   const weather = sections.filter(
@@ -1308,16 +1303,32 @@ function briefingEveningWeatherRatingIds(data: Raw, sections: Raw[], messageId?:
     return;
   const [section] = weather;
   if (!section) return;
-  const keys = recs(section.items)
-    .filter(validBriefingItem)
-    .map((item) =>
-      briefingEveningWeatherKey(briefingEveningWeatherOccurrence(section, item), messageId),
-    );
-  return ids.every(
-    (id): id is string => typeof id === 'string' && keys.filter((key) => key === id).length === 1,
+  const combinedDay = /^evening-look-ahead:combined:[^:]+:(\d{4}-\d{2}-\d{2})$/.exec(
+    messageId ?? '',
+  )?.[1];
+  // Dedicated weather cards use the task as their message ID. Only the issued
+  // markers carry the forecast day, which must agree across all marked rows.
+  if (
+    !combinedDay &&
+    (sections.length !== 1 || messageId !== `briefing:${str(data.id).slice('briefing-'.length)}`)
   )
-    ? new Set(ids)
-    : undefined;
+    return;
+  const occurrences = recs(section.items)
+    .filter(validBriefingItem)
+    .map((item) => briefingEveningWeatherOccurrence(section, item));
+  const marked = new Map<string, string>();
+  let day = combinedDay;
+  for (const id of ids) {
+    if (typeof id !== 'string') return;
+    const match = /^weather-impact:evening:(\d{4}-\d{2}-\d{2}):([a-f0-9]{64})$/.exec(id);
+    const occurrence = match?.[2];
+    if (!occurrence || occurrences.filter((key) => key === occurrence).length !== 1) return;
+    day ??= match?.[1];
+    if (day !== match?.[1]) return;
+    marked.set(occurrence, id);
+  }
+  const date = new Date(`${day}T00:00:00Z`);
+  if (Number.isFinite(+date) && date.toISOString().slice(0, 10) === day) return marked;
 }
 
 function BriefingCard({

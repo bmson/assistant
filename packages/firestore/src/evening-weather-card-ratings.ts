@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   briefingCostReadLimit,
+  briefingMessageKey,
   type EveningWeatherEvidence,
   type EveningWeatherFence,
   eveningWeatherMomentKey,
@@ -10,9 +11,11 @@ import {
 import type { Transaction } from '@google-cloud/firestore';
 import { readFirestoreHouseholdCalendarInTransaction } from './google-calendar-connections.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
+import { standaloneWeatherDay } from './saved-scheduled-card-receipts.js';
 import { decodeRecord, type InstallationStore, proactiveMomentDocumentId } from './store.js';
 
 export type EveningWeatherRatingProof = EveningWeatherEvidence & { rowRevision: string };
+export type EveningWeatherRatingFence = EveningWeatherFence & { standaloneTask?: Records['tasks'] };
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -25,10 +28,18 @@ function eveningWeatherRatingEnvelope(
   taskId: string,
   messageId: string,
   agentId: string,
+  deliveredAt: Date,
+  standaloneTask?: Records['tasks'],
 ) {
   const prefix = `evening-look-ahead:combined:${agentId}:`;
-  const day = messageId.slice(prefix.length);
-  if (!messageId.startsWith(prefix) || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  const day = standaloneTask
+    ? standaloneWeatherDay(
+        { id: messageId, parts, createdAt: deliveredAt },
+        standaloneTask,
+        agentId,
+      )
+    : messageId.startsWith(prefix) && messageId.slice(prefix.length);
+  if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
 
   const envelopes = parts.flatMap((part, index) => {
     const entry = object(part);
@@ -41,6 +52,20 @@ function eveningWeatherRatingEnvelope(
   });
   const [envelope] = envelopes;
   if (!envelope || envelopes.length !== 1 || !Array.isArray(envelope.data.sections)) return null;
+  if (standaloneTask && (envelope.data.review != null || envelope.data.presentation != null))
+    return null;
+  // Bind dedicated rows to the exact task occurrence and envelope. Keep existing
+  // combined review digests unchanged so their saved feedback remains readable.
+  const context = standaloneTask
+    ? [
+        agentId,
+        messageId,
+        +deliveredAt,
+        standaloneTask.externalEventId,
+        envelope.data.timeZone,
+        envelope.data.date,
+      ]
+    : [];
   const sections = envelope.data.sections.filter(
     (section) => section?.type === 'attention' && section.title === 'Weather impact tomorrow',
   );
@@ -64,6 +89,7 @@ function eveningWeatherRatingEnvelope(
     const rowRevision = createHash('sha256')
       .update(
         JSON.stringify([
+          ...context,
           row.title,
           row.detail,
           row.meta,
@@ -86,7 +112,13 @@ function eveningWeatherRatingEnvelope(
     new Set(rows.map(({ occurrence }) => occurrence)).size !== rows.length
   )
     return null;
-  return { index: envelope.index, day, marker: envelope.data.eveningWeatherRatingIds, rows };
+  return {
+    index: envelope.index,
+    day,
+    timeZone: envelope.data.timeZone,
+    marker: envelope.data.eveningWeatherRatingIds,
+    rows,
+  };
 }
 
 export function prepareEveningWeatherRatingCards(
@@ -94,11 +126,23 @@ export function prepareEveningWeatherRatingCards(
   taskId: string,
   messageId: string,
   agentId: string,
-  fence: EveningWeatherFence,
+  fence: EveningWeatherRatingFence,
   deliveredAt: Date,
 ) {
-  const envelope = eveningWeatherRatingEnvelope(parts, taskId, messageId, agentId);
-  if (!envelope || envelope.day !== fence.tomorrow) return null;
+  const envelope = eveningWeatherRatingEnvelope(
+    parts,
+    taskId,
+    messageId,
+    agentId,
+    deliveredAt,
+    fence.standaloneTask,
+  );
+  if (
+    !envelope ||
+    envelope.day !== fence.tomorrow ||
+    (fence.standaloneTask && envelope.timeZone !== fence.timeZone)
+  )
+    return null;
   const cards = envelope.rows.flatMap(({ cardId, occurrence, rowRevision }) => {
     const matching = fence.evidence.filter((evidence) => evidence.occurrence === occurrence);
     const [proof] = matching;
@@ -110,12 +154,29 @@ export function prepareEveningWeatherRatingCards(
       ? [{ cardId, eveningWeatherProof: { ...proof, rowRevision } }]
       : [];
   });
+  if (
+    fence.standaloneTask &&
+    (cards.length !== envelope.rows.length || cards.length !== fence.occurrences.length)
+  )
+    return null;
   return { index: envelope.index, cards };
 }
 
-export function savedEveningWeatherRatingRows(message: Records['messages'], agentId: string) {
+export function savedEveningWeatherRatingRows(
+  message: Records['messages'],
+  agentId: string,
+  task: Records['tasks'],
+) {
   if (!Array.isArray(message.parts) || !message.taskId) return [];
-  const envelope = eveningWeatherRatingEnvelope(message.parts, message.taskId, message.id, agentId);
+  const standaloneTask = message.id === briefingMessageKey(task.id) ? task : undefined;
+  const envelope = eveningWeatherRatingEnvelope(
+    message.parts,
+    message.taskId,
+    message.id,
+    agentId,
+    message.createdAt,
+    standaloneTask,
+  );
   if (!envelope) return [];
   const ids = envelope.marker;
   if (
