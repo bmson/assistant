@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   monthlyRenewalActivityEvidence,
   monthlyRenewalTaskDueAt,
@@ -16,6 +17,21 @@ import {
   type InstallationStore,
   proactiveMomentDocumentId,
 } from './store.js';
+
+// Bind the exact saved ledger and ordered source revisions without copying mail identifiers to a task.
+export function monthlyPublicationHash(summary: unknown, items: unknown) {
+  if (typeof summary !== 'string' || !Array.isArray(items) || !items.length) return null;
+  const fields = items.map((item) => [
+    item?.signalId,
+    item?.sourceId,
+    item?.revision,
+    item?.renewalDate,
+    item?.effectiveDate,
+  ]);
+  return createHash('sha256')
+    .update(JSON.stringify([summary, fields]))
+    .digest('hex');
+}
 
 /** Each monthly occurrence reports its latest fenced decision, including a parked attempt. */
 export function readFirestoreMonthlyRenewalActivity(
@@ -91,7 +107,8 @@ export function readFirestoreMonthlyRenewalActivity(
             new Set(keys).size !== counts.saved ||
             parts.length !== 1 ||
             !Array.isArray(parts[0]?.data?.items) ||
-            parts[0].data.items.length !== counts.saved
+            parts[0].data.items.length !== counts.saved ||
+            monthlyPublicationHash(moment.summary, parts[0].data.items) !== counts.publicationHash
           )
             return null;
         }

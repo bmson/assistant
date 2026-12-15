@@ -629,6 +629,19 @@ describe('monthly and weekly renewals through the scheduler', () => {
             const notice = store.doc('messages', january.id);
             await notice.update({
               parts: originalParts.map((part) =>
+                part?.type === 'data-renewal-digest'
+                  ? { ...part, data: { ...part.data, items: [...part.data.items].reverse() } }
+                  : part,
+              ),
+            });
+            try {
+              expect(await monthlyActivity()).toBeNull();
+            } finally {
+              await notice.update({ parts: originalParts });
+            }
+            expect(await monthlyActivity()).toEqual(januaryCounts);
+            await notice.update({
+              parts: originalParts.map((part) =>
                 part?.type === 'data-card' && part.data?.id === neighbor.cardId
                   ? { ...part, data: { ...part.data, id: firstTarget.cardId } }
                   : part,

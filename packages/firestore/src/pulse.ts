@@ -72,6 +72,7 @@ import {
   readFirestoreHouseholdCalendarInTransaction,
 } from './google-calendar-connections.js';
 import { firestoreLeaveTripAuthority, readFirestoreLeaveTrip } from './leave-trips.js';
+import { monthlyPublicationHash } from './monthly-renewal-activity.js';
 import { prepareMonthlyRenewalRatings } from './monthly-renewal-ratings.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
@@ -804,6 +805,7 @@ export class FirestorePulseRepository implements PulseRepository {
             occurrenceId: string;
             produced: number;
             current: number;
+            publicationHash: string | null;
           }
         | undefined;
       const recordMonthlyDecision = (
@@ -818,6 +820,7 @@ export class FirestorePulseRepository implements PulseRepository {
             occurrenceId,
             momentKey: input.moment.key,
             messageId: disposition === 'saved' ? messageId : null,
+            publicationHash: disposition === 'saved' ? monthlyDecision.publicationHash : null,
             produced,
             saved: disposition === 'saved' ? current : 0,
             held: {
@@ -894,6 +897,10 @@ export class FirestorePulseRepository implements PulseRepository {
                 occurrenceId: execution.occurrenceId,
                 produced,
                 current: batch.status === 'ready' ? batch.items.length : 0,
+                publicationHash:
+                  batch.status === 'ready'
+                    ? monthlyPublicationHash(batch.summary, batch.notice.extraParts[0]?.data.items)
+                    : null,
               };
             if (batch.status === 'ready') {
               monthlyRatings = prepareMonthlyRenewalRatings(

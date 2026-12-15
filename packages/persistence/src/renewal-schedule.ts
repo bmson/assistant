@@ -21,6 +21,10 @@ export const monthlyRenewalActivityEvidence = z
     occurrenceId: z.string().min(1).max(256),
     momentKey: z.string().regex(/^renewal:digest:[0-9]{4}-(?:0[1-9]|1[0-2])$/u),
     messageId: z.string().uuid().nullable(),
+    publicationHash: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/u)
+      .nullable(),
     produced: dispositionCount.positive(),
     saved: dispositionCount,
     held: z.strictObject({
@@ -31,9 +35,10 @@ export const monthlyRenewalActivityEvidence = z
     }),
   })
   .refine(
-    ({ produced, saved, held, messageId }) =>
+    ({ produced, saved, held, messageId, publicationHash }) =>
       saved + held.sourceChanged + held.permission + held.dailyCap + held.minGap === produced &&
-      saved > 0 === (messageId !== null),
+      saved > 0 === (messageId !== null) &&
+      (messageId !== null) === (publicationHash !== null),
   );
 
 export function monthlyRenewalTaskDueAt(task: Records['tasks']) {
