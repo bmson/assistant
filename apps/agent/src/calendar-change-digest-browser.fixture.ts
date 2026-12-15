@@ -15,10 +15,7 @@ import {
 
 export async function withDigestBrowser(
   input: {
-    driver: 'postgres' | 'firestore';
-    databaseUrl?: string;
-    token?: string;
-    installationId?: string;
+    installationId: string;
     ownerId: string;
     ownerEmail: string;
     assistantEmail: string;
@@ -52,8 +49,8 @@ export async function withDigestBrowser(
   const authSecret = randomBytes(32).toString('base64url');
   const env = basic5IsolatedWebEnvironment({
     source: process.env,
-    databaseUrl: input.databaseUrl ?? '',
-    targetToken: input.token ?? '',
+    databaseUrl: '',
+    targetToken: '',
     ownerEmail: input.ownerEmail,
     ownerName: 'Fixture Owner',
     authSecret,
@@ -70,23 +67,19 @@ export async function withDigestBrowser(
       HOSTNAME: '127.0.0.1',
       PORT: String(port),
       ASSISTANT_EMAIL: input.assistantEmail,
-      PERSISTENCE_DRIVER: input.driver,
+      PERSISTENCE_DRIVER: 'firestore',
       CALENDAR_CHANGE_DIGEST_PREVIEW_ENABLED: String(input.enabled),
-      ...(input.driver === 'firestore'
-        ? {
-            FIRESTORE_EMULATOR_HOST: process.env.FIRESTORE_EMULATOR_HOST,
-            FIRESTORE_AGENT_ID: input.ownerId,
-            ASSISTANT_WORKSPACE_ID: input.installationId,
-            GCP_PROJECT: 'demo-assistant-test',
-            FIRESTORE_DATABASE_ID: '(default)',
-            FIRESTORE_EMBEDDING_SPACE: JSON.stringify({
-              provider: 'synthetic',
-              model: 'digest',
-              dimensions: 1536,
-              revision: '1',
-            }),
-          }
-        : {}),
+      FIRESTORE_EMULATOR_HOST: process.env.FIRESTORE_EMULATOR_HOST,
+      FIRESTORE_AGENT_ID: input.ownerId,
+      ASSISTANT_WORKSPACE_ID: input.installationId,
+      GCP_PROJECT: 'demo-assistant-test',
+      FIRESTORE_DATABASE_ID: '(default)',
+      FIRESTORE_EMBEDDING_SPACE: JSON.stringify({
+        provider: 'synthetic',
+        model: 'digest',
+        dimensions: 1536,
+        revision: '1',
+      }),
     },
   });
   let log = '';

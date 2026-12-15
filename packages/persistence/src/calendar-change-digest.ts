@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { MOMENT_HORIZON_HOURS } from './moment-framework.js';
+import { horizonUrgency, MOMENT_HORIZON_HOURS, scoreEligibleMoment } from './moment-framework.js';
 
 /** D2 tracks occurrences independently of the interrupt ledger. Only the calendar
  * adapter can establish that an observation belongs to a currently permitted source. */
@@ -249,6 +249,29 @@ export function currentMorningCalendarChanges(digest: CalendarDigestRead, at: Da
     const first = Math.min(before, after);
     const next = first >= +at ? first : Math.max(before, after);
     return [{ key, startsAt: new Date(next).toISOString(), change }];
+  });
+}
+
+/**
+ * Notifications shows the full authorized group in detection order. Eligibility uses
+ * the same revision and remaining slot as the two delivery paths, without their caps.
+ * A second rendering is a read, never a new delivery or a change to the baseline.
+ */
+export function groupedCalendarChanges(digest: CalendarDigestRead, at: Date) {
+  const observedAt = digest.observedAt;
+  if (observedAt === undefined || !Number.isFinite(observedAt)) return [];
+  const seen = new Set<string>();
+  return currentMorningCalendarChanges(digest, at).flatMap(({ change, key, startsAt }) => {
+    const score = scoreEligibleMoment('change-digest', {
+      urgency: horizonUrgency(new Date(startsAt), at, 'digest'),
+      confidence: change.detectedAt <= observedAt ? 1 : 0,
+      novelty: seen.has(key) ? 0 : 1,
+      // The current owner selection is already required by the shared reader.
+      preference: 1,
+    });
+    if (score <= 0) return [];
+    seen.add(key);
+    return [change];
   });
 }
 

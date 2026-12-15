@@ -12,7 +12,7 @@ An incomplete window or absent event establishes no cancellation. The reader fol
 
 The ranked Morning Stack on Firestore uses the next upcoming time affected by a verified move. Once the original time passes, a replacement more than 24 hours away can enter the Stack if the matching Pulse notice has not already been saved. The change keeps its source revision and original before-and-after details.
 
-Run the following from an isolated checkout with a disposable PostgreSQL target and a loopback Firestore emulator. The standalone browser check uses a synthetic owner session and the same web artifact layout as the container.
+Run the following from an isolated checkout with a disposable PostgreSQL target and a loopback Firestore emulator. Both repositories must reopen the saved group and clear it after withdrawal. The standalone web application uses Firestore for Chat. Its browser check uses a synthetic owner session and the same web artifact layout as the container. The grouped view preserves detection order and shows each authorized revision once after observation, including either affected slot at the inclusive 14-day boundary.
 
 ```sh
 pnpm --filter @assistant/web build

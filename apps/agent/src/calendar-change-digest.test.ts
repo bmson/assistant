@@ -34,6 +34,7 @@ import {
   calendarDigestPulseKeys,
   currentMorningCalendarChanges,
   type GoogleCalendarConnectionState,
+  groupedCalendarChanges,
   type PulseNoticeInput,
   type Records,
   upcomingMorningCalendarChanges,
@@ -535,6 +536,15 @@ describe('D2 through the normal schedule and code job', () => {
           ).toBeLessThanOrEqual(20 * minute);
           expect(notifyOwner).not.toHaveBeenCalled();
 
+          if (!readback) throw new Error('Missing observed digest');
+          const detected = initial + 12 * minute;
+          expect(groupedCalendarChanges(readback, new Date(detected - 1))).toEqual([]);
+          expect(groupedCalendarChanges(readback, new Date(detected))).toEqual(
+            readback.state.changes,
+          );
+          expect(groupedCalendarChanges(readback, new Date(detected + 1))).toEqual(
+            readback.state.changes,
+          );
           const occurrence = readback?.state.changes[0]?.occurrence;
           expect(occurrence?.occurrenceId).toBe(
             baseline?.state.baseline.find((row) => row.providerEventId === 'practice')
@@ -677,12 +687,15 @@ describe('D2 through the normal schedule and code job', () => {
               }),
             ).toBe(false);
           };
-          if (process.env.D2_LOCAL_CHROMIUM) {
+          // Both repositories must reopen the saved group. The installed chat
+          // application now serves Firestore installations exclusively.
+          const reopened = await read(id);
+          if (!reopened) throw new Error('Missing reopened Calendar digest');
+          expect(groupedCalendarChanges(reopened, new Date())).toEqual(readback.state.changes);
+          if (process.env.D2_LOCAL_CHROMIUM && driver === 'firestore') {
+            if (!store) throw new Error('Missing browser installation');
             const browser = {
-              driver,
-              databaseUrl: isolated?.databaseUrl,
-              token: isolated?.token,
-              installationId: store?.installationId,
+              installationId: store.installationId,
               ownerId: id,
               ownerEmail: owner.email,
               assistantEmail: seededOwner?.email ?? owner.email,
@@ -707,6 +720,9 @@ describe('D2 through the normal schedule and code job', () => {
               expect(await after.getByText(/South Field|North Field/).count()).toBe(0);
             });
           } else await withdraw();
+          const afterWithdrawal = await read(id);
+          if (!afterWithdrawal) throw new Error('Missing withdrawn selection');
+          expect(groupedCalendarChanges(afterWithdrawal, new Date())).toEqual([]);
           const withdrawn = await ask();
           expect(withdrawn.reply).toContain('saved change history is unavailable');
           expect(withdrawn.reply).not.toMatch(/Practice|South Field|North Field/);
