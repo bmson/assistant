@@ -2507,8 +2507,7 @@ describe('frozen proactive replay', () => {
             );
           }
 
-          // A single source can survive in the briefing summary while its
-          // action card falls below the morning stack's seven visible slots.
+          // The seven ranked cards do not limit feedback in Other deliveries today.
           const overflowMail = await admitDeliveryMail(
             {
               ...deliveryMail.original,
@@ -2518,6 +2517,21 @@ describe('frozen proactive replay', () => {
             },
             'briefing-delivery-overflow',
           );
+          const overflowIds = [`delivery-today:${overflowMail.channelMessageId}`];
+          if (store) {
+            for (let index = 1; index <= 7; index++) {
+              const sibling = await admitDeliveryMail(
+                {
+                  ...deliveryMail.original,
+                  date: '2026-12-16',
+                  receivedAt: `2026-12-16T15:0${index}:00.000Z`,
+                  body: `Store delivery SYN-OVERFLOW-${index} is scheduled for 2026-12-16.`,
+                },
+                `briefing-delivery-overflow-${index}`,
+              );
+              overflowIds.push(`delivery-today:${sibling.channelMessageId}`);
+            }
+          }
           clock = new Date('2026-12-16T15:45:00.000Z');
           const overflowOccurrences = await runScheduleBatch(scheduler, owner.timezone, {
             now: clock,
@@ -2578,9 +2592,7 @@ describe('frozen proactive replay', () => {
               };
             };
             const verified = await report();
-            await checkShipmentReporting(reportingStore, agentId, clock, publicationId, [
-              overflowCardId,
-            ]);
+            await checkShipmentReporting(reportingStore, agentId, clock, publicationId, overflowIds);
             expect(verified.claims.filter(({ hasSavedNotice }) => hasSavedNotice)).toEqual([
               { kind: 'delivery-today', momentKey: overflowCardId, hasSavedNotice: true },
             ]);
@@ -2636,7 +2648,7 @@ describe('frozen proactive replay', () => {
                 expect.objectContaining({
                   data: expect.objectContaining({
                     kind: 'briefing',
-                    morningSourceRatingIds: expect.arrayContaining([overflowCardId]),
+                    morningSourceRatingIds: expect.arrayContaining(overflowIds),
                   }),
                 }),
               ]),
