@@ -86,4 +86,73 @@ final class DerivedHealthWithdrawalTests: XCTestCase {
         try test(DerivedHealthWithdrawals(directory: root))
     }
 }
+
+final class DerivedHealthSuggestionTests: XCTestCase {
+    // Midnight in the enrolled owner zone (America/Los_Angeles).
+    private let wireDeadline = "2026-12-12T08:00:00.000Z"
+    private let deadline = Date(timeIntervalSince1970: 1_797_062_400)
+
+    func testVerifiedSuggestionExpiresAtServerDeadline() throws {
+        let previous = try read()
+        let fresh = try read(suggestion: true, expiresAt: wireDeadline)
+        let before = deadline.addingTimeInterval(-0.001)
+        let advice = try XCTUnwrap(DerivedHealthSuggestion.verified(in: fresh, matching: previous, now: before))
+
+        XCTAssertEqual(advice, .lighterDay(until: deadline))
+        XCTAssertTrue(advice.isCurrent(at: before))
+        XCTAssertFalse(advice.isCurrent(at: deadline))
+        XCTAssertFalse(advice.isCurrent(at: deadline.addingTimeInterval(1)))
+        XCTAssertNil(DerivedHealthSuggestion.verified(in: fresh, matching: previous, now: deadline))
+    }
+
+    func testReadWithoutVerifiedDeadlineCannotShowPositiveSuggestion() throws {
+        let previous = try read()
+        let before = deadline.addingTimeInterval(-1)
+
+        for expiresAt in [nil, "", "invalid"] as [String?] {
+            let fresh = try read(suggestion: true, expiresAt: expiresAt)
+            XCTAssertNil(DerivedHealthSuggestion.verified(in: fresh, matching: previous, now: before))
+        }
+        for value in [nil, false] as [Bool?] {
+            let fresh = try read(suggestion: value, expiresAt: wireDeadline)
+            XCTAssertEqual(DerivedHealthSuggestion.verified(in: fresh, matching: previous, now: before), .unavailable)
+        }
+    }
+
+    func testChangedAuthorityOrWithdrawnConsentCannotShowSuggestion() throws {
+        let previous = try read()
+        let before = deadline.addingTimeInterval(-1)
+
+        for (field, replacement) in [
+            ("ownerId", "other-fictional-owner"),
+            ("scope", "other-fictional-scope"),
+            ("timeZone", "Pacific/Auckland"),
+            ("revision", "other-fictional-revision"),
+        ] {
+            let fresh = try read(suggestion: true, expiresAt: wireDeadline, changedIdentity: [field: replacement])
+            XCTAssertNil(DerivedHealthSuggestion.verified(in: fresh, matching: previous, now: before), field)
+        }
+        for (enabled, briefingEnabled) in [(false, true), (true, false)] {
+            let fresh = try read(suggestion: true, expiresAt: wireDeadline,
+                                 enabled: enabled, briefingEnabled: briefingEnabled)
+            XCTAssertNil(DerivedHealthSuggestion.verified(in: fresh, matching: previous, now: before))
+        }
+    }
+
+    private func read(suggestion: Bool? = nil, expiresAt: String? = nil, enabled: Bool = true,
+                      briefingEnabled: Bool = true, changedIdentity: [String: String] = [:]) throws -> DerivedHealthRead {
+        var fields: [String: Any] = [
+            "ownerId": "fictional-owner",
+            "scope": "fictional-scope",
+            "timeZone": "America/Los_Angeles",
+            "revision": "fictional-revision",
+            "kinds": [["kind": "sleepWake", "enabled": enabled, "briefingEnabled": briefingEnabled]],
+        ]
+        if let suggestion { fields["suggestLighterDay"] = suggestion }
+        if let expiresAt { fields["suggestionExpiresAt"] = expiresAt }
+        for (field, replacement) in changedIdentity { fields[field] = replacement }
+        let data = try JSONSerialization.data(withJSONObject: fields)
+        return try JSONDecoder().decode(DerivedHealthRead.self, from: data)
+    }
+}
 #endif
