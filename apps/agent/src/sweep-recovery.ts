@@ -23,6 +23,7 @@ import {
   calendarRecoveryHash,
   catchUpCandidateWitness,
   catchUpDigestLimit,
+  catchUpNoAdditionalMail,
   emailIngestReadable,
   type PulseRepository,
   parseCalendarRecovery,
@@ -236,11 +237,7 @@ function composeSweepRecovery(
     ...(lines.length || !calendarLines.length
       ? ['From the authenticated mail available for that period:']
       : []),
-    ...(lines.length
-      ? lines
-      : calendarLines.length
-        ? []
-        : ['I found no additional booking changes or important mail in the records I checked.']),
+    ...(lines.length ? lines : calendarLines.length ? [] : [catchUpNoAdditionalMail]),
   ].join('\n');
   return { text, recoveryMailKeys, counts };
 }
@@ -343,7 +340,7 @@ async function publishRecovery(
             },
           },
           recoveryNoModelDispatchWitness('sweep-recovery', key),
-          ...(recordCounts && counts.saved ? [catchUpCandidateWitness(key, now, counts)] : []),
+          ...(recordCounts && counts.candidates ? [catchUpCandidateWitness(key, now, counts)] : []),
         ],
       },
     });

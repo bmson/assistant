@@ -945,7 +945,20 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect(await report()).toMatchObject({ weeklyOnCallCandidates: null });
           await receipt.ref.update({ messageId: saved.id });
           const doc = store.doc('messages', saved.id);
-          const parts = (await doc.get()).get('parts') as {
+          const original = (await doc.get()).data();
+          if (!original) throw new Error('Missing saved weekly review');
+          const copyId = randomUUID();
+          const copy = store.doc('messages', copyId);
+          await copy.create({ ...original, id: copyId });
+          try {
+            expect((await report()).weeklyOnCallCandidates).toBeNull();
+            await copy.update({ hiddenAt: f.clock() });
+            expect((await report()).weeklyOnCallCandidates).toEqual(counts);
+          } finally {
+            await copy.delete();
+          }
+          expect((await report()).weeklyOnCallCandidates).toEqual(counts);
+          const parts = original.parts as {
             type: string;
             data?: Record<string, unknown>;
           }[];
