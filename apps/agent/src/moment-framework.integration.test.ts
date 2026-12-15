@@ -18,6 +18,7 @@ import {
   googleCalendarConnections,
   googleHouseholdCalendarChoices,
   messages,
+  postgresSavedPulseDeliveryClaims,
   proactiveMoments,
   schedules,
 } from '@assistant/db';
@@ -27,6 +28,7 @@ import {
   FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
   FirestoreSettingsRepository,
+  firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
   awarenessTaskSchedule,
@@ -389,13 +391,43 @@ describe('D1 moment framework', () => {
           });
           expect(await pulseCardRating(chat, ratings, ratingTarget)).toEqual(result);
           expect(await pulseCardRating(chat, ratings, ratingTarget, savedVote)).toEqual(result);
+          const readDeliveries = store
+            ? firestoreSavedPulseDeliveryClaims(store)
+            : postgresSavedPulseDeliveryClaims(db);
+          const conflictClaims = async () =>
+            (await readDeliveries(agentId, new Date(+now + 1))).filter(
+              ({ momentKey }) => momentKey === key,
+            );
+          const conflictClaim = { kind: 'conflict-proposal', momentKey: key, hasSavedNotice: true };
+          expect(await conflictClaims()).toEqual([conflictClaim]);
+          // A same-time copy in the very same owner's chat cannot replace the saved notice.
+          const copyId = randomUUID();
+          if (store) {
+            const original = (await store.doc('messages', target.messageId).get()).data();
+            if (!original) throw new Error('Missing conflict notice');
+            await store
+              .doc('messages', copyId)
+              .create({ ...original, id: copyId, channelMessageId: null });
+          } else {
+            const [original] = await db
+              .select()
+              .from(messages)
+              .where(eq(messages.id, target.messageId));
+            if (!original) throw new Error('Missing conflict notice');
+            await db.insert(messages).values({ ...original, id: copyId, channelMessageId: null });
+          }
+          expect(await conflictClaims()).toEqual([conflictClaim]);
           expect(
             await chat.setMessageHidden(agentId, target.conversationId, target.messageId, true),
           ).toBe(true);
+          expect(await conflictClaims()).toEqual([{ ...conflictClaim, hasSavedNotice: false }]);
           expect(await pulseCardRating(chat, ratings, ratingTarget)).toBeNull();
           expect(
             await chat.setMessageHidden(agentId, target.conversationId, target.messageId, false),
           ).toBe(true);
+          expect(await conflictClaims()).toEqual([conflictClaim]);
+          if (store) await store.doc('messages', copyId).delete();
+          else await db.delete(messages).where(eq(messages.id, copyId));
           for (const privateDetail of [
             'Private appointment',
             'Fictional orientation',
