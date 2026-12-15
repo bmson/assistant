@@ -709,6 +709,26 @@ describe.each([
         });
         expect(await pulseCardRating(chat, ratings, ratingTarget)).toEqual(feedback);
         expect(await pulseCardRating(chat, ratings, ratingTarget, choice)).toEqual(feedback);
+        expect(
+          await pulseCardRating(chat, ratings, ratingTarget, {
+            operationId: randomUUID(),
+            expectedRevision: 1,
+            verdict: 'useful',
+          }),
+        ).toEqual({
+          receipt: { revision: 2, verdict: 'useful' },
+          feedback: feedback?.feedback,
+          conflict: false,
+        });
+        const revisit = { ...vote, operationId: randomUUID(), expectedRevision: 2 };
+        const revised = await pulseCardRating(chat, ratings, ratingTarget, revisit);
+        expect(revised).toEqual({
+          receipt: { revision: 3, verdict: 'not_useful' },
+          feedback: feedback?.feedback,
+          conflict: false,
+        });
+        expect(await pulseCardRating(chat, ratings, ratingTarget, revisit)).toEqual(revised);
+        expect(await pulseCardRating(chat, ratings, ratingTarget)).toEqual(revised);
         expect(await trip(trips, agentId)).toMatchObject({
           status: 'published',
           outcome: 'push-held',
