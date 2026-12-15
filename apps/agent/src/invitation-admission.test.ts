@@ -560,7 +560,7 @@ describe('C2 invitation mail admission', () => {
             const thread = 'later-owner-reply';
             const root = inviteMail(
               thread,
-              base(ref) + '\nThe event starts at 2:30 PM at Orchard Gardens.',
+              `${base(ref)}\nThe event starts at 2:30 PM at Orchard Gardens.`,
               monday,
             );
             const rootSource = await admitMail(root);
@@ -581,13 +581,13 @@ describe('C2 invitation mail admission', () => {
               `RSVP for ${ref}: accepted.\nI will take both children.\n> Original invitation.`,
               tuesday,
             );
-            const readThread = constructThreadRead();
             const unrelated = response(
               thread,
               '<unrelated@example.test>',
               'RSVP for another-47: declined.',
               new Date(tuesday.getTime() + 5000),
             );
+            const readThread = constructThreadRead();
             const sync = persistence.emailSync;
             if (!sync) throw new Error('Missing mail sync repository');
             await sync.withLock((lease) => sync.raiseBaseline(owner.email, 91n, lease));
@@ -698,6 +698,23 @@ describe('C2 invitation mail admission', () => {
             expect(await constructThreadRead()(thread, thursday)).toMatchObject({
               invitationResponse: { acceptedEvent: event },
             });
+            const original = fixtureMail.get(root.id);
+            if (!original) throw new Error('Missing admitted invitation');
+            fixtureMail.set(root.id, {
+              ...original,
+              body: `${original.body}\nStarts at 4:00 PM at Field House.`,
+            });
+            expect(await readThread(thread, thursday)).not.toHaveProperty(
+              'invitationResponse.acceptedEvent.timeAndPlace',
+            );
+            fixtureMail.set(root.id, {
+              ...original,
+              body: original.body.replace('garden day', 'other event'),
+            });
+            expect(await readThread(thread, thursday)).not.toHaveProperty(
+              'invitationResponse.acceptedEvent',
+            );
+            fixtureMail.set(root.id, original);
             await exerciseApprovedInvitation({ event, agentId, db, store, persistence });
             const declined = response(
               thread,
@@ -705,7 +722,9 @@ describe('C2 invitation mail admission', () => {
               `RSVP for ${ref}: declined.\n> Original invitation.`,
               new Date(wednesday.getTime() + 5000),
             );
-            expect(await reopened(thread, thursday)).toMatchObject({
+            const afterDecline = await reopened(thread, thursday);
+            expect(afterDecline).not.toHaveProperty('invitationResponse.acceptedEvent');
+            expect(afterDecline).toMatchObject({
               invitationResponse: { organizerSaidAwaiting: true, responseStatus: 'declined' },
             });
             const declinedRow = await readInvitation(ref, thursday);

@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { extractOwnerIntent } from '@assistant/core/workflow/owner-intent';
 import { type Db, tasks } from '@assistant/db';
-import type {
-  ExecutionPersistence,
-  InvitationResponseReadback,
-  Records,
+import {
+  type ExecutionPersistence,
+  type InvitationResponseReadback,
+  newTaskRecord,
 } from '@assistant/persistence';
 import { ToolDispatcher } from '@assistant/tools/dispatcher';
 import { GoogleClient, registerAccountAwareCalendarTools } from '@assistant/tools/modules/google';
@@ -29,29 +29,21 @@ export async function exerciseApprovedInvitation({
 }) {
   const text =
     'Add the garden day at Orchard Gardens to my personal primary Calendar on December 12, 2026, from 2:30 to 4 PM Pacific. No guests.';
-  const input = {
-    agentId,
-    type: 'adhoc' as const,
-    trust: 'owner' as const,
-    status: 'running' as const,
+  const task = {
+    ...newTaskRecord(
+      { agentId, type: 'adhoc', trust: 'owner', trigger: { text } },
+      randomUUID(),
+      new Date(),
+    ),
+    status: 'running',
   };
-  const task = store
-    ? ({
-        ...input,
-        id: randomUUID(),
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        queueGeneration: 0,
-        stepCount: 0,
-      } as Records['tasks'])
-    : (await db.insert(tasks).values(input).returning())[0];
-  if (!task) throw new Error('Missing owner task');
   if (store) await store.doc('tasks', task.id).set(task);
+  else await db.insert(tasks).values(task);
   const ctx = {
     db,
     agentId,
     taskId: task.id,
-    trust: input.trust,
+    trust: 'owner' as const,
     tainted: false,
     ownerIntent: extractOwnerIntent({ trust: 'owner', text }),
     directOwnerChatText: text,
@@ -71,7 +63,7 @@ export async function exerciseApprovedInvitation({
     value: async (url: string, init?: RequestInit) => {
       if (url.endsWith('/calendarList/primary'))
         return { id: calendarId, summary: 'Personal', accessRole: 'owner' };
-      if (!url.includes('/calendars/' + encodeURIComponent(calendarId) + '/events'))
+      if (!url.includes(`/calendars/${encodeURIComponent(calendarId)}/events`))
         throw Error('Unexpected calendar');
       if (init?.method === 'POST') {
         writes++;
@@ -80,7 +72,7 @@ export async function exerciseApprovedInvitation({
           status: 'confirmed',
           htmlLink: 'https://calendar.google.com/calendar/event?eid=fake',
         };
-      } else if (!saved || !url.endsWith('/' + saved.id)) throw Error('Unknown event');
+      } else if (!saved || !url.endsWith(`/${saved.id}`)) throw Error('Unknown event');
       return structuredClone(saved);
     },
   });
@@ -123,8 +115,8 @@ export async function exerciseApprovedInvitation({
       calendarId: 'primary',
       summary: event.title,
       location: event.timeAndPlace?.place,
-      start: event.eventDate + 'T14:30:00-08:00',
-      end: event.eventDate + 'T16:00:00-08:00',
+      start: `${event.eventDate}T14:30:00-08:00`,
+      end: `${event.eventDate}T16:00:00-08:00`,
       attendees: [],
     },
     provenance: { plannerVersion: 1, promptVersion: 1, model: 'synthetic/test' },
