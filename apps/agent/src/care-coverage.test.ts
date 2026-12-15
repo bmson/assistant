@@ -2256,16 +2256,24 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 return publications.find((item) => item.messageId === message.id)?.cardKeys;
               };
               const asOf = new Date(+sunday + 1);
-              const costs = proactivePublishingCostsView(
-                await firestoreSavedPulseDeliveryClaims(actualStore)(ownerId, asOf),
-                await firestoreBriefingCostPublications(actualStore)(ownerId, asOf),
+              const publications = await firestoreBriefingCostPublications(actualStore)(
+                ownerId,
+                asOf,
               );
-              expect(costs.byKind).toContainEqual({
-                label: 'School break coverage',
-                saved: gapSaved,
-                shared: gapSaved,
-                unknown: 0,
-              });
+              // Costs uses scheduled rows directly. Activity combines them with delivery claims.
+              for (const deliveryClaims of [
+                [],
+                await firestoreSavedPulseDeliveryClaims(actualStore)(ownerId, asOf),
+              ]) {
+                expect(
+                  proactivePublishingCostsView(deliveryClaims, publications).byKind,
+                ).toContainEqual({
+                  label: 'School break coverage',
+                  saved: gapSaved,
+                  shared: gapSaved,
+                  unknown: 0,
+                });
+              }
               expect(await costKeys()).toEqual(expect.arrayContaining(ids));
               const gapId = ids.find((id) => schoolCareRatingKind(id) === 'break-coverage');
               if (!gapId) throw new Error('Missing saved care gap');
@@ -2369,16 +2377,21 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               ];
               expect(await closureClaims()).toEqual(expected);
               expect(await closureClaims(randomUUID())).toEqual([]);
-              const costs = proactivePublishingCostsView(
-                await claims(ownerId, asOf),
-                await firestoreBriefingCostPublications(actualStore)(ownerId, asOf),
+              const publications = await firestoreBriefingCostPublications(actualStore)(
+                ownerId,
+                asOf,
               );
-              expect(costs.byKind).toContainEqual({
-                label: 'School closure leads',
-                saved: 1,
-                shared: 1,
-                unknown: 0,
-              });
+              // Costs uses scheduled rows directly. Activity combines them with delivery claims.
+              for (const deliveryClaims of [[], await claims(ownerId, asOf)]) {
+                expect(
+                  proactivePublishingCostsView(deliveryClaims, publications).byKind,
+                ).toContainEqual({
+                  label: 'School closure leads',
+                  saved: 1,
+                  shared: 1,
+                  unknown: 0,
+                });
+              }
               expect((await savedPulseDeliveriesView(claims, ownerId, asOf)).byKind).toContainEqual(
                 {
                   label: 'School closure leads',
