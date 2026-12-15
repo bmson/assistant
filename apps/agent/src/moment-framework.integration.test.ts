@@ -402,9 +402,11 @@ describe('D1 moment framework', () => {
           expect(await conflictClaims()).toEqual([conflictClaim]);
           // A same-time copy in the very same owner's chat cannot replace the saved notice.
           const copyId = randomUUID();
+          let originalParts: unknown;
           if (store) {
             const original = (await store.doc('messages', target.messageId).get()).data();
             if (!original) throw new Error('Missing conflict notice');
+            originalParts = original.parts;
             await store
               .doc('messages', copyId)
               .create({ ...original, id: copyId, channelMessageId: null });
@@ -414,8 +416,26 @@ describe('D1 moment framework', () => {
               .from(messages)
               .where(eq(messages.id, target.messageId));
             if (!original) throw new Error('Missing conflict notice');
+            originalParts = original.parts;
             await db.insert(messages).values({ ...original, id: copyId, channelMessageId: null });
           }
+          expect(await conflictClaims()).toEqual([conflictClaim]);
+          // Before voting shipped, the same original card was saved without a rating marker.
+          if (!Array.isArray(originalParts)) throw new Error('Missing conflict parts');
+          const replaceParts = async (parts: unknown[]) => {
+            if (store) await store.doc('messages', target.messageId).update({ parts });
+            else await db.update(messages).set({ parts }).where(eq(messages.id, target.messageId));
+          };
+          const legacyParts = structuredClone(originalParts);
+          const conflict = legacyParts.find(
+            (part) => part?.type === 'data-card' && part.data?.id === key,
+          );
+          expect(conflict.data.pulseRatingAvailable).toBe(true);
+          delete conflict.data.pulseRatingAvailable;
+          await replaceParts([...legacyParts, conflict]);
+          expect(await conflictClaims()).toEqual([{ ...conflictClaim, hasSavedNotice: false }]);
+          await replaceParts(legacyParts);
+          expect(await pulseCardRating(chat, ratings, ratingTarget)).toBeNull();
           expect(await conflictClaims()).toEqual([conflictClaim]);
           expect(
             await chat.setMessageHidden(agentId, target.conversationId, target.messageId, true),
@@ -426,6 +446,8 @@ describe('D1 moment framework', () => {
             await chat.setMessageHidden(agentId, target.conversationId, target.messageId, false),
           ).toBe(true);
           expect(await conflictClaims()).toEqual([conflictClaim]);
+          await replaceParts(originalParts);
+          expect(await pulseCardRating(chat, ratings, ratingTarget)).toEqual(result);
           if (store) await store.doc('messages', copyId).delete();
           else await db.delete(messages).where(eq(messages.id, copyId));
           for (const privateDetail of [
