@@ -24,6 +24,7 @@ import {
   type BriefingWatchdogRecord,
   briefingCursorName,
   DAILY_BRIEFING,
+  embeddingModelId,
   GOOGLE_CALENDAR_READ_SCOPE,
   leaveTripMomentKey,
   type Records,
@@ -163,6 +164,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
           await db.update(schedules).set({ enabled: false });
         } else {
           await seedBudget(store());
+          await store()
+            .doc('modelRoles', 'embed')
+            .set({ role: 'embed', primaryModel: embeddingModelId(space) });
           await store()
             .doc('agents', id)
             .set(
