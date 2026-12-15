@@ -37,7 +37,7 @@ import {
   FirestorePulseRepository,
   FirestoreSettingsRepository,
   firestoreSavedPulseDeliveryClaims,
-  readFirestorePulseActivity,
+  readFirestoreLeaveTripActivity,
 } from '@assistant/firestore';
 import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
 import {
@@ -1329,7 +1329,7 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         );
       const activity = async (ownedBy = agentId) =>
         pulseCandidateActivityView(
-          await readFirestorePulseActivity(store, ownedBy, new Date(Date.now() + 1)),
+          await readFirestoreLeaveTripActivity(store, ownedBy, new Date(Date.now() + 1)),
         );
       const counts = { label: 'Leave-by alerts', invalid: 0, unresolved: 0 };
       const capHold = { label: 'Daily Pulse limit', count: 1 };
@@ -1350,14 +1350,18 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       expect(await wake()).toBe('idle');
       expect(await activity()).toEqual([{ ...counts, produced: 1, held: [capHold] }]);
       expect((await state.readNotices()).messages).toEqual([]);
-      const firstHold = await readFirestorePulseActivity(store, agentId, new Date(Date.now() + 1));
+      const firstHold = await readFirestoreLeaveTripActivity(
+        store,
+        agentId,
+        new Date(Date.now() + 1),
+      );
 
       vi.setSystemTime(new Date('2026-12-02T20:28:15Z'));
       await setup();
       expect(await wake()).toBe('daily-cap');
-      expect(await readFirestorePulseActivity(store, agentId, new Date(Date.now() + 1))).toEqual(
-        firstHold,
-      );
+      expect(
+        await readFirestoreLeaveTripActivity(store, agentId, new Date(Date.now() + 1)),
+      ).toEqual(firstHold);
 
       vi.setSystemTime(new Date('2026-12-02T20:28:30Z'));
       expect(await state.settings.updateDailyAlertCap(agentId, 6)).toBe(true);

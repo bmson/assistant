@@ -230,6 +230,8 @@ Activity and Costs show how many saved scheduled cards of each kind came from a 
 
 For a saved Sunday Reconnect batch, Activity shows zero model cost only when the current owner can still see the suggestions and the completed schedule, original batch proof and model ledger agree. Earlier processing is separate. Missing, historical or inconsistent cost evidence leaves the amount unavailable without changing the recorded suggestion counts.
 
+Activity includes independently checked leave-by alerts in Firestore Pulse candidates. It counts each confirmed route decision once across retries, with a saved notice taking precedence over a hold for disabled alerts, daily limits or minimum spacing. A separate, bounded record stores only opaque keys, outcomes, timing and the privacy generation. Incomplete evidence makes these counts unavailable without hiding scheduled Pulse results. These decisions do not establish phone receipt.
+
 H3 counts candidates for verified Firestore catch-up digests. Held items include previously reported changes, Calendar matches, repeat mail threads and items beyond the six-item limit. Only the saved attempt contributes. Quiet gaps and digests without valid counts add no candidate evidence.
 
 H3 reports the latest recorded decision for each monthly renewal digest in Firestore. Counts cover previously unseen items checked at publication. Activity separates saved items from holds for changed sources, lost permission, the daily limit, or minimum spacing. Saved totals require a matching message, delivery ledger and ordered item revisions. A saved item does not establish phone delivery or usefulness.

@@ -37,6 +37,7 @@ import {
   firestoreSavedPulseDeliveryClaims,
   firestoreScheduledSuggestionDismissals,
   readFirestoreEveningActivity,
+  readFirestoreLeaveTripActivity,
   readFirestoreMonthlyRenewalActivity,
   readFirestoreMorningStackActivity,
   readFirestorePulseActivity,
@@ -365,6 +366,18 @@ export async function getActivityEveningCandidates(asOf: Date) {
     return eveningCandidateActivityView(
       await readFirestoreEveningActivity(getFirestoreInstallationStore(), id, asOf),
     );
+  } catch {
+    return null;
+  }
+}
+
+// Keep malformed or over-capacity route history local to the leave-by read.
+export async function getActivityLeaveByCandidates(asOf: Date) {
+  try {
+    const { id } = await getAgentIdentity();
+    if (!id) return null;
+    const rows = await readFirestoreLeaveTripActivity(getFirestoreInstallationStore(), id, asOf);
+    return pulseCandidateActivityView(rows);
   } catch {
     return null;
   }

@@ -20,7 +20,11 @@ import {
   proactiveMomentDocumentId,
 } from './store.js';
 
-function readLeaveTripActivity(store: InstallationStore, agentId: string, asOf: Date) {
+export function readFirestoreLeaveTripActivity(
+  store: InstallationStore,
+  agentId: string,
+  asOf: Date,
+) {
   return store.db.runTransaction(
     async (tx): Promise<PulseActivityEvidence[]> => {
       const row = await tx.get(store.doc('leaveTrips', agentId));
@@ -108,7 +112,7 @@ export async function readFirestorePulseActivity(
     .limit(pulseDeliveryReadLimit + 1)
     .get();
   if (rows.size > pulseDeliveryReadLimit) throw new Error('Pulse activity read exceeded its bound');
-  const scheduled = rows.docs.flatMap((doc) => {
+  return rows.docs.flatMap((doc) => {
     const task = decodeRecord<Records['tasks'] & { pulseActivity?: unknown }>(doc.data());
     if (
       !task.id ||
@@ -120,5 +124,4 @@ export async function readFirestorePulseActivity(
       return [];
     return [pulseActivityEvidence.parse(task.pulseActivity)];
   });
-  return [...scheduled, ...(await readLeaveTripActivity(store, agentId, asOf))];
 }
