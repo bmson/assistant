@@ -264,8 +264,8 @@ export async function prepareEveningWeather(
     );
     // Combined reviews rank rain alongside pickups. Only the dedicated selector
     // can attest how many rain occurrences competed for its own seven slots.
-    const { selected, produced } = select
-      ? { selected: select(priorities), produced: undefined }
+    const { selected, overflow } = select
+      ? { selected: select(priorities), overflow: undefined }
       : rankEveningPriorities(priorities);
     const selectedEvidence = eligibleEvidence.filter(({ occurrence }) => selected.has(occurrence));
     const authorized = new Set(selectedEvidence.map(({ occurrence }) => occurrence));
@@ -293,7 +293,7 @@ export async function prepareEveningWeather(
     const occurrences = remaining.map(({ weatherImpact }) => weatherImpact.occurrence);
     const exactStandaloneProjection =
       dedicated &&
-      produced !== undefined &&
+      overflow !== undefined &&
       selectedEvidence.length === selected.size &&
       occurrences.length === selected.size &&
       new Set(occurrences).size === selected.size;
@@ -309,7 +309,7 @@ export async function prepareEveningWeather(
         timeZone: agent.timezone,
         occurrences,
         evidence: selectedEvidence,
-        ...(exactStandaloneProjection ? { standaloneCandidates: produced } : {}),
+        ...(exactStandaloneProjection ? { standaloneOverflow: overflow } : {}),
       },
       text: briefingMarkdown(lead, card.sections),
       extraParts: [{ type: 'data-card', data: card }],

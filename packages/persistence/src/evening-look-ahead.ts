@@ -140,8 +140,8 @@ export interface MorningWeatherFence extends WeatherEvidenceFence {
 export interface EveningWeatherFence extends EveningScheduleFence, WeatherEvidenceFence {
   weatherScheduleId: string;
   weatherCron: string;
-  /** Distinct eligible rain occurrences before the dedicated briefing's section limit. */
-  standaloneCandidates?: number;
+  /** Transient occurrence hashes below the dedicated briefing's limit, for checking prior claims. */
+  standaloneOverflow?: readonly string[];
 }
 
 export interface OutdoorCalendarAuthority {

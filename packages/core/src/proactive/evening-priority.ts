@@ -32,10 +32,10 @@ export function rankEveningPriorities(candidates: readonly EveningPriority[]) {
   const ranked = [...candidates]
     .filter(({ score }) => score > 0)
     .sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
-  const distinct = new Set(ranked.map(({ key }) => key));
+  const distinct = [...new Set(ranked.map(({ key }) => key))];
   return {
-    produced: distinct.size,
-    selected: new Set([...distinct].slice(0, EVENING_OPTIONAL_FINDINGS_LIMIT)),
+    overflow: distinct.slice(EVENING_OPTIONAL_FINDINGS_LIMIT),
+    selected: new Set(distinct.slice(0, EVENING_OPTIONAL_FINDINGS_LIMIT)),
   };
 }
 

@@ -1520,6 +1520,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       'combined weather feedback',
       'standalone weather feedback',
       'standalone priority capacity',
+      ...(driver === 'firestore' ? ['already claimed eighth priority capacity' as const] : []),
       'combined priority capacity',
       'pickup overflow priority capacity',
       'venue removed',
@@ -1537,6 +1538,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const eveningChange = scenario.startsWith('evening ');
       const weatherFeedback = scenario.endsWith('weather feedback');
       const crowded = scenario.endsWith('priority capacity');
+      const priorClaim = scenario === 'already claimed eighth priority capacity';
       const pickupOverflow = scenario === 'pickup overflow priority capacity';
       const combinedCapacity = scenario === 'combined priority capacity' || pickupOverflow;
       const eveningAppend = eveningChange && scenario.endsWith('at append');
@@ -2115,6 +2117,33 @@ for (const driver of ['postgres', 'firestore'] as const) {
             return result;
           });
         }
+        const capacityOccurrence = ({ iCalUID, start, end }: (typeof capacityEvents)[number]) =>
+          createHash('sha256')
+            .update(`ical:${iCalUID}\0bounds:instant:${start.dateTime}\0instant:${end.dateTime}`)
+            .digest('hex');
+        // A prior D5 delivery now ranks below seven new rain alerts. It cannot
+        // compete for a slot again or be reported as a capacity hold.
+        let prior: Records['proactiveMoments'] | undefined;
+        if (priorClaim) {
+          const eighth = capacityEvents[7];
+          if (!state.store || !eighth) throw new Error('Missing eighth rain occurrence');
+          const momentKey = `weather-impact:evening:2026-11-20:${capacityOccurrence(eighth)}`;
+          const ref = state.store.doc(
+            'proactiveMoments',
+            proactiveMomentDocumentId(agentId, momentKey),
+          );
+          prior = {
+            id: ref.id,
+            agentId,
+            kind: 'weather-impact',
+            momentKey,
+            summary: 'Evening weather impact',
+            messageId: `briefing:${randomUUID()}`,
+            pinged: false,
+            deliveredAt: new Date(+evening - HOUR / 4),
+          };
+          await ref.create(encodeRecord(prior));
+        }
         const [eveningRun, dedicatedRun] = await Promise.all([
           executeTask(synthetic, eveningTask),
           replacement ? executeTask(synthetic, dedicatedTask) : null,
@@ -2132,11 +2161,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             0,
             pickupOverflow ? 0 : combinedCapacity ? 5 : 7,
           );
-          const expectedOccurrences = expectedRain.map(({ iCalUID, start, end }) =>
-            createHash('sha256')
-              .update(`ical:${iCalUID}\0bounds:instant:${start.dateTime}\0instant:${end.dateTime}`)
-              .digest('hex'),
-          );
+          const expectedOccurrences = expectedRain.map(capacityOccurrence);
           if (pickupOverflow) expect(submittedWeather).toBeUndefined();
           expect(submittedWeather?.occurrences.toSorted() ?? []).toEqual(
             expectedOccurrences.toSorted(),
@@ -2177,15 +2202,40 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 )
                   .map(({ key }) => key)
                   .sort();
-          const receiptKeys = expectedOccurrences
-            .map((id) => `weather-impact:evening:2026-11-20:${id}`)
-            .sort();
+          const freshKeys = expectedOccurrences.map(
+            (id) => `weather-impact:evening:2026-11-20:${id}`,
+          );
+          const receiptKeys = (prior ? [...freshKeys, prior.momentKey] : freshKeys).sort();
           expect(await readWeatherKeys()).toEqual(receiptKeys);
           expect(await executeTask(synthetic, eveningTask)).toMatchObject({
             outcome: 'not_claimable',
           });
           expect(await state.readFresh(eveningTask, combinedKey)).toEqual(eveningSaved);
           expect(await readWeatherKeys()).toEqual(receiptKeys);
+          if (prior && state.store) {
+            expect(freshKeys).toHaveLength(7);
+            expect(freshKeys).not.toContain(prior.momentKey);
+            const ref = state.store.doc(
+              'proactiveMoments',
+              proactiveMomentDocumentId(agentId, prior.momentKey),
+            );
+            expect(decodeRecord((await ref.get()).data())).toEqual(prior);
+            const expected = {
+              version: 1,
+              recordedAt: evening,
+              targetDay: '2026-11-20',
+              outcome: 'saved',
+              privacyGeneration: null,
+              counts: [
+                { kind: 'weather-impact', produced: 7, sectionLimitHeld: 0, sourceChangedHeld: 0 },
+              ],
+            };
+            const task = await state.store.doc('tasks', eveningTask).get();
+            expect(decodeRecord(task.get('eveningActivity'))).toEqual(expected);
+            expect(
+              await readFirestoreEveningActivity(state.store, agentId, new Date(+evening + 1)),
+            ).toEqual([expected]);
+          }
           if (scenario === 'standalone priority capacity' && state.store) {
             const store = state.store;
             const task = store.doc('tasks', eveningTask);
