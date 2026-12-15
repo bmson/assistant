@@ -61,9 +61,16 @@ export async function readPostgresGiftThankYou(
     .orderBy(desc(memories.createdAt), asc(memories.id))
     .limit(expected ? 1 : giftArrivalNoteLimit)
     .for('share');
+  // Prefer the confirmed arrival closest to expiring. Read order breaks same-day ties.
+  let earliest: { reference: GiftThankYouReference; name: string; timeZone: string } | null = null;
   for (const { note, name } of rows) {
     const reference = readGiftArrivalNote(note, agentId, name, now, owner.timeZone);
-    if (!reference || (expected && !sameGiftThankYou(reference, expected))) continue;
+    if (
+      !reference ||
+      (expected && !sameGiftThankYou(reference, expected)) ||
+      (earliest && reference.arrival >= earliest.reference.arrival)
+    )
+      continue;
     const [forgotten] = await db
       .select({ hash: memoryTombstones.contentHash })
       .from(memoryTombstones)
@@ -81,9 +88,9 @@ export async function readPostgresGiftThankYou(
         : receipts.length
     )
       continue;
-    return { reference, name, timeZone: owner.timeZone };
+    earliest = { reference, name, timeZone: owner.timeZone };
   }
-  return expected ? null : readGiftMail(db, agentId, now, owner.timeZone);
+  return earliest ?? (expected ? null : readGiftMail(db, agentId, now, owner.timeZone));
 }
 
 async function readGiftMail(

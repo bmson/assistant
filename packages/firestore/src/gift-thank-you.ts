@@ -43,6 +43,8 @@ export async function readFirestoreGiftThankYou(
             .limit(giftArrivalNoteLimit),
         )
       ).docs;
+  // Prefer the confirmed arrival closest to expiring. Read order breaks same-day ties.
+  let earliest: { reference: GiftThankYouReference; name: string; timeZone: string } | null = null;
   for (const doc of notes) {
     if (!doc.exists) continue;
     const note = decodeRecord<Records['memories']>(doc.data());
@@ -69,7 +71,12 @@ export async function readFirestoreGiftThankYou(
     )
       continue;
     const reference = readGiftArrivalNote(note, agentId, name, now, timeZone);
-    if (!reference || (expected && !sameGiftThankYou(reference, expected))) continue;
+    if (
+      !reference ||
+      (expected && !sameGiftThankYou(reference, expected)) ||
+      (earliest && reference.arrival >= earliest.reference.arrival)
+    )
+      continue;
     const [forgotten, ...receipts] = await tx.getAll(
       store.doc('memoryTombstones', reference.contentHash),
       ...giftThankYouReceiptKeys(agentId, reference).map((key) =>
@@ -81,9 +88,9 @@ export async function readFirestoreGiftThankYou(
       receipts.some((receipt) => (messageId ? receipt.get('cursor') !== messageId : receipt.exists))
     )
       continue;
-    return { reference, name, timeZone };
+    earliest = { reference, name, timeZone };
   }
-  return expected ? null : readGiftMail(store, tx, agentId, now, timeZone);
+  return earliest ?? (expected ? null : readGiftMail(store, tx, agentId, now, timeZone));
 }
 
 async function readGiftMail(
