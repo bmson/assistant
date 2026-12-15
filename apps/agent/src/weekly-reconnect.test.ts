@@ -28,6 +28,7 @@ import {
   readWeeklyReconnectState,
   WEEKLY_RECONNECT_SCHEDULE,
   type WeeklyReconnectState,
+  weeklyReconnectDispositionCounts,
 } from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
 import { expect, it } from 'vitest';
@@ -44,6 +45,84 @@ const due = new Date('2026-03-08T17:00:00.000Z');
 const later = new Date('2026-03-15T17:00:00.000Z');
 const previous = new Date('2026-03-01T18:00:00.000Z');
 const day = 86_400_000;
+
+it('counts only verified latest Weekly Reconnect dispositions before the cutoff', () => {
+  const savedAt = +due + 100;
+  const asOf = new Date(savedAt + 1);
+  const base = {
+    elapsedDays: 35,
+    reconnectEveryDays: 30,
+    sourceRef: 'synthetic-observation',
+    occurredAt: new Date(+due - 35 * day).toISOString(),
+    version: 1,
+    snoozedUntil: null,
+  };
+  const batch: NonNullable<WeeklyReconnectState['batch']> = {
+    week: '2026-03-08',
+    asOf: due.toISOString(),
+    occurrenceId: 'synthetic',
+    coverage: {
+      email: 'observed_only',
+      calendar: 'outside_permission',
+      message: 'outside_permission',
+    },
+    suggestions: [
+      { ...base, personId: 'synthetic-a', status: 'accepted' },
+      {
+        ...base,
+        personId: 'synthetic-b',
+        status: 'snoozed',
+        snoozedUntil: new Date(savedAt + day).toISOString(),
+      },
+      {
+        ...base,
+        personId: 'synthetic-c',
+        status: 'never',
+        sourceKind: 'message',
+        ownerReported: true,
+      },
+    ],
+  };
+  const muted = ['synthetic-c'];
+  expect(weeklyReconnectDispositionCounts(batch, muted, savedAt, asOf)).toEqual({
+    accepted: 1,
+    snoozed: 1,
+    never: 1,
+  });
+  expect(weeklyReconnectDispositionCounts(batch, muted, savedAt, new Date(savedAt))).toBeNull();
+  expect(weeklyReconnectDispositionCounts(batch, muted, undefined, asOf)).toBeNull();
+  expect(weeklyReconnectDispositionCounts(batch, muted, +due - 1, asOf)).toBeNull();
+  expect(weeklyReconnectDispositionCounts(batch, muted, savedAt - 1, asOf)).toBeNull();
+  expect(weeklyReconnectDispositionCounts(batch, [], savedAt, asOf)).toBeNull();
+
+  const pending: typeof batch = {
+    ...batch,
+    suggestions: [{ ...base, personId: 'synthetic-a', status: 'pending', version: 0 }],
+  };
+  expect(weeklyReconnectDispositionCounts(pending, [], savedAt, asOf)).toEqual({
+    accepted: 0,
+    snoozed: 0,
+    never: 0,
+  });
+  const invalid: typeof batch = {
+    ...batch,
+    suggestions: [{ ...base, personId: 'synthetic-a', status: 'accepted', version: 0 }],
+  };
+  expect(weeklyReconnectDispositionCounts(invalid, [], savedAt, asOf)).toBeNull();
+  expect(
+    weeklyReconnectDispositionCounts(
+      {
+        ...invalid,
+        suggestions: [
+          { ...base, personId: 'synthetic-a', status: 'accepted', sourceKind: 'calendar' },
+        ],
+      },
+      [],
+      savedAt,
+      asOf,
+    ),
+  ).toBeNull();
+});
 
 for (const driver of ['postgres', 'firestore'] as const) {
   it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
@@ -244,7 +323,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const activityAt = new Date(+due + 1);
         const readActivity = (asOf = activityAt, ownerId = agentId) =>
           store ? readFirestoreWeeklyReconnectCandidates(store, ownerId, asOf) : null;
-        const counts = { produced: 4, saved: 3, capacityHeld: 1 };
+        const counts = { produced: 4, saved: 3, capacityHeld: 1, dispositions: null };
         if (store && state.batch) {
           expect(await readActivity()).toEqual(counts);
           expect(await readActivity(activityAt, randomUUID())).toBeNull();
@@ -263,6 +342,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
             expect((await repository.readWeekly(activityAt)).suggestions).toHaveLength(3);
             await owner.update({
               'weeklyReconnect.batch.candidateCounts': { produced: 2, consentVersion: 1 },
+            });
+            expect(await readActivity()).toBeNull();
+            await owner.update({
+              'weeklyReconnect.batch.candidateCounts': { produced: 4, consentVersion: 0 },
             });
             expect(await readActivity()).toBeNull();
             await owner.update({

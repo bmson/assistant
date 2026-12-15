@@ -14,6 +14,7 @@ export const WEEKLY_RECONNECT_SCHEDULE = {
 } as const;
 export const WEEKLY_RECONNECT_TEMPLATE_KEY = `assistant.schedule.${WEEKLY_RECONNECT_SCHEDULE.name}`;
 
+const weeklyReconnectSnoozeMs = 24 * 60 * 60 * 1000;
 const instant = z.iso.datetime();
 const suggestion = z.object({
   personId: z.string().min(1),
@@ -56,6 +57,56 @@ export const weeklyReconnectState = z.object({
 
 export type WeeklyReconnectState = z.infer<typeof weeklyReconnectState>;
 export type WeeklyReconnectSuggestion = z.infer<typeof suggestion>;
+/** Latest saved batch state only. Accept and Never have no action timestamp. */
+export function weeklyReconnectDispositionCounts(
+  batch: NonNullable<WeeklyReconnectState['batch']>,
+  never: readonly string[],
+  updatedAt: number | undefined,
+  asOf: Date,
+) {
+  const publishedAt = Date.parse(batch.asOf);
+  if (
+    updatedAt === undefined ||
+    !Number.isFinite(updatedAt) ||
+    !Number.isFinite(publishedAt) ||
+    !Number.isFinite(+asOf) ||
+    updatedAt < publishedAt ||
+    updatedAt >= +asOf
+  )
+    return null;
+
+  const counts = { accepted: 0, snoozed: 0, never: 0 };
+  const muted = new Set(never);
+  for (const row of batch.suggestions) {
+    const observedAt = Date.parse(row.occurredAt);
+    const ownerReportedMessage = row.sourceKind === 'message' && row.ownerReported === true;
+    if (
+      !Number.isFinite(observedAt) ||
+      observedAt > publishedAt ||
+      (row.ownerReported === true && !ownerReportedMessage) ||
+      (!ownerReportedMessage && batch.coverage[row.sourceKind ?? 'email'] !== 'observed_only') ||
+      muted.has(row.personId) !== (row.status === 'never')
+    )
+      return null;
+
+    if (row.status === 'pending') {
+      if (row.version !== 0 || row.snoozedUntil !== null) return null;
+      continue;
+    }
+    if (row.version < 1) return null;
+    if (row.status === 'snoozed') {
+      if (row.snoozedUntil === null) return null;
+      const decidedAt = Date.parse(row.snoozedUntil) - weeklyReconnectSnoozeMs;
+      if (!Number.isFinite(decidedAt) || decidedAt < publishedAt || decidedAt > updatedAt)
+        return null;
+    } else if (row.snoozedUntil !== null) {
+      return null;
+    }
+    counts[row.status]++;
+  }
+  return counts;
+}
+
 export type WeeklyReconnectOccurrence = {
   scheduleId: string;
   occurrenceId: string;
@@ -319,7 +370,7 @@ export function updateWeeklyReconnect(
     version: item.version + 1,
     snoozedUntil:
       command.decision === 'snoozed'
-        ? new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString()
+        ? new Date(now.getTime() + weeklyReconnectSnoozeMs).toISOString()
         : null,
   };
   return {
