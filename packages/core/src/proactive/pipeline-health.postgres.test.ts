@@ -66,6 +66,42 @@ it('counts only the owner’s admitted mail, completed processing and six-hour b
   });
 });
 
+it('requires valid extraction chronology even with a confirmed score', async () => {
+  await withMailOwner(async (db, agentId) => {
+    const now = new Date('2031-01-15T12:00:00Z');
+    const createdAt = new Date(+now - 7 * 3_600_000);
+    const add = (extractedAt: Date) =>
+      db.insert(emailIngest).values({
+        agentId,
+        channelMessageId: randomUUID(),
+        category: 'travel',
+        importance: 2,
+        fromEmail: 'travel@example.test',
+        subject: 'Fixture',
+        pipelineStage: 'complete',
+        createdAt,
+        extractedAt,
+      });
+    const read = () =>
+      assessProactiveHealth(db, agentId, { ingestMode: 'forwarded', googleEnabled: true, now });
+    await add(createdAt);
+    expect(await read()).toMatchObject({
+      mailExtraction24hState: 'processed',
+      mailProcessed7d: 1,
+      mailExtractionCompleted24h: 1,
+    });
+    await add(new Date(+createdAt - 1));
+    expect(await read()).toMatchObject({
+      mailScored24h: 2,
+      mailEligibleIntake24h: 2,
+      mailProcessed7d: 1,
+      mailPendingOver6h7d: 0,
+      mailExtractionCompleted24h: null,
+      mailExtraction24hState: 'unavailable',
+    });
+  });
+});
+
 it('measures mail arrival and extraction through the same inclusive observation time', async () => {
   await withMailOwner(async (db, agentId) => {
     const now = new Date('2031-01-15T12:00:00Z');

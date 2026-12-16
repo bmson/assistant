@@ -130,6 +130,12 @@ export async function sqlMailHealthCounts(
   const arrived = and(eq(emailIngest.agentId, agentId), lte(emailIngest.createdAt, until));
   const pending = or(isNull(emailIngest.extractedAt), gt(emailIngest.extractedAt, until));
   const intake24h = and(eligible, gte(emailIngest.createdAt, since24h));
+  // An extraction cannot precede its own intake. A contradictory stamp
+  // establishes neither a completion nor a pending arrival.
+  const processed = and(
+    gte(emailIngest.extractedAt, emailIngest.createdAt),
+    lte(emailIngest.extractedAt, until),
+  );
   const [mail, latest, completed] = await Promise.all([
     db
       .select({
@@ -143,19 +149,20 @@ export async function sqlMailHealthCounts(
           sql<number>`count(*) filter (where ${and(intake24h, lt(emailIngest.createdAt, since6h), pending)})`.mapWith(
             Number,
           ),
-        completedFromIntake:
-          sql<number>`count(*) filter (where ${and(intake24h, gte(emailIngest.extractedAt, since24h), lte(emailIngest.extractedAt, until))})`.mapWith(
+        invalidIntakeCompletions:
+          sql<number>`count(*) filter (where ${and(intake24h, lt(emailIngest.extractedAt, emailIngest.createdAt))})`.mapWith(
             Number,
           ),
+        completedFromIntake:
+          sql<number>`count(*) filter (where ${and(intake24h, processed)})`.mapWith(Number),
         mailScored7d: sql<number>`count(*) filter (where ${confirmed})`.mapWith(Number),
         mailUnconfirmedScores7d:
           sql<number>`count(*) filter (where ${readable} and (${confirmed}) is not true)`.mapWith(
             Number,
           ),
-        mailProcessed7d:
-          sql<number>`count(*) filter (where ${and(readable, lte(emailIngest.extractedAt, until))})`.mapWith(
-            Number,
-          ),
+        mailProcessed7d: sql<number>`count(*) filter (where ${and(readable, processed)})`.mapWith(
+          Number,
+        ),
         mailAwaitingAdmissionOver6h7d:
           sql<number>`count(*) filter (where ${and(stalled, inArray(emailIngest.pipelineStage, PENDING_MAIL_ADMISSION_STAGES))})`.mapWith(
             Number,
@@ -195,25 +202,19 @@ export async function sqlMailHealthCounts(
     db
       .select({ n: count() })
       .from(emailIngest)
-      .where(
-        and(
-          arrived,
-          eligible,
-          gte(emailIngest.extractedAt, since24h),
-          lte(emailIngest.extractedAt, until),
-        ),
-      ),
+      .where(and(arrived, eligible, gte(emailIngest.extractedAt, since24h), processed)),
   ]);
   const counts = mail[0];
   if (!counts) throw new Error('Mail health aggregation returned no result');
-  const { eligiblePastGrace, completedFromIntake, ...tallied } = counts;
-  const mailExtractionCompleted24h = completed[0]?.n ?? 0;
+  const { eligiblePastGrace, completedFromIntake, invalidIntakeCompletions, ...tallied } = counts;
+  const mailExtractionCompleted24h =
+    invalidIntakeCompletions > 0 ? null : (completed[0]?.n ?? null);
   return {
     ...tallied,
     mailExtractionCompleted24h,
     mailExtraction24hState: mailExtractionWindowState(
       tallied.mailEligibleIntake24h,
-      completedFromIntake,
+      mailExtractionCompleted24h === null ? null : completedFromIntake,
       eligiblePastGrace,
     ),
     lastMailAt: latest[0]?.createdAt ?? null,
@@ -285,6 +286,7 @@ export function proactiveWarnings(
     | 'ingestMode'
     | 'mailScored7d'
     | 'mailUnconfirmedScores7d'
+    | 'mailExtraction24hState'
     | 'mailPendingOver6h7d'
     | 'mailAwaitingAdmissionOver6h7d'
     | 'pushDevices'
@@ -310,6 +312,9 @@ export function proactiveWarnings(
       'No mail has been scored in the last week. Check that Gmail sync is on ' +
         '(GMAIL_SYNC_ENABLED) and that your forwarding rule is still delivering.',
     );
+  }
+  if (googleEnabled && health.mailExtraction24hState === 'unavailable') {
+    warnings.push('Email processing activity could not be verified for the last 24 hours.');
   }
   if (health.mailAwaitingAdmissionOver6h7d > 0) {
     const count = health.mailAwaitingAdmissionOver6h7d;
