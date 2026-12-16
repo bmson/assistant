@@ -22,7 +22,7 @@ private struct FixtureArguments {
                       "noticing-healthy", "noticing-attention", "noticing-unavailable", "noticing-cap", "school-rhythm", "school-rhythm-screen",
                       "phone-health", "phone-health-late", "phone-health-window-only", "phone-health-render-settings",
                       "phone-health-render-early", "phone-health-render-late", "commitments", "reschedule", "reschedule-reopen", "derived-health", "derived-health-replay",
-                      "calendar-support", "saved-card-clock"]
+                      "calendar-support", "saved-card-clock", "saved-card-inventory"]
         guard let scene = values["--fixture-case"], scenes.contains(scene),
               let theme = values["--fixture-theme"], ["light", "dark"].contains(theme),
               let text = values["--fixture-text-size"], ["default", "AX1", "AX5"].contains(text),
@@ -79,6 +79,31 @@ private struct SavedCardReopenFixtureView: View {
             }
             .id(presentation)
             .environment(model)
+        }
+    }
+}
+
+/// One saved message at a time keeps a neighboring card's button out of the measurement.
+private struct SavedCardInventoryView: View {
+    let model: AppModel
+    @State private var page = 0
+
+    var body: some View {
+        VStack {
+            Button("Next example") { page += 1 }
+                .disabled(page >= model.messages.count - 1)
+            if let message = model.messages.first(where: { $0.id == "inventory-\(page)" }) {
+                ScrollView {
+                    MessageBubble(message: message, userPrompt: nil, isStreaming: false,
+                        openApprovals: {}, runForReal: nil, retry: nil, decideApproval: nil)
+                        .padding(.horizontal, 16)
+                }
+                .id(message.id)
+                .environment(model)
+                .accessibilityIdentifier("fixture.inventory.\(page)")
+            } else {
+                Text("fixture.error").accessibilityIdentifier("fixture.error")
+            }
         }
     }
 }
@@ -209,6 +234,10 @@ private struct FixtureRoot: View {
                 TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                     Text(String(FixtureTransport.state.violations))
                         .font(.caption2).accessibilityIdentifier("fixture.transport.violations")
+                    if arguments.scene == "saved-card-inventory" {
+                        Text(FixtureTransport.state.inventoryReceipt)
+                            .font(.caption2).accessibilityIdentifier("fixture.inventory.read")
+                    }
                     if invoiceSnooze {
                         Text(FixtureTransport.state.invoiceReceipt)
                             .font(.caption2).accessibilityIdentifier("fixture.invoice.receipt")
@@ -294,6 +323,8 @@ private struct FixtureRoot: View {
                         openedCalendarURL = url
                         return .handled
                     })
+                } else if arguments.scene == "saved-card-inventory", let model {
+                    SavedCardInventoryView(model: model)
                 } else if arguments.scene == "saved-card-clock", let model {
                     SavedCardClockFixture()
                         .environment(model)
@@ -556,6 +587,7 @@ private struct FixtureRoot: View {
                     savedCardClock: savedCardClock
                 )
             }
+            if arguments.scene == "saved-card-inventory" { try FixtureTransport.state.installInventory() }
             if invoiceSnooze { FixtureTransport.state.installInvoice() }
             if morningCommitment { FixtureTransport.state.installMorningCommitment() }
             if arguments.scene == "commitments" {
@@ -608,6 +640,10 @@ private struct FixtureRoot: View {
                 guard model.composerDraftScope != nil, model.canAdmitOrdinarySend, registrations == 1 else {
                     throw APIError.invalidResponse
                 }
+            } else if arguments.scene == "saved-card-inventory" {
+                await model.refreshAll(reportFailure: false)
+                guard model.bootstrap?.identity.id == "synthetic-inventory-owner",
+                      model.messages.count == 15 else { throw APIError.invalidResponse }
             } else if reopensSavedCard {
                 await model.refreshAll(reportFailure: false)
                 let owner = invoiceSnooze ? "synthetic-invoice-owner" : "synthetic-morning-owner"
