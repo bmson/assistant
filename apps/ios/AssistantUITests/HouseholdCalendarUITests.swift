@@ -137,9 +137,13 @@ final class HouseholdCalendarUITests: XCTestCase {
             app.descendants(matching: .any).matching(identifier: "household-participant-sharing-" + id).firstMatch
         }
         func expectSharing(_ id: String, _ label: String) {
-            let element = row(id)
-            XCTAssertTrue(element.waitForExistence(timeout: 8), "Missing sharing row " + id)
-            XCTAssertTrue(element.wait(for: \.label, toEqual: label, timeout: 8), element.debugDescription)
+            // A refresh can replace a row between the existence and label snapshots.
+            // Wait for its identifier and exact status in the same hierarchy query.
+            let match = app.descendants(matching: .any)
+                .matching(identifier: "household-participant-sharing-" + id)
+                .matching(NSPredicate(format: "label == %@", label))
+                .firstMatch
+            XCTAssertTrue(match.waitForExistence(timeout: 8), "Expected sharing row \(id) with label \(label)")
         }
         let settings = "Settings preview, School runs · Busy times only"
         let coverage = "Caregiver coverage, Care rota · Busy times only"

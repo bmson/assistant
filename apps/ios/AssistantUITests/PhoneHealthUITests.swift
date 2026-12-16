@@ -63,10 +63,31 @@ final class PhoneHealthUITests: XCTestCase {
         }
         capture(app, name: "\(scene)-wake-readback")
 
+        let refresh = app.switches["phone-health.refresh-on-open"]
+        if scene == "phone-health" {
+            let refreshAlert = app.alerts["Refresh Sleep & wake when Assistant opens?"]
+            XCTAssertTrue(refresh.waitForExistence(timeout: 5))
+            for _ in 0..<3 where !refresh.isHittable { app.swipeUp() }
+            XCTAssertTrue(refresh.isHittable)
+            XCTAssertEqual(refresh.value as? String, "0")
+            refresh.tap()
+            XCTAssertTrue(refreshAlert.waitForExistence(timeout: 5))
+            refreshAlert.buttons["Cancel"].tap()
+            XCTAssertTrue(refreshAlert.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(refresh.value as? String, "0")
+            refresh.tap()
+            XCTAssertTrue(refreshAlert.waitForExistence(timeout: 5))
+            refreshAlert.buttons["Turn on"].tap()
+            XCTAssertTrue(refreshAlert.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(refresh.value as? String, "1")
+            capture(app, name: "phone-health-refresh-enabled")
+        }
+
         let off = app.buttons["Turn off Sleep & wake"]
         if !off.isHittable { app.swipeUp() }
         off.tap()
         XCTAssertTrue(optIn.waitForExistence(timeout: 5))
+        XCTAssertTrue(refresh.waitForNonExistence(timeout: 5))
         XCTAssertFalse(wake.exists)
         XCTAssertFalse(wakeCutoff.exists)
         XCTAssertFalse(firstRead.exists)
