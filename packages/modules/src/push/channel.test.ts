@@ -1023,6 +1023,29 @@ describe('watchdog push policy', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('rechecks sleep if reading the current outage crosses bedtime', async () => {
+    const bedtime = new Date('2026-08-25T22:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(+bedtime - 1) });
+    try {
+      const { deps, send } = channel();
+      deps.isWatchdogEpisodeActive.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
+        vi.setSystemTime(bedtime);
+        return true;
+      });
+      const admitAmbientSleepWindow = vi.fn(async () => ({
+        deliver: false,
+        reason: 'sleep-window' as const,
+      }));
+      expect(
+        (await notifyOwnerByPush({ ...deps, admitAmbientSleepWindow }, watchdog)).legs,
+      ).toMatchObject([{ status: 'skipped', reason: 'sleep-window' }]);
+      expect(admitAmbientSleepWindow).toHaveBeenCalledWith('owner', bedtime);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('sends a generic watchdog once to an eligible device and leaves approval delivery independent', async () => {
     const { deps, send } = channel();
     await notifyOwnerByPush(deps, watchdog);

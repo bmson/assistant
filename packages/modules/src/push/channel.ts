@@ -292,6 +292,9 @@ async function sendPushOutboxLeg(
       return { status: 'skipped', reason: 'watchdog-episode-closed' };
     const decision = await deps.admitWatchdog(row.deliveryKey, now);
     if (!decision.deliver) return { status: 'skipped', reason: decision.reason ?? 'watchdog-held' };
+    // Recheck after policy I/O and before the final minute-boundary sleep gate.
+    if (!(await deps.isWatchdogEpisodeActive(row.agentId, row.deliveryKey)))
+      return { status: 'skipped', reason: 'watchdog-episode-closed' };
   }
   const healthCanary = alert.purpose === 'health-canary';
   if (healthCanary) {
@@ -414,9 +417,6 @@ async function sendPushOutboxLeg(
     return { status: 'skipped', reason: 'answer-ready-expired' };
   if (typeof conflictCutoff === 'number' && Date.now() >= conflictCutoff)
     return { status: 'skipped', reason: 'calendar-conflict-expired' };
-  // Admission and the ambient sleep check may have awaited a recovery.
-  if (watchdog && !(await deps.isWatchdogEpisodeActive?.(row.agentId, row.deliveryKey)))
-    return { status: 'skipped', reason: 'watchdog-episode-closed' };
   try {
     const result = await deps.apns.send({
       ...(ambient ? { retryBeforeDispatch: false } : {}),
