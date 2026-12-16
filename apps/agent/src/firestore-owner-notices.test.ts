@@ -265,11 +265,11 @@ describe.skipIf(!localEmulator)(
 
         const current = await work('c'.repeat(64));
         const { id, revisionId } = current.prepared;
-        const target = {
+        const target: Parameters<typeof readGeneratedMailCardRating>[2] = {
           cardId: id,
           revisionId,
           conversationId: primaryId,
-          messageId: randomUUID() as string,
+          messageId: randomUUID(),
         };
         const noVotes = { useful: 0, notUseful: 0, unverifiedRatings: 0 };
         const negativeVote = { useful: 0, notUseful: 1, unverifiedRatings: 0 };
