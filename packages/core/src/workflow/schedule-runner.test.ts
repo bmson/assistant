@@ -85,6 +85,38 @@ it('limits a repair schedule rearmed every minute to 96 task creations in 24 hou
   ).toBe(true);
 });
 
+it.each([
+  ['America/Los_Angeles', '2026-11-01T07:00:00Z', 1500, 94],
+  ['Australia/Lord_Howe', '2026-04-04T13:00:00Z', 1470, 92],
+  ['America/Los_Angeles', '2026-03-08T08:00:00Z', 1380, 92],
+  ['America/Los_Angeles', '2026-11-02T08:00:00Z', 1440, 96],
+] as const)(
+  'keeps self-repair within 96 runs on a %s day starting %s',
+  async (zone, start, minutes, count) => {
+    const row = schedule({
+      name: 'self-repair',
+      cron: '*/15 * * * *',
+      taskTemplate: { job: 'self.repair' },
+    });
+    const { repo, commits } = repository([row], async (input) => {
+      row.lastRunAt = input.now;
+      row.nextRunAt = input.nextRunAt;
+      return { schedule: row, task: taskResult(input.now.toISOString(), row.agentId, true) };
+    });
+    row.nextRunAt = new Date(start);
+    for (let minute = 0; minute < minutes; minute++) {
+      const now = new Date(Date.parse(start) + minute * 60_000);
+      // A ready report may also rearm the row before its next cron tick.
+      if (minute % 3 === 0) row.nextRunAt = now;
+      await runScheduleBatch(repo, zone, { now, isJobEnabled: () => true });
+    }
+    expect(commits).toHaveLength(count);
+    const gaps = commits.slice(1).map(({ now }, i) => +now - Number(commits[i]?.now));
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(15 * 60_000);
+    expect(Math.max(...gaps)).toBeLessThanOrEqual(16 * 60_000);
+  },
+);
+
 describe('runScheduleBatch', () => {
   it('normalizes the occurrence identity and advances recurring schedules', async () => {
     const row = schedule();

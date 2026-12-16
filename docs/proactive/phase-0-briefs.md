@@ -107,11 +107,11 @@ The recovery digest reads up to 500 messages received during the outage, newest 
 
 **Root cause.** `apps/agent/src/repair-schedule.ts:42-52` sets `nextRunAt = now` whenever any issue is `fixing`, `testing`, `pr_open` or `merged`. An issue that stays `merged` keeps the job running every minute indefinitely.
 
-**Change.** Poll follow-ups at the schedule's own cadence (15 minutes) and treat `merged` as terminal after verification. Never schedule `now` unless `repairQueueReady` is true.
+**Change.** Poll follow-ups at least 15 minutes apart, spreading the 96 polls over the full local day when clocks move back, and treat `merged` as terminal after verification. Never schedule `now` unless `repairQueueReady` is true.
 
 **Tests.** `apps/agent/src/firestore-repair-schedule.test.ts`: with a `merged` or `pr_open` issue, `nextRunAt` is at least 15 minutes away.
 
-**Done when.** At most 96 self-repair runs a day, and Activity shows real work.
+**Done when.** At most 96 self-repair runs per owner-local day, and Activity shows real work.
 
 ---
 
