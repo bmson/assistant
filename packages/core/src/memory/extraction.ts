@@ -270,21 +270,23 @@ async function currentEmbeddingSpaceKey(router: ModelRouter): Promise<string> {
 // A note cannot stand in for approval to submit a job application. Suppress
 // explicit grants in model output, including output prepared before this guard.
 function keepExtractedFact({ content }: { content: string }): boolean {
-  const text = content.replace(/\s+/gu, ' ').trim();
+  const text = content.replace(/’/gu, "'").replace(/\s+/gu, ' ').trim();
   const application =
     /\b(?:apply(?:ing)? (?:to|for) [^.?!]{0,80}\b(?:roles?|positions?|openings?|jobs?)|submit(?:ting)? [^.?!]{0,60}\bjob applications?)\b/iu;
   if (!application.test(text)) return true;
   // Keep restrictions and requests to review applications.
   if (
-    /\b(?:never|cannot|must not|should not|do not|don't|can't|may not|not allowed to|only after approval)\b/iu.test(
+    /\b(?:never|cannot|must not|should not|do not|don't|can't|may not|not allowed to|only (?:with|after) (?:prior |owner )?(?:approval|review|confirmation))\b/iu.test(
       text,
     )
   )
     return true;
-  const delegated = /\b(?:authori[sz]es?|allows?|permits?) (?:the )?assistant to\b/iu;
+  const delegated =
+    /\b(?:(?:authori[sz]es?|allows?|permits?) (?:the )?assistant|assistant (?:has permission|is authori[sz]ed|is allowed)) to\b/iu;
   const waiver =
     /\b(?:without (?:prior |my |owner )?(?:review|approval|confirmation|asking)|automatically|no need to ask)\b/iu;
-  return !delegated.test(text) && !waiver.test(text);
+  const instruction = /^(?:please )?(?:automatically )?(?:apply|submit)\b|\b(?:assistant|you)\b/iu;
+  return !delegated.test(text) && !(instruction.test(text) && waiver.test(text));
 }
 
 function validatedPreparedFacts(
