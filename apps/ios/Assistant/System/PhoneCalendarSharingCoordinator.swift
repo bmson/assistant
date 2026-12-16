@@ -799,6 +799,13 @@ final class PhoneCalendarSharingCoordinator {
                 state: state, ownerID: binding.ownerID, publisherID: binding.publisherID,
                 ownerEmail: read.ownerEmail, zoneID: read.timeZone, timeZone: zone
             ), var ready = currentRecord() else { return false }
+            // A prior receipt can reconcile an existing intent, but cannot
+            // prove a new write if the device clock stalled or moved back.
+            if let previous = state.capturedAt {
+                guard let savedAt = ISO8601DateFormatter.flexible(previous),
+                      let capturedAt = ISO8601DateFormatter.flexible(snapshot.capturedAt),
+                      capturedAt > savedAt else { return false }
+            }
             ready.pendingBackgroundCapture = snapshot.capturedAt
             // Keep the intent on disk before the PUT so process death can be
             // reconciled by the next task. No protected write means no upload.
