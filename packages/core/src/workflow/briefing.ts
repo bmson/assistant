@@ -3802,7 +3802,7 @@ async function composeBriefing(
       result.morningStackCount = publicationReceipt.replayed
         ? publicationReceipt.morningStackCount
         : stack.cards.length;
-    if (publicationReceipt.replayed)
+    if (publicationReceipt.replayed || publicationReceipt.morningStackActivity !== undefined)
       result.morningStackActivity = publicationReceipt.morningStackActivity;
     else if (morningStack) result.morningStackActivity = briefingActivity();
     if (publicationReceipt.messageId)

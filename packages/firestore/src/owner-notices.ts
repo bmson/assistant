@@ -70,6 +70,7 @@ import {
   morningGiftIdeaKey,
   morningGiftThanksKey,
   morningPromiseRevision,
+  morningStackCandidateCounts,
   nextCivilDay,
   type OwnerSchoolAuditFact,
   onCallBindingCurrent,
@@ -84,6 +85,7 @@ import {
   sameEveningWeatherTask,
   sameNewsAuthority,
   savedEveningWeatherOccurrences,
+  savedMorningStackActivity,
   savedMorningStackParts,
   schoolDeadlineMomentKey,
   securityIncidentId,
@@ -205,6 +207,29 @@ function additionalRankedReceiptKeys(input: OwnerNoticeDecisionFenceInput): stri
       ),
     ),
   ];
+}
+
+// These proposals are created by the transaction, outside the ranked stack.
+// Replace only this attempt's envelope so a transaction retry starts clean.
+function recordLinkedProposalActivity(
+  parts: unknown[],
+  taskId: string,
+  createdHandoff: boolean,
+  createdGift: boolean,
+) {
+  const stack = savedMorningStackParts(parts, taskId);
+  const existing = savedMorningStackActivity(parts, taskId);
+  if (!stack || !existing) return;
+  const counts = morningStackCandidateCounts.safeParse([
+    ...existing.filter(({ kind }) => kind !== 'household-handoff' && kind !== 'birthday-gift-plan'),
+    ...(createdHandoff ? [{ kind: 'household-handoff', produced: 1 }] : []),
+    ...(createdGift ? [{ kind: 'birthday-gift-plan', produced: 1 }] : []),
+  ]);
+  if (!counts.success) return;
+  const index = stack.firstCardIndex - 1;
+  const envelope = parts[index] as { type: string; data: Record<string, unknown> };
+  parts[index] = { ...envelope, data: { ...envelope.data, morningStackActivity: counts.data } };
+  return counts.data;
 }
 
 function ownedConversation(snapshot: DocumentSnapshot, agentId: string): Conversation {
@@ -1956,6 +1981,15 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           ? [householdHandoffNoticePart(handoff, createdHandoff.id)]
           : []),
       ];
+      const morningStackActivity =
+        ordinaryTaskMatches && ordinaryTask && (handoff || gift)
+          ? recordLinkedProposalActivity(
+              noticeParts,
+              ordinaryTask.id,
+              !!createdHandoff,
+              !!createdGiftProposal,
+            )
+          : undefined;
       const scheduledRatings =
         ratingSource && input.taskId
           ? prepareScheduledCardRatings(
@@ -2175,6 +2209,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         messageId,
         ...(shipmentCardId ? { shipmentCardId } : {}),
         ...(createdHandoff ? { householdHandoffPublished: true } : {}),
+        ...(morningStackActivity ? { morningStackActivity } : {}),
       };
     });
     return publication.catch(async (error: unknown) => {

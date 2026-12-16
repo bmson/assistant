@@ -62,6 +62,7 @@ import {
   firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
   firestoreScheduledSuggestionDismissals,
+  readFirestoreMorningStackActivity,
   readFirestoreSavedBriefing,
   setFirestoreSchoolDeadlinePreference,
 } from '@assistant/firestore';
@@ -1185,21 +1186,18 @@ for (const driver of ['postgres', 'firestore'] as const) {
           return { revision, evidence, events };
         };
         const household = await plan('2032-12-20', null);
-        expect(
-          (
-            await publishForVotes(nextYear, undefined, {
-              householdAgendaReader: async () => ({
-                householdCalendarSelection: true,
-                complete: true,
-                events: household.events,
-              }),
-              householdHandoffReader: async () => ({
-                ...household.evidence,
-                isPublicationCurrent: async () => true,
-              }),
-            })
-          ).outcome?.kind,
-        ).toBe('delivered');
+        const combined = await publishForVotes(nextYear, undefined, {
+          householdAgendaReader: async () => ({
+            householdCalendarSelection: true,
+            complete: true,
+            events: household.events,
+          }),
+          householdHandoffReader: async () => ({
+            ...household.evidence,
+            isPublicationCurrent: async () => true,
+          }),
+        });
+        expect(combined.outcome?.kind).toBe('delivered');
         const again = await readback(nextYear.id, {
           idea: 'A pocket bird guide',
           person: 'Robin Fixture',
@@ -1207,6 +1205,29 @@ for (const driver of ['postgres', 'firestore'] as const) {
           birthday: '2033-01-10',
         });
         expect(again.key).not.toBe(birds.key);
+        const producedProposals = (counts: typeof combined.morningStackActivity) =>
+          (counts ?? [])
+            .filter(({ kind }) => Object.hasOwn(scheduledSuggestionKinds, kind))
+            .sort((a, b) => a.kind.localeCompare(b.kind));
+        if (store) {
+          expect(producedProposals(combined.morningStackActivity)).toStrictEqual([
+            { kind: 'birthday-gift-plan', produced: 1 },
+            { kind: 'household-handoff', produced: 1 },
+          ]);
+          const activity = () =>
+            readFirestoreMorningStackActivity(store, ownerId, new Date(+now + 1));
+          const initialActivity = await activity();
+          expect(initialActivity).toHaveLength(1);
+          expect(initialActivity[0]?.counts).toStrictEqual(combined.morningStackActivity);
+          expect(again.publication.morningStackActivity).toStrictEqual(
+            combined.morningStackActivity,
+          );
+          // Recovery must use the original publication and must not produce another proposal.
+          const replay = await run(nextYear);
+          expect(replay.outcome).toEqual(combined.outcome);
+          expect(replay.morningStackActivity).toStrictEqual(combined.morningStackActivity);
+          expect(await activity()).toStrictEqual(initialActivity);
+        }
         const target = scheduledSuggestionTargets(again.savedParts, nextYear.id, ownerId);
         const handoff = target.find(({ kind }) => kind === 'household-handoff');
         const giftPlan = target.find(({ kind }) => kind === 'birthday-gift-plan');
@@ -1494,7 +1515,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const withdrawn = await fire('2032-12-21');
         const changed = await plan('2032-12-21', household.revision);
         let revoked = false;
-        await run(withdrawn, undefined, {
+        const withdrawnResult = await run(withdrawn, undefined, {
           householdAgendaReader: async () => ({
             householdCalendarSelection: true,
             complete: true,
@@ -1513,6 +1534,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           }),
         });
         expect(revoked).toBe(true);
+        if (store) expect(producedProposals(withdrawnResult.morningStackActivity)).toEqual([]);
         const afterWithdrawal = store
           ? await readFirestoreSavedBriefing(store, ownerId, withdrawn.id)
           : await readPostgresSavedBriefing(db, ownerId, withdrawn.id);

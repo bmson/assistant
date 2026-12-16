@@ -4,7 +4,6 @@ import {
   type MorningStackActivityKind,
   type MorningStackCandidateCounts,
   type MorningSuggestionCandidateCount,
-  type MorningSuggestionKind,
   type PulseActivityEvidence,
   type PulseCandidateHold,
   type PulseCandidateObservation,
@@ -87,7 +86,10 @@ export function morningStackCandidateActivityView(
   | (Omit<RankedMorningCandidateCount, 'kind'> & { label: string; authorityHeld: number })
   | (Omit<MorningSuggestionCandidateCount, 'kind'> & { label: string })
 > {
-  const proposals = new Map<MorningSuggestionKind, MorningSuggestionCandidateCount>();
+  const proposals = new Map<
+    MorningSuggestionCandidateCount['kind'],
+    MorningSuggestionCandidateCount
+  >();
   const totals = new Map<MorningStackActivityKind, RankedMorningCandidateCount>();
   const news = new Map<'feed' | 'query', { produced: number; authorityHeld: number }>();
   for (const counts of checks) {

@@ -151,6 +151,26 @@ it('bounds all Morning proposals together without admitting ranking or source fi
   }
 });
 
+it('counts one new linked proposal per kind outside the ordinary proposal batch', () => {
+  const handoff = { kind: 'household-handoff', produced: 1 } as const;
+  const gift = { kind: 'birthday-gift-plan', produced: 1 } as const;
+  const fullBatch = { ...booking, produced: 64 };
+  const saved = morningStackCandidateCounts.parse([fullBatch, handoff, gift]);
+  expect(morningStackCandidateActivityView([saved, [gift]])).toEqual([
+    { label: 'Birthday gift plans', produced: 2 },
+    { label: 'Booking suggestions', produced: 64, publicationHeld: 1 },
+    { label: 'Household driving handoffs', produced: 1 },
+  ]);
+  for (const invalid of [
+    [gift, gift],
+    [{ ...handoff, produced: 2 }],
+    [{ ...gift, publicationHeld: 1 }],
+    [{ ...gift, sourceRef: 'private' }],
+    [fullBatch, payment, gift],
+  ])
+    expect(morningStackCandidateCounts.safeParse(invalid).success).toBe(false);
+});
+
 it('preserves proposals on replay without counting them as ranked cards or depending on news', () => {
   const proposals = [booking, cancellation, payment];
   const ranked = { kind: 'morning-calendar', produced: 1, capacityHeld: 0, scoreHeld: 0 };

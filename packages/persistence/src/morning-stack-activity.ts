@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ScheduledSuggestionKind } from './pulse-plan-review-dismissals.js';
 import { isMorningSuggestionKind, morningSuggestionKinds } from './suggestions.js';
 
 const kind = z.enum([
@@ -79,20 +80,29 @@ const newsCandidate = z.strictObject({
 export type MorningNewsCandidateCount = z.infer<typeof newsCandidate>;
 
 // Proposals are appended to the briefing, outside the ranked stack. Bound the
-// whole proposal batch, including those no longer eligible when it is saved.
+// ordinary proposal batch, including those no longer eligible when it is saved.
+// A linked proposal is created atomically with the message, at most once per kind.
+const linkedKinds = [
+  'household-handoff',
+  'birthday-gift-plan',
+] as const satisfies readonly ScheduledSuggestionKind[];
 export const morningSuggestionCandidateLimit = 64;
 const suggestionCandidate = z
   .strictObject({
-    kind: z.enum(morningSuggestionKinds),
+    kind: z.enum([...morningSuggestionKinds, ...linkedKinds]),
     produced: count.positive().max(morningSuggestionCandidateLimit),
     publicationHeld: count.positive().optional(),
   })
-  .refine((row) => (row.publicationHeld ?? 0) <= row.produced);
+  .refine((row) =>
+    isMorningSuggestionKind(row.kind)
+      ? (row.publicationHeld ?? 0) <= row.produced
+      : row.produced === 1 && row.publicationHeld === undefined,
+  );
 export type MorningSuggestionCandidateCount = z.infer<typeof suggestionCandidate>;
 
 export const morningStackCandidateCounts = z
   .array(z.union([byKind, newsCandidate, suggestionCandidate]))
-  .max(kind.options.length + 1 + morningSuggestionKinds.length)
+  .max(kind.options.length + 1 + morningSuggestionKinds.length + linkedKinds.length)
   .refine((rows) => new Set(rows.map((row) => row.kind)).size === rows.length)
   .refine(
     (rows) =>
