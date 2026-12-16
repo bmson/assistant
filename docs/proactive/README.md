@@ -224,7 +224,7 @@ Activity shows candidate counts for scheduled Morning Stack briefings separately
 
 H3 counts a saved Firestore watchdog alert, catch-up or monthly renewal digest only when any explicit message ID on the receipt matches the publication. A conflicting ID leaves the occurrence in Activity as record-only. Receipts without that field still use the original publication lookup.
 
-H3 counts one visible Calendar reconnect notice per affected connection in the last 24 hours. Firestore verifies the original message in the owner’s Notifications chat, its channel pointer and the scheduled health check that saved it. Copies and hidden messages do not count. The notice establishes Chat delivery only. Publishing cost stays unknown. Local vehicle cards also support usefulness votes and dismissal.
+H3 counts one visible Calendar reconnect notice per affected connection in the last 24 hours. Firestore verifies the original message in the owner’s Notifications chat, its channel pointer and the scheduled health check that saved it. Copies and hidden messages do not count. Activity and Costs count the same saved Chat notice. Its publishing cost stays unknown. If the Calendar notice read exceeds its limit, Costs flags that gap and keeps the other available groups. Local vehicle cards also support usefulness votes and dismissal.
 
 H3 separates prior receipts from changes in eligibility at publication. Each previously reported occurrence counts once across repeated checks of due commitments, shipments, bills, school deadlines, gift ideas, thank-yous, advance shipping, conflicts and Calendar changes.
 

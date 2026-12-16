@@ -170,7 +170,7 @@ export function ProactivePublishingCosts({
                       colSpan={6}
                       className="pt-3 pb-1 font-semibold text-strong"
                     >
-                      Saved cards by kind
+                      Saved cards and notices by kind
                     </th>
                   </tr>
                 ) : null}
