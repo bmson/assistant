@@ -15,6 +15,7 @@ import {
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import { firestoreEmailIngestId } from './email-ingest-id.js';
+import { mailCardVote } from './generated-mail-card-vote.js';
 import { privacyErasureGeneration } from './privacy-erasure.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
@@ -180,7 +181,7 @@ function currentCardObserver(
 
 type WitnessedMailCard = NonNullable<Awaited<ReturnType<typeof witnessedMailCard>>>;
 
-async function deliveredMailCard(
+export async function deliveredMailCard(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
@@ -209,6 +210,7 @@ async function deliveredMailCard(
         'id',
         'agentId',
         'channel',
+        'archivedAt',
         'messageId',
         'conversationId',
         'deliveryKey',
@@ -245,13 +247,14 @@ async function deliveredMailCard(
     firstDismissal.dismissedAt < message.createdAt ||
     firstDismissal.dismissedAt >= asOf
   )
-    return { cardId, dismissed: false };
+    return { cardId, dismissed: false, archived: chat.get('archivedAt') != null };
   const [dismissedRevision] = await tx.getAll(
     store.doc('generatedCardRevisions', firstDismissal.revisionId),
     { fieldMask: ['id', 'cardId'] },
   );
   return {
     cardId,
+    archived: chat.get('archivedAt') != null,
     dismissed:
       dismissedRevision?.get('id') === firstDismissal.revisionId &&
       dismissedRevision.get('cardId') === cardId,
@@ -314,32 +317,51 @@ async function readMailCardChat(
   since: Date,
   asOf: Date,
   witness: (id: string) => Promise<WitnessedMailCard | null>,
+  includeRatings = false,
 ) {
   const candidates = await mailCardChatCandidates(tx, store, since, asOf);
   const results = await Promise.all(
     candidates.map(async ({ message, cardId, revisionId }) => {
       const publication = await witness(cardId);
-      return publication
-        ? deliveredMailCard(
-            tx,
-            store,
-            agentId,
-            generation,
-            message,
-            cardId,
-            revisionId,
-            publication,
-            asOf,
-          )
-        : null;
+      if (!publication) return null;
+      const saved = await deliveredMailCard(
+        tx,
+        store,
+        agentId,
+        generation,
+        message,
+        cardId,
+        revisionId,
+        publication,
+        asOf,
+      );
+      if (!saved) return null;
+      const vote =
+        !includeRatings || saved.archived
+          ? null
+          : await mailCardVote(
+              tx,
+              store,
+              agentId,
+              generation,
+              message,
+              { cardId, revisionId },
+              publication.observerWorkId,
+              asOf,
+            );
+      return { ...saved, vote };
     }),
   );
   const distinct = new Map(
-    results.flatMap((result) => (result ? [[result.cardId, result.dismissed] as const] : [])),
+    results.flatMap((result) => (result ? [[result.cardId, result] as const] : [])),
   );
+  const rows = [...distinct.values()];
   return {
     eligible: distinct.size,
-    dismissed: [...distinct.values()].filter(Boolean).length,
+    dismissed: rows.filter((row) => row.dismissed).length,
+    useful: rows.filter((row) => row.vote === 'useful').length,
+    notUseful: rows.filter((row) => row.vote === 'not_useful').length,
+    unverifiedRatings: rows.filter((row) => row.vote === 'unknown').length,
   };
 }
 
@@ -356,7 +378,7 @@ export function firestoreGeneratedMailCardDismissals(
         } catch {
           return emptyDismissals;
         }
-        return readMailCardChat(
+        const { eligible, dismissed } = await readMailCardChat(
           tx,
           store,
           agentId,
@@ -365,6 +387,7 @@ export function firestoreGeneratedMailCardDismissals(
           asOf,
           (id) => witnessedMailCard(tx, store, agentId, generation, id),
         );
+        return { eligible, dismissed };
       },
       { readOnly: true },
     );
@@ -479,7 +502,16 @@ export async function firestoreGeneratedMailCardActivity(
         );
         for (const outcome of verified) if (outcome) counts[outcome]++;
       }
-      const chat = await readMailCardChat(tx, store, agentId, generation, since, asOf, witness);
+      const chat = await readMailCardChat(
+        tx,
+        store,
+        agentId,
+        generation,
+        since,
+        asOf,
+        witness,
+        true,
+      );
       return { ...chat, produced, observer: available ? counts : null };
     },
     { readOnly: true },

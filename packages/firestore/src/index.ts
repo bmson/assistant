@@ -57,6 +57,10 @@ export {
   firestoreGeneratedMailCardActivity,
   firestoreGeneratedMailCardDismissals,
 } from './generated-mail-card-dismissals.js';
+export {
+  firestoreGeneratedMailCardRatings,
+  rateGeneratedMailCard,
+} from './generated-mail-card-ratings.js';
 export { readFirestoreGiftArrivalSource } from './gift-arrival-source.js';
 export { FirestoreGoalMutationRepository } from './goal-mutations.js';
 export { FirestoreGoalProgressRepository } from './goal-progress.js';

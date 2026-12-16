@@ -783,6 +783,9 @@ vi.mock('@/lib/task-activity', () => ({
           ],
           mailCards: {
             label: 'Saved email cards',
+            useful: 1,
+            notUseful: 0,
+            unverifiedRatings: 1,
             produced: 3,
             eligible: 2,
             dismissed: 1,
@@ -1953,6 +1956,7 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   expect(html).toContain('Morning Briefing push results');
   expect(html).toContain('Acknowledged by Apple Push');
   expect(html).toContain('Unknown push outcome');
+  expect(text).toContain('1 useful · 0 not useful · Ratings unavailable for 1');
   expect(text).toContain('3 created in Cards · 2 verified Chat notices · 1 dismissed');
   expect(text).toContain(
     '1 held by the daily work limit · 2 held by the model budget · 4 without a settled outcome',
