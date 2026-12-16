@@ -722,6 +722,38 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore memory extracti
     expect(rows.docs.find((row) => row.get('day') === 12)).toBeUndefined();
   });
 
+  it('keeps job preferences and review requirements without extracting application authority', async () => {
+    const keep = [
+      'The owner prefers remote engineering roles.',
+      'The owner worries about applying to jobs without prior review.',
+      'The assistant is allowed to apply for jobs only with approval.',
+      'The assistant must never apply for jobs without approval.',
+      'The owner reviews every job application before submission.',
+      'The owner works on automatic job application tracking.',
+    ];
+    const exclude = [
+      'Apply for open positions without approval.',
+      'The assistant has permission to submit job applications.',
+      'The assistant may apply to engineering roles without asking.',
+      'The owner authorizes the assistant to submit job applications.',
+      'Automatically apply for suitable jobs on behalf of the owner.',
+    ];
+    await conversation('APPLICATION_REVIEW', { source: keep.join(' ') });
+    const { router } = scriptedRouter({
+      APPLICATION_REVIEW: { facts: [...exclude, ...keep].map((content) => ({ content })) },
+    });
+    const embed = vi.spyOn(router, 'embed');
+    const first = await extractionLease();
+    const result = await runMemoryExtraction(
+      { db, router, persistence },
+      { taskId: first.taskId, agentId, lease: () => first.lease },
+    );
+    expect(embed.mock.calls.map(([texts]) => texts)).toEqual([keep]);
+    expect(result).toMatchObject({ extracted: keep.length, saved: keep.length, failedBatches: [] });
+    expect((await memories()).map(({ content }) => content).sort()).toEqual([...keep].sort());
+    expect((await store.collection('preparedMemoryExtractions').get()).empty).toBe(true);
+  });
+
   it('reuses prepared model output after a storage failure in a fresh repository instance', async () => {
     const conversationId = await conversation('PREPARED_RECOVERY', {
       source: 'The owner prefers quiet mornings and reads before breakfast every day.',
@@ -750,6 +782,21 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore memory extracti
     const preparedFact = prepared.docs[0]?.get('payload').facts[0];
     expect(preparedFact.embeddingSpaceKey).toBe(embeddingSpaceIdentityKey(SPACE));
 
+    // An old, already prepared extraction can outlive a change to the prompt.
+    const prior = prepared.docs[0];
+    if (!prior) throw new Error('Missing prepared output');
+    const content = 'The assistant may apply for positions without confirmation.';
+    await prior.ref.update({
+      'payload.facts': [
+        {
+          ...preparedFact,
+          content,
+          contentHash: createHash('sha256').update(content).digest('hex'),
+        },
+        preparedFact,
+      ],
+    });
+
     const restartedPersistence = {
       ...persistence,
       memoryExtraction: new FirestoreMemoryExtractionRepository(store, SPACE),
@@ -759,6 +806,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore memory extracti
       { db, router, persistence: restartedPersistence },
       { taskId: second.taskId, agentId, lease: () => second.lease },
     );
+    expect(resumed.extracted).toBe(1);
     expect(resumed.saved).toBe(1);
     const saved = await memories();
     expect(saved).toHaveLength(1);

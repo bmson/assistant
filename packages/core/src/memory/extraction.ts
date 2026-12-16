@@ -267,16 +267,38 @@ async function currentEmbeddingSpaceKey(router: ModelRouter): Promise<string> {
   return identify.call(router);
 }
 
-async function assertPreparedEmbeddingSpace(
+// A note cannot stand in for approval to submit a job application. Suppress
+// explicit grants in model output, including output prepared before this guard.
+function keepExtractedFact({ content }: { content: string }): boolean {
+  const text = content.replace(/’/gu, "'").replace(/\s+/gu, ' ').trim();
+  const application =
+    /\b(?:apply(?:ing)? (?:to|for) [^.?!]{0,80}\b(?:roles?|positions?|openings?|jobs?)|submit(?:ting)? [^.?!]{0,60}\bjob applications?)\b/iu;
+  if (!application.test(text)) return true;
+  // Keep restrictions and requests to review applications.
+  if (
+    /\b(?:never|cannot|must not|should not|do not|don't|can't|may not|not allowed to|only (?:with|after) (?:prior |owner )?(?:approval|review|confirmation))\b/iu.test(
+      text,
+    )
+  )
+    return true;
+  const delegated =
+    /\b(?:(?:authori[sz]es?|allows?|permits?) (?:the )?assistant|assistant (?:has permission|is authori[sz]ed|is allowed)) to\b/iu;
+  const waiver =
+    /\b(?:without (?:prior |my |owner )?(?:review|approval|confirmation|asking)|automatically|no need to ask)\b/iu;
+  const instruction = /^(?:please )?(?:automatically )?(?:apply|submit)\b|\b(?:assistant|you)\b/iu;
+  return !delegated.test(text) && !(instruction.test(text) && waiver.test(text));
+}
+
+function validatedPreparedFacts(
   payload: PreparedPayload,
   embeddingSpaceKey: string,
-): Promise<PreparedPayload> {
+): ExtractedMemoryFact[] {
   if (
-    payload.embeddingSpaceKey === embeddingSpaceKey &&
-    payload.facts.every((fact) => fact.embeddingSpaceKey === embeddingSpaceKey)
+    payload.embeddingSpaceKey !== embeddingSpaceKey ||
+    payload.facts.some((fact) => fact.embeddingSpaceKey !== embeddingSpaceKey)
   )
-    return payload;
-  throw new Error('Prepared memory vectors belong to a different embedding space');
+    throw new Error('Prepared memory vectors belong to a different embedding space');
+  return payload.facts.filter(keepExtractedFact);
 }
 
 function preparedCursorName(agentId: string, conversationId: string): string {
@@ -502,6 +524,7 @@ function extractionSystem(contactChoices: ExtractionContactChoice[]): string {
   return [
     "You extract lasting memories from a personal assistant's conversations with and about its owner.",
     'Never retain facts from fictional or hypothetical exercises, or from a conversation turn that explicitly asks not to save or remember its content.',
+    'Never save permission to act or skip approval as a fact or preference. Preserve restrictions and requests for review.',
     'Extract ONLY genuinely useful, lasting information: facts about the owner or named people,',
     'stable preferences, projects, relationships, and notable episodes. Skip pleasantries,',
     'one-off logistics, anything already implied by another fact, and anything about the assistant itself.',
@@ -657,15 +680,16 @@ async function generatePreparedPayload(
     throw new Error('Memory embedding space changed before extraction');
   const output = await extractConversation(deps, input);
   if (!output) return null;
-  const embeddings = output.facts.length
+  const candidates = output.facts.filter(keepExtractedFact);
+  const embeddings = candidates.length
     ? await deps.router.embed(
-        output.facts.map((fact) => fact.content),
+        candidates.map((fact) => fact.content),
         { taskId: input.taskId, expectedSpace: embeddingSpace },
       )
     : [];
   await deps.heartbeat?.();
   const now = Date.now();
-  const facts: ExtractedMemoryFact[] = output.facts.flatMap((fact, index) => {
+  const facts: ExtractedMemoryFact[] = candidates.flatMap((fact, index) => {
     const embedding = embeddings[index];
     if (!embedding) return [];
     return [
@@ -916,10 +940,9 @@ export async function runMemoryExtraction(
         }
 
         stage = 'provider';
-        prepared = await assertPreparedEmbeddingSpace(prepared, embeddingSpaceKey);
+        const facts = validatedPreparedFacts(prepared, embeddingSpaceKey);
         stage = 'storage';
 
-        const facts = prepared.facts;
         result.extracted += facts.length;
         let preservePrepared = false;
         const seenHashes = new Set<string>();
@@ -1181,9 +1204,9 @@ async function runPortableMemoryExtraction(
           });
         }
         stage = 'provider';
-        prepared = await assertPreparedEmbeddingSpace(prepared, embeddingSpaceKey);
+        const facts = validatedPreparedFacts(prepared, embeddingSpaceKey);
         stage = 'storage';
-        result.extracted += prepared.facts.length;
+        result.extracted += facts.length;
         stage = 'storage';
         const applied = await repository.applyMemories({
           agentId: opts.agentId,
@@ -1191,7 +1214,7 @@ async function runPortableMemoryExtraction(
           checkpointKey,
           originTrust: trust,
           quarantined: trust !== 'owner' && trust !== 'assistant',
-          facts: prepared.facts,
+          facts,
           occasions: prepared.occasions,
           prepared: {
             conversationId: conversation.conversationId,

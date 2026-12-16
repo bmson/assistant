@@ -224,6 +224,8 @@ Activity shows candidate counts for scheduled Morning Stack briefings separately
 
 B3 background refresh compares the new phone capture to the timestamp already confirmed by the server before recording an upload. A repeated or earlier instant cannot confirm a new publication. A previously interrupted upload can still reconcile through its saved intent. The client check requires a new iOS build.
 
+G3 filters explicit English job application grants from nightly conversation facts before embedding. Previously prepared output is checked again on retry. Job preferences and requests for review remain eligible. Existing saved notes still require owner review and a removal receipt.
+
 G3 requires separate approval for Gmail sends that explicitly identify a job application in English, even with a saved recipient rule or an active autonomy grant. Explicit bulk application controls are rejected in browser plans. Ambiguous wording and generic controls cannot establish which posting an action covers. A policy change does not remove a saved note.
 
 H3 includes saved catch-up cards with a Review target in Firestore Activity push results. The exact owner, conversation and saved message must match the push record for that recovery. Missing or contradictory evidence stays unknown. Provider acceptance does not confirm display. For watchdog alerts, Activity matches the generic Chat push to the saved outage by owner and incident key. The alert has no Review action. Repeated attempts count once per incident.
