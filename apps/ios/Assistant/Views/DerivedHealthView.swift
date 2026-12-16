@@ -262,26 +262,63 @@ struct DerivedHealthUpload: Encodable {
 
 struct DerivedHealthUploadReceipt: Decodable { let saved: Bool }
 
+// A scene transition invalidates both displayed values and outstanding reads.
+// Consent commands and durable withdrawal markers have a separate lifetime.
+struct DerivedHealthReadbackSession {
+    var readback: DerivedHealthRead?
+    private(set) var version = 0
+    private(set) var changing = false
+    private var refreshAfterChange = false
+
+    mutating func invalidate() {
+        version += 1
+        readback = nil
+        refreshAfterChange = false
+    }
+
+    mutating func beginRefresh() -> Int? {
+        guard !changing else {
+            refreshAfterChange = true
+            return nil
+        }
+        version += 1
+        return version
+    }
+
+    mutating func beginChange() -> Int {
+        changing = true
+        version += 1
+        return version
+    }
+
+    mutating func finishChange() -> Bool {
+        changing = false
+        defer { refreshAfterChange = false }
+        return refreshAfterChange
+    }
+}
+
 @MainActor
 struct DerivedHealthView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
-    @State private var readback: DerivedHealthRead?
+    @State private var session = DerivedHealthReadbackSession()
     @State private var confirmation: DerivedHealthKind?
     @State private var readbackScope: DerivedHealthWithdrawals.Scope?
     @State private var withdrawalsPending: Set<DerivedHealthKind> = []
     @State private var pending: [DerivedHealthKind: DerivedHealthConsent] = [:]
-    @State private var changing = false
+    @State private var visible = false
     @State private var uploading: DerivedHealthKind?
     @State private var error: String?
-    @State private var requestVersion = 0
     @State private var checkingAdvice = false
     @State private var advice: DerivedHealthSuggestion?
 
     private let withdrawals = DerivedHealthWithdrawals()
 
+    private var changing: Bool { session.changing }
+
     private var currentReadback: DerivedHealthRead? {
-        guard let readback, let readbackScope,
+        guard visible, scenePhase == .active, let readback = session.readback, let readbackScope,
               model.derivedHealthWithdrawalScope(for: readback) == readbackScope else { return nil }
         return readback.retainingCurrentSummaries(at: .now)
     }
@@ -358,9 +395,12 @@ struct DerivedHealthView: View {
         }
         .navigationTitle("Health summaries")
         .refreshable { await refresh() }
-        .task { await refresh() }
-        .task(id: readback?.nextSummaryExpiry) {
-            guard let deadline = readback?.nextSummaryExpiry else { return }
+        .task {
+            visible = true
+            await refresh()
+        }
+        .task(id: session.readback?.nextSummaryExpiry) {
+            guard let deadline = session.readback?.nextSummaryExpiry else { return }
             while deadline > .now {
                 do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) }
                 catch { return }
@@ -372,22 +412,18 @@ struct DerivedHealthView: View {
             discardExpiredSummaries()
         }
         .onChange(of: scenePhase) { _, phase in
-            discardExpiredSummaries()
-            advice = nil
-            if phase == .active { Task { await refresh() } }
-            else { requestVersion += 1 }
+            if phase == .active { scheduleRefresh() }
+            else { invalidateReadback() }
         }
         .onChange(of: model.activityConnectionVersion) { _, _ in
-            requestVersion += 1
-            readback = nil
+            invalidateReadback()
             pending = [:]
             withdrawalsPending = []
-            advice = nil
-            Task { await refresh() }
+            scheduleRefresh()
         }
         .onDisappear {
-            requestVersion += 1
-            advice = nil
+            visible = false
+            invalidateReadback()
         }
         .alert("Share \(confirmation?.title ?? "summary")?", isPresented: Binding(
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
@@ -399,8 +435,15 @@ struct DerivedHealthView: View {
         }
     }
 
+    private func invalidateReadback() {
+        session.invalidate()
+        readbackScope = nil
+        advice = nil
+        confirmation = nil
+    }
+
     private func discardExpiredSummaries() {
-        readback = readback?.retainingCurrentSummaries(at: .now)
+        session.readback = session.readback?.retainingCurrentSummaries(at: .now)
     }
 
     private func status(for item: DerivedHealthRead.Kind) -> String {
@@ -412,19 +455,26 @@ struct DerivedHealthView: View {
         return item.latest == nil ? "No summary available" : "Sharing"
     }
 
+    private func scheduleRefresh() {
+        // The task can start after the scene has already gone inactive again.
+        let version = session.version
+        Task {
+            guard session.version == version else { return }
+            await refresh()
+        }
+    }
+
     private func refresh() async {
-        guard !changing else { return }
+        guard visible, scenePhase == .active, let version = session.beginRefresh() else { return }
         advice = nil
-        requestVersion += 1
-        let version = requestVersion
         do {
             let fresh = try await model.readDerivedHealth()
-            guard requestVersion == version else { return }
+            guard session.version == version, scenePhase == .active else { return }
             try apply(fresh)
             error = nil
         } catch {
-            guard requestVersion == version else { return }
-            readback = nil
+            guard session.version == version, scenePhase == .active else { return }
+            session.readback = nil
             if case APIError.unauthorized = error {
                 self.error = "Sign in again and pair this iPhone before sharing health summaries."
             } else {
@@ -434,7 +484,7 @@ struct DerivedHealthView: View {
     }
 
     private func apply(_ fresh: DerivedHealthRead) throws {
-        readback = nil
+        session.readback = nil
         guard let scope = model.derivedHealthWithdrawalScope(for: fresh) else { throw APIError.unauthorized }
         var unresolved: Set<DerivedHealthKind> = []
         for item in fresh.kinds {
@@ -449,7 +499,7 @@ struct DerivedHealthView: View {
         }
         withdrawalsPending = unresolved
         readbackScope = scope
-        readback = fresh.retainingCurrentSummaries(at: .now)
+        session.readback = fresh.retainingCurrentSummaries(at: .now)
     }
 
     private func change(_ kind: DerivedHealthKind, enabled: Bool, briefingEnabled: Bool? = nil) async {
@@ -466,7 +516,7 @@ struct DerivedHealthView: View {
                 withdrawalsPending.insert(kind)
             }
         } catch {
-            self.readback = nil
+            session.readback = nil
             self.error = "Couldn’t prepare the sharing change on this iPhone. Pull to refresh and try again."
             return
         }
@@ -474,13 +524,15 @@ struct DerivedHealthView: View {
                                        cancelling: outstanding?.enabled == true && !enabled ? outstanding?.operationId : nil,
                                        briefingEnabled: briefingEnabled)
         pending[kind] = command
-        changing = true
-        requestVersion += 1
-        let version = requestVersion
-        defer { changing = false }
+        let version = session.beginChange()
+        defer {
+            // A foreground refresh may have arrived before the write settled.
+            // Reconcile its saved operation by reading, never by resubmitting.
+            if session.finishChange() { scheduleRefresh() }
+        }
         do {
             let result = try await model.changeDerivedHealth(command)
-            guard version == requestVersion else { return }
+            guard session.version == version, scenePhase == .active else { return }
             try apply(result.readback)
             let entry = result.readback.kinds.first { $0.kind == kind }
             guard entry?.operationId == command.operationId,
@@ -492,7 +544,7 @@ struct DerivedHealthView: View {
             }
             error = nil
         } catch {
-            guard version == requestVersion else { return }
+            guard session.version == version, scenePhase == .active else { return }
             self.error = "Couldn’t confirm that sharing change. Pull to refresh."
         }
     }
@@ -503,16 +555,16 @@ struct DerivedHealthView: View {
         checkingAdvice = true
         advice = nil
         defer { checkingAdvice = false }
-        let version = requestVersion
+        let version = session.version
         do {
             let fresh = try await model.readDerivedHealth()
-            guard requestVersion == version, scenePhase == .active else { return }
+            guard session.version == version, scenePhase == .active else { return }
             try apply(fresh)
             guard !hasPendingChange(.sleepWake) else { return }
             advice = DerivedHealthSuggestion.verified(in: fresh, matching: previous, now: .now)
         } catch {
-            guard requestVersion == version, scenePhase == .active else { return }
-            readback = nil
+            guard session.version == version, scenePhase == .active else { return }
+            session.readback = nil
             self.error = "Couldn’t verify sharing. Pull to refresh."
         }
     }
@@ -526,7 +578,7 @@ struct DerivedHealthView: View {
                 return
             }
         } catch {
-            self.readback = nil
+            session.readback = nil
             self.error = "Couldn’t verify sharing on this iPhone. Pull to refresh."
             return
         }
@@ -535,14 +587,14 @@ struct DerivedHealthView: View {
             return
         }
         uploading = kind
-        let version = requestVersion
+        let version = session.version
         defer { uploading = nil }
         do {
             try await model.uploadDerivedHealth(command)
-            guard requestVersion == version else { return }
+            guard session.version == version, scenePhase == .active else { return }
             await refresh()
         } catch {
-            guard requestVersion == version else { return }
+            guard session.version == version, scenePhase == .active else { return }
             self.error = "Couldn’t confirm the sample was saved."
         }
     }

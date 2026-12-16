@@ -108,6 +108,54 @@ final class DerivedHealthSummaryExpiryTests: XCTestCase {
         XCTAssertNil(restored.nextSummaryExpiry)
     }
 
+    func testBackgroundDropsUnexpiredReadbackAndRejectsEarlierRequests() throws {
+        var session = DerivedHealthReadbackSession()
+        let old = try XCTUnwrap(session.beginRefresh())
+        session.readback = try summaries(deadline: timestamp)
+        XCTAssertEqual(session.readback?.kinds.compactMap { $0.latest }.count, 2)
+
+        session.invalidate()
+        XCTAssertNil(session.readback)
+        XCTAssertNotEqual(old, session.version)
+        let resumed = try XCTUnwrap(session.beginRefresh())
+        XCTAssertNotEqual(old, resumed)
+        XCTAssertNil(session.readback)
+        session.readback = try summaries(deadline: timestamp, enabled: false)
+        XCTAssertEqual(session.readback?.kinds.first?.enabled, false)
+    }
+
+    func testForegroundDuringWithdrawalWaitsForWriteAndCoalescesRefresh() throws {
+        var session = DerivedHealthReadbackSession()
+        let write = session.beginChange()
+        session.invalidate()
+        XCTAssertNotEqual(write, session.version)
+        XCTAssertTrue(session.changing)
+        XCTAssertNil(session.beginRefresh())
+        XCTAssertNil(session.beginRefresh())
+        XCTAssertTrue(session.finishChange())
+        XCTAssertFalse(session.changing)
+        XCTAssertNotNil(session.beginRefresh())
+        _ = session.beginChange()
+        XCTAssertFalse(session.finishChange())
+    }
+
+    func testLeavingAgainClearsQueuedRefreshButKeepsWithdrawalMarker() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = DerivedHealthWithdrawals(directory: directory)
+        let scope = DerivedHealthWithdrawals.Scope(owner: "owner", publisher: "phone", authority: "scope")
+        let operation = try store.begin(.steps, in: scope, operation: UUID())
+        var session = DerivedHealthReadbackSession()
+        _ = session.beginChange()
+        session.invalidate()
+        XCTAssertNil(session.beginRefresh())
+        session.invalidate()
+        XCTAssertFalse(session.finishChange())
+        XCTAssertEqual(try store.pending(.steps, in: scope), operation)
+        XCTAssertFalse(try store.reconcile(.steps, in: scope, enabled: false, operationId: operation.uuidString))
+        XCTAssertNil(try store.pending(.steps, in: scope))
+    }
+
     func testInvalidOrWithdrawnSummaryCannotHideAnotherKind() throws {
         let before = expiry.addingTimeInterval(-1)
         for value in [nil, NSNull(), 0, "invalid", "2027-02-30T08:00:00.000Z"] as [Any?] {
