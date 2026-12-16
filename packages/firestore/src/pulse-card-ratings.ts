@@ -1,6 +1,7 @@
 import {
   commitmentClosedKind,
   commitmentSnoozeReceiptId,
+  curiosityPublicationKind,
   isPulseMailFeedbackReason,
   isReasonedCalendarPulseKind,
   isScheduledCardRatingSource,
@@ -12,6 +13,7 @@ import {
   type PulseCardRatingRepository,
   type PulseCardRatingResult,
   type PulseCardRatingTarget,
+  planPulseCardRating,
   planPulseCardRatingWithReason,
   pulseCardVerdictAt,
   pulseMailSource,
@@ -20,12 +22,14 @@ import {
   type Records,
   readPulseRankingFeedback,
   savedPulseDismissal,
+  suggestionUuid,
   validDismissalOperation,
 } from '@assistant/persistence';
 import {
   type CommitmentClosureRating,
   matchesCommitmentClosureRating,
 } from './commitment-closure-rating.js';
+import { type CuriosityRating, matchesCuriosityRating } from './curiosity-rating.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import { readScheduledCardRatings, type ScheduledCardRatings } from './scheduled-card-ratings.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
@@ -147,7 +151,9 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
             );
           return previous ? { ...result, dismissal: previous } : result;
         }
-        const rating = decodeRecord<DirectRating | CommitmentClosureRating>(delivery.data());
+        const rating = decodeRecord<DirectRating | CommitmentClosureRating | CuriosityRating>(
+          delivery.data(),
+        );
         if (
           rating.agentId !== agentId ||
           rating.messageId !== messageId ||
@@ -155,6 +161,21 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
         )
           return null;
         const savedMessage = decodeRecord<Records['messages']>(message.data());
+        // An asked question is a ledger-only suggestion. Its bookkeeping
+        // status must never stand in for the owner's vote or dismissal.
+        if ('source' in rating && rating.source === curiosityPublicationKind) {
+          if (
+            choice?.reason ||
+            conversation.get('channel') !== 'chat' ||
+            !(await matchesCuriosityRating(tx, this.store, agentId, rating, savedMessage))
+          )
+            return null;
+          const { result, update } = planPulseCardRating(rating, choice, this.store.now());
+          const { previous, write } = prepare(rating, rating.deliveredAt);
+          if (update || write)
+            tx.update(ratingRef, encodeRecord({ ...update, ...(write && { dismissal: write }) }));
+          return previous ? { ...result, dismissal: previous } : result;
+        }
         let needsSavedReason = false;
         if ('source' in rating && rating.source === commitmentClosedKind) {
           if (
@@ -257,9 +278,17 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             ? [binding]
             : [];
         });
-        const closures = source
+        const notices = source
           ? []
-          : snapshot.docs.flatMap((doc) => {
+          : snapshot.docs.flatMap<CommitmentClosureRating | CuriosityRating>((doc) => {
+              if (doc.get('source') === curiosityPublicationKind) {
+                const rating = decodeRecord<CuriosityRating>(doc.data());
+                return typeof rating.messageId === 'string' &&
+                  suggestionUuid.test(rating.messageId) &&
+                  doc.id === documentKey(rating.messageId)
+                  ? [rating]
+                  : [];
+              }
               if (doc.get('source') !== commitmentClosedKind) return [];
               const rating = decodeRecord<CommitmentClosureRating>(doc.data());
               return typeof rating.cardId === 'string' &&
@@ -272,7 +301,8 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
           if (
             source === 'morning-stack' ||
             isScheduledCardRatingSource(doc.get('source')) ||
-            doc.get('source') === commitmentClosedKind
+            doc.get('source') === commitmentClosedKind ||
+            doc.get('source') === curiosityPublicationKind
           )
             return [];
           const rating = decodeRecord<DirectRating>(doc.data());
@@ -291,7 +321,7 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
           ...ratings.map(({ momentId }) => store.doc('proactiveMoments', momentId)),
           ...ratings.map(({ messageId }) => store.doc('messages', messageId)),
           ...scheduled.map(({ messageId }) => store.doc('messages', messageId)),
-          ...closures.map(({ messageId }) => store.doc('messages', messageId)),
+          ...notices.map(({ messageId }) => store.doc('messages', messageId)),
         ];
         if (!refs.length) return [];
         const docs = await tx.getAll(...refs);
@@ -354,21 +384,23 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             });
           }),
         );
-        const closureFeedback = await Promise.all(
-          closures.map(async (rating, i) => {
+        const noticeFeedback = await Promise.all(
+          notices.map(async (rating, i) => {
             const message = decodeRecord<Records['messages'] | undefined>(
               docs[2 * ratings.length + scheduled.length + i]?.data(),
             );
             if (
               !message ||
-              !(await matchesCommitmentClosureRating(tx, store, agentId, rating, message))
+              !(rating.source === curiosityPublicationKind
+                ? await matchesCuriosityRating(tx, store, agentId, rating, message)
+                : await matchesCommitmentClosureRating(tx, store, agentId, rating, message))
             )
               return [];
             return [
               {
                 chatId: message.conversationId,
                 feedback: {
-                  kind: commitmentClosedKind,
+                  kind: rating.source,
                   verdict: pulseCardVerdictAt(rating, rating.deliveredAt, until),
                   ...dismissalEvidence(rating, message, agentId, until),
                 },
@@ -376,7 +408,7 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             ];
           }),
         );
-        const otherFeedback = [...rated.flat(), ...closureFeedback.flat()];
+        const otherFeedback = [...rated.flat(), ...noticeFeedback.flat()];
         const chatIds = [
           ...new Set([
             ...deliveries.map(({ message }) => message.conversationId),

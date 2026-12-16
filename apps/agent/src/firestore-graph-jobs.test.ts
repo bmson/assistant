@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { dismissPulseCard, pulseCardRating } from '@assistant/application/chat';
+import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { type ExecutorDeps, executeTask } from '@assistant/core';
@@ -6,7 +8,10 @@ import { runScheduleBatch } from '@assistant/core/workflow/schedules';
 import type { Db } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
+  FirestoreApplicationChatPersistence,
+  FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
+  firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import { firestoreCuriosityCostPublications } from '@assistant/firestore/curiosity-cost-publications';
@@ -267,6 +272,93 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         ],
       });
 
+      if (!saved) throw new Error('Missing scheduled question');
+      const message = store.doc('messages', publication.messageId);
+      const chat = new FirestoreApplicationChatPersistence(store, agentId);
+      const repository = new FirestorePulseCardRatingRepository(store);
+      const readRatings = firestorePulseCardRatings(store);
+      const target = {
+        conversationId: marker.get('conversationId'),
+        messageId: publication.messageId,
+        cardId: `curiosity:${publication.messageId}`,
+      };
+      const reopen = () => pulseCardRating(chat, repository, target);
+      const label = 'Curiosity questions';
+      const activity = async () =>
+        (await pulseCardRatingsView(readRatings, agentId, new Date(Date.now() + 1)))?.find(
+          (row) => row.label === label,
+        );
+      // The three dismissed suggestion markers only prevent asking twice.
+      const initial = { label, eligible: 3, rated: 0, useful: 0 };
+      expect(await activity()).toEqual(initial);
+      expect(await reopen()).toEqual({ receipt: { revision: 0, verdict: null }, conflict: false });
+      const positive = {
+        expectedRevision: 0,
+        operationId: randomUUID(),
+        verdict: 'useful',
+      } as const;
+      const sibling = notices.docs.find((doc) => doc.get('id') !== target.messageId);
+      if (!sibling) throw new Error('Missing second curiosity question');
+      const wrongMessage = { ...target, messageId: sibling.get('id') };
+      const wrongOwner = { ...target, agentId: randomUUID() };
+      expect(await repository.rating(wrongOwner, positive)).toBeNull();
+      expect(await repository.dismiss(wrongOwner, randomUUID())).toBeNull();
+      expect(await pulseCardRating(chat, repository, wrongMessage, positive)).toBeNull();
+      expect(await dismissPulseCard(chat, repository, wrongMessage, randomUUID())).toBeNull();
+      const first = await pulseCardRating(chat, repository, target, positive);
+      expect(first).toEqual({ receipt: { revision: 1, verdict: 'useful' }, conflict: false });
+      expect(await pulseCardRating(chat, repository, target, positive)).toEqual(first);
+      expect(await activity()).toEqual({ ...initial, rated: 1, useful: 1 });
+      const change = {
+        expectedRevision: 1,
+        operationId: randomUUID(),
+        verdict: 'not_useful',
+      } as const;
+      const changed = await pulseCardRating(chat, repository, target, change);
+      expect(changed).toEqual({ receipt: { revision: 2, verdict: 'not_useful' }, conflict: false });
+      expect(await reopen()).toEqual(changed);
+      expect(await activity()).toEqual({ ...initial, rated: 1 });
+      const operationId = randomUUID();
+      const dismissal = await dismissPulseCard(chat, repository, target, operationId);
+      expect(dismissal).toMatchObject({ operationId });
+      expect(await dismissPulseCard(chat, repository, target, operationId)).toEqual(dismissal);
+      const dismissed = { ...changed, dismissal };
+      expect(await reopen()).toEqual(dismissed);
+      expect(await activity()).toEqual({ ...initial, rated: 1, dismissed: 1 });
+      for (const source of ['pulse', 'morning-stack'] as const)
+        expect(
+          await readRatings({
+            agentId,
+            since: due,
+            until: new Date(Date.now() + 1),
+            limit: 20,
+            source,
+          }),
+        ).toEqual([]);
+      expect((await message.get()).data()).toEqual(saved.data());
+      const inaccessible = async () => {
+        expect(await reopen()).toBeNull();
+        expect(await pulseCardRating(chat, repository, target, change)).toBeNull();
+        expect(await dismissPulseCard(chat, repository, target, randomUUID())).toBeNull();
+        expect(await activity()).toEqual({ ...initial, eligible: 2 });
+      };
+      try {
+        await message.update({ hiddenAt: new Date() });
+        await inaccessible();
+        const altered = 'Should I remember a different fact?';
+        await message.update({
+          hiddenAt: null,
+          text: altered,
+          parts: parts.map((part) => (part.type === 'text' ? { ...part, text: altered } : part)),
+        });
+        await inaccessible();
+      } finally {
+        await message.set(saved.data());
+      }
+      expect(await reopen()).toEqual(dismissed);
+      expect(await activity()).toEqual({ ...initial, rated: 1, dismissed: 1 });
+      expect(await read()).toEqual([publication]);
+
       const observed = store.doc('modelCalls', randomUUID());
       await observed.set({ taskId: occurrence.taskId });
       expect(proactivePublishingCostsView(claims, await read()).curiosity).toMatchObject({
@@ -277,7 +369,6 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       });
       await observed.delete();
 
-      const message = store.doc('messages', publication.messageId);
       await message.update(
         encodeRecord({
           parts: parts.map((part) =>
@@ -295,6 +386,35 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       });
       await message.update({ hiddenAt: asOf });
       expect(await read()).toEqual([]);
+    });
+
+    it('accepts feedback on a saved curiosity question without a task', async () => {
+      const graph = persistence.graphCuriosity;
+      if (!graph) throw new Error('Missing curiosity repository');
+      const question = await graph.admitQuestion({
+        agentId,
+        key: `gap:unlinked:${randomUUID()}`,
+        question: 'Would you like me to remember how to reach this person?',
+        now: new Date(),
+        observationFence: await graph.observationFence(agentId),
+      });
+      if (question.status !== 'posted') throw new Error('Expected an admitted question');
+      const { conversationId, messageId } = question;
+      const target = { conversationId, messageId, cardId: `curiosity:${messageId}` };
+      const repository = new FirestorePulseCardRatingRepository(store);
+      const chat = new FirestoreApplicationChatPersistence(store, agentId);
+      expect(
+        await pulseCardRating(chat, repository, target, {
+          verdict: 'useful',
+          expectedRevision: 0,
+          operationId: randomUUID(),
+        }),
+      ).toMatchObject({ receipt: { revision: 1, verdict: 'useful' } });
+      const until = new Date(Date.now() + 1);
+      expect(
+        await pulseCardRatingsView(firestorePulseCardRatings(store), agentId, until),
+      ).toContainEqual({ label: 'Curiosity questions', eligible: 1, rated: 1, useful: 1 });
+      expect(await firestoreCuriosityCostPublications(store, agentId, until)).toEqual([]);
     });
 
     it('canonicalizes date nodes for free, folding duplicates and leaving ambiguous wording', async () => {

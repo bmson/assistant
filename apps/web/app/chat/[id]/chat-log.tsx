@@ -61,6 +61,7 @@ import {
   stampLabel,
 } from './message-view';
 import { OffCourseCard } from './off-course-card';
+import { DismissiblePulseCard, PulseCardRating } from './pulse-card-rating';
 import { ReplyContextFooter } from './reply-context-footer';
 import {
   cardsReplaceProse,
@@ -71,6 +72,34 @@ import {
 } from './response-card';
 import { SavedCardRating, savedCardRatingTarget } from './saved-card-rating';
 import { standaloneResponseCards } from './suggestion-context';
+
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+
+// Match only the original question shape. The rating action verifies the
+// owner's saved message and the curiosity admission before showing any choice.
+function curiosityQuestion(message: UIMessage) {
+  const [text, marker] = message.parts;
+  if (
+    message.role !== 'assistant' ||
+    message.parts.length !== 2 ||
+    text?.type !== 'text' ||
+    marker?.type !== 'data-curiosity-notice' ||
+    !uuid.test(message.id) ||
+    Object.keys(marker).length !== 2
+  )
+    return false;
+  const data = marker.data;
+  return (
+    !!data &&
+    typeof data === 'object' &&
+    !Array.isArray(data) &&
+    'id' in data &&
+    data.id === message.id &&
+    Object.keys(data).every((key) => key === 'id' || key === 'noModelDispatchTaskId') &&
+    (!('noModelDispatchTaskId' in data) ||
+      (typeof data.noModelDispatchTaskId === 'string' && uuid.test(data.noModelDispatchTaskId)))
+  );
+}
 
 interface ChatMessageRowProps {
   message: UIMessage;
@@ -240,20 +269,8 @@ const ChatMessageRow = memo(function ChatMessageRow({
       ? savedCardRatingTarget(parts, conversationId, message.id)
       : null;
 
-  // A "run" is a streak of turns from the same speaker. Handing
-  // over gets a clear break; a follow-on from the same speaker
-  // tucks in close, so a run reads as one continuous thought.
-  const startsRun = previousRole !== message.role;
-  return (
-    <div
-      id={`message-${message.id}`}
-      className={`flex min-w-0 flex-col gap-2 first:mt-0 ${startsRun ? 'mt-7' : 'mt-2'} ${
-        isNew ? 'motion-safe:animate-[message-in_220ms_ease-out]' : ''
-      }`}
-      data-message-block="true"
-      data-role={message.role}
-      data-run-start={startsRun}
-    >
+  const prose = (
+    <>
       {noticeKind !== null ? (
         <NoticeCard
           kind={noticeKind}
@@ -375,6 +392,39 @@ const ChatMessageRow = memo(function ChatMessageRow({
           )}
         </div>
       ) : null}
+    </>
+  );
+
+  // A "run" is a streak of turns from the same speaker. Handing
+  // over gets a clear break; a follow-on from the same speaker
+  // tucks in close, so a run reads as one continuous thought.
+  const startsRun = previousRole !== message.role;
+  return (
+    <div
+      id={`message-${message.id}`}
+      className={`flex min-w-0 flex-col gap-2 first:mt-0 ${startsRun ? 'mt-7' : 'mt-2'} ${
+        isNew ? 'motion-safe:animate-[message-in_220ms_ease-out]' : ''
+      }`}
+      data-message-block="true"
+      data-role={message.role}
+      data-run-start={startsRun}
+    >
+      {conversationId && hasText && !streamingCaret && curiosityQuestion(message) ? (
+        <div className="min-w-0 rounded-[1.375rem] bg-surface p-3 text-strong [&_fieldset_button]:min-h-11">
+          <DismissiblePulseCard key={JSON.stringify([conversationId, message.id])}>
+            {prose}
+            <PulseCardRating
+              conversationId={conversationId}
+              messageId={message.id}
+              cardId={`curiosity:${message.id}`}
+              reasoned={false}
+              question="Was this question useful?"
+            />
+          </DismissiblePulseCard>
+        </div>
+      ) : (
+        prose
+      )}
       {approvalParts.length > 0 ? <ApprovalGroup parts={approvalParts} /> : null}
       {budgetParts.map((part) => (
         <InlineBudgetRequest key={part.taskId} part={part} />
