@@ -46,9 +46,11 @@ export function pulsePhoneTarget(
       : null;
   }
   if (!Array.isArray(message.parts)) return null;
-  const card = message.parts.find(
+  const cards = message.parts.filter(
     (part) => part?.type === 'data-card' && part.data?.id === momentKey,
   );
+  if (kind === 'sweep-recovery' && (cards.length !== 1 || message.taskId != null)) return null;
+  const [card] = cards;
   return card && isPulseReviewNotificationCard(card.data)
     ? { mode: 'review', kind, momentKey, message }
     : null;
@@ -63,9 +65,9 @@ function matchesTarget(leg: DocumentSnapshot, target: Target, owner: string): bo
     data.conversationId !== message.conversationId
   )
     return false;
-  if (mode === 'leave-by') {
+  if (mode === 'leave-by' || target.kind === 'sweep-recovery') {
     return (
-      leg.get('payload.purpose') === 'leave-by' &&
+      leg.get('payload.purpose') === (mode === 'leave-by' ? 'leave-by' : undefined) &&
       leg.get('payload.category') === 'ASSISTANT_PULSE_REVIEW' &&
       data.taskId === undefined &&
       data.messageId === message.id &&
@@ -123,7 +125,10 @@ export async function readPulsePhoneOutcomes(
         ? target.deliveryKey
         : notificationOutboxDeliveryKey(
             owner,
-            notificationDeliveryKey('pulse-notice', target.momentKey),
+            // Catch-up passes its occurrence key directly to the notifier.
+            target.kind === 'sweep-recovery'
+              ? target.momentKey
+              : notificationDeliveryKey('pulse-notice', target.momentKey),
           ),
   }));
   const byKey = new Map<string, Target>();

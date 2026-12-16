@@ -468,6 +468,89 @@ async function firestore(): Promise<Fixture> {
 }
 
 it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+  'counts only the saved catch-up Review target in Activity push results',
+  async () => {
+    const store = emulatorStore(() => end);
+    const agentId = randomUUID();
+    const owner = { id: agentId, name: 'Fixture Assistant', timezone: 'UTC' };
+    const payloads: string[] = [];
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(end);
+    try {
+      await store.doc('agents', agentId).set(owner);
+      const apns = capturePush(payloads);
+      const notify: OwnerNotifier['notifyOwner'] = (input) =>
+        notifyOwnerByPush(
+          {
+            apns,
+            owner: async () => owner,
+            devices: {
+              listActive: async () => [
+                { token: 'synthetic-recovery-device', environment: 'sandbox' },
+              ],
+              invalidate: async () => {},
+            },
+            notificationOutbox: new FirestoreNotificationOutboxRepository(store, agentId),
+            admitAmbientSleepWindow: async () => ({ deliver: true }),
+          },
+          input,
+        );
+      const publish = () => publishFirestoreSweepRecovery(store, agentId, elapsed, end, notify);
+      const saved = await publish();
+      if (saved.status !== 'persisted') throw new Error('Missing catch-up publication');
+      expect(await publish()).toEqual({ status: 'already-said' });
+      expect(payloads).toHaveLength(1);
+      const asOf = new Date(+end + 1);
+      const read = async () =>
+        (await firestorePulseCostPublications(store, agentId, asOf, true)).phoneOutcomes;
+      const expected = {
+        kind: 'sweep-recovery',
+        saved: 1,
+        acknowledged: 1,
+        skipped: 0,
+        failed: 0,
+        unknown: 0,
+      };
+      const unknown = [{ ...expected, acknowledged: 0, unknown: 1 }];
+      expect((await firestorePulseCostPublications(store, agentId, asOf)).phoneOutcomes).toBeNull();
+      expect(await read()).toEqual([expected]);
+      const [leg] = (await store.collection('notificationOutbox').get()).docs;
+      if (!leg) throw new Error('Missing catch-up push receipt');
+      for (const change of [
+        { 'payload.data.messageId': randomUUID() },
+        { 'payload.data.agentId': randomUUID() },
+        { 'payload.data.conversationId': randomUUID() },
+        { 'payload.data.taskId': randomUUID() },
+        { 'payload.data.commitmentId': randomUUID() },
+        { 'payload.purpose': 'leave-by' },
+        { 'payload.category': 'ASSISTANT_UPDATE' },
+        { 'payload.data.messageKind': 'topic-watch' },
+      ]) {
+        await leg.ref.update(change);
+        expect(await read()).toEqual(unknown);
+        await leg.ref.set(leg.data());
+      }
+      expect(await read()).toEqual([expected]);
+      const message = store.doc('messages', saved.messageId);
+      const parts: unknown = (await message.get()).get('parts');
+      if (!Array.isArray(parts)) throw new Error('Missing catch-up parts');
+      const card = parts.find((part) => part?.type === 'data-card');
+      if (!card) throw new Error('Missing catch-up card');
+      await message.update({ parts: [...parts, card] });
+      expect(await read()).toEqual([]);
+      await message.update({ parts });
+      await leg.ref.delete();
+      expect(await read()).toEqual(unknown);
+      await message.update({ hiddenAt: end });
+      expect(await read()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      await disposeStore(store);
+    }
+  },
+);
+
+it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
   'counts a previously reported mail item once when the saved catch-up contains no new items',
   async () => {
     const store = emulatorStore(() => end);
