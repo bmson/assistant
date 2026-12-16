@@ -68,6 +68,8 @@ export interface OutOfBandPingInput {
  */
 export interface NudgePolicyRepository {
   readonly kind: 'nudge-policy-repository';
+  /** An opaque push outbox key must still identify this installation's open outage. */
+  isWatchdogEpisodeActive(agentId: string, outboxKey: string): Promise<boolean>;
   evaluate(
     agent: { id: string; timezone: string },
     input: OutOfBandPingInput,
@@ -127,6 +129,31 @@ export function ownerLocalMidnightUtc(timeZone: string, now: Date): Date {
   const midnightAsIfUtc = Date.UTC(year, month - 1, day);
   const guess = midnightAsIfUtc - tzOffsetMs(timeZone, new Date(midnightAsIfUtc));
   return new Date(midnightAsIfUtc - tzOffsetMs(timeZone, new Date(guess)));
+}
+
+export const watchdogEpisodeCursor = 'scheduler-watchdog-episode-v1';
+
+export function matchesActiveWatchdogEpisode(
+  raw: unknown,
+  scope: string,
+  agentId: string,
+  outboxKey: string,
+): boolean {
+  if (typeof raw !== 'string' || raw.length > 400) return false;
+  try {
+    const cursor = JSON.parse(raw);
+    const episode = cursor?.episode;
+    return (
+      cursor?.scope === scope &&
+      cursor.owner === agentId &&
+      (episode?.reason === 'sweep' || episode?.reason === 'briefing') &&
+      typeof episode.key === 'string' &&
+      isWatchdogOutageDeliveryKey(episode.key) &&
+      notificationDeliveryKey('outbox', agentId, episode.key) === outboxKey
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** All devices share a reservation for the episode within one owner-local day. */

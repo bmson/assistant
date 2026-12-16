@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { type Db, maintenanceCursors } from '@assistant/db';
 import type { InstallationStore } from '@assistant/firestore';
+import { watchdogEpisodeCursor as CURSOR_NAME } from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
-
-const CURSOR_NAME = 'scheduler-watchdog-episode-v1';
 
 type AlertReason = 'sweep' | 'briefing';
 export type WatchdogObservation =

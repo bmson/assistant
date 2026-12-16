@@ -5,6 +5,7 @@ import {
   insideQuietHours,
   insideSleepWindowAt,
   isPingSuppression,
+  matchesActiveWatchdogEpisode,
   matchesPulsePingOrigin,
   matchesWatchdogHold,
   type NudgePolicyRepository,
@@ -15,6 +16,7 @@ import {
   pulseDeliveryWindowStart,
   type Records,
   stableNudgePingId,
+  watchdogEpisodeCursor,
   watchdogHoldMomentReadLimit,
   watchdogHoldOutboxKey,
 } from '@assistant/persistence';
@@ -45,6 +47,17 @@ export class FirestoreNudgePolicyRepository implements NudgePolicyRepository {
     readonly store: InstallationStore,
     readonly configuredAgentId: string,
   ) {}
+
+  async isWatchdogEpisodeActive(agentId: string, outboxKey: string): Promise<boolean> {
+    if (!agentId || agentId !== this.configuredAgentId) return false;
+    const row = await this.store.doc('maintenanceCursors', watchdogEpisodeCursor).get();
+    return matchesActiveWatchdogEpisode(
+      row.get('cursor'),
+      `firestore:${this.store.installationId}`,
+      agentId,
+      outboxKey,
+    );
+  }
 
   async evaluate(
     agent: { id: string; timezone: string },

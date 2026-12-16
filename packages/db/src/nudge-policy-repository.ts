@@ -4,6 +4,7 @@ import {
   insideQuietHours,
   insideSleepWindowAt,
   isPingSuppression,
+  matchesActiveWatchdogEpisode,
   matchesPulsePingOrigin,
   matchesWatchdogHold,
   type NudgePolicyRepository,
@@ -13,18 +14,31 @@ import {
   pulseDeliveryWindowStart,
   type ReadPulsePhoneHoldClaims,
   stableNudgePingId,
+  watchdogEpisodeCursor,
   watchdogHoldMomentReadLimit,
   watchdogHoldOutboxKey,
 } from '@assistant/persistence';
 import { and, count, eq, gte, lt, lte, sql } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { postgresCuriosityPublications } from './pulse-deliveries.js';
-import { notificationPrefs, proactiveMoments, proactivePings } from './schema.js';
+import {
+  maintenanceCursors,
+  notificationPrefs,
+  proactiveMoments,
+  proactivePings,
+} from './schema.js';
 
 /** The nudge-policy evaluation core has always issued, behind the port. */
 export function createPostgresNudgePolicyRepository(db: Db): NudgePolicyRepository {
   return {
     kind: 'nudge-policy-repository',
+    async isWatchdogEpisodeActive(agentId, outboxKey) {
+      const [row] = await db
+        .select({ cursor: maintenanceCursors.cursor })
+        .from(maintenanceCursors)
+        .where(eq(maintenanceCursors.name, watchdogEpisodeCursor));
+      return matchesActiveWatchdogEpisode(row?.cursor, 'postgres', agentId, outboxKey);
+    },
     evaluate(agent, opts) {
       const now = opts.now ?? new Date();
       const channel = opts.channel ?? 'out-of-band';

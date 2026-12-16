@@ -65,6 +65,7 @@ export interface PushChannelDeps {
     target: LeaveTripPhoneTarget,
     now: Date,
   ) => Promise<{ expiresAt: number; decision: PingDecision } | null>;
+  isWatchdogEpisodeActive?: (agentId: string, outboxKey: string) => Promise<boolean>;
   admitWatchdog?: (deliveryKey: string, now: Date) => Promise<PingDecision>;
 }
 
@@ -284,7 +285,11 @@ async function sendPushOutboxLeg(
     data.taskId === undefined;
   const watchdog = alert.purpose === 'watchdog-outage' || legacyWatchdog;
   if (watchdog) {
-    if (!deps.admitWatchdog) return { status: 'skipped', reason: 'watchdog-policy-unavailable' };
+    if (!deps.admitWatchdog || !deps.isWatchdogEpisodeActive)
+      return { status: 'skipped', reason: 'watchdog-policy-unavailable' };
+    // A stale retry must not spend the owner's new daily quota.
+    if (!(await deps.isWatchdogEpisodeActive(row.agentId, row.deliveryKey)))
+      return { status: 'skipped', reason: 'watchdog-episode-closed' };
     const decision = await deps.admitWatchdog(row.deliveryKey, now);
     if (!decision.deliver) return { status: 'skipped', reason: decision.reason ?? 'watchdog-held' };
   }
@@ -409,6 +414,9 @@ async function sendPushOutboxLeg(
     return { status: 'skipped', reason: 'answer-ready-expired' };
   if (typeof conflictCutoff === 'number' && Date.now() >= conflictCutoff)
     return { status: 'skipped', reason: 'calendar-conflict-expired' };
+  // Admission and the ambient sleep check may have awaited a recovery.
+  if (watchdog && !(await deps.isWatchdogEpisodeActive?.(row.agentId, row.deliveryKey)))
+    return { status: 'skipped', reason: 'watchdog-episode-closed' };
   try {
     const result = await deps.apns.send({
       ...(ambient ? { retryBeforeDispatch: false } : {}),
