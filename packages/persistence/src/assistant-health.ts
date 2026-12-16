@@ -8,6 +8,9 @@ export const ASSISTANT_HEALTH_MONITOR_SCHEDULE = {
   taskTemplate: { type: 'scheduled', budgetUsdLimit: '0.02', job: 'health.monitor' },
 } as const;
 
+export const GOOGLE_CALENDAR_RECONNECT_NOTICE =
+  'Google Calendar access expired. Reconnect in Google Calendar settings.';
+
 /** Operational counts the deterministic health monitor turns into owner alerts. */
 export interface AssistantHealthObservations {
   /** GraphRAG sources quarantined after bounded retries. */

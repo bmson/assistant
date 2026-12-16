@@ -61,6 +61,7 @@ const labels = {
   'calendar-cancelled': 'Calendar cancellations',
   'calendar-moved': 'Calendar moves',
   'calendar-declined': 'Declined calendar events',
+  'calendar-reconnect': 'Calendar reconnect notices',
   'delivery-today': 'Delivery expected today',
   'sweep-recovery': 'Scheduled checks resumed',
   'watchdog-outage': 'Watchdog outage',

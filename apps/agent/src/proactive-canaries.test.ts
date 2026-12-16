@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { createGoogleCalendarConnectionService } from '@assistant/application/google-calendar-connection';
 import { proactiveCanaryView } from '@assistant/application/proactive-health';
+import {
+  proactivePublishingCostsView,
+  savedPulseDeliveriesView,
+} from '@assistant/application/tasks';
 import { type Config, loadConfig, resetConfigForTest } from '@assistant/config';
 import { type ExecutorDeps, executeTask } from '@assistant/core';
 import { googleCalendarOAuthConfig } from '@assistant/core/google-calendar-oauth';
@@ -26,6 +30,7 @@ import {
 import {
   createFirestoreExecutionPersistence,
   FirestoreScheduleRepository,
+  firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
   ASSISTANT_HEALTH_MONITOR_SCHEDULE,
@@ -104,6 +109,7 @@ interface Fixture {
   prefs(start: number | null, end: number | null, cap: number | null): Promise<unknown>;
   google(state: GoogleCalendarConnectionState): Promise<void>;
   notifications(): Promise<SavedNotice[]>;
+  verifyCalendarReconnectDelivery?(notice: SavedNotice): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -234,6 +240,125 @@ async function firestore(): Promise<Fixture> {
         taskId: row.get('taskId') ?? null,
         channelMessageId: row.get('channelMessageId') ?? null,
       }));
+    },
+    async verifyCalendarReconnectDelivery({ id, taskId, channelMessageId }) {
+      const messageRef = store.doc('messages', id);
+      const message = await messageRef.get();
+      const createdAt = (message.get('createdAt') as { toDate(): Date }).toDate();
+      const read = firestoreSavedPulseDeliveryClaims(store);
+      const label = 'Calendar reconnect notices';
+      const delivery = { label, delivered: 1, recordOnly: 0 };
+      const day = 24 * HOUR;
+      async function readKind(asOf: Date) {
+        return (await savedPulseDeliveriesView(read, owner, asOf)).byKind.find(
+          (row) => row.label === label,
+        );
+      }
+      const asOf = new Date(+createdAt + 1);
+      expect(await readKind(asOf)).toEqual(delivery);
+      const claims = await read(owner, asOf);
+      expect(claims).toEqual([
+        {
+          kind: 'calendar-reconnect',
+          momentKey: expect.stringMatching(/^[a-f0-9]{64}$/),
+          hasSavedNotice: true,
+        },
+      ]);
+      const costs = proactivePublishingCostsView(claims, []);
+      expect(costs.byKind).toContainEqual({ label, saved: 1, shared: 0, unknown: 1 });
+      expect(costs.publishingJobsByKind.some((row) => row.label === label)).toBe(false);
+      expect(await readKind(createdAt)).toBeUndefined();
+      expect(await readKind(new Date(+createdAt + day))).toEqual(delivery);
+      expect(await readKind(new Date(+createdAt + day + 1))).toBeUndefined();
+      expect(await read(randomUUID(), asOf)).toEqual([]);
+
+      const data = message.data();
+      if (!data || !taskId || !channelMessageId)
+        throw new Error('Missing synthetic health publication');
+      const fakeId = randomUUID();
+      const fake = store.doc('proactiveMoments', fakeId);
+      await fake.set({
+        id: fakeId,
+        agentId: owner,
+        momentKey: 'unrelated',
+        kind: 'calendar-reconnect',
+        deliveredAt: createdAt,
+      });
+      expect(await read(owner, asOf)).toEqual(claims);
+      await fake.delete();
+
+      const copyId = randomUUID();
+      await store.doc('messages', copyId).set({ ...data, id: copyId });
+      expect(await readKind(asOf)).toEqual(delivery);
+      await messageRef.update({ hiddenAt: createdAt });
+      expect(await readKind(asOf)).toBeUndefined();
+      await messageRef.set(data);
+
+      await messageRef.update({ text: 'Another health message' });
+      expect(await readKind(asOf)).toBeUndefined();
+      await messageRef.set(data);
+      await messageRef.update({ parts: [{ type: 'text', text: 'Another health message' }] });
+      expect(await readKind(asOf)).toBeUndefined();
+      await messageRef.set(data);
+
+      const pointer = store.doc('messageChannelIds', channelMessageId);
+      const originalPointer = (await pointer.get()).data();
+      if (!originalPointer) throw new Error('Missing synthetic channel pointer');
+      await pointer.update({ conversationId: randomUUID() });
+      expect(await readKind(asOf)).toBeUndefined();
+      await pointer.delete();
+      expect(await readKind(asOf)).toBeUndefined();
+      await pointer.set(originalPointer);
+
+      const conversation = store.doc('conversations', message.get('conversationId'));
+      await conversation.update({ agentId: randomUUID() });
+      expect(await readKind(asOf)).toBeUndefined();
+      await conversation.update({ agentId: owner });
+      const marker = store.doc('notificationConversations', owner);
+      await marker.update({ agentId: randomUUID() });
+      expect(await readKind(asOf)).toBeUndefined();
+      await marker.update({ agentId: owner });
+
+      const taskRef = store.doc('tasks', taskId);
+      const originalTask = (await taskRef.get()).data();
+      if (!originalTask) throw new Error('Missing synthetic health task');
+      for (const replacement of [
+        { 'trigger.externalEventId': 'schedule:wrong:occurrence' },
+        { 'trigger.payload.job': 'pulse.check' },
+        { 'trigger.payload.occurrenceId': 'schedule:wrong:occurrence' },
+        { 'trigger.agentId': randomUUID() },
+        { parentTaskId: randomUUID() },
+      ]) {
+        await taskRef.update(replacement);
+        expect(await readKind(asOf)).toBeUndefined();
+        await taskRef.set(originalTask);
+      }
+      await taskRef.update({ agentId: randomUUID() });
+      expect(await readKind(asOf)).toBeUndefined();
+      await taskRef.delete();
+      expect(await readKind(asOf)).toBeUndefined();
+      await taskRef.set(originalTask);
+      expect(await readKind(asOf)).toEqual(delivery);
+      await store.doc('messages', copyId).delete();
+
+      // Copies reuse the pointer. Distinct connections must stay within the read budget.
+      const copies = Array.from({ length: 167 }, () => randomUUID());
+      const batch = store.db.batch();
+      const changeKeys = store.db.batch();
+      const cleanup = store.db.batch();
+      for (const key of copies) {
+        const ref = store.doc('messages', key);
+        batch.set(ref, { ...data, id: key });
+        changeKeys.update(ref, { channelMessageId: `calendar-reconnect:${owner}:${key}` });
+        cleanup.delete(ref);
+      }
+      await batch.commit();
+      expect(await read(owner, asOf)).toEqual(claims);
+      await changeKeys.commit();
+      await expect(read(owner, asOf)).rejects.toThrow(
+        'Calendar reconnect delivery read exceeded its bound',
+      );
+      await cleanup.commit();
     },
     close: () => disposeStore(store),
   };
@@ -517,6 +642,9 @@ for (const [driver, fixture] of [
           await tick('09:15:00');
           expect(fetcher).toHaveBeenCalledTimes(1);
           expect(await f.notifications()).toEqual(history);
+          const [calendarReconnect] = history;
+          if (!calendarReconnect) throw new Error('Missing saved Calendar reconnect notice');
+          await f.verifyCalendarReconnectDelivery?.(calendarReconnect);
           expect(push).toHaveBeenCalledTimes(3);
           expect(send).toHaveBeenCalledOnce();
           for (const [notice] of push.mock.calls)
