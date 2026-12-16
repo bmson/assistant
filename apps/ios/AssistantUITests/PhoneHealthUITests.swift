@@ -27,8 +27,12 @@ final class PhoneHealthUITests: XCTestCase {
         capture(app, name: "\(scene)-signed-in-settings")
         health.tap()
 
+        let check = app.buttons["phone-health.check-sleepWake"]
+        let result = app.staticTexts["phone-health.check-result-sleepWake"]
         let optIn = app.buttons["Turn on Sleep & wake"]
         XCTAssertTrue(optIn.waitForExistence(timeout: 5))
+        XCTAssertFalse(check.exists)
+        XCTAssertFalse(result.exists)
         XCTAssertTrue(app.buttons["Turn on Steps"].exists)
         XCTAssertTrue(app.buttons["Turn on Workouts"].exists)
         optIn.tap()
@@ -88,11 +92,24 @@ final class PhoneHealthUITests: XCTestCase {
             capture(app, name: "phone-health-refresh-enabled")
         }
 
+        for _ in 0..<3 where !check.isHittable { app.swipeUp() }
+        XCTAssertTrue(check.isHittable)
+        XCTAssertFalse(result.exists)
+        check.tap()
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        XCTAssertEqual(result.label, "Summary format verified on this iPhone. Nothing was sent.")
+        XCTAssertFalse(app.buttons["phone-health.check-steps"].exists)
+        XCTAssertFalse(app.buttons["phone-health.check-workouts"].exists)
+        XCTAssertEqual(app.staticTexts["fixture.transport.violations"].label, "0")
+        capture(app, name: "\(scene)-local-check")
+
         let off = app.buttons["Turn off Sleep & wake"]
-        if !off.isHittable { app.swipeUp() }
+        if !off.isHittable { app.swipeDown() }
         off.tap()
         XCTAssertTrue(optIn.waitForExistence(timeout: 5))
         XCTAssertTrue(refresh.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(check.exists)
+        XCTAssertFalse(result.exists)
         XCTAssertFalse(wake.exists)
         XCTAssertFalse(wakeCutoff.exists)
         XCTAssertFalse(firstRead.exists)

@@ -122,6 +122,9 @@ struct PhoneHealthView: View {
             if kind == .sleepWake, settings.supportsBackgroundSleep {
                 backgroundRows
             }
+            if scenePhase == .active {
+                DerivedHealthCheckButton(kind: kind, settings: settings, timeZone: timeZone)
+            }
         }
     }
 

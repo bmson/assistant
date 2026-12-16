@@ -1,6 +1,6 @@
-#if DEBUG
 import SwiftUI
 
+#if DEBUG
 extension DerivedHealthKind {
     var title: String {
         switch self {
@@ -18,6 +18,7 @@ extension DerivedHealthKind {
         }
     }
 }
+#endif
 
 struct DerivedHealthSummary: Codable, Equatable {
     var kind: DerivedHealthKind
@@ -49,6 +50,109 @@ struct DerivedHealthSummary: Codable, Equatable {
         }
     }
 
+    // The same aggregate and encoder are used by the local check and the
+    // fictional preview. Match dailyHealthSummary in packages/persistence.
+    static func aggregate(_ summary: PhoneHealthSummary, for kind: DerivedHealthKind,
+                          day: PhoneHealthDay, asOf: Date) -> Self? {
+        guard day.contains(asOf) else { return nil }
+        switch (kind, summary) {
+        case (.steps, .steps(let count)):
+            guard (0...100_000).contains(count) else { return nil }
+            return Self(kind: kind, count: count)
+        case (.workouts, .workouts(let count, let duration)):
+            guard (0...100).contains(count), duration.isFinite, (0...86_400).contains(duration),
+                  (count == 0) == (duration == 0) else { return nil }
+            let minutes = Int(duration / 60)
+            guard count == 0 || minutes > 0 else { return nil }
+            return Self(kind: kind, count: count, minutes: minutes)
+        case (.sleepWake, .sleep(let sleep)):
+            let window = sleep.window
+            guard window.start >= day.sleepSearch.start, window.end > day.start,
+                  window.end <= min(day.sleepSearch.end, asOf),
+                  let asleep = sleep.asleepDuration, asleep.isFinite, asleep > 0,
+                  asleep <= window.duration, asleep <= 86_400,
+                  sleep.estimatedWake == nil || sleep.estimatedWake == window.end else { return nil }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = day.timeZone
+            func minute(_ date: Date) -> Int {
+                calendar.component(.hour, from: date) * 60 + calendar.component(.minute, from: date)
+            }
+            return Self(kind: kind, sleepStartMinute: minute(window.start), sleepEndMinute: minute(window.end),
+                        asleepMinutes: Int(asleep / 60), wakeMinute: sleep.estimatedWake.map(minute))
+        default:
+            return nil
+        }
+    }
+}
+
+// No owner, credentials, transport, or new HealthKit reads. Only a status
+// leaves this check. Even the encoded summary is discarded on return.
+enum DerivedHealthCheck: Equatable {
+    case verified, unavailable, invalid
+
+    @MainActor
+    static func run(_ kind: PhoneHealthKind, settings: PhoneHealthSettings,
+                    timeZone: TimeZone, now: Date) -> Self {
+        let day = PhoneHealthDay(at: now, timeZone: timeZone)
+        guard settings.isEnabled(kind), settings.currentTimeZone == timeZone,
+              case .summary(let observation) = settings.statuses[kind],
+              day.contains(observation.availableAt), observation.availableAt <= now else { return .unavailable }
+        guard let target = DerivedHealthKind(rawValue: kind.rawValue),
+              let summary = DerivedHealthSummary.aggregate(observation.summary, for: target,
+                                                            day: day, asOf: observation.availableAt),
+              let data = try? JSONEncoder().encode(summary),
+              let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              fields["kind"] as? String == target.rawValue,
+              (try? JSONDecoder().decode(DerivedHealthSummary.self, from: data)) == summary else { return .invalid }
+        let allowed: Set<String> = switch target {
+        case .sleepWake: ["kind", "sleepStartMinute", "sleepEndMinute", "asleepMinutes", "wakeMinute"]
+        case .steps: ["kind", "count"]
+        case .workouts: ["kind", "count", "minutes"]
+        }
+        return Set(fields.keys) == allowed ? .verified : .invalid
+    }
+
+    var message: String {
+        switch self {
+        case .verified: "Summary format verified on this iPhone. Nothing was sent."
+        case .unavailable: "Refresh today’s summary to check it. Nothing was sent."
+        case .invalid: "Couldn’t verify the summary format. Nothing was sent."
+        }
+    }
+}
+
+@MainActor
+struct DerivedHealthCheckButton: View {
+    let kind: PhoneHealthKind
+    let settings: PhoneHealthSettings
+    let timeZone: TimeZone
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var result: DerivedHealthCheck?
+
+    var body: some View {
+        if case .summary(_) = settings.statuses[kind] {
+            Button("Check summary format on this iPhone") {
+                guard scenePhase == .active else { return }
+                result = DerivedHealthCheck.run(kind, settings: settings, timeZone: timeZone,
+                                                now: settings.localCheckTime)
+            }
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("phone-health.check-\(kind.rawValue)")
+            .onChange(of: settings.statuses[kind]) { _, _ in result = nil }
+            .onChange(of: timeZone) { _, _ in result = nil }
+            .onDisappear { result = nil }
+            if let result {
+                Text(result.message)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("phone-health.check-result-\(kind.rawValue)")
+            }
+        }
+    }
+}
+
+#if DEBUG
+extension DerivedHealthSummary {
     static func example(_ kind: DerivedHealthKind, day: PhoneHealthDay, asOf: Date) -> Self? {
         switch kind {
         case .sleepWake:
@@ -57,11 +161,6 @@ struct DerivedHealthSummary: Codable, Equatable {
             func time(_ hour: Int, _ minute: Int) -> Date? {
                 calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day.start)
             }
-            func localMinute(_ instant: Date) -> Int {
-                let components = calendar.dateComponents([.hour, .minute], from: instant)
-                return (components.hour ?? 0) * 60 + (components.minute ?? 0)
-            }
-
             guard let start = time(0, 25), let firstEnd = time(4, 0),
                   let secondStart = time(4, 52), let wake = time(6, 42),
                   let awakeEnd = time(6, 52), start < firstEnd, firstEnd < secondStart,
@@ -79,14 +178,11 @@ struct DerivedHealthSummary: Codable, Equatable {
             guard let observed = PhoneSleepSummary.derive(from: samples, day: day, asOf: asOf) else {
                 return nil
             }
-            let minutesAsleep = asleep.filter { $0.end <= asOf }.reduce(0) { $0 + Int($1.duration / 60) }
-            return Self(kind: kind, sleepStartMinute: localMinute(observed.window.start),
-                        sleepEndMinute: localMinute(observed.window.end), asleepMinutes: minutesAsleep,
-                        wakeMinute: observed.estimatedWake.map(localMinute))
+            return aggregate(.sleep(observed), for: kind, day: day, asOf: asOf)
         case .steps:
-            return Self(kind: kind, count: 0)
+            return aggregate(.steps(0), for: kind, day: day, asOf: asOf)
         case .workouts:
-            return Self(kind: kind, count: 2, minutes: 35)
+            return aggregate(.workouts(count: 2, duration: 35 * 60), for: kind, day: day, asOf: asOf)
         }
     }
 
@@ -180,7 +276,10 @@ struct DerivedHealthRead: Decodable {
     }
 
     func sample(for kind: Kind, now: Date = .now) -> DerivedHealthUpload? {
-        guard kind.enabled, let revision = kind.revision, let zone = TimeZone(identifier: timeZone) else { return nil }
+        guard kind.enabled, let revision = kind.revision,
+              let current = kinds.first(where: { $0.kind == kind.kind }),
+              current.enabled, current.revision == revision, current.operationId == kind.operationId,
+              let zone = TimeZone(identifier: timeZone) else { return nil }
         let calendar = Calendar(identifier: .iso8601)
         let parts = calendar.dateComponents(in: zone, from: now)
         guard let year = parts.year, let month = parts.month, let day = parts.day else { return nil }
@@ -189,6 +288,14 @@ struct DerivedHealthRead: Decodable {
         guard let summary = DerivedHealthSummary.example(kind.kind, day: ownerDay, asOf: now) else { return nil }
         return DerivedHealthUpload(ownerId: ownerId, scope: scope, revision: revision, date: date,
                                    summary: summary)
+    }
+
+    func confirms(_ upload: DerivedHealthUpload, at now: Date) -> Bool {
+        guard ownerId == upload.ownerId, scope == upload.scope,
+              let item = kinds.first(where: { $0.kind == upload.summary.kind }),
+              item.enabled, item.revision == upload.revision,
+              let latest = item.latest, let expiry = latest.expiresAt, expiry > now else { return false }
+        return latest.date == upload.date && latest.summary == upload.summary
     }
 }
 
@@ -464,13 +571,19 @@ struct DerivedHealthView: View {
         }
     }
 
-    private func refresh() async {
+    private func refresh(confirming upload: DerivedHealthUpload? = nil) async {
         guard visible, scenePhase == .active, let version = session.beginRefresh() else { return }
         advice = nil
+        let previousScope = readbackScope
         do {
             let fresh = try await model.readDerivedHealth()
             guard session.version == version, scenePhase == .active else { return }
             try apply(fresh)
+            if let upload, previousScope != readbackScope || hasPendingChange(upload.summary.kind)
+                || !fresh.confirms(upload, at: .now) {
+                error = "Couldn’t confirm the sample was saved."
+                return
+            }
             error = nil
         } catch {
             guard session.version == version, scenePhase == .active else { return }
@@ -587,12 +700,13 @@ struct DerivedHealthView: View {
             return
         }
         uploading = kind
+        advice = nil
         let version = session.version
         defer { uploading = nil }
         do {
             try await model.uploadDerivedHealth(command)
             guard session.version == version, scenePhase == .active else { return }
-            await refresh()
+            await refresh(confirming: command)
         } catch {
             guard session.version == version, scenePhase == .active else { return }
             self.error = "Couldn’t confirm the sample was saved."

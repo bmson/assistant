@@ -1,12 +1,14 @@
 #if DEBUG
 import CryptoKit
 import Foundation
+#endif
 
 enum DerivedHealthKind: String, CaseIterable, Codable, Identifiable {
     case sleepWake, steps, workouts
     var id: Self { self }
 }
 
+#if DEBUG
 /// The local upload pause is tied to the same publisher and authority as the
 /// canonical consent. Persist only an operation ID, never a summary or a credential.
 struct DerivedHealthWithdrawals {
