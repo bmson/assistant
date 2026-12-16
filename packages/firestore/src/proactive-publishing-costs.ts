@@ -28,7 +28,10 @@ import {
   readMorningSuggestionVotes,
 } from './morning-suggestion-ratings.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
-import { verifiedMorningCostKeys } from './ranked-morning-deliveries.js';
+import {
+  verifiedEveningSchoolDeadlineKeys,
+  verifiedMorningCostKeys,
+} from './ranked-morning-deliveries.js';
 import {
   matchesSavedWeeklyDecision,
   savedEveningConferenceKeys,
@@ -448,6 +451,10 @@ export function firestoreBriefingPublicationEvidence(
                     'allow-legacy',
                   )
                 : [];
+            const eveningSchoolKeys =
+              publication.kind === 'evening-look-ahead' && message.id === publication.publicationKey
+                ? await verifiedEveningSchoolDeadlineKeys(tx, store, agentId, message)
+                : [];
             const conferenceKeys =
               publication.kind === 'evening-look-ahead'
                 ? await savedEveningConferenceKeys(
@@ -499,6 +506,7 @@ export function firestoreBriefingPublicationEvidence(
               cardKeys: [
                 ...publication.cardKeys.filter((key) => !key.startsWith('conference-heads-up:')),
                 ...eveningWeatherKeys,
+                ...eveningSchoolKeys,
                 ...conferenceKeys,
                 ...suggestions.map(({ key }) => key),
               ],

@@ -10,13 +10,14 @@ import { newsDigestKind, newsDigestMomentKey, savedMorningNewsSection } from './
 import { isWatchdogOutageDeliveryKey, WATCHDOG_OUTAGE_TEXT } from './notification-delivery.js';
 import { savedMorningStackParts } from './notifications.js';
 import { morningCalendarBirthdayKey, morningCalendarBirthdayKind } from './occasion-reminders.js';
-import { schoolCareRatingKind } from './pulse-card-rating.js';
+import { isCombinedEveningRatingMessageId, schoolCareRatingKind } from './pulse-card-rating.js';
 import {
   hasPulseNoticeCard,
   type PulseDeliveryClaim,
   pulseNoticeMessageId,
 } from './pulse-deliveries.js';
 import type { Records } from './records.js';
+import { isEveningSchoolDeadlineKey } from './school-deadline-reminder.js';
 import { isMorningSuggestionKind, suggestionUuid } from './suggestions.js';
 import {
   isWeeklyRenewalMomentKey,
@@ -423,8 +424,14 @@ export function briefingCostPublication(
   if (eveningKey && cards.length && hasEveningCommitmentCheck(task))
     return {
       ...base,
-      // Evening weather needs its exact nested item and an independent occurrence receipt.
-      cardKeys: base.cardKeys.filter((key) => !key.startsWith('weather-impact:evening:')),
+      // Weather and school deadlines require their own saved occurrence receipts.
+      // Never expose the school card's ingest ID as a publication key.
+      cardKeys: base.cardKeys.filter(
+        (key) =>
+          !key.startsWith('weather-impact:evening:') &&
+          !key.startsWith('evening-school-deadline:') &&
+          !key.startsWith('school-form-deadline:'),
+      ),
       kind: 'evening-look-ahead',
       publicationKey: eveningKey,
       canonicalPublication: true,
@@ -449,7 +456,8 @@ const publicationOnlyCardKinds = {
 export function savedScheduledCardClaims(
   publications: readonly ProactivePublishingCostEvidence[],
 ): PulseDeliveryClaim[] {
-  return publications.flatMap(({ kind, taskId, cardKeys, canonicalPublication }) => {
+  return publications.flatMap((publication) => {
+    const { kind, taskId, cardKeys, canonicalPublication, publicationKey, messageId } = publication;
     if (!canonicalPublication) return [];
     if (kind === 'weekly-review' || kind === 'weekly-renewal-lead')
       return cardKeys.flatMap<PulseDeliveryClaim>((momentKey) => {
@@ -475,6 +483,13 @@ export function savedScheduledCardClaims(
       const cardKind = momentKey.slice(0, separator);
       if (isMorningSuggestionKind(cardKind))
         return kind === 'morning-briefing' && suggestionUuid.test(momentKey.slice(separator + 1))
+          ? [{ kind: cardKind, momentKey, hasSavedNotice: true }]
+          : [];
+      if (cardKind === 'school-form-deadline')
+        return kind === 'evening-look-ahead' &&
+          messageId === publicationKey &&
+          isCombinedEveningRatingMessageId(messageId) &&
+          isEveningSchoolDeadlineKey(momentKey)
           ? [{ kind: cardKind, momentKey, hasSavedNotice: true }]
           : [];
       if (cardKind === 'weather-impact')

@@ -4,9 +4,12 @@ import {
   curiosityMessageId,
   curiosityPublication,
   hasCalendarConflictNotice,
+  hasEveningCommitmentCheck,
   hasPulseNoticeCard,
   hasRenewalDigestNotice,
+  isCombinedEveningRatingMessageId,
   isCommitmentClosedGroup,
+  isEveningSchoolDeadlineKey,
   isPulseRatingCard,
   isPulseRatingKind,
   isReasonedCalendarPulseKind,
@@ -31,14 +34,15 @@ import {
 import type { Transaction } from '@google-cloud/firestore';
 import { privacyErasureGeneration } from './privacy-erasure.js';
 import {
+  eveningSchoolDeadlineKeys,
   hasMorningBriefingMessageKey,
   hasMorningDeliveryCandidates,
   matchesEncodedBriefingMomentId,
+  matchesEveningSchoolReceipt,
   type RankedMorningMessage,
   type RankedMorningStack,
   rankedMorningStack,
   readRankedMorningDeliveryClaims,
-  savedEveningSchoolDeadlineMatches,
 } from './ranked-morning-deliveries.js';
 import {
   hasWeeklySchoolPublicationRows,
@@ -565,6 +569,43 @@ export function firestoreSavedPulseDeliveryClaims(
             !!readDeliveryNoticeCard(notice.parts, momentKey)
           );
         }
+        // One combined Evening publication can issue several receipts. Resolve
+        // its original Chat message and scheduled task only once per transaction.
+        async function readEveningSchool(messageId: string) {
+          const message = await savedOwnedChatNotice(tx, store, messageId, agentId);
+          if (!message?.taskId) return null;
+          const keys = eveningSchoolDeadlineKeys(message, agentId);
+          if (!keys.length) return null;
+          const task = decodeRecord<Records['tasks'] | undefined>(
+            (await tx.get(store.doc('tasks', message.taskId))).data(),
+          );
+          return task?.id === message.taskId &&
+            task.agentId === agentId &&
+            hasEveningCommitmentCheck(task)
+            ? { message, keys }
+            : null;
+        }
+        const eveningSchools = new Map<string, ReturnType<typeof readEveningSchool>>();
+        async function savedEveningSchool(moment: Records['proactiveMoments']) {
+          const { messageId, momentKey } = moment;
+          if (
+            !isEveningSchoolDeadlineKey(momentKey) ||
+            !messageId ||
+            typeof messageId !== 'string' ||
+            !isCombinedEveningRatingMessageId(messageId) ||
+            !messageId.startsWith(`evening-look-ahead:combined:${agentId}:`) ||
+            moment.id !== proactiveMomentDocumentId(agentId, momentKey)
+          )
+            return false;
+          const read = eveningSchools.get(messageId) ?? readEveningSchool(messageId);
+          eveningSchools.set(messageId, read);
+          const saved = await read;
+          return (
+            !!saved &&
+            saved.keys.includes(momentKey) &&
+            matchesEveningSchoolReceipt(moment, agentId, saved.message, momentKey)
+          );
+        }
         const claims = await Promise.all(
           moments.docs.map(async (doc) => {
             const moment = decodeRecord<Records['proactiveMoments']>(doc.data());
@@ -614,27 +655,19 @@ export function firestoreSavedPulseDeliveryClaims(
               reported.add(momentKey);
               return { momentKey, kind, hasSavedNotice: await savedShipment(moment) };
             }
+            if (
+              kind === 'school-form-deadline' &&
+              momentKey.startsWith('school-form-deadline:evening:')
+            )
+              return { momentKey, kind, hasSavedNotice: await savedEveningSchool(moment) };
             if (kind === 'school-form-deadline' && moment.messageId !== undefined) {
-              if (!momentKey.startsWith('school-form-deadline:evening:')) {
-                reported.add(momentKey);
-                return {
-                  momentKey,
-                  kind,
-                  hasSavedNotice:
-                    scheduled.has(momentKey) &&
-                    moment.id === proactiveMomentDocumentId(agentId, momentKey),
-                };
-              }
-              const notice =
-                typeof moment.messageId === 'string' && moment.messageId
-                  ? await savedOwnedChatNotice(tx, store, moment.messageId, agentId)
-                  : null;
+              reported.add(momentKey);
               return {
                 momentKey,
                 kind,
                 hasSavedNotice:
-                  notice?.createdAt.getTime() === moment.deliveredAt.getTime() &&
-                  savedEveningSchoolDeadlineMatches(notice, agentId, momentKey),
+                  scheduled.has(momentKey) &&
+                  moment.id === proactiveMomentDocumentId(agentId, momentKey),
               };
             }
             if (isTextOnlyProactiveNotice(kind) || kind === 'renewal') {

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { executeTask, runDueSchedules } from '@assistant/core';
 import {
@@ -32,6 +33,7 @@ import {
   createFirestoreWeeklySignalCollection,
   FirestoreApplicationChatPersistence,
   FirestoreScheduleRepository,
+  firestoreBriefingPublicationEvidence,
   firestoreSavedPulseDeliveryClaims,
   InstallationStore,
   readFirestoreRenewalSource,
@@ -52,6 +54,7 @@ import {
   type Records,
   readBriefingWatchdogRecord,
   SCHOOL_DEADLINE_DAY_LIMIT,
+  savedScheduledCardClaims,
   schoolDeadlineMomentKey,
   schoolDeadlineReconciliationKey,
   schoolDeadlineSignalFromCandidate,
@@ -875,11 +878,53 @@ for (const driver of ['postgres', 'firestore'] as const) {
                 .get();
               expect(receipts.docs).toHaveLength(1);
               const key = receipts.docs[0]?.get('momentKey');
-              expect(await read(ownerId, new Date(publicationAt + 1))).toContainEqual({
-                kind: 'school-form-deadline',
-                momentKey: key,
-                hasSavedNotice: true,
-              });
+              const asOf = new Date(publicationAt + 1);
+              const claim = { kind: 'school-form-deadline', momentKey: key, hasSavedNotice: true };
+              const delivered = await read(ownerId, asOf);
+              expect(delivered).toContainEqual(claim);
+              if (saved !== eveningMessage) continue;
+
+              const publications = firestoreBriefingPublicationEvidence(store);
+              const readEvening = async () =>
+                (await publications(ownerId, asOf)).publications.filter(
+                  ({ kind }) => kind === 'evening-look-ahead',
+                );
+              const parents = await readEvening();
+              expect(parents).toHaveLength(1);
+              expect(parents[0]?.cardKeys).toContain(key);
+              expect(parents[0]?.cardKeys).not.toContain(
+                `evening-school-deadline:${active.row.id}`,
+              );
+              expect(savedScheduledCardClaims(parents)).toContainEqual(claim);
+              const school = { label: 'School form deadlines', saved: 1, shared: 1, unknown: 0 };
+              // Costs sees the scheduled publication alone. Activity can also
+              // see the ledger claim. Both must count the same child once.
+              for (const claims of [[], delivered.filter((entry) => entry.momentKey === key)]) {
+                const costs = proactivePublishingCostsView(claims, parents);
+                expect(costs.byKind).toContainEqual(school);
+                expect(costs.sharedWithoutDispatch).toContainEqual({
+                  label: school.label,
+                  saved: 1,
+                  covered: 1,
+                });
+              }
+              const receipt = receipts.docs[0];
+              if (!receipt) throw new Error('Missing Evening deadline receipt');
+              const invalidate = async (patch: Record<string, unknown>) => {
+                await receipt.ref.update(patch);
+                try {
+                  const invalid = await readEvening();
+                  expect(invalid).toHaveLength(1);
+                  expect(invalid[0]?.cardKeys).not.toContain(key);
+                  expect(savedScheduledCardClaims(invalid)).not.toContainEqual(claim);
+                  expect(await read(ownerId, asOf)).not.toContainEqual(claim);
+                } finally {
+                  await receipt.ref.set(receipt.data());
+                }
+              };
+              await invalidate({ messageId: notice.messageId });
+              await invalidate({ deliveredAt: new Date(publicationAt - 1) });
+              expect(await readEvening()).toEqual(parents);
             }
             expect(
               phases.filter(({ verdict }) => verdict === 'saved').map(({ noticeRef }) => noticeRef),

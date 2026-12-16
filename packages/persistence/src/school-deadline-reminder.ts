@@ -18,6 +18,7 @@ import { extractSchoolFormDeadline, type SchoolFormDeadline } from './school-for
 /** Only the existing recent-mail window participates in the first briefing slice. */
 export const SCHOOL_DEADLINE_MAIL_LIMIT = 2_000;
 export const SCHOOL_DEADLINE_DAY_LIMIT = 32;
+export const EVENING_SCHOOL_DEADLINE_LIMIT = 4;
 export const SCHOOL_DEADLINE_THREAD_LIMIT = 64;
 
 type Ingest = Pick<
@@ -371,6 +372,10 @@ export function readSchoolDeadlinePreference(
     revision: template.schoolDeadlineRevision,
     scheduleEnabled: schedule.enabled,
   };
+}
+
+export function isEveningSchoolDeadlineKey(key: unknown): key is string {
+  return typeof key === 'string' && /^school-form-deadline:evening:[a-f0-9]{64}$/u.test(key);
 }
 
 export function schoolDeadlineMomentKey(item: SchoolDeadlineCandidate, slot?: 'evening') {

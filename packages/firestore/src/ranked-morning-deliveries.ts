@@ -2,7 +2,10 @@ import {
   briefingMessageKey,
   commitmentDigestMomentKey,
   commitmentDueMomentKey,
+  EVENING_SCHOOL_DEADLINE_LIMIT,
   INVITATION_REMINDER_LIMIT,
+  isCombinedEveningRatingMessageId,
+  isEveningSchoolDeadlineKey,
   isMorningCalendarChangeKey,
   isMorningCalendarFindingKey,
   isScheduledMorningStackActivityTask,
@@ -172,27 +175,87 @@ export function hasMorningDeliveryCandidates(stack: RankedMorningStack) {
   );
 }
 
-export function savedEveningSchoolDeadlineMatches(
+// Only a unique, visible school deadline can supply an occurrence key.
+// Its display ID contains the ingest ID and never leaves this projection.
+export function eveningSchoolDeadlineKeys(
   message: RankedMorningMessage,
   agentId: string,
-  momentKey: string,
-): boolean {
-  if (!message.taskId) return false;
-  const eveningPrefix = `evening-look-ahead:combined:${agentId}:`;
+): string[] {
+  const { id, parts } = message;
+  const prefix = `evening-look-ahead:combined:${agentId}:`;
+  if (
+    !message.taskId ||
+    !id.startsWith(prefix) ||
+    !isCombinedEveningRatingMessageId(id) ||
+    !Array.isArray(parts)
+  )
+    return [];
+  const day = id.slice(prefix.length);
+  const date = new Date(`${day}T00:00:00Z`);
+  if (!Number.isFinite(+date) || date.toISOString().slice(0, 10) !== day) return [];
+
+  const cards = parts.filter((part) => part?.type === 'data-card');
+  const deadlines = cards.filter(
+    (part) =>
+      typeof part.data?.id === 'string' && part.data.id.startsWith('evening-school-deadline:'),
+  );
+  if (deadlines.length > EVENING_SCHOOL_DEADLINE_LIMIT) return [];
+  return deadlines.flatMap(({ data }) => {
+    const key = data.publishedMomentKey;
+    return data.kind === 'proactive-alert' &&
+      data.category === 'event' &&
+      data.id.length > 'evening-school-deadline:'.length &&
+      typeof data.title === 'string' &&
+      data.title.trim() &&
+      Array.isArray(data.details) &&
+      data.details.length === 1 &&
+      data.details[0]?.label === 'Due date' &&
+      data.details[0].value === day &&
+      isEveningSchoolDeadlineKey(key) &&
+      cards.filter((part) => part.data?.id === data.id).length === 1 &&
+      cards.filter((part) => part.data?.publishedMomentKey === key || part.data?.id === key)
+        .length === 1
+      ? [key]
+      : [];
+  });
+}
+
+export function matchesEveningSchoolReceipt(
+  receipt: Records['proactiveMoments'] | undefined,
+  agentId: string,
+  message: RankedMorningMessage,
+  key: string,
+) {
   return (
-    /^school-form-deadline:evening:[a-f0-9]{64}$/.test(momentKey) &&
-    message.id.startsWith(eveningPrefix) &&
-    /^\d{4}-\d{2}-\d{2}$/.test(message.id.slice(eveningPrefix.length)) &&
-    Array.isArray(message.parts) &&
-    message.parts.some(
-      (part) =>
-        part?.type === 'data-card' &&
-        part.data?.kind === 'proactive-alert' &&
-        part.data.category === 'event' &&
-        typeof part.data.id === 'string' &&
-        part.data.id.startsWith('evening-school-deadline:') &&
-        part.data.publishedMomentKey === momentKey,
-    )
+    receipt?.id === proactiveMomentDocumentId(agentId, key) &&
+    receipt.agentId === agentId &&
+    receipt.kind === 'school-form-deadline' &&
+    receipt.momentKey === key &&
+    receipt.messageId === message.id &&
+    receipt.deliveredAt instanceof Date &&
+    message.createdAt instanceof Date &&
+    +receipt.deliveredAt === +message.createdAt
+  );
+}
+
+export async function verifiedEveningSchoolDeadlineKeys(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: RankedMorningMessage,
+) {
+  const keys = eveningSchoolDeadlineKeys(message, agentId);
+  if (!keys.length) return [];
+  const snapshots = await tx.getAll(
+    ...keys.map((key) => store.doc('proactiveMoments', proactiveMomentDocumentId(agentId, key))),
+  );
+  return keys.filter((key, index) =>
+    matchesEveningSchoolReceipt(
+      decodeRecord<Records['proactiveMoments'] | undefined>(snapshots[index]?.data()),
+      agentId,
+      message,
+      key,
+    ),
   );
 }
 

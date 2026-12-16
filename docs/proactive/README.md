@@ -284,6 +284,8 @@ H3 Activity verifies ranked Morning Briefing weather, commitment and invoice del
 
 Activity reports Apple Push acknowledgments, terminal skips or failures, and unknown outcomes by kind for saved scheduled Pulse cards with exact push targets. A settled outbox leg must match the owner, task, conversation and saved message. Multiple devices count once. Initial alert holds, in-app delivery and model spend have their own evidence. Device display remains unverified.
 
+On Firestore, Costs links an Evening school deadline to the same occurrence as Activity only when the saved message, scheduled task and delivery receipt agree. Duplicate cards and receipts from another publication do not qualify. Each verified deadline shares its briefing’s publishing cost.
+
 Activity also counts one push outcome per saved Morning Briefing, including briefings whose alert opens a shipment card. Older, absent or ambiguous outbox receipts remain unknown. The combined Evening Look-ahead stays in Chat.
 
 On Firestore, Activity verifies birthday shipping, holiday shipping and on-call rows against receipts saved with the Weekly Review. Each row shares the cost of the whole review. Activity shows holiday shipping counts only for a verified review that recorded one eligible holiday and carrier cutoff pair. Without both the publisher’s count and the saved row receipt, the count stays unavailable. Edited, hidden, copied and older unbound rows cannot establish a verified delivery.
