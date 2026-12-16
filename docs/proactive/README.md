@@ -151,7 +151,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | A14 | Brief calendar answers                                                 | 1     | M    | —          | in review (inline iPhone calendar sync)                                      |
 | A15 | Each turn answers its own message                                      | 0     | M    | —          | in review (originating turns and independent read requests)                  |
 | A16 | Weather plausibility                                                   | 0     | S    | —          | in review (daily, current and hourly snow evidence)                          |
-| A17 | Texts only for urgent items                                            | 0     | S    | —          | in review (urgent SMS quota and retry checks)                                |
+| A17 | Texts only for urgent items                                            | 0     | S    | —          | Checks answer-ready expiry again before push submission.                     |
 | B1  | Calendar connection health and warning                                 | 1     | S    | —          | in progress (read-only reconnect merged, owner warning open)                 |
 | B2  | Household calendar setup and classification                            | 1     | M    | B1         | Household, Work, School, Activity, Holidays and Ignore                       |
 | B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | Publisher recovery and controlled background refresh                         |

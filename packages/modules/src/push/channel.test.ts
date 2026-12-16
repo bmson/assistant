@@ -816,6 +816,28 @@ describe('answer-ready push delivery', () => {
     }
   });
 
+  it('does not dispatch if async answer-ready admission crosses the expiry', async () => {
+    const start = new Date('2026-12-16T12:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: start });
+    try {
+      const { deps, send } = channel();
+      deps.admitAnswerReady.mockImplementation(async () => {
+        vi.setSystemTime(new Date(+start + 15 * 60_000));
+        return { deliver: true, avoidProviderStorage: true };
+      });
+      const result = await notifyOwnerByPush(
+        { ...deps, admitAmbientSleepWindow: async () => ({ deliver: true }) },
+        answer,
+      );
+      expect(send).not.toHaveBeenCalled();
+      expect(result.legs).toEqual([
+        { channel: 'push', status: 'skipped', reason: 'answer-ready-expired' },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('ends a definitive retry sequence after three provider attempts', async () => {
     const { deps, rows } = channel();
     const reject = vi.fn(async () => ({ ok: false, status: 503 }));
