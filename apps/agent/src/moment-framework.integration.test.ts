@@ -31,6 +31,7 @@ import {
   FirestoreSettingsRepository,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
+import { firestorePulseCostPublications } from '@assistant/firestore/pulse-cost-publications';
 import {
   awarenessTaskSchedule,
   calendarConflictInterruptKey,
@@ -400,7 +401,19 @@ describe('D1 moment framework', () => {
               ({ momentKey }) => momentKey === key,
             );
           const conflictClaim = { kind: 'conflict-proposal', momentKey: key, hasSavedNotice: true };
+          const expectConflictCosts = async (saved: boolean) => {
+            if (!store) return;
+            const { claims } = await firestorePulseCostPublications(
+              store,
+              agentId,
+              new Date(+now + 1),
+            );
+            expect(claims.filter(({ momentKey }) => momentKey === key)).toEqual(
+              saved ? [conflictClaim] : [],
+            );
+          };
           expect(await conflictClaims()).toEqual([conflictClaim]);
+          await expectConflictCosts(true);
           // A same-time copy in the very same owner's chat cannot replace the saved notice.
           const copyId = randomUUID();
           let originalParts: unknown;
@@ -421,6 +434,7 @@ describe('D1 moment framework', () => {
             await db.insert(messages).values({ ...original, id: copyId, channelMessageId: null });
           }
           expect(await conflictClaims()).toEqual([conflictClaim]);
+          await expectConflictCosts(true);
           // Before voting shipped, the same original card was saved without a rating marker.
           if (!Array.isArray(originalParts)) throw new Error('Missing conflict parts');
           const replaceParts = async (parts: unknown[]) => {
@@ -435,18 +449,22 @@ describe('D1 moment framework', () => {
           delete conflict.data.pulseRatingAvailable;
           await replaceParts([...legacyParts, conflict]);
           expect(await conflictClaims()).toEqual([{ ...conflictClaim, hasSavedNotice: false }]);
+          await expectConflictCosts(false);
           await replaceParts(legacyParts);
           expect(await pulseCardRating(chat, ratings, ratingTarget)).toBeNull();
           expect(await conflictClaims()).toEqual([conflictClaim]);
+          await expectConflictCosts(true);
           expect(
             await chat.setMessageHidden(agentId, target.conversationId, target.messageId, true),
           ).toBe(true);
           expect(await conflictClaims()).toEqual([{ ...conflictClaim, hasSavedNotice: false }]);
+          await expectConflictCosts(false);
           expect(await pulseCardRating(chat, ratings, ratingTarget)).toBeNull();
           expect(
             await chat.setMessageHidden(agentId, target.conversationId, target.messageId, false),
           ).toBe(true);
           expect(await conflictClaims()).toEqual([conflictClaim]);
+          await expectConflictCosts(true);
           await replaceParts(originalParts);
           expect(await pulseCardRating(chat, ratings, ratingTarget)).toEqual(result);
           // Both clients omit the reason when switching back to Not useful.
