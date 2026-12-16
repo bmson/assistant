@@ -335,6 +335,24 @@ describe('selected phone calendar sharing authority', () => {
     });
     expect((Date.parse(window.timeMax) - Date.parse(window.timeMin)) / 3_600_000).toBe(53 * 24 + 1);
   });
+  it('keeps a committed capture immutable until a newer snapshot arrives', () => {
+    const first = apply(enabled(), upload()).result.state;
+    const later = new Date(now.getTime() + 60_000);
+    for (const capturedAt of [now.toISOString(), '2026-10-22T11:00:00-07:00']) {
+      const repeated = upload(snapshot({ capturedAt, complete: false }));
+      const result = transitionPhoneCalendarSharing('owner', first, repeated, later);
+      expect(result.result).toEqual({ ok: false, state: first, error: 'invalid_snapshot' });
+      expect(result.snapshot).toBeUndefined();
+    }
+
+    const capturedAt = new Date(now.getTime() + 1).toISOString();
+    const newer = upload(snapshot({ capturedAt, complete: false }));
+    expect(transitionPhoneCalendarSharing('owner', first, newer, later).result).toMatchObject({
+      ok: true,
+      state: { capturedAt, receivedAt: later.toISOString(), complete: false },
+    });
+  });
+
   it('rejects events entirely outside the disclosed snapshot window', () => {
     const input = snapshot({
       events: [

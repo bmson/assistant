@@ -390,7 +390,8 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
               at,
             ),
           ).toMatchObject({ ok: true });
-        await publish(snapshot);
+        // The early-dismissal case publishes a second capture at the fixture clock.
+        await publish({ ...snapshot, capturedAt: new Date(now.getTime() - 1).toISOString() });
 
         const child = {
           id: 'childB',
