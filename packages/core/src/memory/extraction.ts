@@ -271,6 +271,11 @@ async function currentEmbeddingSpaceKey(router: ModelRouter): Promise<string> {
 // explicit grants in model output, including output prepared before this guard.
 function keepExtractedFact({ content }: { content: string }): boolean {
   const text = content.replace(/’/gu, "'").replace(/\s+/gu, ' ').trim();
+  // An unrelated restriction in a second sentence cannot qualify a grant.
+  return text.split(/(?<=[.!?]) +/u).every(keepApplicationSentence);
+}
+
+function keepApplicationSentence(text: string): boolean {
   const application =
     /\b(?:apply(?:ing)? (?:to|for) [^.?!]{0,80}\b(?:roles?|positions?|openings?|jobs?)|submit(?:ting)? [^.?!]{0,60}\bjob applications?)\b/iu;
   if (!application.test(text)) return true;
@@ -281,6 +286,10 @@ function keepExtractedFact({ content }: { content: string }): boolean {
     )
   )
     return true;
+  // Match complete grants so a trailing approval condition stays intact.
+  const directGrant =
+    /^(?:the )?assistant (?:may|can) (?:submit job applications?|apply (?:to|for) (?:roles?|jobs?|positions?|openings?))(?: on (?:my|the owner's) behalf| on behalf of (?:me|the owner))?[.!]?$/iu;
+  if (directGrant.test(text)) return false;
   const delegated =
     /\b(?:(?:authori[sz]es?|allows?|permits?) (?:the )?assistant|assistant (?:has permission|is authori[sz]ed|is allowed)) to\b/iu;
   const waiver =
