@@ -261,8 +261,9 @@ if action == 'run':
         selection = ['-only-testing:AssistantUITests/' + method for method in expected_methods]
         result = root / result_name
         output = run('test', ['xcodebuild','test-without-building','-xctestrun',str(runs[0]),'-destination','id='+udid,'-destination-timeout','30','-collect-test-diagnostics','never','-parallel-testing-enabled','NO','-maximum-concurrent-test-simulator-destinations','1','-test-timeouts-enabled','YES','-default-test-execution-time-allowance',allowance,'-maximum-test-execution-time-allowance',allowance,*selection,'-resultBundlePath',str(result)], test_seconds)
-        # Hosted runners can take longer to start the result reader than to read the bundle.
-        metadata_seconds = 30 if smoke else 60
+        # A small smoke bundle still pays the same xcresulttool startup cost.
+        # run() also caps each invocation at the phase deadline minus drain time.
+        metadata_seconds = 60
         summary = json.loads(run('summary', ['xcrun','xcresulttool','get','test-results','summary','--path',str(result)], metadata_seconds))
         tests = json.loads(run('named-tests', ['xcrun','xcresulttool','get','test-results','tests','--path',str(result)], metadata_seconds))
         test_class, test_method = expected_methods[0].split('/')
