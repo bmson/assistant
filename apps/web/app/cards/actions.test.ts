@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   owner: vi.fn(),
+  rate: vi.fn(),
+  config: vi.fn(),
+  store: vi.fn(),
   identity: vi.fn(),
   refresh: vi.fn(),
   dismiss: vi.fn(),
@@ -9,9 +12,15 @@ const mocks = vi.hoisted(() => ({
   cardRefresh: {},
   cards: {},
 }));
+vi.mock('@assistant/config', () => ({
+  loadConfig: mocks.config,
+  validateAgentPersistenceConfig: () => [],
+}));
+vi.mock('@assistant/firestore', () => ({ rateGeneratedMailCard: mocks.rate }));
 vi.mock('@/auth', () => ({ requireOwner: mocks.owner }));
 vi.mock('@/lib/server', () => ({
   getAgentIdentity: mocks.identity,
+  getFirestoreInstallationStore: mocks.store,
   getCardRefresh: () => mocks.cardRefresh,
   getGeneratedCards: () => mocks.cards,
 }));
@@ -21,7 +30,7 @@ vi.mock('@assistant/application/cards', () => ({
   dismissSavedCard: mocks.dismiss,
 }));
 
-import { dismissCard, refreshSavedCardInline } from './actions';
+import { dismissCard, rateSavedCardInline, refreshSavedCardInline } from './actions';
 
 const id = '11111111-2222-4333-8444-555555555555';
 beforeEach(() => {
@@ -43,6 +52,67 @@ it('dismisses the exact saved card revision with the authenticated owner identit
   await dismissCard(form);
   expect(mocks.dismiss).toHaveBeenCalledWith(mocks.cards, 'owner-agent', id, revisionId);
   expect(mocks.revalidate).toHaveBeenCalledWith('/cards');
+});
+
+describe('saved email card rating action', () => {
+  const config = { PERSISTENCE_DRIVER: 'firestore', FIRESTORE_AGENT_ID: 'owner-agent' };
+  const store = {};
+  const target = { cardId: id, revisionId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' };
+  const choice = { ...target, verdict: 'useful' as const };
+  beforeEach(() => {
+    mocks.config.mockReturnValue(config);
+    mocks.store.mockReturnValue(store);
+    mocks.rate.mockResolvedValue(null);
+  });
+
+  it('authenticates first and accepts only the exact revision and an explicit verdict', async () => {
+    mocks.owner.mockRejectedValueOnce(new Error('Unauthorized'));
+    await expect(rateSavedCardInline(choice)).rejects.toThrow('Unauthorized');
+    const untrusted = rateSavedCardInline as (input: unknown) => Promise<unknown>;
+    for (const input of [
+      null,
+      { ...choice, agentId: 'other' },
+      { ...choice, cardId: [id] },
+      { ...choice, revisionId: 'wrong' },
+      { ...choice, verdict: 'dismiss' },
+      { ...target },
+    ])
+      expect(await untrusted(input)).toBeNull();
+    expect(mocks.identity).not.toHaveBeenCalled();
+    expect(mocks.rate).not.toHaveBeenCalled();
+  });
+
+  it('never reaches storage outside the configured writable Firestore installation', async () => {
+    for (const override of [
+      { PERSISTENCE_DRIVER: 'postgres' },
+      { RESTORE_REHEARSAL: true },
+      { ASSISTANT_RELEASE_WRITES_PAUSED: true },
+      { FIRESTORE_AGENT_ID: 'another-agent' },
+    ]) {
+      mocks.config.mockReturnValueOnce({ ...config, ...override });
+      expect(await rateSavedCardInline(choice)).toBeNull();
+    }
+    mocks.identity.mockResolvedValueOnce({ id: '' });
+    expect(await rateSavedCardInline(choice)).toBeNull();
+    expect(mocks.store).not.toHaveBeenCalled();
+    expect(mocks.rate).not.toHaveBeenCalled();
+  });
+
+  it('only acknowledges the saved choice and never refreshes or dismisses the card', async () => {
+    expect(await rateSavedCardInline(choice)).toBeNull();
+    mocks.rate.mockResolvedValueOnce('not_useful');
+    expect(await rateSavedCardInline(choice)).toBeNull();
+    expect(mocks.revalidate).not.toHaveBeenCalled();
+    for (const verdict of ['useful', 'not_useful'] as const) {
+      mocks.rate.mockResolvedValueOnce(verdict);
+      expect(await rateSavedCardInline({ ...target, verdict })).toBe(verdict);
+      expect(mocks.rate).toHaveBeenLastCalledWith(store, 'owner-agent', { ...target, verdict });
+    }
+    expect(mocks.revalidate).toHaveBeenCalledWith('/cards');
+    expect(mocks.revalidate).toHaveBeenCalledWith('/tasks');
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(mocks.dismiss).not.toHaveBeenCalled();
+  });
 });
 
 describe('saved-card refresh action', () => {

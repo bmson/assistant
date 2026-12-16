@@ -314,6 +314,8 @@ The reminder push results show one outcome per saved reminder. Exact settled pus
 
 For generated email cards, Activity distinguishes creation in Cards from the saved Chat notice and explicit dismissal. Current observer receipts identify the daily work limit and model-budget holds. Pending or ambiguous work has no settled outcome. Older cards without the original observer and first-revision evidence do not count.
 
+In Cards, the owner can mark the original saved email card **Useful** or **Not useful** while its verified Chat notice and source are available. A changed vote replaces the previous choice. Dismissal is independent. Activity counts the last verified vote on each original notice in its 24-hour window, even after dismissal. A revised card cannot change the original vote. The private rating follows the notice through retention and erasure.
+
 Costs reads the model ledger for the original generated email card even when its Chat notice was held or failed. It attributes only the reservations recorded on the first immutable revision. Follow-up edits and older cards without original accounting evidence add no attributable charge. Unsettled attempts remain unknown.
 
 On Firestore, Activity counts a saved application confirmation result when its Chat message, originating task and authenticated confirmation source still match. Costs uses the originating task’s recorded model ledger and reports unknown when evidence is missing. The result status describes the tracked update attempt.

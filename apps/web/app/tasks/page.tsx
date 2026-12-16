@@ -986,6 +986,12 @@ export default async function TasksPage({
                 · {planReview.mailCards.eligible} verified Chat notices ·{' '}
                 {planReview.mailCards.dismissed} dismissed
               </p>
+              <p className="mt-1 text-muted">
+                {planReview.mailCards.useful} useful · {planReview.mailCards.notUseful} not useful
+                {planReview.mailCards.unverifiedRatings > 0
+                  ? ` · Ratings unavailable for ${planReview.mailCards.unverifiedRatings}`
+                  : null}
+              </p>
               {planReview.mailCards.observer ? (
                 <p className="mt-1 text-muted">
                   Email card work · {planReview.mailCards.observer.observerCap} held by the daily
