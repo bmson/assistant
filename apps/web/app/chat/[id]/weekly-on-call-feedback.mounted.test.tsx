@@ -138,3 +138,82 @@ it('keeps each saved on-call rating and dismissal separate from neighboring logi
     vi.unstubAllGlobals();
   }
 });
+
+it('keeps verified vehicle feedback separate from the booking link and other status cards', async () => {
+  const conversationId = '00000000-0000-4000-8000-000000000002';
+  const messageId = '00000000-0000-4000-8000-000000000003';
+  const cardId = `vehicle-service:${'a'.repeat(64)}`;
+  const target = { conversationId, messageId, cardId };
+  const card = {
+    id: cardId,
+    kind: 'status',
+    title: 'Vehicle maintenance due',
+    detail: 'A dealer reminder says this service is due.',
+    link: { label: 'Book dealer service', url: 'https://dealer.example.test/book' },
+    pulseRatingAvailable: true,
+  };
+  const rate = vi.mocked(pulseCardRatingAction);
+  const dismiss = vi.mocked(dismissPulseCardAction);
+  rate.mockResolvedValue({ conflict: false, receipt: { revision: 0, verdict: null } });
+  dismiss.mockImplementation(async (_, operationId) => ({ operationId, dismissedAt: new Date() }));
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const mount = (cards: Record<string, unknown>[], message = messageId) =>
+    act(async () =>
+      root.render(
+        <ResponseCards
+          cards={cards}
+          conversationId={conversationId}
+          messageId={message}
+          timeZone="UTC"
+        />,
+      ),
+    );
+  const click = async (name: string) => {
+    const button = [...container.querySelectorAll('button')].find((b) => b.textContent === name);
+    if (!button) throw new Error(`Missing ${name}`);
+    await act(async () => button.click());
+  };
+  try {
+    await mount([card], '');
+    await mount([{ ...card, pulseRatingAvailable: false }]);
+    await mount([
+      { ...card, id: 'generic' },
+      { ...card, id: `${cardId} ` },
+    ]);
+    await mount([{ ...card, kind: 'proactive-alert' }]);
+    await mount([{ ...card, link: null }]);
+    const neighbor = { kind: 'status', id: 'other', title: 'Another update', items: [card] };
+    await mount([card, neighbor, { ...neighbor, id: 'third' }, { ...card }]);
+    expect(rate).not.toHaveBeenCalled();
+    rate.mockResolvedValueOnce(null);
+    await mount([card], 'copied-message');
+    expect(rate.mock.calls).toEqual([[{ ...target, messageId: 'copied-message' }]]);
+    expect(container.querySelector('button')).toBeNull();
+    await mount([card, neighbor]);
+    expect(rate).toHaveBeenLastCalledWith(target);
+    expect(container.querySelector('a')?.getAttribute('href')).toBe(card.link.url);
+    rate.mockResolvedValue({ conflict: false, receipt: { revision: 1, verdict: 'useful' } });
+    await click('Useful');
+    expect(rate).toHaveBeenLastCalledWith(target, {
+      verdict: 'useful',
+      expectedRevision: 0,
+      operationId: expect.any(String),
+    });
+    await click('Dismiss card');
+    expect(dismiss).toHaveBeenCalledWith(target, expect.any(String));
+    expect(container.querySelector('a')).toBeNull();
+    expect(container.textContent).toContain('Another update');
+    await click('Show card');
+    expect(container.querySelector('a')?.getAttribute('href')).toBe(card.link.url);
+    expect(container.querySelector('[aria-pressed="true"]')?.textContent).toBe('Useful');
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    expect(rate.mock.calls.filter(([, choice]) => choice)).toHaveLength(1);
+  } finally {
+    await act(async () => root.unmount());
+    rate.mockReset();
+    dismiss.mockReset();
+    vi.unstubAllGlobals();
+  }
+});

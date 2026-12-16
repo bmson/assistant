@@ -2413,7 +2413,15 @@ function AvailabilityCard({ data, timeZone }: { data: Raw; timeZone: string }) {
   );
 }
 
-function StatusCard({ data, timeZone }: { data: Raw; timeZone: string }) {
+function StatusCard({
+  data,
+  timeZone,
+  children,
+}: {
+  data: Raw;
+  timeZone: string;
+  children?: ReactNode;
+}) {
   const openLink = link(data.link);
   return (
     <CardShell icon={CheckCircle2} label={str(data.title) || 'Done'}>
@@ -2426,6 +2434,7 @@ function StatusCard({ data, timeZone }: { data: Raw; timeZone: string }) {
           <CardLink href={openLink.url} label={openLink.label} />
         </div>
       ) : null}
+      {children}
     </CardShell>
   );
 }
@@ -3727,6 +3736,7 @@ function GeneratedCard({
 
 function ResponseCardView({
   data,
+  vehicleRatingId,
   timeZone,
   conversationId,
   messageId,
@@ -3741,6 +3751,7 @@ function ResponseCardView({
   onRefresh,
 }: {
   data: Raw;
+  vehicleRatingId?: string;
   timeZone: string;
   conversationId?: string;
   messageId?: string;
@@ -3803,8 +3814,31 @@ function ResponseCardView({
       return <WebSearchCard data={data} />;
     case 'availability':
       return <AvailabilityCard data={data} timeZone={timeZone} />;
-    case 'status':
-      return <StatusCard data={data} timeZone={timeZone} />;
+    case 'status': {
+      if (!vehicleRatingId || !conversationId || !messageId)
+        return <StatusCard data={data} timeZone={timeZone} />;
+      return (
+        <DismissiblePulseCard
+          key={JSON.stringify([
+            conversationId,
+            messageId,
+            vehicleRatingId,
+            str(data.title),
+            str(data.detail),
+            link(data.link),
+          ])}
+        >
+          <StatusCard data={data} timeZone={timeZone}>
+            <PulseCardRating
+              conversationId={conversationId}
+              messageId={messageId}
+              cardId={vehicleRatingId}
+              reasoned
+            />
+          </StatusCard>
+        </DismissiblePulseCard>
+      );
+    }
     case 'reminder':
       return <ReminderCard data={data} timeZone={timeZone} />;
     case 'drive-results':
@@ -3819,7 +3853,11 @@ function ResponseCardView({
       const id = str(data.id);
       const shipment = id.startsWith('delivery-today:gmail:');
       const feedback =
-        conversationId && messageId && data.pulseRatingAvailable === true && id ? (
+        conversationId &&
+        messageId &&
+        data.pulseRatingAvailable === true &&
+        id &&
+        !id.startsWith('vehicle-service:') ? (
           <PulseCardRating
             key={JSON.stringify(['rating', conversationId, messageId, id])}
             conversationId={conversationId}
@@ -4523,6 +4561,18 @@ export function ResponseCards({
   onSend?: (text: string) => void;
   onRefresh?: RefreshCard;
 }) {
+  // Only an original, individually addressable service card can request
+  // feedback. The server rechecks the preview, saved notice and live source.
+  const vehicleRatingId = (card: Raw) =>
+    (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') &&
+    card.kind === 'status' &&
+    card.pulseRatingAvailable === true &&
+    typeof card.id === 'string' &&
+    /^vehicle-service:[a-f0-9]{64}$/.test(card.id) &&
+    link(card.link) &&
+    cards.filter(({ id }) => id === card.id).length === 1
+      ? card.id
+      : undefined;
   const eventGroups = new Map<string, Raw[]>();
   for (const event of cards.filter((card) => str(card.kind) === 'calendar-event')) {
     const start = str(event.start);
@@ -4555,6 +4605,7 @@ export function ResponseCards({
         <ResponseCardView
           key={str(card.id) || index}
           data={card}
+          vehicleRatingId={vehicleRatingId(card)}
           timeZone={timeZone}
           conversationId={conversationId}
           messageId={messageId}
@@ -4579,6 +4630,7 @@ export function ResponseCards({
               <ResponseCardView
                 key={str(card.id) || index}
                 data={card}
+                vehicleRatingId={vehicleRatingId(card)}
                 timeZone={timeZone}
                 conversationId={conversationId}
                 messageId={messageId}
