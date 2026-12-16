@@ -374,6 +374,8 @@ async function sendPushOutboxLeg(
       };
     }
   }
+  if (answerReady && expiresAt !== undefined && Math.max(+now, Date.now()) >= expiresAt)
+    return { status: 'skipped', reason: 'answer-ready-expired' };
   if (typeof conflictCutoff === 'number' && Date.now() >= conflictCutoff)
     return { status: 'skipped', reason: 'calendar-conflict-expired' };
   try {
