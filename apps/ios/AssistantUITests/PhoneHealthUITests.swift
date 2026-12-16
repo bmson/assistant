@@ -63,23 +63,28 @@ final class PhoneHealthUITests: XCTestCase {
         }
         capture(app, name: "\(scene)-wake-readback")
 
-        let refresh = app.switches["phone-health.refresh-on-open"]
+        let refresh = app.buttons["phone-health.refresh-on-open"]
         if scene == "phone-health" {
-            let refreshAlert = app.alerts["Refresh Sleep & wake when Assistant opens?"]
+            let refreshAlert = app.alerts.firstMatch
+            func expectRefreshDisclosure() {
+                XCTAssertTrue(refreshAlert.waitForExistence(timeout: 5))
+                let title = "Refresh Sleep & wake when Assistant opens?"
+                XCTAssertTrue(refreshAlert.label == title || refreshAlert.staticTexts[title].exists)
+            }
             XCTAssertTrue(refresh.waitForExistence(timeout: 5))
             for _ in 0..<3 where !refresh.isHittable { app.swipeUp() }
             XCTAssertTrue(refresh.isHittable)
-            XCTAssertEqual(refresh.value as? String, "0")
+            XCTAssertEqual(refresh.label, "Turn on automatic refresh")
             refresh.tap()
-            XCTAssertTrue(refreshAlert.waitForExistence(timeout: 5))
+            expectRefreshDisclosure()
             refreshAlert.buttons["Cancel"].tap()
             XCTAssertTrue(refreshAlert.waitForNonExistence(timeout: 5))
-            XCTAssertEqual(refresh.value as? String, "0")
+            XCTAssertEqual(refresh.label, "Turn on automatic refresh")
             refresh.tap()
-            XCTAssertTrue(refreshAlert.waitForExistence(timeout: 5))
+            expectRefreshDisclosure()
             refreshAlert.buttons["Turn on"].tap()
             XCTAssertTrue(refreshAlert.waitForNonExistence(timeout: 5))
-            XCTAssertEqual(refresh.value as? String, "1")
+            XCTAssertTrue(refresh.wait(for: \.label, toEqual: "Turn off automatic refresh", timeout: 5))
             capture(app, name: "phone-health-refresh-enabled")
         }
 
