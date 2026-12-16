@@ -102,6 +102,7 @@ export interface ProactiveCostPublication {
   verifiedPulseKind?: string;
   noModelDispatch: boolean;
   modelCallObserved?: true;
+  conflictingModelDispatch?: true;
   canonicalPublication: boolean;
   taskDone: boolean;
   costEvidenceUnavailable?: true;
@@ -114,6 +115,7 @@ export type PublicationModelCostEvidence = Pick<
   | 'taskDone'
   | 'noModelDispatch'
   | 'modelCallObserved'
+  | 'conflictingModelDispatch'
   | 'costEvidenceUnavailable'
   | 'events'
   | 'attempts'
@@ -367,9 +369,8 @@ export function briefingCostPublication(
   const cards = message.parts.flatMap((part) =>
     part?.type === 'data-card' && part.data ? [part.data] : [],
   ) as { kind?: string; id?: string; modelDispatch?: string }[];
-  const morning = cards.find(
-    (card) => card.kind === 'briefing' && card.id === 'briefing-' + task.id,
-  );
+  const envelopes = cards.filter((card) => card.kind === 'briefing');
+  const morning = envelopes.some((card) => card.id === `briefing-${task.id}`);
   const morningKey = briefingMessageKey(task.id);
   const eveningPrefix = ['evening-look-ahead', 'combined', agentId, ''].join(':');
   const eveningKey = [message.channelMessageId, message.id].find((key) => {
@@ -423,13 +424,19 @@ export function briefingCostPublication(
       (key) => !key.startsWith(`${morningCalendarBirthdayKind}:`) || birthdays.has(key),
     );
     if (news) cardKeys.push(news.cardId);
+    // A second envelope makes a no-call witness ambiguous in either order.
+    // Preserve any metered retry as a partial amount.
+    const noCallWitness = envelopes.some(
+      (card) => card.modelDispatch === briefingModelNotDispatched,
+    );
     return {
       ...base,
       cardKeys,
       kind: 'morning-briefing',
       publicationKey: morningKey,
       canonicalPublication,
-      noModelDispatch: morning.modelDispatch === briefingModelNotDispatched,
+      noModelDispatch: envelopes.length === 1 && noCallWitness,
+      ...(envelopes.length > 1 && noCallWitness ? { conflictingModelDispatch: true as const } : {}),
     };
   }
   if (eveningKey && cards.length && hasEveningCommitmentCheck(task))
