@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Timestamp } from '@google-cloud/firestore';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FirestoreBudgetCapsRepository } from './budget-caps.js';
 import { FirestoreCostRepository } from './costs.js';
 import type { InstallationStore } from './store.js';
@@ -778,6 +778,105 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore atomic cost led
     inputTokenEstimate: 100,
     outputTokenLimit: 200,
     reasoning: 'disabled' as const,
+  });
+
+  it('does not redirect a stale dispatch to a newer attempt on a failed task', async () => {
+    const taskId = 'failed-task';
+    const task = store.doc('tasks', taskId);
+    await task.set({ status: 'running', spentUsd: '0', budgetUsdLimit: '1' });
+    const reservation = await costs.reserve({ source: 'model', estimatedUsd: 0.4, taskId });
+    if (!reservation.ok) throw new Error('Fixture failed to reserve');
+    const id = reservation.reservationId;
+    expect(await costs.beginAttempt(id, attemptMetadata(id))).toBe(true);
+    await task.update({ status: 'failed' });
+    const row = store.doc('costReservations', id);
+    const stale = new Date(+now - 180 * 60_000);
+    await store.doc('costReservations', 'wrong-document').set({
+      id,
+      status: 'dispatching',
+      createdAt: stale,
+      attemptStartedAt: stale,
+    });
+
+    now = new Date(+now + 60 * 60_000);
+    const sweeps = [await costs.releaseStale(), await costs.releaseStale()];
+    expect(sweeps).toEqual([
+      { released: 0, markedUnknown: 0 },
+      { released: 0, markedUnknown: 0 },
+    ]);
+    expect((await row.get()).get('status')).toBe('dispatching');
+    expect((await costs.totals()).heldUsd).toBe(0.4);
+    expect((await store.doc('taskBudgetHolds', taskId).get()).get('heldMicros')).toBe(400_000);
+    expect((await store.collection('costEvents').get()).size).toBe(0);
+
+    // Only a receipt for this attempt settles it. Replaying that receipt cannot charge twice.
+    for (let i = 0; i < 2; i++) {
+      await costs.reconcile(id, {
+        usd: 0.25,
+        evidence: { basis: 'provider_reported', requestId: 'fixture' },
+      });
+      expect(await costs.releaseStale()).toEqual({ released: 0, markedUnknown: 0 });
+    }
+    expect((await costs.totals()).heldUsd).toBe(0);
+    expect((await task.get()).get('spentUsd')).toBe('0.250000');
+    expect((await store.collection('costEvents').get()).size).toBe(1);
+  });
+
+  it.each(['held', 'dispatching', 'unknown'])(
+    'rechecks the %s reservation identity after cleanup selected it',
+    async (status) => {
+      const reservation = await costs.reserve({ source: 'model', estimatedUsd: 0.4 });
+      if (!reservation.ok) throw new Error('Fixture failed to reserve');
+      const id = reservation.reservationId;
+      const row = store.doc('costReservations', id);
+      if (status !== 'held') expect(await costs.beginAttempt(id, attemptMetadata(id))).toBe(true);
+      if (status === 'unknown') await costs.markAttemptUnknown(id, 'Synthetic missing usage');
+      now = new Date(+now + 121 * 60_000);
+      const run = store.db.runTransaction.bind(store.db);
+      const spy = vi
+        .spyOn(store.db, 'runTransaction')
+        .mockImplementationOnce(async (callback, options) => {
+          await row.update({ id: 'changed-after-selection' });
+          return run(callback, options);
+        });
+      try {
+        expect(await costs.releaseStale()).toEqual({ released: 0, markedUnknown: 0 });
+      } finally {
+        spy.mockRestore();
+      }
+      expect((await row.get()).data()).toMatchObject({ status, id: 'changed-after-selection' });
+      expect((await costs.totals()).heldUsd).toBe(0.4);
+      expect((await store.collection('costEvents').get()).size).toBe(0);
+    },
+  );
+
+  it('rechecks the dispatch age inside the cleanup transaction at the exclusive cutoff', async () => {
+    const reservation = await costs.reserve({ source: 'model', estimatedUsd: 0.4 });
+    if (!reservation.ok) throw new Error('Fixture failed to reserve');
+    const id = reservation.reservationId;
+    const row = store.doc('costReservations', id);
+    expect(await costs.beginAttempt(id, attemptMetadata(id))).toBe(true);
+    now = new Date(+now + 121 * 60_000);
+    const cutoff = new Date(+now - 120 * 60_000);
+    const run = store.db.runTransaction.bind(store.db);
+    const spy = vi
+      .spyOn(store.db, 'runTransaction')
+      .mockImplementationOnce(async (callback, options) => {
+        await row.update({ attemptStartedAt: cutoff });
+        return run(callback, options);
+      });
+    try {
+      expect(await costs.releaseStale()).toEqual({ released: 0, markedUnknown: 0 });
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await row.get()).get('status')).toBe('dispatching');
+    expect((await costs.totals()).heldUsd).toBe(0.4);
+    now = new Date(+now + 1);
+    expect(await costs.releaseStale()).toEqual({ released: 0, markedUnknown: 1 });
+    expect((await row.get()).get('status')).toBe('unknown');
+    expect((await costs.totals()).heldUsd).toBe(0.4);
+    expect((await store.collection('costEvents').get()).size).toBe(0);
   });
 
   it('settles a recorded terminal attempt at the default TTL while protecting a dispatch', async () => {

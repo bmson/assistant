@@ -78,6 +78,13 @@ interface Policy {
   softPct: number;
 }
 
+/** A stale row must never redirect cleanup to a different reservation. */
+function sweepReservationId(snapshot: DocumentSnapshot): string | undefined {
+  const id: unknown = snapshot.get('id');
+  if (typeof id !== 'string' || !id || Buffer.byteLength(id, 'utf8') > 1000) return;
+  return snapshot.id === documentKey(id) ? id : undefined;
+}
+
 function integer(snapshot: DocumentSnapshot, field: string): number {
   const value: unknown = snapshot.get(field) ?? 0;
   if (typeof value !== 'number') throw new Error(`Invalid ledger counter ${field}`);
@@ -1082,6 +1089,8 @@ export class FirestoreCostRepository implements CostRepository {
     const now = this.store.now();
     const reservationRef = reservationId ? this.store.doc('costReservations', reservationId) : null;
     const reservation = reservationRef ? await tx.get(reservationRef) : null;
+    // The candidate may have changed since the sweep selected it.
+    if ((staleBefore || estimateBefore) && reservation?.get('id') !== reservationId) return false;
     const reservationStatus = reservation?.get('status');
     const reservationKind = reservation?.get('reservationKind');
     if (
@@ -1332,8 +1341,8 @@ export class FirestoreCostRepository implements CostRepository {
       const page = await query.limit(batch).get();
       for (const doc of page.docs) {
         cursor = doc;
-        const id: unknown = doc.get('id');
-        if (typeof id !== 'string' || !id || doc.id !== documentKey(id)) continue;
+        const id = sweepReservationId(doc);
+        if (!id) continue;
         const startedAt = this.accountableUnknownAttempt(doc, now);
         const estimate = staleModelAttemptEstimate(doc.get('attemptMetadata'));
         if (!startedAt || !estimate) continue;
@@ -1384,9 +1393,11 @@ export class FirestoreCostRepository implements CostRepository {
       .get();
     let released = 0;
     for (const doc of stale.docs) {
+      const id = sweepReservationId(doc);
+      if (!id) continue;
       const pendingCalls = await this.store
         .collection('callSessions')
-        .where('reservationId', '==', doc.get('id'))
+        .where('reservationId', '==', id)
         .limit(10)
         .get();
       if (
@@ -1399,7 +1410,7 @@ export class FirestoreCostRepository implements CostRepository {
       if (
         await withEmulatorTransactionRetry(() =>
           this.store.db.runTransaction((tx) =>
-            this.settle(tx, doc.get('id'), null, undefined, undefined, cutoff),
+            this.settle(tx, id, null, undefined, undefined, cutoff),
           ),
         )
       )
@@ -1414,16 +1425,29 @@ export class FirestoreCostRepository implements CostRepository {
       .get();
     let markedUnknown = 0;
     for (const doc of staleDispatches.docs) {
-      const id = String(doc.get('id') ?? doc.id);
-      const ref = this.store.doc('costReservations', id);
+      const id = sweepReservationId(doc);
+      if (!id) continue;
+      const ref = doc.ref;
       const transitioned = await withEmulatorTransactionRetry(() =>
         this.store.db.runTransaction(async (tx) => {
           const current = await tx.get(ref);
           if (
             !current.exists ||
+            current.get('id') !== id ||
             current.get('status') !== 'dispatching' ||
             (current.get('reservationKind') !== undefined &&
               current.get('reservationKind') !== 'attempt')
+          )
+            return false;
+          const startedAt = decodeRecord<Date>(current.get('attemptStartedAt'));
+          const createdAt = decodeRecord<Date>(current.get('createdAt'));
+          if (
+            !(
+              startedAt instanceof Date &&
+              createdAt instanceof Date &&
+              startedAt >= createdAt &&
+              startedAt < cutoff
+            )
           )
             return false;
           const holdsRef = this.store.doc('coordination', 'budget-holds');

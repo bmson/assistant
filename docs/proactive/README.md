@@ -135,7 +135,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 
 | ID  | Item                                                                   | Phase | Size | Depends on | Status                                                                       |
 | --- | ---------------------------------------------------------------------- | ----- | ---- | ---------- | ---------------------------------------------------------------------------- |
-| A1  | Reconcile cost holds; holds scoped to their period                     | 0     | L    | —          | in review (settlement and period-specific Costs warning)                     |
+| A1  | Reconcile cost holds; holds scoped to their period                     | 0     | L    | —          | Firestore rechecks reservation identity and age before stale cleanup.        |
 | A2  | Wake parked work when caps change; honest parked notice                | 0     | M    | —          | done (saving the cap resumed the same eligible task)                         |
 | A3  | Outage watchdog and "while I was away" digest                          | 0     | M    | H4         | in review (outage alert and recovery by source receipt time)                 |
 | A4  | Stop mirroring secondary-chat replies into the primary chat            | 0     | M    | —          | in review (private push and Firestore Notifications)                         |
