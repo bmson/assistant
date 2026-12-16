@@ -350,6 +350,8 @@ Activity counts new Firestore Weekly Reviews, three-day renewal briefings, and i
 
 With household preview enabled, Settings can compare tomorrow’s busy times on demand. It needs a current caregiver coverage grant and the owner’s Work free/busy selection. It reads the two calendars when the owner opens the link. A busy interval does not identify who can help.
 
+H2 keeps a school form unresolved when equally recent source observations disagree on the revision or source message. Identical copies count once. A newer unambiguous observation can resolve the conflict.
+
 H2 checks each scheduled observation against the enrolled cadence before attributing a missed signal. Incomplete, duplicate or off-schedule evidence remains unresolved.
 
 A10 verifies that a saved Morning briefing has one matching message for its task. Recovery stops for review if an older copy and a canonical copy both exist.
@@ -377,6 +379,8 @@ In the debug-only G2 preview, leaving the screen or switching away clears displa
 A10 verifies the message, matching task receipts and conversation ownership in a single Firestore snapshot. Emulator tests cover a receipt replacement and an insertion between reads.
 
 E8 keeps restored reply-unavailable detail private on the lock screen and expanded Dynamic Island. The extension chooses fixed copy even if an older payload contains free text.
+
+H2 counts a failed shipment notice only when each recorded admission has a matching rollback in the same briefing task and local delivery window. Missing, contradictory or out-of-order evidence stays unresolved. A verified saved retry still establishes delivery.
 
 H2 counts a repeated renewal audit observation once. Equally recent conflicting revisions, orphan rollbacks and receipts from other attempts stay unresolved.
 

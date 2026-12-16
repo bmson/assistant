@@ -158,17 +158,26 @@ export async function reduceShipmentWeek(
     const { fact } = first;
 
     report.eligible++;
-    const observed = decisions.flatMap((decision) =>
-      decision.facts
-        .filter(
-          (item) =>
-            item.key === key &&
-            samples.some(
-              (sample) => sample.at < decision.at && sample.fact.revision === item.revision,
-            ),
-        )
-        .map((item) => ({ ...decision, item })),
-    );
+    const opening = civilHour(fact.dueDay, report.timeZone, 4);
+    const deadline = civilHour(fact.dueDay, report.timeZone, 12);
+    const observed = decisions
+      .filter(({ at }) => at >= +opening && at < +deadline)
+      .flatMap((decision) =>
+        decision.facts
+          .filter(
+            (item) =>
+              item.key === key &&
+              samples.some(
+                (sample) =>
+                  sample.at < decision.at &&
+                  sample.fact.revision === item.revision &&
+                  sample.fact.ingestId === item.ingestId &&
+                  sample.fact.shipment === item.shipment &&
+                  sample.fact.dueDay === item.dueDay,
+              ),
+          )
+          .map((item) => ({ ...decision, item })),
+      );
     const checked = new Map(
       observed.map(({ taskId, item }) => [`${taskId}:${item.ingestId}`, { taskId, item }]),
     );
@@ -189,8 +198,6 @@ export async function reduceShipmentWeek(
       continue;
     }
     const replacementAt = replacements.get(`${fact.shipment}:${fact.dueDay}`);
-    const opening = civilHour(fact.dueDay, report.timeZone, 4);
-    const deadline = civilHour(fact.dueDay, report.timeZone, 12);
     if (
       replacementAt !== undefined &&
       replacementAt < +opening &&
@@ -200,10 +207,31 @@ export async function reduceShipmentWeek(
       report.quiet++;
       continue;
     }
+    // Admission and rollback are independent optional writes. A lost write
+    // cannot turn this or another task's retry into a confirmed miss.
+    const attempts = observed.filter(({ verdict }) => verdict === 'eligible');
+    const failures = observed.filter(({ verdict }) => verdict === 'rollback');
+    // One rollback cannot account for multiple attempts by a retried task.
+    let incomplete = attempts.length !== failures.length;
+    for (const failure of failures.sort((a, b) => a.at - b.at)) {
+      const index = attempts.findIndex(
+        (start) =>
+          start.taskId === failure.taskId &&
+          start.item.revision === failure.item.revision &&
+          start.item.ingestId === failure.item.ingestId &&
+          start.at <= failure.at,
+      );
+      if (index === -1) {
+        incomplete = true;
+        break;
+      }
+      attempts.splice(index, 1);
+    }
     if (
       !receipts.length ||
       receipts.some((r) => r !== 'absent') ||
-      !observed.some(({ verdict }) => verdict === 'rollback') ||
+      !failures.length ||
+      incomplete ||
       observed.some(({ verdict }) => verdict === 'posted' || verdict === 'suppressed') ||
       samples.some(
         ({ at, fact: sample }) =>
@@ -213,7 +241,7 @@ export async function reduceShipmentWeek(
       report.unresolved++;
       continue;
     }
-    const failed = observed.find(({ verdict }) => verdict === 'rollback')?.item;
+    const failed = failures[0]?.item;
     if (!failed) continue;
     misses.push({
       key,
