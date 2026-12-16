@@ -9,6 +9,7 @@ import {
   type PulseDeliveryClaim,
   pulseDeliveryReadLimit,
   savedScheduledCardClaims,
+  schoolCareRatingKind,
   storedLedgerUsdToMicros,
 } from '@assistant/persistence';
 import { proactiveKindLabel, verifiedProactiveCohort } from './pulse-deliveries.js';
@@ -178,6 +179,8 @@ export function proactivePublishingCostsView(
   };
   const sharedKeys = new Set<string>();
   const withoutDispatch = new Set<string>();
+  type Job = { publicationKey: string; reportedMicros: number; estimatedMicros: number };
+  const jobByCard = new Map<string, Job>();
   for (const candidates of byOccurrence.values()) {
     const [publication] = candidates.values();
     if (!publication) continue;
@@ -251,6 +254,38 @@ export function proactivePublishingCostsView(
           if (sharedKeys.has(card.momentKey)) withoutDispatch.add(card.momentKey);
         }
       }
+      // A known job can describe the cost of publishing a group. It does
+      // not establish a charge for an individual child in that group.
+      const job: Job = {
+        publicationKey: publication.publicationKey,
+        reportedMicros: cost.reportedMicros,
+        estimatedMicros: cost.estimatedMicros,
+      };
+      const link = (key: string, expectedKind?: string) => {
+        const claim = occurrences.get(key);
+        if (
+          sharedKeys.has(key) &&
+          claim?.hasSavedNotice &&
+          (expectedKind === undefined || expectedKind === claim.kind) &&
+          (!cost.provenZero || withoutDispatch.has(key))
+        )
+          jobByCard.set(key, job);
+      };
+      if (publication.kind === 'pulse-execution') {
+        // Pulse execution keys come from matched Chat delivery records.
+        for (const key of publication.cardKeys) link(key, publication.verifiedPulseKind);
+      } else if (publication.kind === 'school-care-lead') {
+        for (const key of publication.cardKeys) {
+          const kind = schoolCareRatingKind(key);
+          if (kind) link(key, kind);
+        }
+      } else {
+        // Never promote a raw alert ID into publication evidence.
+        for (const key of publication.verifiedMorningKeys ?? []) {
+          if (publication.kind === 'morning-briefing') link(key);
+        }
+        for (const card of savedScheduledCardClaims([publication])) link(card.momentKey, card.kind);
+      }
       totals.reportedMicros = addMicros(totals.reportedMicros, cost.reportedMicros);
       totals.estimatedMicros = addMicros(totals.estimatedMicros, cost.estimatedMicros);
     } else {
@@ -268,6 +303,7 @@ export function proactivePublishingCostsView(
 
   const byKind = new Map<string, { saved: number; shared: number; unknown: number }>();
   const coveredByKind = new Map<string, number>();
+  const jobsByKind = new Map<string, { covered: number; jobs: Map<string, Job> }>();
   const distinctPublicationKinds = new Set([
     'evening-weather',
     'application-confirmation-result',
@@ -298,6 +334,13 @@ export function proactivePublishingCostsView(
     if (withoutDispatch.has(claim.momentKey))
       coveredByKind.set(label, (coveredByKind.get(label) ?? 0) + 1);
     byKind.set(label, count);
+    const job = jobByCard.get(claim.momentKey);
+    if (job && kindLabel !== proactiveKindLabel('other') && !directKeys) {
+      const group = jobsByKind.get(label) ?? { covered: 0, jobs: new Map<string, Job>() };
+      group.covered++;
+      group.jobs.set(job.publicationKey, job);
+      jobsByKind.set(label, group);
+    }
   }
   const sortedKinds = [...byKind].sort(([left], [right]) => left.localeCompare(right));
   return {
@@ -318,6 +361,23 @@ export function proactivePublishingCostsView(
     leaveBy,
     commitmentClosed,
     byKind: sortedKinds.map(([label, count]) => ({ label, ...count })),
+    // Count each job once per kind, and each covered card once. A job may
+    // publish multiple kinds, so rows cannot be added to recover total spend.
+    publishingJobsByKind: sortedKinds.flatMap(([label, { saved }]) => {
+      const group = jobsByKind.get(label);
+      if (!group) return [];
+      const jobs = [...group.jobs.values()];
+      return [
+        {
+          label,
+          saved,
+          covered: group.covered,
+          jobs: jobs.length,
+          reportedMicros: addMicros(...jobs.map((job) => job.reportedMicros)),
+          estimatedMicros: addMicros(...jobs.map((job) => job.estimatedMicros)),
+        },
+      ];
+    }),
     sharedWithoutDispatch: sortedKinds.flatMap(([label, { saved }]) => {
       const covered = coveredByKind.get(label);
       return covered ? [{ label, covered, saved }] : [];
