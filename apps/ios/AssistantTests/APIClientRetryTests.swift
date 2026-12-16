@@ -13151,6 +13151,7 @@ extension APIClientRetryTests {
         ])
         let wrongPublisher = await model.runPhoneCalendarBackgroundRefresh()
         XCTAssertFalse(wrongPublisher)
+        XCTAssertNil(store.load(scope: scope)?.backgroundReceipt)
         XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET"])
         XCTAssertEqual(source.shareQueryCount, 0)
 
@@ -13162,6 +13163,15 @@ extension APIClientRetryTests {
         ])
         let recovered = await model.runPhoneCalendarBackgroundRefresh()
         XCTAssertTrue(recovered)
+        let recordData = try encoder.encode(XCTUnwrap(store.load(scope: scope)))
+        let reopened = try JSONDecoder().decode(PhoneCalendarSharingLocalRecord.self, from: recordData)
+        let receipt = try XCTUnwrap(reopened.backgroundReceipt)
+        XCTAssertEqual(receipt.publisherID, binding.publisherID)
+        XCTAssertEqual(receipt.generation, binding.generation)
+        XCTAssertEqual(receipt.capturedAt, freshCapture)
+        XCTAssertEqual(receipt.receivedAt, freshCapture)
+        // Exercise recovery without a prior success marker.
+        XCTAssertTrue(store.save(initial, scope: scope))
         XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET", "PUT", "GET"])
         XCTAssertTrue(StubURLProtocol.requests.filter { $0.0 == "GET" }.allSatisfy { $0.1.query == "verifySnapshot=1" })
         XCTAssertEqual(source.shareQueryCount, 1)
@@ -13177,6 +13187,7 @@ extension APIClientRetryTests {
         StubURLProtocol.releaseHeldResponse(path: path)
         let expired = await attempt.value
         XCTAssertFalse(expired)
+        XCTAssertNil(store.load(scope: scope)?.backgroundReceipt)
         XCTAssertEqual(store.load(scope: scope)?.pendingBackgroundCapture, freshCapture)
         XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET", "PUT"])
 
@@ -13184,6 +13195,7 @@ extension APIClientRetryTests {
         let relaunched = newModel()
         let afterExpiration = await relaunched.runPhoneCalendarBackgroundRefresh()
         XCTAssertTrue(afterExpiration)
+        XCTAssertEqual(store.load(scope: scope)?.backgroundReceipt?.receivedAt, freshCapture)
         XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET"])
         XCTAssertNil(store.load(scope: scope)?.pendingBackgroundCapture)
 

@@ -266,6 +266,15 @@ struct PhoneCalendarsView: View {
                 if let captured = formattedReceipt(state.capturedAt) {
                     Text("Captured on this iPhone: \(captured)").font(.footnote).foregroundStyle(.secondary)
                 }
+                if model.phoneCalendarBackgroundRefreshEnabled, model.phoneCalendarSharing.isSharingEnabled {
+                    if let received = formattedReceipt(model.phoneCalendarSharing.lastBackgroundReceipt) {
+                        Text("Last background sync received by server: \(received)")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        Text("Waiting for the first confirmed background sync.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 if let window = actualSnapshotWindow(state) {
                     Text(window).font(.footnote).foregroundStyle(.secondary)
                 }
