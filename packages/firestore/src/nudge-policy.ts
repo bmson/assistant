@@ -3,7 +3,7 @@ import {
   allowedAmbientDispatch,
   curiosityNudgePingId,
   insideQuietHours,
-  insideSleepWindow,
+  insideSleepWindowAt,
   isPingSuppression,
   matchesPulsePingOrigin,
   matchesWatchdogHold,
@@ -98,7 +98,7 @@ export class FirestoreNudgePolicyRepository implements NudgePolicyRepository {
                 }
               : null;
             const minutes = ownerLocalMinutes(agent.timezone, now);
-            const sleepHeld = insideSleepWindow(prefs ?? null, minutes);
+            const sleepHeld = insideSleepWindowAt(prefs ?? null, minutes, agent.timezone, now);
             if (opts.sleepWindowOnly || answerReady) decision = allowedAmbientDispatch(prefs);
             if (opts.sleepWindowOnly)
               return sleepHeld ? { deliver: false, reason: 'sleep-window' } : decision;

@@ -213,6 +213,43 @@ export function insideSleepWindow(
   return prefs?.windDownEnabled === true && minutesUntilStart <= WIND_DOWN_MINUTES;
 }
 
+/** For dispatch decisions, a wall-clock minute alone cannot identify a repeated hour. */
+export function insideSleepWindowAt(
+  prefs: (Partial<SleepWindow> & SleepDeliveryOptions) | null,
+  minutes: number,
+  timeZone: string,
+  now: Date,
+): boolean {
+  if (insideSleepWindow(prefs, minutes)) return true;
+  const start = prefs?.sleepStartMin;
+  const end = prefs?.sleepEndMin;
+  if (start == null || end == null || start <= end) return false;
+
+  // A repeated civil boundary denotes two instants. Keep the hold continuous
+  // from the first start (or wind-down) through the last cutoff.
+  const dayMs = 86_400_000;
+  const earlierOffset = tzOffsetMs(timeZone, new Date(+now - dayMs));
+  const laterOffset = tzOffsetMs(timeZone, new Date(+now + dayMs));
+  if (earlierOffset <= laterOffset) return false;
+
+  const offset = tzOffsetMs(timeZone, now);
+  const minuteMs = 60_000;
+  const currentMinute = Math.floor(+now / minuteMs) * minuteMs;
+  const startOfHold =
+    prefs?.windDownEnabled === true ? (start - WIND_DOWN_MINUTES + 1440) % 1440 : start;
+  return [startOfHold, end].some((boundary) => {
+    const boundaryAtCurrentOffset = currentMinute + (boundary - minutes) * minuteMs;
+    const first = boundaryAtCurrentOffset + offset - earlierOffset;
+    const last = boundaryAtCurrentOffset + offset - laterOffset;
+    return (
+      first <= +now &&
+      +now < last &&
+      tzOffsetMs(timeZone, new Date(first)) === earlierOffset &&
+      tzOffsetMs(timeZone, new Date(last)) === laterOffset
+    );
+  });
+}
+
 export function isPingSuppression(value: unknown): value is PingSuppression {
   return value === 'quiet-hours' || value === 'sleep-window' || value === 'daily-cap';
 }

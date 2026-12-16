@@ -122,6 +122,72 @@ export function nudgePolicyContract(
       });
     });
 
+    it('holds both dispatch and retry until the second occurrence of a repeated wake cutoff', async () => {
+      const owner = { id: f.agentId, timezone: 'America/Los_Angeles' };
+      await f.setPrefs({ sleepStartMin: 22 * 60, sleepEndMin: 90, ambientDailyCap: 1 });
+      const held = { deliver: false, reason: 'sleep-window' };
+      const evaluate = (time: string, sleepWindowOnly = false) =>
+        f.repository.evaluate(owner, {
+          urgency: 'ambient',
+          sleepWindowOnly,
+          now: new Date(`2026-11-01T${time}Z`),
+        });
+
+      // 01:30 occurs at both 08:30 UTC and 09:30 UTC. The first is still protected.
+      expect(await evaluate('08:30:00')).toEqual(held);
+      expect(await evaluate('08:59:59.999', true)).toEqual(held);
+      expect(await evaluate('09:00:00')).toEqual(held);
+      expect(await evaluate('09:29:59.999')).toEqual(held);
+      expect(await evaluate('09:30:00', true)).toEqual({
+        deliver: true,
+        avoidProviderStorage: true,
+      });
+      expect(await evaluate('09:30:00')).toEqual({ deliver: true });
+      expect(await evaluate('09:31:00')).toEqual({ deliver: false, reason: 'daily-cap' });
+      const pings = await f.pings();
+      expect(pings).toHaveLength(5);
+      expect(pings.filter(({ reason }) => reason === 'sleep-window')).toHaveLength(3);
+    });
+
+    it.each([
+      { sleepStartMin: 90, windDownEnabled: false },
+      { sleepStartMin: 120, windDownEnabled: true },
+    ])(
+      'keeps a repeated bedtime or wind-down continuous from the first start at $sleepStartMin',
+      async (prefs) => {
+        const owner = { id: f.agentId, timezone: 'America/Los_Angeles' };
+        await f.setPrefs({ ...prefs, sleepEndMin: 30 });
+        const evaluate = (time: string, urgency: 'ambient' | 'interrupt' = 'ambient') =>
+          f.repository.evaluate(owner, { urgency, now: new Date(`2026-11-01T${time}Z`) });
+        const held = { deliver: false, reason: 'sleep-window' };
+        expect(await evaluate('08:29:59.999')).toEqual({ deliver: true });
+        expect(await evaluate('08:30:00')).toEqual(held);
+        expect(await evaluate('09:00:00')).toEqual(held);
+        expect(await evaluate('09:00:00', 'interrupt')).toEqual({ deliver: true });
+        expect(await evaluate('09:30:00')).toEqual(held);
+      },
+    );
+
+    it('respects a half-hour rollback and releases a skipped spring cutoff at the clock jump', async () => {
+      const evaluate = (timezone: string, utc: string) =>
+        f.repository.evaluate(
+          { id: f.agentId, timezone },
+          { urgency: 'ambient', now: new Date(utc) },
+        );
+      const held = { deliver: false, reason: 'sleep-window' };
+      await f.setPrefs({ sleepStartMin: 22 * 60, sleepEndMin: 105 });
+      // Lord Howe repeats only 01:30 through 01:59. Both cutoffs are at 01:45.
+      expect(await evaluate('Australia/Lord_Howe', '2026-04-04T14:45:00Z')).toEqual(held);
+      expect(await evaluate('Australia/Lord_Howe', '2026-04-04T15:15:00Z')).toEqual({
+        deliver: true,
+      });
+      await f.setPrefs({ sleepStartMin: 22 * 60, sleepEndMin: 150 });
+      expect(await evaluate('America/Los_Angeles', '2026-03-08T09:59:59.999Z')).toEqual(held);
+      expect(await evaluate('America/Los_Angeles', '2026-03-08T10:00:00Z')).toEqual({
+        deliver: true,
+      });
+    });
+
     it('starts optional wind-down thirty minutes before the overnight window', async () => {
       const prefs = { sleepStartMin: 22 * 60, sleepEndMin: 7 * 60 };
       const evaluate = (time: string, urgency: 'ambient' | 'interrupt' = 'ambient') =>
