@@ -398,7 +398,9 @@ export function transitionPhoneCalendarSharing(
       !Number.isFinite(capture) ||
       capture > now.getTime() + 5 * 60_000 ||
       capture < now.getTime() - 7 * 86_400_000 ||
-      (state.capturedAt && capture < Date.parse(state.capturedAt)) ||
+      // Background recovery identifies a committed capture by this instant.
+      // A second payload must not rewrite its events or extend its receipt.
+      (state.capturedAt && capture <= Date.parse(state.capturedAt)) ||
       input.selectionRevision !== state.generation ||
       typeof input.complete !== 'boolean' ||
       typeof input.truncated !== 'boolean' ||
