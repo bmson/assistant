@@ -224,7 +224,7 @@ Activity shows candidate counts for scheduled Morning Stack briefings separately
 
 B3 background refresh compares the new phone capture to the timestamp already confirmed by the server before recording an upload. A repeated or earlier instant cannot confirm a new publication. A previously interrupted upload can still reconcile through its saved intent. The client check requires a new iOS build.
 
-G3 filters explicit English job application grants from nightly conversation facts before embedding. Previously prepared output is checked again on retry. Job preferences and requests for review remain eligible. Existing saved notes still require owner review and a removal receipt.
+G3 filters explicit English job application grants from nightly conversation facts before embedding. This includes direct grants such as “The assistant may submit job applications.” An unrelated restriction in another sentence cannot hide a grant. Previously prepared output is checked again on retry. Job preferences and requests for review remain eligible. Existing saved notes still require owner review and a removal receipt.
 
 G3 requires separate approval for Gmail sends that explicitly identify a job application in English, even with a saved recipient rule or an active autonomy grant. An email explicitly applying for several positions must be split before approval. The dispatcher checks the prepared message and rechecks edited or previously approved wording before sending. Explicit bulk application controls are rejected in browser plans. Ambiguous wording and generic controls cannot establish which posting an action covers. A policy change does not remove a saved note.
 
