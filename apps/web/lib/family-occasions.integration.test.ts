@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { FamilyOccasionReview } from '@assistant/application/profile';
+import { type FamilyOccasionReview, reviewFamilyOccasions } from '@assistant/application/profile';
 import {
   createInstallationStore,
   FirestoreBriefingRepository,
@@ -247,6 +247,24 @@ describe.skipIf(!/^(localhost|127\.0\.0\.1):\d+$/.test(host))(
         expect((await post({ action: 'review' }, 'https://another.example')).status).toBe(403);
         expect(proxy(new NextRequest(origin + endpoint, { method: 'POST' })).status).toBe(200);
         expect(proxy(new NextRequest(origin + endpoint)).status).toBe(405);
+        // Keep leap birthdays without inventing a valid year for a malformed source.
+        for (const [date, accepted] of [
+          ['2025-02-29', false],
+          ['19000229', false],
+          ['20000229', true],
+          ['--02-29', true],
+        ] as const) {
+          const leap = await reviewFamilyOccasions(
+            new FirestoreProfilePeopleReadRepository(store, agentId),
+            [{ summary: "Avery Junior's birthday", calendar: 'Family', start: date }],
+            vcard.replace('2009-09-12', date),
+          );
+          const candidates = leap.rows.find(({ person }) => person.id === daughterId)?.candidates;
+          const leapDay = candidates?.find(({ month, day }) => month === 2 && day === 29);
+          if (accepted)
+            expect(leapDay?.sources).toEqual(expect.arrayContaining(['Contacts', 'Calendar']));
+          else expect(leapDay).toBeUndefined();
+        }
         const proposed = await review();
         expect(await readBrief()).toEqual([]);
         const daughter = proposed.rows.find(({ person }) => person.id === daughterId);
