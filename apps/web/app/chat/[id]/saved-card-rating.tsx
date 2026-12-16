@@ -1,5 +1,6 @@
 'use client';
 
+import { Check } from 'lucide-react';
 import { useEffect, useState, useTransition } from 'react';
 import { rateSavedCardInline, readSavedCardRating } from '@/app/cards/actions';
 import { btn } from '@/lib/ui';
@@ -85,7 +86,7 @@ export function SavedCardRating({ conversationId, messageId, cardId, revisionId 
 
   if (readFailed)
     return (
-      <div className="text-sm text-muted">
+      <div className="mt-2 rounded-xl bg-surface p-2 text-sm text-muted">
         Couldn’t load the email card rating.{' '}
         <button type="button" className={btn.outline} onClick={() => setReadFailed(false)}>
           Retry rating
@@ -93,22 +94,27 @@ export function SavedCardRating({ conversationId, messageId, cardId, revisionId 
       </div>
     );
   if (rating === undefined)
-    return <p className="flex min-h-11 items-center text-sm text-muted">Checking rating…</p>;
+    return (
+      <p className="mt-2 flex min-h-11 items-center rounded-xl bg-surface px-2 text-sm text-muted">
+        Checking rating…
+      </p>
+    );
   if (!rating) return null;
   return (
     <fieldset
       aria-label="Rate saved email card"
-      className="flex min-w-0 flex-wrap items-center gap-2"
+      className="mt-2 flex min-w-0 flex-wrap items-center gap-2 rounded-xl bg-surface p-1"
     >
       {(['useful', 'not_useful'] as const).map((verdict) => (
         <button
           key={verdict}
           type="button"
           aria-pressed={rating.verdict === verdict}
-          className={`${btn.outline} aria-pressed:border-accent aria-pressed:font-semibold`}
+          className={rating.verdict === verdict ? btn.primary : btn.outline}
           disabled={pending}
           onClick={() => choose(verdict)}
         >
+          {rating.verdict === verdict ? <Check className="size-4" aria-hidden="true" /> : null}
           {verdict === 'useful' ? 'Useful' : 'Not useful'}
         </button>
       ))}
