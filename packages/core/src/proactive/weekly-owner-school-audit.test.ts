@@ -103,3 +103,40 @@ it('lets an exact saved notice establish delivery when the other phase is incomp
     unresolved: 0,
   });
 });
+
+it('keeps conflicting latest school form observations unresolved in either order', () => {
+  const other = { ...fact, revision: 'replacement', sourceRef: 'other' };
+  const changed = (facts: (typeof fact)[], offset = 1): WeeklySignalEvidence => ({
+    kind: 'owner-school-source',
+    at: source.at + offset,
+    cutoffDate,
+    facts,
+  });
+  const saved = phase('morning', 'saved', 1);
+  const incomplete = { eligible: 1, delivered: 0, quiet: 0, misses: 0, unresolved: 1, top: [] };
+  for (const evidence of [
+    [changed([fact]), changed([other])],
+    [changed([other]), changed([fact])],
+    [changed([fact, other])],
+    [changed([fact]), changed([{ ...fact, sourceRef: 'other' }])],
+    [changed([fact]), changed([{ ...fact, revision: 'other' }])],
+  ]) {
+    expect.soft(evaluate(...evidence, saved)).toMatchObject(incomplete);
+    expect
+      .soft(
+        evaluate(
+          ...evidence,
+          morning,
+          evening,
+          phase('morning', 'rollback', 1),
+          phase('evening', 'rollback', 1),
+        ),
+      )
+      .toMatchObject(incomplete);
+  }
+  const delivered = { eligible: 1, delivered: 1, unresolved: 0 };
+  expect(evaluate(changed([fact]), changed([fact]), saved)).toMatchObject(delivered);
+  expect(evaluate(changed([other]), changed([fact]), changed([fact], 2), saved)).toMatchObject(
+    delivered,
+  );
+});

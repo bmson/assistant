@@ -20,6 +20,7 @@ export function reduceOwnerSchoolWeek(
       fact: Extract<WeeklySignalEvidence, { kind: 'owner-school-source' }>['facts'][number];
       day: string;
       at: number;
+      conflicted: boolean;
     }
   >();
   const phases = evidence.filter((item) => item.kind === 'owner-school-phase');
@@ -34,13 +35,24 @@ export function reduceOwnerSchoolWeek(
     for (const fact of source.facts) {
       const previous = sources.get(fact.key);
       if (!previous || previous.at < source.at)
-        sources.set(fact.key, { fact, day: source.cutoffDate, at: source.at });
+        sources.set(fact.key, { fact, day: source.cutoffDate, at: source.at, conflicted: false });
+      else if (
+        previous.at === source.at &&
+        (previous.day !== source.cutoffDate ||
+          previous.fact.revision !== fact.revision ||
+          previous.fact.sourceRef !== fact.sourceRef)
+      )
+        previous.conflicted = true;
     }
   }
   report.coverage = sources.size ? 'partial' : 'unavailable';
   const misses: WeeklyAuditReport['top'] = [];
-  for (const { fact, day, at } of sources.values()) {
+  for (const { fact, day, at, conflicted } of sources.values()) {
     report.eligible++;
+    if (conflicted) {
+      report.unresolved++;
+      continue;
+    }
     const observed = phases.filter(
       (phase) =>
         phase.at > at &&
