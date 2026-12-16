@@ -2117,10 +2117,11 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             expect(promises(supplement)).toStrictEqual(claims);
             const parents = publications.filter(({ messageId }) => messageId === exact.messageId);
             expect(parents).toHaveLength(1);
+            const [parent] = parents;
+            if (parent?.kind !== 'morning-briefing' || !('verifiedMorningKeys' in parent))
+              throw new Error('Missing Morning Briefing delivery evidence');
             expect(
-              parents[0]?.verifiedMorningKeys
-                ?.filter((key) => key.startsWith('commitment-due:'))
-                .sort(),
+              parent.verifiedMorningKeys?.filter((key) => key.startsWith('commitment-due:')).sort(),
             ).toStrictEqual(keys);
             const costs = proactivePublishingCostsView(claims, parents);
             expect(costs.briefing.saved).toBe(1);
