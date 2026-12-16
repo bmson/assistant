@@ -50,6 +50,7 @@ import {
   FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
   firestoreBriefingCostPublications,
+  firestoreBriefingPublicationEvidence,
   firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
   firestoreSavedRankedMorningClaims,
@@ -2092,6 +2093,70 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           if (!completeRow || !wakeRow || !independentRow)
             throw new Error('Missing ordinary commitment fixture');
           const exact = targetFor(completeRow.id);
+          const expectOrdinaryDeliveries = async (expected: typeof ordinary) => {
+            if (!store) throw new Error('Ordinary delivery proof requires Firestore');
+            const asOf = new Date(+clock + 1);
+            const [activity, supplement, { publications }] = await Promise.all([
+              firestoreSavedPulseDeliveryClaims(store)(agentId, asOf),
+              firestoreSavedRankedMorningClaims(store)(agentId, asOf),
+              firestoreBriefingPublicationEvidence(store)(agentId, asOf),
+            ]);
+            const promises = (rows: typeof activity) =>
+              rows
+                .filter(({ kind }) => kind === 'commitment-due')
+                .sort((a, b) => a.momentKey.localeCompare(b.momentKey));
+            const keys = expected.map(({ id }) => commitmentDueMomentKey(id, ordinaryDue)).sort();
+            const claims = promises(activity);
+            expect(claims).toStrictEqual(
+              keys.map((momentKey) => ({
+                kind: 'commitment-due',
+                momentKey,
+                hasSavedNotice: true,
+              })),
+            );
+            expect(promises(supplement)).toStrictEqual(claims);
+            const parents = publications.filter(({ messageId }) => messageId === exact.messageId);
+            expect(parents).toHaveLength(1);
+            expect(
+              parents[0]?.verifiedMorningKeys
+                ?.filter((key) => key.startsWith('commitment-due:'))
+                .sort(),
+            ).toStrictEqual(keys);
+            const costs = proactivePublishingCostsView(claims, parents);
+            expect(costs.briefing.saved).toBe(1);
+            expect(costs.byKind.find(({ label }) => label === 'Commitments due')).toEqual(
+              keys.length
+                ? { label: 'Commitments due', saved: keys.length, shared: keys.length, unknown: 0 }
+                : undefined,
+            );
+            const report = JSON.stringify({ claims, parents, costs });
+            for (const row of ordinary) {
+              expect(report).not.toContain(row.title);
+              expect(report).not.toContain(row.sourceMessageId);
+              expect(report).not.toContain(row.contentHash);
+            }
+          };
+          if (store) {
+            await expectOrdinaryDeliveries(ordinary);
+            const replay = await runBriefing(executor, {
+              agentId,
+              now: clock,
+              taskId: ordinaryPublished.task.id,
+              trigger: ordinaryPublished.task.trigger,
+            });
+            expect(replay.outcome).toEqual({ kind: 'delivered', messageId: exact.messageId });
+            await expectOrdinaryDeliveries(ordinary);
+            const original = (await store.doc('messages', exact.messageId).get()).data();
+            if (!original) throw new Error('Missing ordinary briefing');
+            const copyId = `briefing:${randomUUID()}`;
+            const copy = store.doc('messages', copyId);
+            await copy.create({ ...original, id: copyId, channelMessageId: copyId });
+            try {
+              await expectOrdinaryDeliveries([]);
+            } finally {
+              await copy.delete();
+            }
+          }
           const ratingRepository = store ? new FirestorePulseCardRatingRepository(store) : null;
           const ordinaryFeedback = savedOrdinaryMorningCommitmentRatingRows(
             Array.isArray(saved) ? saved : [],
@@ -2142,6 +2207,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             operationReceipt: snoozed.receipt,
           });
 
+          if (store) await expectOrdinaryDeliveries(ordinary);
           const wakeTarget = targetFor(wakeRow.id);
           const wake = await action(wakeTarget, 'snooze');
           if (wake?.status !== 'snoozed') throw new Error('Missing waking Snooze receipt');
@@ -2197,6 +2263,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           expect(await action(wakeTarget)).toBeNull();
           expect(await action(wakeTarget, 'snooze')).toBeNull();
           if (store) {
+            await expectOrdinaryDeliveries([completeRow, independentRow]);
             const choice = {
               operationId: randomUUID(),
               expectedRevision: 0,
@@ -2227,6 +2294,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             });
             expect(await action(exact)).toEqual(closed);
 
+            await expectOrdinaryDeliveries([completeRow, independentRow]);
             const savedBinding = await store.doc('pulseCardRatings', exact.messageId).get();
             const deliveredAt = decodeRecord<{ deliveredAt?: Date }>(
               savedBinding.data(),
@@ -2239,6 +2307,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                   cardId: exact.cardId,
                   revision: 1,
                   ordinaryCommitmentRevision: expect.stringMatching(/^[a-f0-9]{64}$/),
+                  ordinaryCommitmentProof: expect.stringMatching(/^[a-f0-9]{64}$/),
                   feedback: expect.objectContaining({ operationId: choice.operationId }),
                 }),
               ]),
@@ -2265,6 +2334,18 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             });
             expect(JSON.stringify(activity)).not.toContain(choice.reason);
 
+            // A damaged private publication proof affects only its own delivery.
+            // The independent feedback receipt still verifies against its source.
+            const damaged = savedRows.map((row: { cardId: string }) =>
+              row.cardId === exact.cardId ? { ...row, ordinaryCommitmentProof: 'invalid' } : row,
+            );
+            await savedBinding.ref.update({ cards: damaged });
+            try {
+              await expectOrdinaryDeliveries([independentRow]);
+              expect(await rate(exact)).toEqual(rated);
+            } finally {
+              await savedBinding.ref.update({ cards: savedRows });
+            }
             const ordinaryIndex = ordinaryFeedback?.index;
             if (!Array.isArray(saved) || ordinaryIndex === undefined)
               throw new Error('Missing saved briefing envelope');
@@ -2288,9 +2369,13 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
               }),
             );
             expect(await rate(exact, choice)).toBeNull();
+            await expectOrdinaryDeliveries([]);
             await envelopeRef.update(encodeRecord({ parts: saved }));
             const commitmentRef = store.doc('commitments', completeRow.id);
             await commitmentRef.update({ title: 'A different studio errand' });
+            await expectOrdinaryDeliveries([independentRow]);
+            for (const { id } of ordinary)
+              expect(await billLedger(commitmentDueMomentKey(id, ordinaryDue))).toEqual([]);
             expect(await rate(exact, choice)).toBeNull();
             expect(await rate(independent)).toMatchObject({ receipt: { revision: 0 } });
             expect(

@@ -4,14 +4,10 @@ import {
   isPulseCardVerdict,
   isPulseMailFeedbackReason,
   isScheduledMorningStackActivityTask,
-  type MorningCommitmentRowAction,
   momentReceiptId,
   monthlyRenewalRatingKind,
-  morningCommitmentSourceIds,
-  morningCommitmentSourceIsVisible,
   morningGiftIdeaKey,
   morningGiftThanksKey,
-  morningPromiseRevision,
   newsDigestKind,
   type PulseCardDismissal,
   type PulseCardRatingState,
@@ -49,6 +45,10 @@ import {
   morningSourceRatingEnvelope,
   savedMorningSourceRatingRows,
 } from './morning-source-ratings.js';
+import {
+  liveOrdinaryCommitmentRatings,
+  ordinaryRatingRows,
+} from './ordinary-morning-commitments.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
 import { unverifiedRankedMorningRatings } from './ranked-morning-deliveries.js';
 import {
@@ -81,6 +81,7 @@ type ScheduledRating = PulseCardRatingState & {
   cardId: string;
   feedback?: PulseMailFeedbackReceipt;
   ordinaryCommitmentRevision?: string;
+  ordinaryCommitmentProof?: string;
   monthlyRenewalRevision?: string;
   morningSourceProof?: MorningSourceRatingProof;
   weeklyRenewalSource?: WeeklyRenewalRatingSource;
@@ -217,83 +218,6 @@ export function prepareScheduledCardRatings(
       return { ...cardPart, data };
     }),
   };
-}
-
-function ordinaryRatingRows(parts: unknown, taskId: string): MorningCommitmentRowAction[] {
-  if (!Array.isArray(parts)) return [];
-  const envelope = savedOrdinaryMorningCommitmentRatingRows(parts, taskId);
-  if (!envelope) return [];
-  const ids = envelope.marker;
-  if (!Array.isArray(ids) || !ids.length || ids.length > 5 || new Set(ids).size !== ids.length)
-    return [];
-  const rows = envelope.rows.filter(({ cardId }) => ids.includes(cardId));
-  return rows.length === ids.length ? rows : [];
-}
-
-async function liveOrdinaryCommitmentRatings(
-  tx: Transaction,
-  store: InstallationStore,
-  agentId: string,
-  entries: readonly { row: MorningCommitmentRowAction; revision?: string }[],
-) {
-  const live = new Set<string>();
-  if (!entries.length) return live;
-  const erasure = await tx.get(store.doc('privacyErasureJobs', agentId));
-  if (
-    erasure.exists &&
-    (erasure.get('agentId') !== agentId || privacyErasureIsActive(erasure.get('status')))
-  )
-    return live;
-
-  const commitments = await tx.getAll(
-    ...entries.map(({ row }) => store.doc('commitments', row.id)),
-  );
-  const current = entries.flatMap(({ row, revision }, index) => {
-    const commitment = decodeRecord<Records['commitments'] | undefined>(commitments[index]?.data());
-    if (
-      !revision ||
-      commitment?.id !== row.id ||
-      commitment.agentId !== agentId ||
-      commitment.kind !== 'promise' ||
-      !(commitment.dueAt instanceof Date) ||
-      !Number.isFinite(+commitment.dueAt) ||
-      commitment.dueAt.toISOString() !== row.dueAt ||
-      !['open', 'stale', 'snoozed', 'resolved'].includes(commitment.status) ||
-      morningPromiseRevision(commitment) !== revision
-    )
-      return [];
-    const sourceIds = morningCommitmentSourceIds(commitment);
-    return sourceIds.length ? [{ cardId: row.cardId, commitment, sourceIds }] : [];
-  });
-  if (!current.length) return live;
-
-  const conversationIds = [...new Set(current.map(({ commitment }) => commitment.conversationId))];
-  const sourceIds = [...new Set(current.flatMap(({ sourceIds }) => sourceIds))];
-  const docs = await tx.getAll(
-    ...conversationIds.map((id) => store.doc('conversations', id)),
-    ...sourceIds.map((id) => store.doc('messages', id)),
-  );
-  const conversations = new Map(
-    conversationIds.map(
-      (id, index) =>
-        [id, decodeRecord<Records['conversations'] | undefined>(docs[index]?.data())] as const,
-    ),
-  );
-  const sources = docs
-    .slice(conversationIds.length)
-    .flatMap((doc) => (doc.exists ? [decodeRecord<Records['messages']>(doc.data())] : []));
-  for (const { cardId, commitment } of current) {
-    if (
-      morningCommitmentSourceIsVisible(
-        commitment,
-        agentId,
-        conversations.get(commitment.conversationId),
-        sources,
-      )
-    )
-      live.add(cardId);
-  }
-  return live;
 }
 
 async function liveGiftRatingKeys(

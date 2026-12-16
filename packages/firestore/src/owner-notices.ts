@@ -110,6 +110,7 @@ import {
   morningSuggestionPublicationBindings,
 } from './morning-suggestion-publications.js';
 import { readFirestoreNewsClaim } from './news-briefing.js';
+import { bindOrdinaryCommitments } from './ordinary-morning-commitments.js';
 import { FirestoreOwnerAuthRepository } from './owner-auth.js';
 import {
   appendSchoolRollback,
@@ -2044,6 +2045,8 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         for (const { suggestionId, morningPublication } of bindings)
           tx.update(this.store.doc('suggestions', suggestionId), { morningPublication });
       }
+      if (scheduledRatings && ordinaryTaskMatches && ordinaryTask && ordinaryCommitmentRatings.size)
+        bindOrdinaryCommitments(scheduledRatings.binding, message, ordinaryTask, currentGeneration);
       if (scheduledRatings)
         tx.create(
           this.store.doc('pulseCardRatings', messageId),

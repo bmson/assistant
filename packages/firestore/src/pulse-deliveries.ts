@@ -32,6 +32,7 @@ import {
   vehicleServiceKind,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
+import { distinctDueCommitmentClaims } from './ordinary-morning-commitments.js';
 import { privacyErasureGeneration } from './privacy-erasure.js';
 import {
   eveningSchoolDeadlineKeys,
@@ -39,7 +40,6 @@ import {
   hasMorningDeliveryCandidates,
   matchesEncodedBriefingMomentId,
   matchesEveningSchoolReceipt,
-  type RankedMorningMessage,
   type RankedMorningStack,
   rankedMorningStack,
   readRankedMorningDeliveryClaims,
@@ -71,14 +71,24 @@ async function savedBriefingCandidates(
       .collection('messages')
       .where('createdAt', '>=', start)
       .where('createdAt', '<', asOf)
-      .select('id', 'conversationId', 'role', 'origin', 'hiddenAt', 'parts', 'taskId', 'createdAt')
+      .select(
+        'id',
+        'conversationId',
+        'role',
+        'origin',
+        'hiddenAt',
+        'parts',
+        'taskId',
+        'channelMessageId',
+        'createdAt',
+      )
       .limit(shipmentMessageReadLimit + 1),
   );
   if (notices.size > shipmentMessageReadLimit)
     throw new Error('Shipment notice read exceeded its bound');
 
   const keysByChat = new Map<string, Set<string>>();
-  const ranked: { message: RankedMorningMessage; stack: RankedMorningStack }[] = [];
+  const ranked: { message: Records['messages']; stack: RankedMorningStack }[] = [];
   const schoolBreaks: { message: Records['messages']; gapKeys: string[] }[] = [];
   const schoolPublications: {
     message: Records['messages'];
@@ -163,13 +173,12 @@ async function savedRankedClaims(
   agentId: string,
   { ranked }: BriefingCandidates,
 ) {
-  return (
-    await Promise.all(
-      ranked.map(({ message, stack }) =>
-        readRankedMorningDeliveryClaims(tx, store, agentId, message, stack),
-      ),
-    )
-  ).flat();
+  const groups = await Promise.all(
+    ranked.map(({ message, stack }) =>
+      readRankedMorningDeliveryClaims(tx, store, agentId, message, stack),
+    ),
+  );
+  return distinctDueCommitmentClaims(groups.flat());
 }
 
 async function savedSchoolClaims(
@@ -757,13 +766,13 @@ export function firestoreSavedPulseDeliveryClaims(
           readCommitmentClosureEvidence(tx, store, agentId, start, asOf),
           firestoreCuriosityPublications(tx, store, agentId, start, asOf),
         ]);
-        return [
+        return distinctDueCommitmentClaims([
           ...claims,
           ...closure.map(({ claim }) => claim),
           ...rankedClaims.filter(({ momentKey }) => !reported.has(momentKey)),
           ...schoolClaims,
           ...curiosity.map(({ momentKey, kind }) => ({ momentKey, kind, hasSavedNotice: true })),
-        ];
+        ]);
       },
       { readOnly: true },
     );
