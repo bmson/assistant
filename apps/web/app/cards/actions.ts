@@ -1,7 +1,7 @@
 'use server';
 
 import { dismissSavedCard, requestSavedCardRefresh } from '@assistant/application/cards';
-import { rateGeneratedMailCard } from '@assistant/firestore';
+import { rateGeneratedMailCard, readGeneratedMailCardRating } from '@assistant/firestore';
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { requireOwner } from '@/auth';
@@ -10,11 +10,24 @@ import { getAgentIdentity, getCardRefresh, getGeneratedCards } from '@/lib/serve
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-const rating = z.strictObject({
+const notice = z.strictObject({
+  conversationId: z.string().regex(UUID_RE),
+  messageId: z.string().regex(UUID_RE),
   cardId: z.string().regex(UUID_RE),
   revisionId: z.string().regex(UUID_RE),
+});
+const rating = notice.extend({
   verdict: z.enum(['useful', 'not_useful']),
 });
+
+export async function readSavedCardRating(target: z.infer<typeof notice>) {
+  await requireOwner();
+  const parsed = notice.safeParse(target);
+  if (!parsed.success) return null;
+  const agent = await getAgentIdentity();
+  const store = savedCardRatingStore(agent.id);
+  return store ? readGeneratedMailCardRating(store, agent.id, parsed.data) : null;
+}
 
 export async function rateSavedCardInline(choice: z.infer<typeof rating>) {
   await requireOwner();
@@ -25,7 +38,6 @@ export async function rateSavedCardInline(choice: z.infer<typeof rating>) {
   if (!store) return null;
   const saved = await rateGeneratedMailCard(store, agent.id, parsed.data);
   if (saved !== parsed.data.verdict) return null;
-  revalidatePath('/cards');
   revalidatePath('/tasks');
   return saved;
 }
