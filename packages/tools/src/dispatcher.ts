@@ -657,10 +657,48 @@ export type DispatchOutcome =
 function namesJobApplication(value: unknown): boolean {
   return (
     typeof value === 'string' &&
-    /\b(?:(?:job|employment)\s+applications?|(?:apply(?:ing)?|applications?)\s+(?:for|to)\s+[^.!?\n]{0,80}\b(?:roles?|positions?|jobs?|openings?|vacanc(?:y|ies)))\b/iu.test(
+    /\b(?:(?:job|employment)\s+applications?|(?:apply(?:ing)?|applications?)\s+(?:for|to)\s+[^.!?\n]{0,80}\b(?:roles?|positions?|jobs?|openings?|postings?|vacanc(?:y|ies)))\b/iu.test(
       value,
     )
   );
+}
+
+const SPLIT_JOB_APPLICATIONS =
+  'Send a separate email for each job application and request approval for each one.';
+
+// Judge the message being sent. A request covering several roles may produce
+// separate, valid applications. A draft alone does not submit an application.
+function bundledApplicationEmail(args: Record<string, unknown>): boolean {
+  const subject = typeof args.subject === 'string' ? args.subject : '';
+  const body = typeof args.body === 'string' ? args.body : '';
+  const applications =
+    /(?:^|[.!?,]\s+)(?:(?:job\s+)?applications?|applying|i(?:['’]m| am) applying|i(?:['’]d like| would like| wish| am writing) to apply|i apply)\s+(?:to|for)\s+([^.!?\n]{1,120})/gimu;
+  for (const [, target] of `${subject}\n${body}`.matchAll(applications)) {
+    // Stop at the first occupation noun. "One of two roles" and "the analyst
+    // role and my previous jobs" each refer to one current application.
+    const posting = target?.match(
+      /^(.{0,100}?)\b(?:(?:job\s+)?(?:roles?|positions?|openings?|postings?|vacanc(?:y|ies))|jobs?)\b/iu,
+    );
+    if (!target || !posting) continue;
+    if (!/s$/iu.test(posting[0])) {
+      if (
+        /^\s+(?:and|&)\s+(?:the|your)\s+[^.!?\n]{1,56}\b(?:role|job|position|opening|posting|vacancy)\b/iu.test(
+          target.slice(posting[0].length),
+        )
+      )
+        return true;
+      continue;
+    }
+    const prefix = posting[1] ?? '';
+    if (
+      /^(?:(?:these|the|your)\s+)?(?:both|all|multiple|several|two|three|four|five|six|seven|eight|nine|ten|[2-9]|[1-9]\d+)\b/iu.test(
+        prefix,
+      ) ||
+      /\S\s+(?:and|&)\s+\S/iu.test(prefix)
+    )
+      return true;
+  }
+  return false;
 }
 
 /** Tools whose recipient must be provenance-checked before an autonomous send. */
@@ -1023,6 +1061,8 @@ export class ToolDispatcher {
     }
 
     const approvedArgs = parsed.data as Record<string, unknown>;
+    if (call.toolName === 'gmail.send' && bundledApplicationEmail(approvedArgs))
+      return failApproved(SPLIT_JOB_APPLICATIONS);
     if (call.toolName === 'calendar.create_event') {
       const original = call.args as Record<string, unknown> | null;
       if (original?.account === 'personal' && approvedArgs.account !== 'personal')
@@ -1847,6 +1887,9 @@ export class ToolDispatcher {
         );
       }
     }
+
+    if (input.toolName === 'gmail.send' && bundledApplicationEmail(args))
+      return { kind: 'rejected', reason: SPLIT_JOB_APPLICATIONS };
 
     // Security preparation creates the binding that an approval records. Unlike
     // a cosmetic rewrite, it is mandatory: a transient lookup failure must not

@@ -1469,6 +1469,23 @@ describe('job application email approval', () => {
     ['Analyst role', 'Please consider my experience.', 'awaiting_approval'],
     ['Job application — Designer', 'Please consider my experience.', 'rejected'],
     ['Analyst', 'I am applying for the analyst position.', 'awaiting_approval'],
+    ['Application for both roles', 'Please consider my experience.', 'rejected'],
+    ['Careers', 'Dear hiring team, I am applying for both open positions.', 'rejected'],
+    ['Analyst and Designer', 'I’m applying for the analyst and designer roles.', 'rejected'],
+    ['Rewrite', 'Please consider my experience.', 'rejected'],
+    ['Two postings', 'I am applying for the analyst role and the designer position.', 'rejected'],
+    ['Openings', 'I am applying for both job openings.', 'rejected'],
+    ['Two options', 'I would like to apply for the two open jobs.', 'rejected'],
+    [
+      'Past experience',
+      'I am applying for the analyst role and have held two jobs.',
+      'awaiting_approval',
+    ],
+    ['Analyst only', 'I am applying for the analyst position.', 'awaiting_approval'],
+    ['Designer only', 'I am applying for the designer role.', 'awaiting_approval'],
+    ['Single role', 'I am applying for one of the two open roles.', 'awaiting_approval'],
+    ['One posting', 'I am applying for the analyst posting.', 'awaiting_approval'],
+    ['Discussion', 'Can we discuss both open positions?', 'executed'],
     ['Visit', 'Please confirm our meeting time.', 'executed'],
     ['Application update', 'The application for iOS is now available.', 'executed'],
   ])('handles “%s” with a saved recipient rule', async (subject, body, kind) => {
@@ -1476,7 +1493,9 @@ describe('job application email approval', () => {
     const text =
       subject === 'Analyst role'
         ? 'Send my application for the analyst role to careers@example.test.'
-        : 'Send an email to careers@example.test.';
+        : subject.endsWith(' only')
+          ? 'Send separate emails to careers@example.test to apply for both roles.'
+          : 'Send an email to careers@example.test.';
     const current = {
       ...task,
       trigger: { source: 'chat', payload: { text } },
@@ -1492,6 +1511,9 @@ describe('job application email approval', () => {
     const registry = registerGmailTools(new ToolRegistry(), {
       client: { api } as never,
       botEmail: 'assistant@example.test',
+      prepareOutbound: async (original) => ({
+        text: subject === 'Rewrite' ? 'I am applying for two roles.' : original,
+      }),
     });
     repositories.approvals.create = vi.fn(async () => ({
       approvalId: randomUUID(),
@@ -1505,7 +1527,7 @@ describe('job application email approval', () => {
         agentId: task.agentId,
         toolName: 'gmail.send',
         templateKey: 'gmail.send.to_recipient',
-        effect: kind === 'rejected' ? 'deny' : 'allow',
+        effect: subject === 'Job application — Designer' ? 'deny' : 'allow',
         enabled: true,
         version: 1,
         match: { recipient: 'careers@example.test' },
@@ -1544,11 +1566,89 @@ describe('job application email approval', () => {
       provenance: { plannerVersion: 1, promptVersion: 1, model: 'synthetic' },
     });
     expect.soft(result).toMatchObject({ kind });
+    if (kind === 'rejected' && subject !== 'Job application — Designer')
+      expect(result).toMatchObject({ reason: expect.stringContaining('separate') });
     expect.soft(api).toHaveBeenCalledTimes(kind === 'executed' ? 1 : 0);
     expect(repositories.approvals.create).toHaveBeenCalledTimes(
       kind === 'awaiting_approval' ? 1 : 0,
     );
   });
+
+  it('creates a draft without submitting either application', async () => {
+    const api = vi.fn(async () => ({ id: 'synthetic-draft' }));
+    const registry = registerGmailTools(new ToolRegistry(), {
+      client: { api } as never,
+      botEmail: 'assistant@example.test',
+    });
+    const draft = registry.get('gmail.create_draft')?.tool;
+    await draft?.execute(
+      {
+        to: ['careers@example.test'],
+        subject: 'Applications',
+        body: 'I am applying for both jobs.',
+      },
+      {} as ToolContext,
+    );
+    expect(api).toHaveBeenCalledOnce();
+    expect(api).toHaveBeenCalledWith(
+      expect.stringMatching(/\/drafts$/u),
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
+
+  it.each(['legacy bulk', 'edited bulk', 'single role'])(
+    'checks the effective approved send before claiming it: %s',
+    async (choice) => {
+      const { repositories, makeApprovedCall, task } = fixture();
+      const api = vi.fn(async () => ({ id: 'synthetic', threadId: 'synthetic-thread' }));
+      const registry = registerGmailTools(new ToolRegistry(), {
+        client: { api } as never,
+        botEmail: 'assistant@example.test',
+      });
+      const dispatcher = new ToolDispatcher(
+        {} as Db,
+        registry,
+        repositories.execution,
+        repositories.costs,
+        repositories.approvals,
+        repositories.policies,
+      );
+      const original = {
+        to: ['careers@example.test'],
+        subject: 'Analyst',
+        body: 'I am applying for the analyst role.',
+      };
+      const bulk = { ...original, body: 'I am applying for both jobs.' };
+      const approved = makeApprovedCall(
+        'gmail.send',
+        choice === 'legacy bulk' ? bulk : original,
+        'approved',
+        null,
+        choice === 'edited bulk' ? bulk : undefined,
+      );
+      const current = await repositories.execution.load(task.agentId, task.id, approved.callId);
+      if (!current) throw new Error('Missing synthetic approval');
+      repositories.execution.claim = vi.fn(async () => ({
+        ...current,
+        toolCall: { ...current.toolCall, status: 'executing' as const },
+      }));
+      const result = await dispatcher.executeApproved(
+        approved.callId,
+        approved.ctx('Send my application.'),
+      );
+      if (choice === 'single role') {
+        expect(result.kind).toBe('executed');
+        expect(api).toHaveBeenCalledOnce();
+      } else {
+        expect(result).toMatchObject({
+          kind: 'failed',
+          error: expect.stringContaining('separate'),
+        });
+        expect(repositories.execution.claim).not.toHaveBeenCalled();
+        expect(api).not.toHaveBeenCalled();
+      }
+    },
+  );
 });
 
 describe('owner call and autonomy authority snapshots', () => {
