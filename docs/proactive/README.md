@@ -162,7 +162,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | B8  | HealthKit sleep and activity (opt-in)                                  | 4     | L    | G2         | open · [wake refresh consent](b8-phone-health.md)                            |
 | B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | Mail health respects the cutoff. Daily owner checks remain open              |
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | anniversary reader bridge and operator admission in review                   |
-| C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (typed mail notices, gift arrivals and Security intake)            |
+| C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | Checks sign-in claims for affirmative evidence before Security intake.       |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | in progress (appointment and bounded sent-reply closure)                     |
 | C4  | People cleanup                                                         | 1     | M    | —          | Only a unique owner contact can identify self or anchor an anniversary.      |
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | Rejects impossible source dates and preserves yearless leap birthdays.       |

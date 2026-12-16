@@ -357,10 +357,6 @@ export async function scoreEmailImportance(
 
 const affirmativeSecurityEvents = [
   [
-    'sign_in',
-    /\b(?:new|unrecognized|unusual|blocked|suspicious) (?:sign[ -]?in|log[ -]?in|login)(?: attempt)? (?:to\s+[^\s]+@[^\s]+|was (?:detected|blocked))\b|\ba sign-in to\s+[^\s]+@[^\s]+\s+from\b|\bwe blocked (?:a |an )?(?:sign[ -]?in|log[ -]?in|login) attempt\b/iu,
-  ],
-  [
     'password_change',
     /\b(?:your )?(?:password|passcode) (?:was|has been) (?:changed|reset|updated)\b/iu,
   ],
@@ -375,7 +371,45 @@ const affirmativeSecurityEvents = [
   ],
 ] as const;
 
+function affirmativeSignIn(line: string): boolean {
+  // Sentence boundaries allow a provider's instruction after the assertion
+  // without letting that instruction supply the evidence for an event.
+  if (
+    /\b(?:training (?:scenario|example)|simulation|test case|for example)\b/iu.test(
+      line.replace(/\S+@\S+/gu, ''),
+    )
+  )
+    return false;
+  const clauses = line.split(/(?<=[.!?])\s+|[。！？]/u);
+  return clauses.some((clause) => {
+    const text = clause.trim();
+    if (text.endsWith('?')) return false;
+    const prose = text.replace(/[^\s<>]+@[^\s<>]+/gu, '');
+    if (
+      /\b(?:if|whether|example|demo|how to|what to do|watch for|no|not|never|simulate|simulation|training|test case)\b|\b(?:might|may|could|would)\s+(?:have|be|occur|happen|appear|indicate|trigger|require|show)\b/iu.test(
+        prose,
+      )
+    )
+      return false;
+
+    // An explicit assertion can sit alongside other-language provider text.
+    if (
+      /\b(?:we detected (?:a |an )?(?:(?:new|unrecognized|unusual|blocked|suspicious) )?(?:sign[ -]?in|log[ -]?in|login)(?: attempt)?|we blocked (?:a |an )?(?:sign[ -]?in|log[ -]?in|login) attempt)(?=\s+(?:to|from|at|on|for)\b|[.!?]?$)/iu.test(
+        text,
+      )
+    )
+      return true;
+
+    // A headline may omit the verb when it states the account or device.
+    const headline = text.replace(/^security alert(?: [\w-]+)?\s*[:：]\s*/iu, '');
+    return /^(?:an? )?(?:(?:new|unrecognized|unusual|blocked|suspicious) (?:sign[ -]?in|log[ -]?in|login)(?: attempt)? (?:to\s+[^\s<>]+@[^\s<>]+(?=\s+(?:from|at|on|was (?:detected|blocked))\b|[.!?]?$)|was (?:detected|blocked)\b)|sign-in to\s+[^\s<>]+@[^\s<>]+\s+from\s+\S)/iu.test(
+      headline,
+    );
+  });
+}
+
 function affirmativeSecurityEvent(line: string) {
+  if (affirmativeSignIn(line)) return 'sign_in';
   const prose = line.replace(/\S+@\S+/gu, '');
   if (/\b(?:if|for example|how to|what to do|watch for|no|not|never)\b/iu.test(prose))
     return undefined;
