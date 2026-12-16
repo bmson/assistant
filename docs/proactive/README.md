@@ -205,7 +205,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar](g4-household-consent.md) and [Mail](g4-household-mail.md) consent |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | Weekly audit and ranked miss stages. Authorized operating week remains open  |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Activity separates Morning and email watch ratings from dismissals.    |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Activity separates handoff and gift plan ratings from dismissals.      |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
 
 The A11 and B9 mail health reports count arrivals and extractions through the observation time. An eligible message older than six hours still counts as pending if its extraction finished later. A recent completion of an older arrival counts toward the 24-hour extraction total. These rolling counts alone cannot establish daily coverage.
@@ -229,6 +229,8 @@ Evening ranks tomorrow’s verified early pickups and rain impacts together. The
 Outage recovery ranks previously unreported Calendar changes, confirmed booking changes and important mail together before selecting up to six findings. An approved departure retains its own 60-second delivery window. At the three-day renewal lead, a verified increase with comparable prices effective on the renewal date takes priority over other eligible renewals. Unspecified or unrelated effective dates confer no priority.
 
 For combined Evening Look-ahead on Firestore, Activity counts verified candidates by kind and explains section limits and sources that changed before saving. It shows one verified evaluation per evening, including a hold that left no briefing to save.
+
+In Firestore, the original Morning Briefing in web Chat accepts a usefulness vote for each verified household driving handoff and birthday gift plan. Activity counts these votes separately from dismissals. A changed plan, withdrawn access or missing publication proof leaves the rating unverified. A vote does not approve a suggestion or change a household plan.
 
 In Firestore Activity, email watch suggestions have their own counts for saved proposals, verified Chat deliveries, explicit dismissals and usefulness. On the original visible Chat proposal, the owner can choose **Useful** or **Not useful** after delivery is confirmed. Only the latest verified vote counts. A rating leaves the suggestion decision unchanged. Accepting, dismissing or snoozing a proposal never supplies a vote. Unverified ratings appear separately. Model costs use the original composing task when its ledger supports the amount.
 

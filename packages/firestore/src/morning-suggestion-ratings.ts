@@ -6,10 +6,16 @@ import {
   type MorningSuggestionRatingTarget,
   type MorningSuggestionVote,
   type Records,
+  type ScheduledSuggestionKind,
   savedBriefingMatches,
+  scheduledSuggestionTargets,
   suggestionUuid,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
+import {
+  linkedMorningSuggestions,
+  linkedSuggestionGeneration,
+} from './linked-morning-suggestions.js';
 import {
   type MorningSuggestionFeedback,
   maxSuggestions,
@@ -42,10 +48,31 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
 }
 
+type Proposal = {
+  suggestionId: string;
+  kind: SavedMorningSuggestion['kind'] | ScheduledSuggestionKind;
+};
+
+export async function uniqueMorningPublication(
+  tx: Transaction,
+  store: InstallationStore,
+  taskId: string,
+  messageId: string,
+) {
+  const copies = await tx.get(
+    store.collection('messages').where('taskId', '==', taskId).select('hiddenAt').limit(3),
+  );
+  return (
+    copies.size < 3 &&
+    copies.docs.some((doc) => doc.id === documentKey(messageId)) &&
+    !copies.docs.some((doc) => doc.id !== documentKey(messageId) && doc.get('hiddenAt') == null)
+  );
+}
+
 function readVote(
   votes: unknown,
   message: Message,
-  { suggestionId, kind }: SavedMorningSuggestion,
+  { suggestionId, kind }: Proposal,
   until: Date,
 ): MorningSuggestionFeedback['vote'] {
   if (!record(votes)) return 'unknown';
@@ -67,12 +94,12 @@ function readVote(
 
 // Keep private votes beside the message's scheduled ratings. Message pruning and
 // privacy erasure remove this record. The Chat parts and proposal stay unchanged.
-export async function readMorningSuggestionVotes(
+export async function readMorningSuggestionVotes<T extends Proposal>(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
   message: Message,
-  suggestions: readonly SavedMorningSuggestion[],
+  suggestions: readonly T[],
   until: Date,
 ) {
   const ref = store.doc('pulseCardRatings', message.id);
@@ -174,21 +201,22 @@ export class FirestoreMorningSuggestionRatingRepository
         )
           return [];
 
-        // A copied publication must never provide a second place to vote.
-        const copies = await tx.get(
-          store.collection('messages').where('taskId', '==', taskId).select('hiddenAt').limit(3),
-        );
-        if (
-          !copies.docs.some((doc) => doc.id === documentKey(messageId)) ||
-          copies.size >= 3 ||
-          copies.docs.some(
-            (doc) => doc.id !== documentKey(messageId) && doc.get('hiddenAt') == null,
-          )
-        )
-          return [];
+        if (!(await uniqueMorningPublication(tx, store, taskId, messageId))) return [];
         // Activity uses an exclusive end. Include votes written in this clock tick on reopen.
         const until = new Date(+now + 1);
-        const suggestions = await savedMorningSuggestions(tx, store, agentId, message, task, until);
+        const ordinary = await savedMorningSuggestions(tx, store, agentId, message, task, until);
+        const targets = scheduledSuggestionTargets(message.parts, taskId, agentId);
+        const linked = await linkedMorningSuggestions(
+          tx,
+          store,
+          agentId,
+          message,
+          task,
+          targets,
+          until,
+          linkedSuggestionGeneration(privacy, agentId),
+        ).catch(() => []);
+        const suggestions = [...ordinary, ...linked.filter(({ canRate }) => canRate)];
         if (!suggestions.length) return [];
         const { ref, exists, rows } = await readMorningSuggestionVotes(
           tx,
