@@ -122,7 +122,6 @@ async function savedBriefingCandidates(
       if (cards.length || (scope === 'all' && hasWeeklySchoolPublicationRows(row.parts)))
         schoolPublications.push({ message: row, cards });
     }
-    if (scope !== 'all') continue;
     if (
       row.hiddenAt === null &&
       typeof row.channelMessageId === 'string' &&
@@ -144,6 +143,7 @@ async function savedBriefingCandidates(
         channelMessageId: row.channelMessageId,
         taskId: row.taskId,
       });
+    if (scope !== 'all') continue;
     const keys = shipmentNoticeKeys(row.parts);
     if (keys.length) {
       const chatKeys = keysByChat.get(row.conversationId) ?? new Set<string>();
@@ -645,13 +645,15 @@ export function firestoreSavedCostCardClaims(store: InstallationStore) {
           asOf,
           'costs',
         );
-        const [morning, school] = await Promise.allSettled([
+        const [morning, school, reconnect] = await Promise.allSettled([
           savedRankedClaims(tx, store, agentId, candidates),
           savedSchoolClaims(tx, store, agentId, candidates),
+          savedCalendarReconnectClaims(tx, store, agentId, candidates.calendarReconnect),
         ]);
         return {
           morning: morning.status === 'fulfilled' ? morning.value : null,
           school: school.status === 'fulfilled' ? school.value : null,
+          calendarReconnect: reconnect.status === 'fulfilled' ? reconnect.value : null,
         };
       },
       { readOnly: true },

@@ -57,11 +57,12 @@ export async function readFirestoreProactivePublicationEvidence(
   if (surface === 'costs') {
     const supplement = cards.status === 'fulfilled' ? cards.value : null;
     const scheduled = savedScheduledCardClaims(publications ?? []);
-    // Preserve Morning priority and omit a failed or oversized group in full.
+    // Preserve Morning and school priority and omit a failed or oversized group in full.
     // Keep rows intact so the Costs view can reject conflicting evidence.
     for (const [label, claims] of [
       ['Morning cards', supplement?.morning],
       ['School care cards', supplement?.school],
+      ['Calendar reconnect notices', supplement?.calendarReconnect],
     ] as const) {
       if (
         !claims ||

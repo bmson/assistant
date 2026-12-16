@@ -30,6 +30,7 @@ import {
 import {
   createFirestoreExecutionPersistence,
   FirestoreScheduleRepository,
+  firestoreSavedCostCardClaims,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
@@ -264,6 +265,8 @@ async function firestore(): Promise<Fixture> {
           hasSavedNotice: true,
         },
       ]);
+      const costCards = () => firestoreSavedCostCardClaims(store)(owner, asOf);
+      expect((await costCards()).calendarReconnect).toEqual(claims);
       const costs = proactivePublishingCostsView(claims, []);
       expect(costs.byKind).toContainEqual({ label, saved: 1, shared: 0, unknown: 1 });
       expect(costs.publishingJobsByKind.some((row) => row.label === label)).toBe(false);
@@ -290,7 +293,9 @@ async function firestore(): Promise<Fixture> {
       const copyId = randomUUID();
       await store.doc('messages', copyId).set({ ...data, id: copyId });
       expect(await readKind(asOf)).toEqual(delivery);
+      expect((await costCards()).calendarReconnect).toEqual(claims);
       await messageRef.update({ hiddenAt: createdAt });
+      expect((await costCards()).calendarReconnect).toEqual([]);
       expect(await readKind(asOf)).toBeUndefined();
       await messageRef.set(data);
 
@@ -358,6 +363,7 @@ async function firestore(): Promise<Fixture> {
       await expect(read(owner, asOf)).rejects.toThrow(
         'Calendar reconnect delivery read exceeded its bound',
       );
+      expect(await costCards()).toEqual({ morning: [], school: [], calendarReconnect: null });
       await cleanup.commit();
     },
     close: () => disposeStore(store),

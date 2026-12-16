@@ -177,19 +177,21 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
     expect((await activity.getActivityProactivePublications(asOf)).catchUpCandidates).toEqual(
       counts,
     );
-    // Costs needs independent Morning and school cards alongside Pulse.
+    // Costs needs independent Morning, school and Calendar receipts alongside Pulse.
     // Activity already reads all deliveries, so it must not do this twice.
     const { readFirestoreProactivePublicationEvidence: read } = await import(
       './proactive-publication-evidence.js'
     );
     const saved = { kind: 'gift-ship-by', momentKey: 'ship-day', hasSavedNotice: true };
     const gap = { kind: 'break-coverage', momentKey: 'break-coverage:gap', hasSavedNotice: true };
+    const notice = { kind: 'calendar-reconnect', momentKey: 'reconnect', hasSavedNotice: true };
+    const noticeLabel = 'Calendar reconnect notices';
     const cards = vi
       .fn()
-      .mockResolvedValueOnce({ morning: [saved], school: [gap] })
+      .mockResolvedValueOnce({ morning: [saved], school: [gap], calendarReconnect: [notice] })
       .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce({ morning: [saved], school: null })
-      .mockResolvedValueOnce({ morning: null, school: [gap] });
+      .mockResolvedValueOnce({ morning: [saved], school: null, calendarReconnect: [notice] })
+      .mockResolvedValueOnce({ morning: null, school: [gap], calendarReconnect: null });
     const reader = vi.spyOn(firestore, 'firestoreSavedCostCardClaims').mockReturnValue(cards);
     try {
       const pulse = { kind: 'sweep-recovery', momentKey: key, hasSavedNotice: true };
@@ -197,31 +199,43 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
       expect(reader).not.toHaveBeenCalled();
       const costs = await read(store, agentId, asOf, 'costs');
       expect(cards).toHaveBeenCalledWith(agentId, asOf);
-      expect(costs.pulseClaims).toEqual([pulse, saved, gap]);
+      expect(costs.pulseClaims).toEqual([pulse, saved, gap, notice]);
+      expect(costs.missingKinds).not.toContain(noticeLabel);
+      expect(
+        proactivePublishingCostsView(costs.pulseClaims, costs.publications ?? []).byKind,
+      ).toContainEqual({ label: noticeLabel, saved: 1, shared: 0, unknown: 1 });
       const partial = await read(store, agentId, asOf, 'costs');
       expect(partial.pulseClaims).toEqual([pulse]);
       expect(partial.missingKinds).toContain('Morning cards');
       expect(partial.missingKinds).toContain('School care cards');
+      expect(partial.missingKinds).toContain(noticeLabel);
       expect(partial.publications).not.toBeNull();
       const noSchool = await read(store, agentId, asOf, 'costs');
-      expect(noSchool.pulseClaims).toEqual([pulse, saved]);
+      expect(noSchool.pulseClaims).toEqual([pulse, saved, notice]);
       expect(noSchool.missingKinds).toContain('School care cards');
       expect(noSchool.missingKinds).not.toContain('Morning cards');
       const noMorning = await read(store, agentId, asOf, 'costs');
       expect(noMorning.pulseClaims).toEqual([pulse, gap]);
       expect(noMorning.missingKinds).toContain('Morning cards');
+      expect(noMorning.missingKinds).toContain(noticeLabel);
       expect(noMorning.missingKinds).not.toContain('School care cards');
       const full = Array.from({ length: pulseDeliveryReadLimit }, (_, index) => ({
         ...saved,
         momentKey: `ship-day-${index}`,
       }));
       cards
-        .mockResolvedValueOnce({ morning: full.slice(2), school: [gap] })
+        .mockResolvedValueOnce({
+          morning: full.slice(2),
+          school: [gap],
+          calendarReconnect: [notice],
+        })
         .mockResolvedValueOnce({ morning: full, school: [] })
         .mockResolvedValueOnce({ morning: full.slice(1), school: [gap] });
       const atLimit = await read(store, agentId, asOf, 'costs');
       expect(atLimit.pulseClaims).toHaveLength(pulseDeliveryReadLimit);
       expect(atLimit.pulseClaims).toContainEqual(gap);
+      expect(atLimit.pulseClaims).not.toContainEqual(notice);
+      expect(atLimit.missingKinds).toContain(noticeLabel);
       const overflow = await read(store, agentId, asOf, 'costs');
       expect(overflow.pulseClaims).toEqual([pulse]);
       expect(overflow.missingKinds).toContain('Morning cards');
