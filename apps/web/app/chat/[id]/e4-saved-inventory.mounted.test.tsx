@@ -27,6 +27,75 @@ vi.mock('@/app/suggestions/actions', () => ({
 const directory = process.env.ASSISTANT_REPLAY_SCORE_TEMP;
 const conversationId = '00000000-0000-4000-8000-000000000001';
 
+// JSDOM can check DOM state and computed styles, but does not lay out the page.
+function isVisible(node: Element) {
+  if (!node.isConnected) return false;
+  for (let ancestor: Element | null = node; ancestor; ancestor = ancestor.parentElement) {
+    if (
+      ancestor.matches('[hidden], [inert], [aria-hidden="true"]') ||
+      (ancestor.matches('details:not([open])') &&
+        !ancestor.querySelector(':scope > summary')?.contains(node))
+    )
+      return false;
+    const style = getComputedStyle(ancestor);
+    if (
+      style.display === 'none' ||
+      style.visibility === 'hidden' ||
+      style.visibility === 'collapse' ||
+      style.opacity === '0'
+    )
+      return false;
+  }
+  return true;
+}
+
+function visibleEnabledControls(root: HTMLElement) {
+  return Array.from(root.querySelectorAll<HTMLElement>('button,a[href],select')).filter(
+    (node) =>
+      !node.matches(':disabled') && !node.closest('[aria-disabled="true"]') && isVisible(node),
+  );
+}
+
+// ActionButton also renders hidden sizing copies of the resting and pending labels.
+function controlLabel(control: HTMLElement) {
+  const label = control.getAttribute('aria-label');
+  if (label) return label.trim();
+  const text = document.createTreeWalker(control, NodeFilter.SHOW_TEXT);
+  let value = '';
+  for (let node = text.nextNode(); node; node = text.nextNode()) {
+    if (node.parentElement && isVisible(node.parentElement)) value += node.textContent;
+  }
+  return value.trim();
+}
+
+async function offersReason(root: HTMLElement, button: HTMLElement) {
+  await act(async () => button.click());
+  const picker = visibleEnabledControls(root).find((node): node is HTMLSelectElement =>
+    node.matches('select[aria-label="Feedback reason"]'),
+  );
+  const option =
+    picker &&
+    Array.from(picker.options).find(
+      (item) =>
+        item.value &&
+        !item.matches(':disabled') &&
+        !item.closest('optgroup[disabled]') &&
+        isVisible(item),
+    );
+  if (!picker || !option) return false;
+  await act(async () => {
+    picker.value = option.value;
+    picker.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const editor = picker.closest('fieldset');
+  return (
+    !!editor &&
+    visibleEnabledControls(editor).some(
+      (node) => node.matches('button') && controlLabel(node) === 'Save feedback',
+    )
+  );
+}
+
 type SavedRecord = { caseId: string; tick: string; kind: string; parts: unknown[] };
 
 it.each([
@@ -153,6 +222,7 @@ it.skipIf(!directory).each(['postgres', 'firestore'])(
     const element = document.createElement('div');
     const root = createRoot(element);
     const report = [];
+    document.body.append(element);
     try {
       for (const [index, record] of records.entries()) {
         const suggestions = record.parts.filter(
@@ -179,16 +249,23 @@ it.skipIf(!directory).each(['postgres', 'firestore'])(
                   conversationId={conversationId}
                   messageId={`synthetic-message-${index}`}
                 />
-                <SuggestionCard parts={suggestions} />
+                <SuggestionCard
+                  parts={
+                    record.kind === 'delivery-today' && unit.kind === 'briefing' ? [] : suggestions
+                  }
+                />
               </div>,
             ),
           );
-          const controls = [...element.querySelectorAll('button:not([disabled]),a[href]')]
-            .filter((node) => !node.closest('details:not([open])'))
-            .map((node) => node.getAttribute('aria-label') || node.textContent?.trim() || '')
+          const visible = visibleEnabledControls(element);
+          const controls = visible
+            .filter((node) => node.matches('button,a[href]'))
+            .map(controlLabel)
             .filter(Boolean);
-          const decision = controls.some((label) =>
-            /^(Snooze|Done$|Mark done$|Start task)/.test(label),
+          const decision = visible.some(
+            (node) =>
+              node.matches('button') &&
+              /^(Snooze( .+)?|Done|Mark done|Start task)$/.test(controlLabel(node)),
           );
           const billEmail = controls.includes('Open bill email');
           expect(decision).toBe(
@@ -212,18 +289,15 @@ it.skipIf(!directory).each(['postgres', 'firestore'])(
           expect(controls.includes('Open practice change email')).toBe(
             unit.kind === 'practice-change',
           );
-          const ratingButton = Array.from(
-            element.querySelectorAll<HTMLButtonElement>('fieldset button'),
-          ).find(
-            (button) =>
-              button.textContent?.trim() === 'Not useful' && button.hasAttribute('aria-pressed'),
+          // Mail has a separate, pre-existing feedback path outside this reason metric.
+          const ratingButton = visible.find(
+            (node) =>
+              node.matches('fieldset button[aria-pressed]') && controlLabel(node) === 'Not useful',
           );
-          let offersNewReason = false;
-          if (ratingButton && unit.kind !== 'mail-action') {
-            await act(async () => ratingButton.click());
-            offersNewReason =
-              element.querySelector('select[aria-label="Feedback reason"]') !== null;
-          }
+          const offersNewReason =
+            unit.kind !== 'mail-action' &&
+            !!ratingButton &&
+            (await offersReason(element, ratingButton));
           report.push({
             fixture: record.caseId,
             tick: record.tick,
@@ -259,6 +333,7 @@ it.skipIf(!directory).each(['postgres', 'firestore'])(
       );
     } finally {
       await act(async () => root.unmount());
+      element.remove();
       vi.unstubAllGlobals();
     }
   },
@@ -359,5 +434,100 @@ it('shows feedback only on an enabled catch-up card and reopens its saved rating
       conflict: false,
     }));
     vi.unstubAllGlobals();
+  }
+});
+
+it('excludes disabled and hidden candidates from action credit', () => {
+  const element = document.createElement('div');
+  element.innerHTML = [
+    '<button disabled>Done</button>',
+    '<fieldset disabled><button>Snooze 30 min</button></fieldset>',
+    '<div hidden><button>Start task</button></div>',
+    '<details><summary>Details</summary><button>Not useful</button></details>',
+    '<div aria-disabled="true"><a href="/unavailable">Open email</a></div>',
+    '<div style="display: none"><button>Useful</button></div>',
+    '<div inert><button>Start task</button></div>',
+    '<div aria-hidden="true"><button>Done</button></div>',
+    '<div style="visibility: hidden"><button>Done</button></div>',
+    '<div style="opacity: 0"><button>Done</button></div>',
+    '<details><details><summary><button>Inner</button></summary></details></details>',
+    '<details><summary><button>Show</button></summary></details>',
+    '<button><span aria-hidden="true">Start task</span>Review</button>',
+  ].join('');
+  document.body.append(element);
+  try {
+    expect(visibleEnabledControls(element).map(controlLabel)).toEqual(['Show', 'Review']);
+  } finally {
+    element.remove();
+  }
+});
+
+it('keeps a saved shipment readable when its canonical action is unavailable', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const read = vi.fn(async (_url: string) => new Response(null, { status: 404 }));
+  vi.stubGlobal('fetch', read);
+  const element = document.createElement('div');
+  const root = createRoot(element);
+  const messageId = '00000000-0000-4000-8000-000000000009';
+  const cardId = 'delivery-today:gmail:synthetic-revised-shipment';
+  document.body.append(element);
+  try {
+    await act(async () =>
+      root.render(
+        <ResponseCards
+          cards={[
+            {
+              kind: 'proactive-alert',
+              category: 'email',
+              title: 'Synthetic shipment expected today',
+              id: cardId,
+            },
+          ]}
+          conversationId={conversationId}
+          messageId={messageId}
+          timeZone="UTC"
+        />,
+      ),
+    );
+    expect(read).toHaveBeenCalledOnce();
+    const [request] = read.mock.lastCall ?? [];
+    const target = new URL(String(request), 'https://synthetic.invalid');
+    expect(target.pathname).toBe('/api/mobile/v1/chat/delivery-notice');
+    expect(Object.fromEntries(target.searchParams)).toEqual({ conversationId, messageId, cardId });
+    expect(element.textContent).toContain('Synthetic shipment expected today');
+    expect(visibleEnabledControls(element)).toHaveLength(0);
+  } finally {
+    await act(async () => root.unmount());
+    element.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('requires an available reason and an enabled save control in the same editor', async () => {
+  const element = document.createElement('div');
+  element.innerHTML = [
+    '<button>Not useful</button>',
+    '<fieldset><select aria-label="Feedback reason"><option value="">Choose</option>',
+    '<option value="already_knew">Already knew</option></select>',
+    '<button disabled>Save feedback</button></fieldset>',
+    '<button>Save feedback</button>',
+  ].join('');
+  document.body.append(element);
+  try {
+    const button = element.querySelector('button');
+    const save = element.querySelector<HTMLButtonElement>('fieldset button');
+    const select = element.querySelector('select');
+    if (!button || !save || !select) throw new Error('Missing fixture controls');
+    expect(await offersReason(element, button)).toBe(false);
+    save.disabled = false;
+    select.hidden = true;
+    expect(await offersReason(element, button)).toBe(false);
+    select.hidden = false;
+    select.options[1].disabled = true;
+    expect(await offersReason(element, button)).toBe(false);
+    select.options[1].disabled = false;
+    expect(await offersReason(element, button)).toBe(true);
+  } finally {
+    element.remove();
   }
 });
