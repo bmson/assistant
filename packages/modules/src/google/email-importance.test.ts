@@ -1,6 +1,7 @@
 import type { ModelRouter } from '@assistant/core';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  affirmedSecurityEvidence,
   bulkByHeaders,
   calibrateImportance,
   type EmailImportance,
@@ -439,5 +440,65 @@ describe('source-backed booking lifecycle extraction', () => {
         'security',
       ).securityEvidence,
     ).not.toMatchObject({ location: 'Paris' });
+  });
+});
+
+describe('affirmative Security admission', () => {
+  it.each([
+    'We detected a new sign-in to fixture@example.test.',
+    'A new sign-in to fixture@example.test from Pixel 9 in Oslo.',
+    'New sign-in to fixture@example.test',
+    'Security alert A-77: A sign-in to fixture@example.test from Pixel 9 in Berlin.',
+    'A suspicious sign-in attempt was blocked.',
+    'New sign-in to fixture@example.test on May 2.',
+    'Recovery copy of <id@provider.example>: A new sign-in to fixture@example.test from Pixel 9.',
+    'We blocked a sign-in attempt.',
+    'We blocked a sign-in attempt for your account.',
+    'Provider notice. We detected a new sign-in to fixture@example.test. If this was you, no action is needed.',
+    'アカウント通知：We detected a new sign-in to fixture@example.test。ご確認ください。',
+  ])('retains an affirmative sign-in in %s', (line) => {
+    expect(affirmedSecurityEvidence([line], null)).toMatchObject({
+      eventType: 'sign_in',
+      evidenceQuote: line,
+    });
+  });
+
+  it('grounds a generic security heading in the actual sender-authored body', () => {
+    const body = 'We detected a new sign-in to fixture@example.test.';
+    expect(affirmedSecurityEvidence(['Security alert', body], null)).toMatchObject({
+      eventType: 'sign_in',
+      evidenceQuote: body,
+    });
+    expect(
+      affirmedSecurityEvidence(['Security alert', 'Log in to review settings.'], null),
+    ).toBeNull();
+  });
+
+  it.each([
+    'To simulate a new sign-in to fixture@example.test, choose Run simulation.',
+    'Training scenario: A sign-in to fixture@example.test from a new device.',
+    'Review settings for a suspicious sign-in to fixture@example.test.',
+    'A new sign-in to fixture@example.test might occur.',
+    'No new sign-in to fixture@example.test was detected.',
+    'If we detected a new sign-in to fixture@example.test, check the dashboard.',
+    'Log in to view the calendar.',
+    'We detected a new sign-in option.',
+    'Training scenario. We detected a new sign-in to fixture@example.test.',
+    'New sign-in to fixture@example.test from Oslo?',
+    'We blocked a sign-in attempt simulation.',
+  ])('rejects a non-assertion even with model evidence in %s', (line) => {
+    expect(
+      affirmedSecurityEvidence([line], { eventType: 'sign_in', evidenceQuote: line }),
+    ).toBeNull();
+  });
+
+  it('keeps other affirmative Security types and rejects ambiguous source lines', () => {
+    const signIn = 'We detected a new sign-in to fixture@example.test.';
+    const password = 'Your password was changed.';
+    expect(affirmedSecurityEvidence([password], null)).toMatchObject({
+      eventType: 'password_change',
+      evidenceQuote: password,
+    });
+    expect(affirmedSecurityEvidence([signIn, password], null)).toBeNull();
   });
 });
