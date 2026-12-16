@@ -170,7 +170,10 @@ export async function firestorePulseCostPublications(
             return null;
           const message = await savedDirectPulseNotice(tx, store, moment, doc.id);
           if (message && isRecoveryPublicationKind(moment.kind))
-            return { recovery: recoveryCostPublication(agentId, moment, message) };
+            return {
+              recovery: recoveryCostPublication(agentId, moment, message),
+              recoveryMessage: message,
+            };
           if (
             !message ||
             (renewal
@@ -209,6 +212,13 @@ export async function firestorePulseCostPublications(
           const { kind, publicationKey } = binding.recovery;
           claims.push({ kind, momentKey: publicationKey, hasSavedNotice: true });
           recoveryPublications.push(binding.recovery);
+          if (includePhoneOutcomes && kind === 'sweep-recovery') {
+            const target = pulsePhoneTarget(
+              { momentKey: publicationKey, kind },
+              binding.recoveryMessage,
+            );
+            if (target) phoneTargets.push(target);
+          }
           continue;
         }
         if (!binding.message) continue;

@@ -222,6 +222,8 @@ When ranked Pulse saves a card, Activity shows why the other ranked candidates w
 
 Activity shows candidate counts for scheduled Morning Stack briefings separately from Pulse. It records which kinds were considered, which hit the briefing limit and which fell below the ranking threshold. Saved briefings retain these counts for retries.
 
+H3 includes saved catch-up cards with a Review target in Firestore Activity push results. The exact owner, conversation and saved message must match the push record for that recovery. Missing or contradictory evidence stays unknown. Provider acceptance does not confirm display. Watchdog alerts have no equivalent Review target.
+
 H3 counts a saved Firestore watchdog alert, catch-up or monthly renewal digest only when any explicit message ID on the receipt matches the publication. A conflicting ID leaves the occurrence in Activity as record-only. Receipts without that field still use the original publication lookup.
 
 H3 counts one visible Calendar reconnect notice per affected connection in the last 24 hours. Firestore verifies the original message in the owner’s Notifications chat, its channel pointer and the scheduled health check that saved it. Copies and hidden messages do not count. Activity and Costs count the same saved Chat notice. Its publishing cost stays unknown. If the Calendar notice read exceeds its limit, Costs flags that gap and keeps the other available groups. Local vehicle cards also support usefulness votes and dismissal.
