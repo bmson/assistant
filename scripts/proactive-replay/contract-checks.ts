@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { birthdayReplay } from '../../apps/agent/src/proactive-replay-cases.js';
+import { birthdayReplay, birthdayReplayCase } from '../../apps/agent/src/proactive-replay-cases.js';
 import type { ScoredReplayCase } from '../../apps/agent/src/proactive-replay-score.js';
 
 const none = z.literal(0);
@@ -22,6 +22,10 @@ const stage = (tick: { tick: string; at: string }, kind: string) =>
     ]),
   });
 
+const birthdayControls = Object.entries(birthdayReplayCase.ticks)
+  .filter(([, tick]) => tick.deliveries === 0)
+  .map(([name]) => name);
+
 // Only retain allowlisted synthetic fields. Never copy arbitrary evidence files into the report.
 const observations = {
   S02: z.object({
@@ -33,7 +37,11 @@ const observations = {
     birthdayOccurrence: z.literal('2031-12-15'),
     quietChecks: z
       .array(z.object({ tick: z.string().min(1), observations: one, violations: none }))
-      .length(7),
+      .length(7)
+      .refine((checks) => {
+        const names = new Set(checks.map(({ tick }) => tick));
+        return names.size === checks.length && birthdayControls.every((name) => names.has(name));
+      }),
     deliveries: z.tuple([
       stage(birthdayReplay.weekly, 'gift-ship-by'),
       stage(birthdayReplay.dailyShip, 'gift-ship-by'),
@@ -131,16 +139,32 @@ const conditions: Record<Signal, string> = {
   S19: 'After read-only review, explicitly request private logistics and approve a Calendar event without guests.',
 };
 
+// The party replay chooses a different December date each year. Bind the
+// later approval to the saved invitation from the same driver and run.
+function acceptedDate(thread: unknown): string | undefined {
+  if (typeof thread !== 'string') return;
+  try {
+    const invitation = JSON.parse(thread)?.response?.invitationResponse;
+    const day = z.iso.date().safeParse(invitation?.acceptedEvent?.eventDate);
+    if (invitation?.responseStatus === 'accepted' && day.success) return day.data;
+  } catch {
+    return;
+  }
+}
+
 export function checkReplayContracts(
   adapters: readonly { adapter: string; cases: readonly ScoredReplayCase[] }[],
   read: (file: string) => unknown,
 ) {
   const checks = (Object.keys(conditions) as Signal[]).map((id) => {
-    const baseline = ['postgres', 'firestore'].map((driver) => {
+    const originalFor = (driver: string) => {
       const matches = adapters
         .filter((row) => row.adapter === driver)
         .flatMap((row) => row.cases.filter((entry) => entry.id === id));
-      const original = matches.length === 1 ? matches[0] : undefined;
+      return matches.length === 1 ? matches[0] : undefined;
+    };
+    const baseline = ['postgres', 'firestore'].map((driver) => {
+      const original = originalFor(driver);
       return {
         driver,
         result: !original ? 'missing' : original.passed ? 'pass' : 'fail',
@@ -154,7 +178,14 @@ export function checkReplayContracts(
         .object({
           id: z.literal(id),
           driver: z.literal(driver),
-          evidence: observations[id],
+          evidence:
+            id === 'S19'
+              ? observations.S19.refine(
+                  ({ start }) =>
+                    start.slice(0, 10) ===
+                    acceptedDate(originalFor(driver)?.sourceEvidence?.settledThread),
+                )
+              : observations[id],
         })
         .safeParse(raw);
       return result.success
