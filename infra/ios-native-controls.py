@@ -46,10 +46,11 @@ else:
         'MobileControlsUITests/testSavedInvoiceSnoozeReopensAndExpiresInOwnerZone',
         'MobileControlsUITests/testOrdinaryMorningCommitmentSnoozesAndClosesTheSameSavedRow',
         'MobileControlsUITests/testSavedCardsRenderTimesInOwnerZone',
+        'MobileControlsUITests/testSavedCardActionInventory',
     ]
     result_name = 'capability.xcresult'
-    scope = 'synthetic capability, 20-case accessibility matrix, and signed invoice, ordinary Morning commitment and saved-card clock fixtures'
-    qualification = 'synthetic capability, 20-case native simulator matrix with invoice and ordinary Morning commitment receipts and saved-card clock projections; no physical-device, VoiceOver or persistence acceptance'
+    scope = 'synthetic capability, 20-case accessibility matrix, signed invoice, ordinary Morning commitment, saved-card clocks and 15-card action inventory'
+    qualification = 'synthetic capability, 20-case native simulator matrix with invoice and ordinary Morning commitment receipts, saved-card clocks and rendered actions with controlled availability. No physical-device, VoiceOver or persistence acceptance'
     build_seconds, test_seconds, allowance = 480, 1020, '900'
 
 if action == 'run':

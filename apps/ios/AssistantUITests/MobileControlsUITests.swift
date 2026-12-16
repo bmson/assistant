@@ -597,6 +597,108 @@ final class MobileControlsUITests: XCTestCase {
         try capture(app, "ordinary-morning-commitment-done-reopened")
     }
 
+    /// The denominator is fixed independently of control visibility. The S08
+    /// briefing and shipment are separate cards. Each control counts at most once.
+    func testSavedCardActionInventory() throws {
+        continueAfterFailure = false
+        executionTimeAllowance = 300
+        deadline = ContinuousClock.now.advanced(by: .seconds(300))
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        try launch(app, fixture: "saved-card-inventory")
+
+        let sample: [(title: String, action: String)] = [
+            ("Thursday practice update", "Not useful"),
+            ("Thursday skills session", "Not useful"),
+            ("Invoice SYN-104", "Not useful"),
+            ("Confirm volunteer roster", "Done"),
+            ("Return the library permission slip", "Done"),
+            ("Confirm the science fair table", "Done"),
+            ("Send the class photo selection", "Done"),
+            ("Invoice SYN-PHONE", "Not useful"),
+            ("Invoice SYN-TOLL", "Not useful"),
+            ("Invoice SYN-TODAY", "Not useful"),
+            ("Delivery SYN-DELIVERY-08 expected today", "Done"),
+            ("Submit the school activity form", "Mark done"),
+            ("Trip plan · 2026-10-09", "Not useful"),
+            ("Thanksgiving-week plan (2026)", "Not useful"),
+        ]
+        let read = app.staticTexts["fixture.inventory.read"]
+        func expectRead(_ label: String) throws {
+            try checkBudget()
+            let condition = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label == %@", label), object: read)
+            try require(XCTWaiter.wait(for: [condition], timeout: 6) == .completed,
+                        "Missing exact availability read for \(label)", app)
+            try assertTransport(app)
+        }
+
+        var observed = Set<String>()
+        var reasonEditors = 0
+        var denominator = 0
+        for (page, row) in sample.enumerated() {
+            let surface = app.scrollViews["fixture.inventory.\(page)"]
+            try require(surface.waitForExistence(timeout: 6), "Missing saved message \(page)", app)
+            try expectRead("inventory-\(page)")
+            let title = surface.staticTexts[row.title]
+            try require(title.waitForExistence(timeout: 6), "Missing saved title \(row.title)", app)
+            try revealTogether([title], surface: surface, app: app, fullyVisible: false)
+            denominator += 1
+            if page == 10 {
+                // Give no credit to the empty briefing that shares this message.
+                let lead = surface.staticTexts["Your briefing is ready."]
+                try require(lead.exists, "The briefing must stay in the sample", app)
+                denominator += 1
+            }
+            func enabledButton(_ label: String) throws -> XCUIElement {
+                let button = surface.buttons[label]
+                try require(button.waitForExistence(timeout: 6), "Missing \(label) on \(row.title)", app)
+                try revealTogether([button], surface: surface, app: app)
+                try require(button.isEnabled && button.isHittable && !button.frame.isEmpty,
+                            "Expected an enabled target for \(label) on \(row.title)", app)
+                return button
+            }
+            let action = try enabledButton(row.action)
+            if row.action == "Not useful" {
+                action.tap()
+                let save = surface.buttons["Save feedback"]
+                try require(save.waitForExistence(timeout: 6) && !save.isEnabled,
+                            "Saving without a reason should be disabled", app)
+                try enabledButton("Choose a reason").tap()
+                let option = app.buttons["Not relevant"].firstMatch
+                try require(option.waitForExistence(timeout: 6) && option.isHittable,
+                            "Expected a selectable feedback reason", app)
+                option.tap()
+                let enabled = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "enabled == true"), object: save)
+                try require(XCTWaiter.wait(for: [enabled], timeout: 6) == .completed,
+                            "The chosen reason did not enable Save", app)
+                _ = try enabledButton("Save feedback")
+                reasonEditors += 1
+            }
+            try require(observed.insert(row.title).inserted, "Duplicate card \(row.title)", app)
+            try capture(app, "inventory-\(page)-enabled")
+            print("E4_NATIVE page=\(page) title=\(row.title) control=\(row.action) enabled=true")
+            app.buttons["Next example"].tap()
+        }
+
+        // With the same saved shipment but an unavailable route, neither
+        // the envelope nor the prior page may supply a phantom action.
+        let control = app.scrollViews["fixture.inventory.14"]
+        try require(control.waitForExistence(timeout: 6), "Missing unavailable control", app)
+        try expectRead("shipment unavailable")
+        try require(control.staticTexts[sample[10].title].exists &&
+                    !control.buttons["Done"].exists && !control.buttons["Snooze 30 min"].exists,
+                    "Unavailable shipment must remain readable without its controls", app)
+        try capture(app, "inventory-unavailable-shipment")
+        XCTAssertEqual(denominator, 15)
+        XCTAssertEqual(reasonEditors, 8)
+        XCTAssertEqual(observed.count, 14)
+        XCTAssertGreaterThanOrEqual(observed.count * 100, denominator * 80)
+        print("E4_NATIVE qualified=\(observed.count) total=\(denominator) reasonEditors=\(reasonEditors)")
+        try assertTransport(app)
+    }
+
     func testSavedCardsRenderTimesInOwnerZone() throws {
         continueAfterFailure = false
         deadline = ContinuousClock.now.advanced(by: .seconds(90))
