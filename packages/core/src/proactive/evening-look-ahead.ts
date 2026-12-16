@@ -1,6 +1,7 @@
 import {
   type BriefingDelivery,
   EVENING_LOOK_AHEAD_LABEL,
+  EVENING_SCHOOL_DEADLINE_LIMIT,
   type EveningActivityOutcome,
   type EveningCandidateKind,
   type EveningScheduleFence,
@@ -39,7 +40,6 @@ import {
 import type { HouseholdTravelReviewReader } from './household-travel-review.js';
 
 const COMMITMENT_READ_LIMIT = 60;
-const SCHOOL_DEADLINE_SECTION_LIMIT = 4;
 
 type CandidateHold = 'section-limit' | 'source-changed' | null;
 
@@ -152,12 +152,12 @@ async function publishComposedEvening(
     candidates?.note(
       'school-form-deadline',
       ingestId,
-      index < SCHOOL_DEADLINE_SECTION_LIMIT ? null : 'section-limit',
+      index < EVENING_SCHOOL_DEADLINE_LIMIT ? null : 'section-limit',
     );
   let deadlines = eligibleDeadlines
     ? {
         ...eligibleDeadlines,
-        items: eligibleDeadlines.items.slice(0, SCHOOL_DEADLINE_SECTION_LIMIT),
+        items: eligibleDeadlines.items.slice(0, EVENING_SCHOOL_DEADLINE_LIMIT),
       }
     : null;
   const record = (outcome: EveningActivityOutcome['outcome']) => {

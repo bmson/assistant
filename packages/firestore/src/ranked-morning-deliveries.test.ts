@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { briefingMessageKey, DAILY_BRIEFING } from '@assistant/persistence';
+import {
+  briefingMessageKey,
+  DAILY_BRIEFING,
+  EVENING_SCHOOL_DEADLINE_LIMIT,
+  savedScheduledCardClaims,
+  TOMORROW_CHECK_SCHEDULE,
+} from '@assistant/persistence';
 import { expect, it } from 'vitest';
 import { firestoreBriefingCostPublications } from './proactive-publishing-costs.js';
 import {
@@ -192,6 +198,139 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       );
       await store.doc('messages', copy).update({ hiddenAt: at });
       await expectSaved(false);
+    } finally {
+      await disposeStore(store);
+    }
+  },
+);
+
+it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
+  'verifies only unique Evening deadlines tied to the original message and scheduled owner task',
+  async () => {
+    const at = new Date('2031-02-04T19:30:00Z');
+    const asOf = new Date(+at + 1);
+    const store = emulatorStore(() => at);
+    const agentId = randomUUID();
+    const taskId = randomUUID();
+    const conversationId = randomUUID();
+    const scheduleId = randomUUID();
+    const occurrenceId = `schedule:${scheduleId}:${at.toISOString()}`;
+    const day = '2031-02-05';
+    const messageId = `evening-look-ahead:combined:${agentId}:${day}`;
+    const kind = 'school-form-deadline';
+    const first = `${kind}:evening:${'a'.repeat(64)}`;
+    const second = `${kind}:evening:${'b'.repeat(64)}`;
+    const card = (publishedMomentKey: string) => ({
+      type: 'data-card',
+      data: {
+        kind: 'proactive-alert',
+        category: 'event',
+        id: `evening-school-deadline:${randomUUID()}`,
+        publishedMomentKey,
+        title: 'School form due tomorrow',
+        details: [{ label: 'Due date', value: day }],
+      },
+    });
+    const a = card(first);
+    const b = card(second);
+    const notice = {
+      id: messageId,
+      conversationId,
+      taskId,
+      role: 'assistant',
+      origin: 'assistant',
+      createdAt: at,
+      parts: [a, b],
+    };
+    const task = store.doc('tasks', taskId);
+    const message = store.doc('messages', messageId);
+    const receipt = (momentKey: string) => ({
+      id: proactiveMomentDocumentId(agentId, momentKey),
+      momentKey,
+      agentId,
+      kind,
+      messageId,
+      deliveredAt: at,
+    });
+    const original = store.doc('proactiveMoments', receipt(first).id);
+    const verify = async (expected: string[]) => {
+      const [claims, parents] = await Promise.all([
+        firestoreSavedPulseDeliveryClaims(store)(agentId, asOf),
+        firestoreBriefingCostPublications(store)(agentId, asOf),
+      ]);
+      expect(
+        claims
+          .filter(({ hasSavedNotice }) => hasSavedNotice)
+          .map(({ momentKey }) => momentKey)
+          .sort(),
+      ).toEqual(expected);
+      expect(parents.flatMap(({ cardKeys }) => cardKeys).sort()).toEqual(expected);
+      expect(
+        savedScheduledCardClaims(parents)
+          .map(({ momentKey }) => momentKey)
+          .sort(),
+      ).toEqual(expected);
+    };
+    try {
+      await store
+        .doc('conversations', conversationId)
+        .create({ id: conversationId, agentId, channel: 'chat' });
+      await task.create({
+        id: taskId,
+        agentId,
+        type: 'scheduled',
+        status: 'done',
+        trust: 'assistant',
+        externalEventId: occurrenceId,
+        trigger: {
+          source: 'schedule',
+          externalEventId: occurrenceId,
+          payload: {
+            scheduleId,
+            occurrenceId,
+            schedule: TOMORROW_CHECK_SCHEDULE.name,
+            eveningCommitmentCheck: true,
+          },
+        },
+      });
+      await message.create(notice);
+      await original.create(receipt(first));
+      await store.doc('proactiveMoments', receipt(second).id).create(receipt(second));
+      await verify([first, second]);
+      await message.update({ parts: [a, b, card(first)] });
+      await verify([second]);
+      await message.update({
+        parts: [a, b, { ...a, data: { ...a.data, publishedMomentKey: second } }],
+      });
+      await verify([]);
+      await message.update({ parts: [b, { ...a, data: { ...a.data, id: first } }] });
+      await verify([second]);
+      await message.update({
+        parts: [
+          a,
+          b,
+          ...Array.from({ length: EVENING_SCHOOL_DEADLINE_LIMIT - 1 }, () => card(first)),
+        ],
+      });
+      await verify([]);
+      await message.set(notice);
+      await original.delete();
+      const detached = randomUUID();
+      await store.doc('proactiveMoments', detached).create({ ...receipt(first), id: detached });
+      await verify([second]);
+      await store.doc('proactiveMoments', detached).delete();
+      await original.set(receipt(first));
+      await task.update({ agentId: randomUUID() });
+      await verify([]);
+      await task.update({ agentId });
+      const copy = randomUUID();
+      await store
+        .doc('messages', copy)
+        .create({ ...notice, id: copy, channelMessageId: messageId });
+      await message.update({ hiddenAt: asOf });
+      await verify([]);
+      await message.update({ hiddenAt: null });
+      await verify([first, second]);
     } finally {
       await disposeStore(store);
     }
