@@ -180,7 +180,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | D9  | Home and car: deliveries, maintenance                                  | 3     | S    | C2         | rescheduled delivery and local Sunday maintenance review                     |
 | D10 | Weekly reconnect suggestions                                           | 4     | S    | C8         | in review (weekly delivery and saved owner decisions)                        |
 | D11 | Personal news digest                                                   | 4     | M    | B7         | scheduled section in review, story feedback separate                         |
-| D12 | Sleep-aware delivery                                                   | 4     | M    | B8 / G2    | in review (overnight retries, APNs expiry, wake and sleep options)           |
+| D12 | Sleep-aware delivery                                                   | 4     | M    | B8 / G2    | Sleep holds cover repeated clock times. Phone observation remains open.      |
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (birthday pack and trip reschedule)                                |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | in review (shared invoice and owner-promise admission)                       |
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked Calendar changes and conflicts. [Wake](g2-derived-health.md)          |
@@ -309,6 +309,8 @@ For the local Firestore vehicle-service preview, Activity shows how many distinc
 Activity counts a saved Weekly Review vehicle-maintenance card and a saved Evening travel conflict under their own kinds when the exact publication receipts match. Costs links each card to its parent review or look-ahead and shows shared publishing cost evidence.
 
 Activity counts booking, booking cancellation and payment reminder suggestions when their saved Firestore suggestion identifies the exact visible Morning Briefing. Each suggestion shares the briefing's recorded publishing cost. Dismissing a suggestion preserves its verified delivery.
+
+When clocks move back, an overnight sleep hold starts at the first occurrence of bedtime or wind-down and lasts until the last occurrence of the wake cutoff. Both the original ambient notification and its send-time retry respect the hold. Urgent interruptions remain eligible.
 
 On Firestore, Activity groups new reminder holds under Scheduled reminders when the ambient policy checked the exact saved occurrence. The in-app reminder remains visible when quiet hours, the sleep window or the daily alert limit hold the phone alert. Older evaluations without that link stay in the unlinked count.
 
