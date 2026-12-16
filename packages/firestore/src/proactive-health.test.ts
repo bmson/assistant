@@ -73,6 +73,33 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore proactive healt
     });
   });
 
+  it('requires valid extraction chronology even with a confirmed score', async () => {
+    const createdAt = ago(7);
+    const row = { ...scored, agentId, category: 'travel', importance: 2, createdAt };
+    const read = () =>
+      new FirestoreProactiveHealthRepository(store).mailCounts(agentId, {
+        since6h: ago(6),
+        since24h: ago(24),
+        since7d: ago(168),
+        until: ago(0),
+      });
+    await put('emailIngest', { ...row, extractedAt: createdAt });
+    expect(await read()).toMatchObject({
+      mailExtraction24hState: 'processed',
+      mailProcessed7d: 1,
+      mailExtractionCompleted24h: 1,
+    });
+    await put('emailIngest', { ...row, extractedAt: new Date(+createdAt - 1) });
+    expect(await read()).toMatchObject({
+      mailScored24h: 2,
+      mailEligibleIntake24h: 2,
+      mailProcessed7d: 1,
+      mailPendingOver6h7d: 0,
+      mailExtractionCompleted24h: null,
+      mailExtraction24hState: 'unavailable',
+    });
+  });
+
   it('measures mail arrival and extraction through the same inclusive observation time', async () => {
     const repository = new FirestoreProactiveHealthRepository(store);
     const next = new Date(now + 1);

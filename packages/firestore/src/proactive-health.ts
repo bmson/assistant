@@ -166,16 +166,16 @@ export class FirestoreProactiveHealthRepository implements ProactiveHealthReposi
         const eligible = eligibleEmailExtraction(row);
         // A later extraction does not clear a backlog at the observation time.
         const { extractedAt } = row;
+        const ordered = extractedAt instanceof Date && extractedAt >= row.createdAt;
         const pending =
           extractedAt === null || (extractedAt instanceof Date && extractedAt > until);
         const pastGrace = row.createdAt < window.since6h;
         if (eligible && recent) {
           mailEligibleIntake24h += 1;
           if (pending && pastGrace) eligiblePastGrace += 1;
-          if (extractedAt !== null && !(extractedAt instanceof Date))
-            extractionEvidenceMissing = true;
+          if (extractedAt !== null && !ordered) extractionEvidenceMissing = true;
         }
-        if (extractedAt instanceof Date && extractedAt <= until) {
+        if (ordered && extractedAt <= until) {
           mailProcessed7d += 1;
           if (eligible && extractedAt >= window.since24h) {
             mailExtractionCompleted24h += 1;

@@ -17,6 +17,17 @@ describe('proactiveWarnings', () => {
     expect(proactiveWarnings(healthy, true)).toEqual([]);
   });
 
+  it('warns on unavailable extraction evidence without treating a quiet intake as an outage', () => {
+    const missing = { ...healthy, mailExtraction24hState: 'unavailable' as const };
+    expect(proactiveWarnings(missing, true)).toEqual([
+      'Email processing activity could not be verified for the last 24 hours.',
+    ]);
+    expect(proactiveWarnings(missing, false)).toEqual([]);
+    expect(
+      proactiveWarnings({ ...healthy, mailExtraction24hState: 'no_eligible_mail' }, true),
+    ).toEqual([]);
+  });
+
   it('names the direct-mode trap in words, not jargon', () => {
     // The whole point: forwarding set up, mode left at its default, and the
     // symptom is silence rather than an error anywhere.
