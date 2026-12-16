@@ -164,15 +164,34 @@ export function nudgePolicyContract(
       await f.setPrefs({ ...prefs, windDownEnabled: true });
       expect(await answer(before)).toEqual(held);
       expect(await outbox(before)).toEqual(held);
-      await f.setPrefs({ ...prefs, ambientDailyCap: 0 });
-      expect(await answer(before)).toEqual({ deliver: false, reason: 'daily-cap' });
+      // The first answer consumed the only slot. Its retry keeps that reservation.
+      await f.setPrefs({ ...prefs, ambientDailyCap: 1 });
+      expect(await answer(before)).toEqual(protectedSend);
+      expect(await f.pings()).toHaveLength(1);
+      expect(
+        await f.repository.evaluate(owner, {
+          urgency: 'ambient',
+          channel: 'answer-ready:second',
+          now: before,
+        }),
+      ).toEqual({ deliver: false, reason: 'daily-cap' });
       await f.setPrefs({ quietStartMin: 22 * 60, quietEndMin: 7 * 60 });
       expect(await answer(before)).toEqual({ deliver: true });
       expect(await outbox(before)).toEqual({ deliver: true });
       await f.setPrefs(null);
       expect(await answer(bedtime)).toEqual({ deliver: true });
       expect(await outbox(bedtime)).toEqual({ deliver: true });
-      expect(await f.pings()).toHaveLength(1);
+      expect(await f.pings()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ channel: 'answer-ready:bedtime', delivered: true }),
+          expect.objectContaining({
+            channel: 'answer-ready:second',
+            delivered: false,
+            reason: 'daily-cap',
+          }),
+        ]),
+      );
+      expect(await f.pings()).toHaveLength(2);
     });
 
     it('leaves ordinary admission and interrupt delivery unchanged under sleep protection', async () => {
