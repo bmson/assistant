@@ -645,6 +645,9 @@ private struct FixtureRoot: View {
                 guard model.bootstrap?.identity.id == "synthetic-inventory-owner",
                       model.messages.count == 15 else { throw APIError.invalidResponse }
             } else if reopensSavedCard {
+                // Only explicit reopens should fetch the saved card. Keep unrelated idle
+                // polls out of the strict transport even when UI interactions take longer.
+                model.scenePhaseDidChange(.inactive)
                 await model.refreshAll(reportFailure: false)
                 let owner = invoiceSnooze ? "synthetic-invoice-owner" : "synthetic-morning-owner"
                 guard model.bootstrap?.identity.id == owner,
