@@ -3,7 +3,10 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pulseCardRating } from '@assistant/application/chat';
 import { pulseCardRatingsView } from '@assistant/application/proactive-health';
-import { proactivePublishingCostsView } from '@assistant/application/tasks';
+import {
+  proactivePublishingCostsView,
+  savedPulseDeliveriesView,
+} from '@assistant/application/tasks';
 import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { executeTask, getAgent } from '@assistant/core';
 import { runScheduleBatch } from '@assistant/core/workflow/schedules';
@@ -477,7 +480,55 @@ describe('monthly and weekly renewals through the scheduler', () => {
           ]);
           expect(januaryDigest).toHaveLength(1);
           const [january] = januaryDigest;
+          async function checkMonthlyCards(expected: number | null) {
+            if (!store) throw new Error('Missing Firestore test store');
+            const at = new Date(+now + 1);
+            const { claims, publications } = await firestorePulseCostPublications(
+              store,
+              agentId,
+              at,
+            );
+            const scheduled = savedScheduledPublicationClaims(publications);
+            const deliveries = await savedPulseDeliveriesView(readActivityClaims, agentId, at, [
+              ...scheduled,
+              ...scheduled,
+            ]);
+            const costs = proactivePublishingCostsView(claims, publications);
+            if (expected === null) {
+              expect(publications).toEqual([]);
+              expect(deliveries.delivered).toBe(0);
+              expect(costs.renewals.saved).toBe(0);
+              return;
+            }
+            expect(deliveries.byKind).toEqual([
+              { label: 'Monthly renewals', delivered: 1, recordOnly: 0 },
+              ...(expected
+                ? [{ label: 'Monthly renewal cards', delivered: expected, recordOnly: 0 }]
+                : []),
+            ]);
+            expect(costs.renewals).toMatchObject({ saved: 1, known: 1, provenZero: 1 });
+            expect(costs.sharedWithoutDispatch).toEqual(
+              expected
+                ? [{ label: 'Monthly renewal cards', saved: expected, covered: expected }]
+                : [],
+            );
+            expect(costs.publishingJobsByKind).toEqual(
+              expected
+                ? [
+                    {
+                      label: 'Monthly renewal cards',
+                      saved: expected,
+                      covered: expected,
+                      jobs: 1,
+                      reportedMicros: 0,
+                      estimatedMicros: 0,
+                    },
+                  ]
+                : [],
+            );
+          }
           if (store) {
+            await checkMonthlyCards(3);
             expect(await monthlyActivity()).toEqual(januaryCounts);
             expect(
               await readFirestoreMonthlyRenewalActivity(store, randomUUID(), new Date(+now + 1)),
@@ -487,6 +538,7 @@ describe('monthly and weekly renewals through the scheduler', () => {
             await ref.update({ monthlyRenewalActivity: null });
             try {
               expect(await monthlyActivity()).toBeNull();
+              await checkMonthlyCards(0);
               // Older receipts prove the new candidate totals only.
               const { previouslyReported: _omitted, ...legacy } = receipt;
               await ref.update({ monthlyRenewalActivity: legacy });
@@ -536,8 +588,13 @@ describe('monthly and weekly renewals through the scheduler', () => {
                 new Date(+now + 1),
               );
               expect(
-                proactivePublishingCostsView(conflicting.claims, conflicting.publications).renewals,
-              ).toMatchObject({ saved: 1, known: 0, unknown: 1, provenZero: 0 });
+                proactivePublishingCostsView(conflicting.claims, conflicting.publications),
+              ).toMatchObject({
+                renewals: { saved: 1, known: 0, unknown: 1, provenZero: 0 },
+                byKind: [{ label: 'Monthly renewal cards', saved: 3, shared: 3 }],
+                sharedWithoutDispatch: [],
+                publishingJobsByKind: [],
+              });
             } finally {
               await store.doc('modelCalls', call).delete();
             }
@@ -624,6 +681,7 @@ describe('monthly and weekly renewals through the scheduler', () => {
             try {
               expect(await pulseCardRating(chat, rate, firstTarget, choice)).toBeNull();
               expect(await pulseCardRating(chat, rate, neighbor)).toEqual(unrated);
+              await checkMonthlyCards(2);
             } finally {
               await sourceRef.update({ hiddenAt: null });
             }
@@ -639,6 +697,12 @@ describe('monthly and weekly renewals through the scheduler', () => {
             const originalParts = january.parts;
             if (!Array.isArray(originalParts)) throw new Error('Missing saved monthly parts');
             const notice = store.doc('messages', january.id);
+            await notice.update({ hiddenAt: now });
+            try {
+              await checkMonthlyCards(null);
+            } finally {
+              await notice.update({ hiddenAt: null });
+            }
             await notice.update({
               parts: originalParts.map((part) =>
                 part?.type === 'data-renewal-digest'
@@ -648,6 +712,7 @@ describe('monthly and weekly renewals through the scheduler', () => {
             });
             try {
               expect(await monthlyActivity()).toBeNull();
+              await checkMonthlyCards(0);
             } finally {
               await notice.update({ parts: originalParts });
             }
@@ -661,6 +726,7 @@ describe('monthly and weekly renewals through the scheduler', () => {
             });
             try {
               expect(await pulseCardRating(chat, rate, firstTarget)).toBeNull();
+              await checkMonthlyCards(0);
             } finally {
               await notice.update({ parts: originalParts });
             }
@@ -671,6 +737,7 @@ describe('monthly and weekly renewals through the scheduler', () => {
             try {
               expect(await pulseCardRating(chat, rate, firstTarget)).toBeNull();
               expect(await pulseCardRating(chat, rate, neighbor)).toBeNull();
+              await checkMonthlyCards(0);
             } finally {
               await consent.update({ enabled: true });
             }
@@ -694,7 +761,10 @@ describe('monthly and weekly renewals through the scheduler', () => {
             outcome: 'not_claimable',
           });
           expect(await readDigest()).toEqual(januaryDigest);
-          if (store) expect(await monthlyActivity()).toEqual(januaryCounts);
+          if (store) {
+            expect(await monthlyActivity()).toEqual(januaryCounts);
+            await checkMonthlyCards(3);
+          }
           expect(await ledger()).toEqual(['renewal:digest:2026-01']);
           expect(await nextRun()).toBe('2026-02-01T17:00:00.000Z');
 
