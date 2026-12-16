@@ -667,6 +667,8 @@ vi.mock('@/lib/task-activity', () => ({
   })),
   getActivityMorningStackCandidates: async () => [
     { label: 'Booking suggestions', produced: 1 },
+    { label: 'Household driving handoffs', produced: 1 },
+    { label: 'Birthday gift plans', produced: 1 },
     { label: 'Payment reminder suggestions', produced: 3, publicationHeld: 1 },
     { label: 'Booking cancellation suggestions', produced: 1 },
     {
@@ -1238,7 +1240,9 @@ it.each(fixtureStates)(
         page.empty ? 'saved Chat deliveries in the last 24 hours.' : 'Commitments due',
       );
       expect(html).toContain(
-        page.empty ? 'No linked suggestions in the last 24 hours.' : '1 of 2 dismissed',
+        page.empty
+          ? 'Plan changes · No linked suggestions in the last 24 hours.'
+          : 'Plan changes · 1 of 2 dismissed',
       );
     }
     if (page.productName === 'improvements-weekly') {
@@ -1915,6 +1919,8 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   expect(text).toContain('Vehicle maintenance · 1 delivered');
   expect(text).toContain('Evening travel conflicts · 1 delivered');
   expect(text).toContain('Booking suggestions · 1 delivered');
+  expect(text).toContain('Household driving handoffs · 1 produced');
+  expect(text).toContain('Birthday gift plans · 1 produced');
   expect(text).toContain('Payment reminder suggestions · 2 delivered');
   expect(text).toContain('Booking cancellation suggestions · 1 delivered');
   expect(text).toContain('Morning Briefing suggestion feedback');

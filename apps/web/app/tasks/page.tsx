@@ -954,8 +954,8 @@ export default async function TasksPage({
             {planReview === null
               ? 'Dismissal counts are unavailable.'
               : planReview.eligible === 0
-                ? 'No linked suggestions in the last 24 hours.'
-                : `${planReview.dismissed} of ${planReview.eligible} dismissed among linked suggestions on cards delivered in the last 24 hours.`}
+                ? 'Plan changes · No linked suggestions in the last 24 hours.'
+                : `Plan changes · ${planReview.dismissed} of ${planReview.eligible} dismissed in the last 24 hours.`}
           </p>
           {planReview?.otherKinds?.map(({ label, eligible, dismissed }) => (
             <p key={label} className="mt-1 text-sm text-muted">
