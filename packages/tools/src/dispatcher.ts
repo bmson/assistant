@@ -671,6 +671,7 @@ const SPLIT_JOB_APPLICATIONS =
 function bundledApplicationEmail(args: Record<string, unknown>): boolean {
   const subject = typeof args.subject === 'string' ? args.subject : '';
   const body = typeof args.body === 'string' ? args.body : '';
+  const titles = new Set<string>();
   const applications =
     /(?:^|[.!?,]\s+)(?:(?:job\s+)?applications?|applying|i(?:['’]m| am) applying|i(?:['’]d like| would like| wish| am writing) to apply|i apply)\s+(?:to|for)\s+([^.!?\n]{1,120})/gimu;
   for (const [, target] of `${subject}\n${body}`.matchAll(applications)) {
@@ -680,16 +681,33 @@ function bundledApplicationEmail(args: Record<string, unknown>): boolean {
       /^(.{0,100}?)\b(?:(?:job\s+)?(?:roles?|positions?|openings?|postings?|vacanc(?:y|ies))|jobs?)\b/iu,
     );
     if (!target || !posting) continue;
+    const prefix = posting[1] ?? '';
     if (!/s$/iu.test(posting[0])) {
+      // The subject and body often name the same job using different nouns.
+      const title = prefix
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/gu, ' ')
+        .replace(/^(?:the same|the|your|this|a|an|same)\b\s*/u, '');
+      if (title) titles.add(title);
+      if (titles.size > 1) return true;
+      // A second named position can omit its article. Don't count statements
+      // about previous work or a follow-up discussion as another application.
+      const second = target
+        .slice(posting[0].length)
+        .match(
+          /^\s+(?:and|&)\s+([^.!?,\n]{1,56}?)\s+(?:role|job|position|opening|posting|vacancy)\b/iu,
+        )?.[1];
       if (
-        /^\s+(?:and|&)\s+(?:the|your)\s+[^.!?\n]{1,56}\b(?:role|job|position|opening|posting|vacancy)\b/iu.test(
-          target.slice(posting[0].length),
-        )
+        second &&
+        (/^(?:the|your)\s/iu.test(second) ||
+          !/\b(?:my|previous|past|prior|former|current|last|held|have|had|worked|discuss|about|would|hope|this|that|same)\b/iu.test(
+            second,
+          ))
       )
         return true;
       continue;
     }
-    const prefix = posting[1] ?? '';
     if (
       /^(?:(?:these|the|your)\s+)?(?:both|all|multiple|several|two|three|four|five|six|seven|eight|nine|ten|[2-9]|[1-9]\d+)\b/iu.test(
         prefix,
