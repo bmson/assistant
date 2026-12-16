@@ -95,7 +95,7 @@ export function bundledApplicationPlan(
 ): boolean {
   if (isReadOnlyPlan(plan)) return false;
   const application =
-    /\b(?:job applications?|applications? (?:to|for)\b|apply(?:ing)? (?:for|to)\b|submit(?:ting)?\b.{0,80}\bapplications?)\b/iu;
+    /\b(?:(?:job|role|employment|career)\s+applications?|applications?\s+(?:to|for)|apply(?:ing)?\s+(?:for|to)|(?:submit(?:ting)?|review|complete|fill(?: out)?|send)\b.{0,80}\bapplications?)\b/iu;
   if (!application.test(ownerRequest) && !application.test(plan.goal)) return false;
   let activated = false;
   let navigations = 0;

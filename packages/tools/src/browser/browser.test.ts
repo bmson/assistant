@@ -141,6 +141,13 @@ describe('one application per approval', () => {
 
   it('keeps one reviewed form and its receipt valid', () => {
     expect(BrowserPlanSchema.parse(plan)).toEqual(plan);
+    expect(
+      BrowserPlanSchema.safeParse({
+        ...plan,
+        goal: 'Review a fictional application',
+        steps: [goto, click, click],
+      }).success,
+    ).toBe(false);
     const { registry } = makeRegistry();
     const risk = tool(registry, 'browser.execute').risk as (
       input: unknown,
