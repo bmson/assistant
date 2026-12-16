@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   owner: vi.fn(),
   rate: vi.fn(),
+  read: vi.fn(),
   config: vi.fn(),
   store: vi.fn(),
   identity: vi.fn(),
@@ -16,7 +17,10 @@ vi.mock('@assistant/config', () => ({
   loadConfig: mocks.config,
   validateAgentPersistenceConfig: () => [],
 }));
-vi.mock('@assistant/firestore', () => ({ rateGeneratedMailCard: mocks.rate }));
+vi.mock('@assistant/firestore', () => ({
+  rateGeneratedMailCard: mocks.rate,
+  readGeneratedMailCardRating: mocks.read,
+}));
 vi.mock('@/auth', () => ({ requireOwner: mocks.owner }));
 vi.mock('@/lib/server', () => ({
   getAgentIdentity: mocks.identity,
@@ -30,7 +34,12 @@ vi.mock('@assistant/application/cards', () => ({
   dismissSavedCard: mocks.dismiss,
 }));
 
-import { dismissCard, rateSavedCardInline, refreshSavedCardInline } from './actions';
+import {
+  dismissCard,
+  rateSavedCardInline,
+  readSavedCardRating,
+  refreshSavedCardInline,
+} from './actions';
 
 const id = '11111111-2222-4333-8444-555555555555';
 beforeEach(() => {
@@ -57,12 +66,29 @@ it('dismisses the exact saved card revision with the authenticated owner identit
 describe('saved email card rating action', () => {
   const config = { PERSISTENCE_DRIVER: 'firestore', FIRESTORE_AGENT_ID: 'owner-agent' };
   const store = {};
-  const target = { cardId: id, revisionId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' };
+  const target = {
+    cardId: id,
+    conversationId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+    messageId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+    revisionId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  };
   const choice = { ...target, verdict: 'useful' as const };
   beforeEach(() => {
     mocks.config.mockReturnValue(config);
     mocks.store.mockReturnValue(store);
     mocks.rate.mockResolvedValue(null);
+  });
+
+  it('only requests a rating for the authenticated owner and the exact saved notice', async () => {
+    mocks.owner.mockRejectedValueOnce(new Error('Unauthorized'));
+    await expect(readSavedCardRating(target)).rejects.toThrow('Unauthorized');
+    expect(await readSavedCardRating({ ...target, messageId: 'x' })).toBeNull();
+    expect(await rateSavedCardInline({ ...choice, conversationId: '' })).toBeNull();
+    expect(mocks.read).not.toHaveBeenCalled();
+    expect(mocks.rate).not.toHaveBeenCalled();
+    mocks.read.mockResolvedValueOnce({ verdict: null });
+    expect(await readSavedCardRating(target)).toEqual({ verdict: null });
+    expect(mocks.read).toHaveBeenCalledWith(store, 'owner-agent', target);
   });
 
   it('authenticates first and accepts only the exact revision and an explicit verdict', async () => {
@@ -108,7 +134,6 @@ describe('saved email card rating action', () => {
       expect(await rateSavedCardInline({ ...target, verdict })).toBe(verdict);
       expect(mocks.rate).toHaveBeenLastCalledWith(store, 'owner-agent', { ...target, verdict });
     }
-    expect(mocks.revalidate).toHaveBeenCalledWith('/cards');
     expect(mocks.revalidate).toHaveBeenCalledWith('/tasks');
     expect(mocks.refresh).not.toHaveBeenCalled();
     expect(mocks.dismiss).not.toHaveBeenCalled();

@@ -8,30 +8,38 @@ import {
   readGeneratedMailCardNoticePart,
   suggestionUuid,
 } from '@assistant/persistence';
-import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
+import type { Transaction } from '@google-cloud/firestore';
 import { deliveredMailCard, witnessedMailCard } from './generated-mail-card-dismissals.js';
 import { type EmailCardTarget, mailCardVote } from './generated-mail-card-vote.js';
 import { privacyErasureGeneration } from './privacy-erasure.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
-type Rating = EmailCardTarget & { verdict: PulseCardVerdict | null };
+type Notice = EmailCardTarget & { conversationId: string; messageId: string };
+type Rating = { verdict: PulseCardVerdict | null };
 
 async function resolveRating(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
   generation: string | null,
-  target: EmailCardTarget,
+  target: Notice,
   now: Date,
-  knownCard?: DocumentSnapshot,
   choice?: PulseCardVerdict,
 ): Promise<Rating | null> {
-  const { cardId, revisionId } = target;
-  if (!suggestionUuid.test(cardId) || !suggestionUuid.test(revisionId)) return null;
-  const card = knownCard ?? (await tx.get(store.doc('generatedCards', cardId)));
+  const { cardId, revisionId, conversationId, messageId } = target;
+  if (
+    ![cardId, revisionId, conversationId, messageId].every(
+      (id) => typeof id === 'string' && suggestionUuid.test(id),
+    )
+  )
+    return null;
+  const [card, doc] = await tx.getAll(
+    store.doc('generatedCards', cardId),
+    store.doc('messages', messageId),
+  );
+  if (!card?.exists || !doc?.exists) return null;
   const expires = decodeRecord<unknown>(card.get('expiresAt'));
   if (
-    !card.exists ||
     card.get('agentId') !== agentId ||
     card.get('status') !== 'active' ||
     card.get('dismissedAt') != null ||
@@ -47,16 +55,12 @@ async function resolveRating(
     generatedMailCardDeliveryKey(agentId, publication.sourceId),
   );
   const channel = notificationDashboardMessageId(agentId, key, 'dashboard');
-  const ref = await tx.get(store.doc('messageChannelIds', channel));
-  const messageId: unknown = ref.get('messageId');
-  if (typeof messageId !== 'string' || !messageId) return null;
-  const doc = await tx.get(store.doc('messages', messageId));
   const message = decodeRecord<Records['messages'] | undefined>(doc.data());
   if (
     !message ||
     message.id !== messageId ||
     doc.id !== documentKey(message.id) ||
-    !message.conversationId ||
+    message.conversationId !== conversationId ||
     message.channelMessageId !== channel ||
     message.role !== 'assistant' ||
     message.origin !== 'assistant' ||
@@ -91,43 +95,22 @@ async function resolveRating(
     until,
     choice,
   );
-  return verdict === 'unknown' ? null : { cardId, revisionId, verdict };
+  return verdict === 'unknown' ? null : { verdict };
 }
 
-export async function firestoreGeneratedMailCardRatings(
+export async function readGeneratedMailCardRating(
   store: InstallationStore,
   agentId: string,
-  targets: readonly EmailCardTarget[],
-): Promise<Rating[]> {
-  if (!agentId || !targets.length || targets.length > 200) return [];
+  target: Notice,
+): Promise<Rating | null> {
+  if (!agentId) return null;
   return store.db.runTransaction(
     async (tx) => {
       const generation = privacyErasureGeneration(
         await tx.get(store.doc('privacyErasureJobs', agentId)),
         agentId,
       );
-      const now = store.now();
-      const valid = targets.filter(
-        (t) => suggestionUuid.test(t.cardId) && suggestionUuid.test(t.revisionId),
-      );
-      if (!valid.length) return [];
-      const cards = await tx.getAll(...valid.map((t) => store.doc('generatedCards', t.cardId)), {
-        fieldMask: [
-          'id',
-          'agentId',
-          'status',
-          'dismissedAt',
-          'expiresAt',
-          'currentRevisionId',
-          'emailPublication',
-        ],
-      });
-      const ratings = await Promise.all(
-        valid.map((target, index) =>
-          resolveRating(tx, store, agentId, generation, target, now, cards[index]),
-        ),
-      );
-      return ratings.filter((row): row is Rating => row !== null);
+      return resolveRating(tx, store, agentId, generation, target, store.now());
     },
     { readOnly: true },
   );
@@ -136,7 +119,7 @@ export async function firestoreGeneratedMailCardRatings(
 export async function rateGeneratedMailCard(
   store: InstallationStore,
   agentId: string,
-  choice: EmailCardTarget & { verdict: PulseCardVerdict },
+  choice: Notice & { verdict: PulseCardVerdict },
 ): Promise<PulseCardVerdict | null> {
   if (!agentId || !isPulseCardVerdict(choice.verdict)) return null;
   return store.db.runTransaction(async (tx) => {
@@ -151,7 +134,6 @@ export async function rateGeneratedMailCard(
       generation,
       choice,
       store.now(),
-      undefined,
       choice.verdict,
     );
     return saved?.verdict ?? null;

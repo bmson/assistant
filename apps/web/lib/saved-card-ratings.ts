@@ -1,7 +1,7 @@
 import { loadConfig, validateAgentPersistenceConfig } from '@assistant/config';
 import { getFirestoreInstallationStore } from '@/lib/server';
 
-// Both the page and the action must use the same configured installation.
+// Both Chat rating actions must use the same configured installation.
 export function savedCardRatingStore(agentId: string) {
   const config = loadConfig();
   if (

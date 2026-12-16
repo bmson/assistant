@@ -7,8 +7,8 @@ import {
   firestoreGeneratedMailCardActivity,
   firestoreGeneratedMailCardCostPublications,
   firestoreGeneratedMailCardDismissals,
-  firestoreGeneratedMailCardRatings,
   rateGeneratedMailCard,
+  readGeneratedMailCardRating,
 } from '@assistant/firestore';
 import {
   type EmailObserverClaim,
@@ -265,19 +265,19 @@ describe.skipIf(!localEmulator)(
 
         const current = await work('c'.repeat(64));
         const { id, revisionId } = current.prepared;
-        const target = { cardId: id, revisionId };
+        const target = {
+          cardId: id,
+          revisionId,
+          conversationId: primaryId,
+          messageId: randomUUID() as string,
+        };
         const noVotes = { useful: 0, notUseful: 0, unverifiedRatings: 0 };
         const negativeVote = { useful: 0, notUseful: 1, unverifiedRatings: 0 };
-        const ratings = () => firestoreGeneratedMailCardRatings(cardStore, owner, [target]);
+        const ratings = () => readGeneratedMailCardRating(cardStore, owner, target);
         const rate = (verdict: 'useful' | 'not_useful') =>
           rateGeneratedMailCard(cardStore, owner, { ...target, verdict });
-        const expectUnavailable = async (
-          candidate: { cardId: string; revisionId: string } = target,
-          agentId = owner,
-        ) => {
-          expect(await firestoreGeneratedMailCardRatings(cardStore, agentId, [candidate])).toEqual(
-            [],
-          );
+        const expectUnavailable = async (candidate: typeof target = target, agentId = owner) => {
+          expect(await readGeneratedMailCardRating(cardStore, agentId, candidate)).toBeNull();
           expect(
             await rateGeneratedMailCard(cardStore, agentId, { ...candidate, verdict: 'useful' }),
           ).toBeNull();
@@ -314,6 +314,7 @@ describe.skipIf(!localEmulator)(
         const channelId = notificationDashboardMessageId(owner, ownerKey, 'dashboard');
         const channel = await cardStore.doc('messageChannelIds', channelId).get();
         const messageId = channel.get('messageId');
+        target.messageId = messageId;
         expect(channel.get('conversationId')).toBe(primaryId);
         const published = await worker.generatedCards.get(owner, id);
         expect(published?.card.conversationId).not.toBe(primaryId);
@@ -330,8 +331,10 @@ describe.skipIf(!localEmulator)(
         const message = cardStore.doc('messages', messageId);
         const phoneCalls = phone.mock.calls.length;
         const savedNotice = (await message.get()).data();
-        expect(await ratings()).toEqual([{ ...target, verdict: null }]);
+        expect(await ratings()).toEqual({ verdict: null });
         await expectUnavailable(target, randomUUID());
+        await expectUnavailable({ ...target, conversationId: randomUUID() });
+        await expectUnavailable({ ...target, messageId: randomUUID() });
         await expectUnavailable({ ...target, revisionId: randomUUID() });
         await expectUnavailable({ ...target, cardId: manualId });
         expect(await readActivity()).toMatchObject({ produced: 1, ...eligible, ...noVotes });
@@ -341,7 +344,7 @@ describe.skipIf(!localEmulator)(
         expect(firstVote.data()).toMatchObject({ source: 'generated-email-card', revisionId });
         expect(await rate('useful')).toBe('useful');
         expect((await ratingRef.get()).updateTime).toEqual(firstVote.updateTime);
-        expect(await ratings()).toEqual([{ ...target, verdict: 'useful' }]);
+        expect(await ratings()).toEqual({ verdict: 'useful' });
         expect(await readActivity()).toMatchObject({ ...eligible, useful: 1, notUseful: 0 });
         await ratingRef.update({ revisionId: randomUUID() });
         try {
@@ -357,9 +360,9 @@ describe.skipIf(!localEmulator)(
         } finally {
           await ratingRef.update({ revisionId });
         }
-        expect(await ratings()).toEqual([{ ...target, verdict: 'useful' }]);
+        expect(await ratings()).toEqual({ verdict: 'useful' });
         expect(await rate('not_useful')).toBe('not_useful');
-        expect(await ratings()).toEqual([{ ...target, verdict: 'not_useful' }]);
+        expect(await ratings()).toEqual({ verdict: 'not_useful' });
         expect(await readActivity()).toMatchObject({ produced: 1, ...eligible, ...negativeVote });
         expect(await read()).toEqual(eligible);
         expect((await message.get()).data()).toEqual(savedNotice);
@@ -392,7 +395,7 @@ describe.skipIf(!localEmulator)(
         await expectUnavailable();
         expect(await readActivity()).toMatchObject({ produced: 0, ...zero, ...noVotes });
         await current.bodyRef.set(sourceBody);
-        expect(await ratings()).toEqual([{ ...target, verdict: 'not_useful' }]);
+        expect(await ratings()).toEqual({ verdict: 'not_useful' });
         const now = new Date();
         expect(await worker.generatedCards.dismiss(randomUUID(), id, now, revisionId)).toBe(false);
         expect(await worker.generatedCards.dismiss(owner, id, now, randomUUID())).toBe(false);
@@ -426,7 +429,7 @@ describe.skipIf(!localEmulator)(
         expect(revised.card.id).toBe(id);
         expect(revised.revision.id).not.toBe(revisionId);
         await expectUnavailable();
-        await expectUnavailable({ cardId: id, revisionId: revised.revision.id });
+        await expectUnavailable({ ...target, revisionId: revised.revision.id });
         expect(await worker.generatedCards.dismiss(owner, id, new Date(), revisionId)).toBe(false);
         expect(await current.publish()).toBe('complete');
         expect(

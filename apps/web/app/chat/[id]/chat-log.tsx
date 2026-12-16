@@ -69,6 +69,7 @@ import {
   rendersSomeCards,
   responseCardPayloads,
 } from './response-card';
+import { SavedCardRating, savedCardRatingTarget } from './saved-card-rating';
 import { standaloneResponseCards } from './suggestion-context';
 
 interface ChatMessageRowProps {
@@ -234,6 +235,11 @@ const ChatMessageRow = memo(function ChatMessageRow({
     noticeKind === null &&
     !(richAnswer && cardsReplaceProse(allCards));
 
+  const emailCardTarget =
+    message.role === 'assistant' && hasText && conversationId && !streamingCaret
+      ? savedCardRatingTarget(parts, conversationId, message.id)
+      : null;
+
   // A "run" is a streak of turns from the same speaker. Handing
   // over gets a clear break; a follow-on from the same speaker
   // tucks in close, so a run reads as one continuous thought.
@@ -379,6 +385,9 @@ const ChatMessageRow = memo(function ChatMessageRow({
           trackingRefreshKey={costTrackingRefreshKey}
         />
       ))}
+      {emailCardTarget ? (
+        <SavedCardRating key={JSON.stringify(emailCardTarget)} {...emailCardTarget} />
+      ) : null}
       <SuggestionCard
         parts={suggestionParts}
         timeZone={agentTimezone}
