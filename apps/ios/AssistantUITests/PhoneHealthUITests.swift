@@ -65,18 +65,20 @@ final class PhoneHealthUITests: XCTestCase {
 
         let refresh = app.switches["phone-health.refresh-on-open"]
         if scene == "phone-health" {
+            let refreshAlert = app.alerts["Refresh Sleep & wake when Assistant opens?"]
+            XCTAssertTrue(refresh.waitForExistence(timeout: 5))
             for _ in 0..<3 where !refresh.isHittable { app.swipeUp() }
             XCTAssertTrue(refresh.isHittable)
             XCTAssertEqual(refresh.value as? String, "0")
             refresh.tap()
-            XCTAssertTrue(alert.waitForExistence(timeout: 5))
-            alert.buttons["Cancel"].tap()
-            XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(refreshAlert.waitForExistence(timeout: 5))
+            refreshAlert.buttons["Cancel"].tap()
+            XCTAssertTrue(refreshAlert.waitForNonExistence(timeout: 5))
             XCTAssertEqual(refresh.value as? String, "0")
             refresh.tap()
-            XCTAssertTrue(alert.waitForExistence(timeout: 5))
-            alert.buttons["Turn on"].tap()
-            XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(refreshAlert.waitForExistence(timeout: 5))
+            refreshAlert.buttons["Turn on"].tap()
+            XCTAssertTrue(refreshAlert.waitForNonExistence(timeout: 5))
             XCTAssertEqual(refresh.value as? String, "1")
             capture(app, name: "phone-health-refresh-enabled")
         }
@@ -85,7 +87,7 @@ final class PhoneHealthUITests: XCTestCase {
         if !off.isHittable { app.swipeUp() }
         off.tap()
         XCTAssertTrue(optIn.waitForExistence(timeout: 5))
-        XCTAssertFalse(refresh.exists)
+        XCTAssertTrue(refresh.waitForNonExistence(timeout: 5))
         XCTAssertFalse(wake.exists)
         XCTAssertFalse(wakeCutoff.exists)
         XCTAssertFalse(firstRead.exists)
