@@ -76,6 +76,8 @@ import {
   type WeeklyRenewalRatingSource,
 } from './weekly-renewal-ratings.js';
 
+import { liveWeeklyVehicleRatingKeys, weeklyVehicleRatingRows } from './weekly-vehicle-ratings.js';
+
 type ScheduledRating = PulseCardRatingState & {
   dismissal?: PulseCardDismissal;
   cardId: string;
@@ -87,6 +89,7 @@ type ScheduledRating = PulseCardRatingState & {
   weeklyRenewalSource?: WeeklyRenewalRatingSource;
   weeklyBirthdayShippingRevision?: string;
   weeklyOnCallProof?: string;
+  weeklyVehicleProof?: string;
   weeklyHolidayShippingProof?: string;
   eveningWeatherProof?: EveningWeatherRatingProof;
   eveningTravelGrantId?: string;
@@ -325,6 +328,7 @@ export async function readScheduledCardRatings(
     binding.source === 'evening-look-ahead'
       ? savedEveningWeatherRatingRows(message, agentId, task)
       : [];
+  const vehicles = weeklyVehicleRatingRows(binding);
   const selected = [
     ...primary,
     ...ordinary.map(({ cardId }) => ({ cardId, kind: 'commitment-due', ordinary: true as const })),
@@ -335,6 +339,7 @@ export async function readScheduledCardRatings(
     ...(weeklyShipping?.rows ?? []).map((entry) => ({ ...entry, weeklyShipping: true as const })),
     ...(weeklyOnCall?.rows ?? []).map((entry) => ({ ...entry, weeklyOnCall: true as const })),
     ...(weeklyHoliday?.rows ?? []).map((entry) => ({ ...entry, weeklyHoliday: true as const })),
+    ...vehicles,
     ...weather.map(({ cardId }) => ({
       cardId,
       kind: 'weather-impact',
@@ -342,6 +347,12 @@ export async function readScheduledCardRatings(
     })),
   ];
   if (binding.cards.length !== selected.length || !selected.length) return [];
+  const liveVehicles =
+    vehicles.length && (!requestedCardId || vehicles.some((row) => row.cardId === requestedCardId))
+      ? await liveWeeklyVehicleRatingKeys(tx, store, binding, message, task, requestedCardId).catch(
+          () => null,
+        )
+      : null;
   const liveWeekly = weekly ? await liveWeeklyRenewalRatingKeys(tx, store, binding, weekly) : null;
   const liveMonthly = monthly.length
     ? await liveMonthlyRenewalRatings(tx, store, binding, message, task, requestedCardId)
@@ -548,6 +559,7 @@ export async function readScheduledCardRatings(
       ('weeklySchool' in entry && !liveWeeklySchool?.has(cardId)) ||
       ('weeklyShipping' in entry && !liveWeeklyShipping?.has(cardId)) ||
       ('weeklyOnCall' in entry && !liveWeeklyOnCall?.has(cardId)) ||
+      ('weeklyVehicle' in entry && !liveVehicles?.has(cardId)) ||
       ('weeklyHoliday' in entry && !liveWeeklyHoliday?.has(cardId)) ||
       (binding.source === 'school-care-lead' && !liveSchoolLeads?.has(cardId)) ||
       (kind === 'change-digest' && !liveChanges.has(cardId)) ||

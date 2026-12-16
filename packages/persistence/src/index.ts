@@ -296,6 +296,7 @@ export * from './weekly-care-plan.js';
 export * from './weekly-reconnect.js';
 export * from './weekly-review.js';
 export * from './weekly-signal-audit.js';
+export * from './weekly-vehicle-candidates.js';
 export * from './workspace-anomalies.js';
 export * from './workspace-capabilities.js';
 export * from './workspace-files.js';

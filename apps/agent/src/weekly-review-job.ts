@@ -1273,6 +1273,7 @@ async function runWeeklyReview(
                   ]
                 : []),
             ],
+            ...(vehicle.length ? { weeklyVehicleRating: { task, candidates: vehicle } } : {}),
             ...(draft.renewals.length && currentRenewals?.grant && weeklySchedule
               ? {
                   weeklyRenewalRating: {

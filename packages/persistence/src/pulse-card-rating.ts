@@ -19,7 +19,7 @@ import type { PulseMailFeedbackReason, PulseMailFeedbackReceipt } from './pulse-
 import { savedPulseMailSnoozedAt } from './pulse-mail-resolution.js';
 import type { Records } from './records.js';
 import { monthlyRenewalRatingKind } from './renewal-schedule.js';
-import { weeklyRenewalRatingKind } from './weekly-review.js';
+import { vehicleServiceKind, weeklyRenewalRatingKind } from './weekly-review.js';
 
 const ratingCardCategories = {
   'sweep-recovery': 'activity',
@@ -327,6 +327,7 @@ export const scheduledRatingKinds: ReadonlySet<string> = new Set([
   'school-day-change',
   'break-coverage',
   weeklyRenewalRatingKind,
+  vehicleServiceKind,
   monthlyRenewalRatingKind,
   'weekly-birthday-shipping',
   'weekly-holiday-shipping',

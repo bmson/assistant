@@ -811,7 +811,10 @@ export function configuredOwnerPhoneRecipientFingerprint(recipientE164: string):
 
 /** The vehicle signal writer and weekly reader qualify together in the local preview. */
 export function vehicleServicePreviewEnabled(
-  config: Pick<Config, 'PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED'>,
+  config: Pick<Config, 'PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED'> = {
+    PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED:
+      process.env.PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED === 'true',
+  },
 ) {
   return (
     config.PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED &&

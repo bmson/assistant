@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { dismissPulseCard, pulseCardRating } from '@assistant/application/chat';
+import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import {
   proactivePublishingCostsView,
   savedPulseDeliveriesView,
 } from '@assistant/application/tasks';
-import { loadConfig } from '@assistant/config';
+import { loadConfig, resetConfigForTest } from '@assistant/config';
 import { executeTask, runDueSchedules } from '@assistant/core';
 import {
   agents,
@@ -22,9 +24,12 @@ import {
 import {
   createFirestoreExecutionPersistence,
   decodeRecord,
+  FirestoreApplicationChatPersistence,
+  FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
   firestoreBriefingCostPublications,
   firestoreBriefingPublicationEvidence,
+  firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
 } from '@assistant/firestore';
 import {
@@ -86,6 +91,8 @@ describe('D9 vehicle-service Sunday review', () => {
         };
         try {
           if (store) {
+            vi.stubEnv('PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED', 'true');
+            resetConfigForTest();
             await store.doc('agents', agentId).set(owner);
             await ensureWeeklyReviewSchedule(store, agentId, new Date(+firstSunday - 60_000));
           } else {
@@ -256,17 +263,18 @@ describe('D9 vehicle-service Sunday review', () => {
             if (!ingest) throw new Error('Missing vehicle source');
             await firestore.doc('emailIngest', ingest.id).delete();
             await admit('AMBIGUOUS', 1, [currentLink, oldLink], 23);
-            const eligible = new Set<string>();
+            const sources = new Map<string, string>();
+            const admitCycle = async (cycle: string, revision: number, day: number) => {
+              const key = `vehicle-service:${createHash('sha256')
+                .update(JSON.stringify([agentId, from, vehicleReplay.vehicleRef, cycle]))
+                .digest('hex')}`;
+              sources.set(key, await admit(cycle, revision, [currentLink], day));
+            };
             for (let index = 0; index < (failSurplus ? 8 : 9); index++) {
-              const cycle = `SERVICE-${index}`;
-              await admit(cycle, 1, [currentLink], 24);
-              eligible.add(
-                `vehicle-service:${createHash('sha256')
-                  .update(JSON.stringify([agentId, from, vehicleReplay.vehicleRef, cycle]))
-                  .digest('hex')}`,
-              );
+              await admitCycle(`SERVICE-${index}`, 1, 24);
             }
-            await admit('SERVICE-0', 2, [currentLink], 25);
+            await admitCycle('SERVICE-0', 2, 25);
+            const eligible = new Set(sources.keys());
             const secondSunday = () => run(new Date('2026-12-28T02:00:00Z'));
             const attempts: string[][] = [];
             const failEighthRead = async () => {
@@ -356,8 +364,136 @@ describe('D9 vehicle-service Sunday review', () => {
 
             const [receipt] = receipts;
             if (!receipt) throw new Error('Missing saved service receipt');
+            const cardId = receipt.get('momentKey') as string;
+            const otherId = keys.find((key) => key !== cardId);
+            const channel = sources.get(cardId);
+            if (!otherId || !channel) throw new Error('Missing vehicle feedback source');
+            expect(cards.every(({ data }) => data?.pulseRatingAvailable === true)).toBe(true);
+            const chat = new FirestoreApplicationChatPersistence(firestore, agentId);
+            const rating = new FirestorePulseCardRatingRepository(firestore);
+            const target = { conversationId: original.conversationId as string, messageId, cardId };
+            const sibling = { ...target, cardId: otherId };
+            const activity = async () => {
+              const rows = await pulseCardRatingsView(
+                firestorePulseCardRatings(firestore),
+                agentId,
+                new Date(+clock + 1),
+              );
+              if (!rows) throw new Error('Missing vehicle feedback report');
+              return rows.find(({ label }) => label === 'Vehicle maintenance');
+            };
+            const summary = { label: 'Vehicle maintenance', eligible: 7, rated: 0, useful: 0 };
+            expect(await activity()).toEqual(summary);
+            const useful = {
+              verdict: 'useful',
+              expectedRevision: 0,
+              operationId: randomUUID(),
+            } as const;
+            const vote = await pulseCardRating(chat, rating, target, useful);
+            expect(vote).toMatchObject({ receipt: { verdict: 'useful', revision: 1 } });
+            expect(await pulseCardRating(chat, rating, target, useful)).toEqual(vote);
+            expect(await activity()).toEqual({ ...summary, rated: 1, useful: 1 });
+            const changed = {
+              verdict: 'not_useful',
+              reason: 'already_knew',
+              expectedRevision: 1,
+              operationId: randomUUID(),
+            } as const;
+            const revised = await pulseCardRating(chat, rating, target, changed);
+            expect(revised).toMatchObject({
+              receipt: { verdict: 'not_useful', revision: 2 },
+              feedback: { reason: changed.reason, operationId: changed.operationId },
+            });
+            expect(await pulseCardRating(chat, rating, target, changed)).toEqual(revised);
+            expect(await activity()).toEqual({ ...summary, rated: 1 });
+            const operationId = randomUUID();
+            const dismissal = await dismissPulseCard(chat, rating, target, operationId);
+            expect(dismissal).toMatchObject({ operationId });
+            expect(await dismissPulseCard(chat, rating, target, operationId)).toEqual(dismissal);
+            const reopened = new FirestorePulseCardRatingRepository(firestore);
+            expect(await pulseCardRating(chat, reopened, target)).toEqual({
+              ...revised,
+              dismissal,
+            });
+            const unrated = { conflict: false, receipt: { verdict: null, revision: 0 } };
+            expect(await pulseCardRating(chat, reopened, sibling)).toEqual(unrated);
+            const rated = { ...summary, rated: 1, dismissed: 1 };
+            expect(await activity()).toEqual(rated);
+            expect((await message.ref.get()).get('parts')).toEqual(parts);
+            const binding = firestore.doc('pulseCardRatings', messageId);
+            const saved = (await binding.get()).get('cards');
+            expect(saved).toHaveLength(7);
+            for (const row of saved) expect(row.weeklyVehicleProof).toMatch(/^[a-f0-9]{64}$/);
+            for (const secret of [currentLink, from, channel, 'IONIQ', 'SYN-VEHICLE'])
+              expect(JSON.stringify(saved)).not.toContain(secret);
+
+            try {
+              await binding.update({
+                cards: saved.map((row: { cardId: string }) =>
+                  row.cardId === cardId ? { ...row, weeklyVehicleProof: '0'.repeat(64) } : row,
+                ),
+              });
+              expect(await pulseCardRating(chat, reopened, target)).toBeNull();
+              expect(await pulseCardRating(chat, reopened, sibling)).toEqual(unrated);
+              expect(await activity()).toEqual({ ...summary, eligible: 6 });
+            } finally {
+              await binding.update({ cards: saved });
+            }
+            const expectDenied = async () => {
+              expect(await pulseCardRating(chat, reopened, target)).toBeNull();
+              expect(
+                await pulseCardRating(chat, reopened, target, {
+                  ...useful,
+                  expectedRevision: 2,
+                  operationId: randomUUID(),
+                }),
+              ).toBeNull();
+              expect(await dismissPulseCard(chat, reopened, target, randomUUID())).toBeNull();
+              expect((await binding.get()).get('cards')).toEqual(saved);
+            };
+            vi.stubEnv('PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED', 'false');
+            resetConfigForTest();
+            try {
+              await expectDenied();
+              expect(await activity()).toBeUndefined();
+            } finally {
+              vi.stubEnv('PROACTIVE_VEHICLE_SERVICE_PREVIEW_ENABLED', 'true');
+              resetConfigForTest();
+            }
+            const email = await persistence.emailSync?.ingestRecord(channel);
+            if (!email) throw new Error('Missing active vehicle email');
+            const emailRef = firestore.doc('emailIngest', email.id);
+            const source = (await emailRef.get()).data();
+            if (!source) throw new Error('Missing saved vehicle email');
+            try {
+              await emailRef.delete();
+              await expectDenied();
+              expect(await pulseCardRating(chat, reopened, sibling)).toEqual(unrated);
+              expect(await activity()).toEqual({ ...summary, eligible: 6 });
+            } finally {
+              await emailRef.set(source);
+            }
+            try {
+              await message.ref.update({
+                parts: parts.map((part) =>
+                  part.data?.id === cardId
+                    ? {
+                        ...part,
+                        data: {
+                          ...part.data,
+                          link: { label: 'Book dealer service', url: oldLink },
+                        },
+                      }
+                    : part,
+                ),
+              });
+              await expectDenied();
+            } finally {
+              await message.ref.set(original);
+            }
             try {
               await receipt.ref.update({ messageId: randomUUID() });
+              await expectDenied();
               expect(await counts()).toBeNull();
               await receipt.ref.delete();
               expect(await counts()).toBeNull();
@@ -370,7 +506,11 @@ describe('D9 vehicle-service Sunday review', () => {
             try {
               await copy.create({ ...original, id: copyId });
               expect(await counts()).toBeNull();
+              expect(
+                await pulseCardRating(chat, reopened, { ...target, messageId: copyId }),
+              ).toBeNull();
               await message.ref.update({ hiddenAt: clock });
+              await expectDenied();
               expect(await counts()).toBeNull();
             } finally {
               await copy.delete();
@@ -406,6 +546,11 @@ describe('D9 vehicle-service Sunday review', () => {
               await message.ref.set(original);
             }
             expect(await counts()).toEqual(expected);
+            expect(await activity()).toEqual(rated);
+            expect(await pulseCardRating(chat, reopened, target)).toEqual({
+              ...revised,
+              dismissal,
+            });
             expect(notices).not.toHaveBeenCalled();
             return;
           }
@@ -556,6 +701,7 @@ describe('D9 vehicle-service Sunday review', () => {
                     ? 'The dealer reported that the service appointment was missed.'
                     : 'A dealer reminder says this service is due.',
                 link: { label: 'Book dealer service', url: currentLink },
+                ...(store ? { pulseRatingAvailable: true } : {}),
               },
             },
           ]);
@@ -748,7 +894,11 @@ describe('D9 vehicle-service Sunday review', () => {
             expect(sample.findings).toEqual([]);
           }
         } finally {
-          if (store) await disposeStore(store);
+          if (store) {
+            vi.unstubAllEnvs();
+            resetConfigForTest();
+            await disposeStore(store);
+          }
           if (sql) await sql.close();
         }
       },
