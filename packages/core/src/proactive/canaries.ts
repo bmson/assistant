@@ -2,6 +2,7 @@ import { type Config, isModuleEnabled } from '@assistant/config';
 import { googleCalendarOAuthConfig } from '@assistant/config/google-calendar';
 import {
   GOOGLE_CALENDAR_READ_SCOPE,
+  GOOGLE_CALENDAR_RECONNECT_NOTICE,
   PROACTIVE_SMS_DAILY_LIMIT,
   type ProactiveCanaryRepository,
   PULSE_INTERVAL_MS,
@@ -180,8 +181,7 @@ export async function assessProactiveCanaries(
 
 export type ProactiveCanaries = Awaited<ReturnType<typeof assessProactiveCanaries>>;
 
-export const GOOGLE_CALENDAR_RECONNECT_NOTICE =
-  'Google Calendar access expired. Reconnect in Google Calendar settings.';
+export { GOOGLE_CALENDAR_RECONNECT_NOTICE };
 
 export function proactiveCanaryProblems(canaries: ProactiveCanaries) {
   const names = {

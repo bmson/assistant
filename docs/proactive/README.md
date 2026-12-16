@@ -205,7 +205,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar](g4-household-consent.md) and [Mail](g4-household-mail.md) consent |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | Weekly audit and ranked miss stages. Authorized operating week remains open  |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Local vehicle cards support usefulness votes and dismissal.            |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Activity verifies saved Calendar reconnect notices on Firestore.      |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
 
 The A11 and B9 mail health reports count arrivals and extractions through the observation time. An eligible message older than six hours still counts as pending if its extraction finished later. A recent completion of an older arrival counts toward the 24-hour extraction total. These rolling counts alone cannot establish daily coverage.
@@ -217,6 +217,8 @@ When Morning verifies two accepted Calendar commitments overlap, it can save an 
 When ranked Pulse saves a card, Activity shows why the other ranked candidates waited. A Calendar move uses the closer known upcoming time from its previous and replacement slots when ranking competing updates.
 
 Activity shows candidate counts for scheduled Morning Stack briefings separately from Pulse. It records which kinds were considered, which hit the briefing limit and which fell below the ranking threshold. Saved briefings retain these counts for retries.
+
+H3 counts one visible Calendar reconnect notice per affected connection in the last 24 hours. Firestore verifies the original message in the owner’s Notifications chat, its channel pointer and the scheduled health check that saved it. Copies and hidden messages do not count. The notice establishes Chat delivery only. Publishing cost stays unknown. Local vehicle cards also support usefulness votes and dismissal.
 
 H3 separates prior receipts from changes in eligibility at publication. Each previously reported occurrence counts once across repeated checks of due commitments, shipments, bills, school deadlines, gift ideas, thank-yous, advance shipping, conflicts and Calendar changes.
 

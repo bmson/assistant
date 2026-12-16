@@ -1,8 +1,10 @@
 import {
+  ASSISTANT_HEALTH_MONITOR_SCHEDULE,
   type CommitmentClosureCostPublication,
   commitmentClosedKind,
   curiosityMessageId,
   curiosityPublication,
+  GOOGLE_CALENDAR_RECONNECT_NOTICE,
   hasCalendarConflictNotice,
   hasEveningCommitmentCheck,
   hasPulseNoticeCard,
@@ -16,6 +18,7 @@ import {
   isTextOnlyProactiveNotice,
   isWeeklyLogisticsKind,
   matchesCommitmentClosedReceipt,
+  momentReceiptId,
   publishedPulseNoticeId,
   pulseDeliveryReadLimit,
   pulseDeliveryWindowStart,
@@ -88,6 +91,8 @@ async function savedBriefingCandidates(
     throw new Error('Shipment notice read exceeded its bound');
 
   const keysByChat = new Map<string, Set<string>>();
+  const calendarReconnect: ReconnectCandidate[] = [];
+  const reconnectPrefix = `calendar-reconnect:${agentId}:`;
   const ranked: { message: Records['messages']; stack: RankedMorningStack }[] = [];
   const schoolBreaks: { message: Records['messages']; gapKeys: string[] }[] = [];
   const schoolPublications: {
@@ -118,6 +123,27 @@ async function savedBriefingCandidates(
         schoolPublications.push({ message: row, cards });
     }
     if (scope !== 'all') continue;
+    if (
+      row.hiddenAt === null &&
+      typeof row.channelMessageId === 'string' &&
+      row.channelMessageId.startsWith(reconnectPrefix) &&
+      /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/iu.test(
+        row.channelMessageId.slice(reconnectPrefix.length),
+      ) &&
+      typeof row.taskId === 'string' &&
+      row.taskId &&
+      row.taskId.length <= 128 &&
+      Array.isArray(row.parts) &&
+      row.parts.length === 1 &&
+      row.parts[0]?.type === 'text' &&
+      row.parts[0].text === GOOGLE_CALENDAR_RECONNECT_NOTICE
+    )
+      calendarReconnect.push({
+        id: row.id,
+        conversationId: row.conversationId,
+        channelMessageId: row.channelMessageId,
+        taskId: row.taskId,
+      });
     const keys = shipmentNoticeKeys(row.parts);
     if (keys.length) {
       const chatKeys = keysByChat.get(row.conversationId) ?? new Set<string>();
@@ -152,6 +178,7 @@ async function savedBriefingCandidates(
   if (keys.size > pulseDeliveryReadLimit)
     throw new Error('Shipment delivery read exceeded its bound');
   return {
+    calendarReconnect,
     shipments: keys,
     ranked: ranked.filter(({ message }) => owned.has(message.conversationId)),
     gaps: schoolBreaks
@@ -166,6 +193,138 @@ async function savedBriefingCandidates(
 }
 
 type BriefingCandidates = Awaited<ReturnType<typeof savedBriefingCandidates>>;
+
+type ReconnectCandidate = {
+  id: string;
+  conversationId: string;
+  channelMessageId: string;
+  taskId: string;
+};
+
+function isHealthOccurrence(task: Records['tasks'], agentId: string, taskId: string) {
+  const trigger = task.trigger as {
+    source?: unknown;
+    externalEventId?: unknown;
+    agentId?: unknown;
+    payload?: Record<string, unknown>;
+  } | null;
+  const payload = trigger?.payload;
+  const occurrence = task.externalEventId;
+  const { name, taskTemplate } = ASSISTANT_HEALTH_MONITOR_SCHEDULE;
+  if (
+    task.id !== taskId ||
+    task.agentId !== agentId ||
+    task.type !== 'scheduled' ||
+    task.trust !== 'assistant' ||
+    task.parentTaskId ||
+    task.conversationId ||
+    trigger?.source !== 'schedule' ||
+    trigger.agentId !== agentId ||
+    payload?.schedule !== name ||
+    payload.job !== taskTemplate.job ||
+    typeof payload.scheduleId !== 'string' ||
+    !payload.scheduleId ||
+    payload.scheduleId.length > 128 ||
+    typeof occurrence !== 'string' ||
+    trigger.externalEventId !== occurrence ||
+    payload.occurrenceId !== occurrence
+  )
+    return false;
+  const prefix = `schedule:${payload.scheduleId}:`;
+  const due = new Date(occurrence.slice(prefix.length));
+  return Number.isFinite(+due) && occurrence === prefix + due.toISOString();
+}
+
+// The health job uses an idempotent Notifications append, without a Pulse moment.
+// Resolve each channel pointer once, even if the bounded scan also found copies.
+async function savedCalendarReconnectClaims(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  candidates: ReconnectCandidate[],
+) {
+  if (!candidates.length) return [];
+  const marker = await tx.get(store.doc('notificationConversations', agentId));
+  const conversationId = marker.get('conversationId');
+  if (
+    marker.get('agentId') !== agentId ||
+    typeof conversationId !== 'string' ||
+    !conversationId ||
+    conversationId.length > 128
+  )
+    return [];
+  const notices = candidates.filter((row) => row.conversationId === conversationId);
+  if (!notices.length) return [];
+  const conversation = await tx.get(store.doc('conversations', conversationId));
+  if (
+    conversation.get('id') !== conversationId ||
+    conversation.get('agentId') !== agentId ||
+    conversation.get('channel') !== 'chat' ||
+    conversation.get('title') !== 'Notifications' ||
+    conversation.get('isPrimary') !== false
+  )
+    return [];
+
+  const channels = new Set(notices.map((row) => row.channelMessageId));
+  // Budget the marker and chat, then at most one pointer, text and task per connection.
+  if (2 + 3 * channels.size > pulseDeliveryReadLimit)
+    throw new Error('Calendar reconnect delivery read exceeded its bound');
+  const pointers = await tx.getAll(
+    ...Array.from(channels, (key) => store.doc('messageChannelIds', key)),
+    { fieldMask: ['conversationId', 'messageId'] },
+  );
+  const byChannel = new Map(pointers.map((pointer) => [pointer.id, pointer]));
+  const originals = notices.filter(({ channelMessageId, id }) => {
+    const pointer = byChannel.get(documentKey(channelMessageId));
+    return pointer?.get('conversationId') === conversationId && pointer.get('messageId') === id;
+  });
+  if (!originals.length) return [];
+  // Do not add full message text to the shared scan or fetch unrelated task payloads.
+  const taskIds = new Set(originals.map((row) => row.taskId));
+  const [messages, tasks] = await Promise.all([
+    tx.getAll(...originals.map(({ id }) => store.doc('messages', id)), { fieldMask: ['text'] }),
+    tx.getAll(...Array.from(taskIds, (id) => store.doc('tasks', id)), {
+      fieldMask: [
+        'id',
+        'agentId',
+        'type',
+        'trust',
+        'parentTaskId',
+        'conversationId',
+        'externalEventId',
+        'trigger.source',
+        'trigger.agentId',
+        'trigger.externalEventId',
+        'trigger.payload.job',
+        'trigger.payload.schedule',
+        'trigger.payload.scheduleId',
+        'trigger.payload.occurrenceId',
+      ],
+    }),
+  ]);
+  const verified = new Set(
+    messages
+      .filter((row) => row.get('text') === GOOGLE_CALENDAR_RECONNECT_NOTICE)
+      .map((row) => row.id),
+  );
+  const byTask = new Map(tasks.map((row) => [row.id, row]));
+  return originals.flatMap(({ channelMessageId, taskId, id }) => {
+    const task = byTask.get(documentKey(taskId))?.data();
+    if (
+      !verified.has(documentKey(id)) ||
+      !task ||
+      !isHealthOccurrence(decodeRecord<Records['tasks']>(task), agentId, taskId)
+    )
+      return [];
+    return [
+      {
+        kind: 'calendar-reconnect',
+        momentKey: momentReceiptId(agentId, channelMessageId),
+        hasSavedNotice: true,
+      },
+    ];
+  });
+}
 
 async function savedRankedClaims(
   tx: Transaction,
@@ -631,6 +790,8 @@ export function firestoreSavedPulseDeliveryClaims(
             }
 
             const { momentKey, kind } = moment;
+            // Only the health job's channel pointer can prove a reconnect notice.
+            if (kind === 'calendar-reconnect') return null;
             // Imported PostgreSQL receipts use UUIDs. Grounded Morning bills
             // use encoded IDs and have their own briefing publication checks.
             const ordinary =
@@ -762,12 +923,14 @@ export function firestoreSavedPulseDeliveryClaims(
             }
           }
         }
-        const [closure, curiosity] = await Promise.all([
+        const [closure, curiosity, calendarReconnect] = await Promise.all([
           readCommitmentClosureEvidence(tx, store, agentId, start, asOf),
           firestoreCuriosityPublications(tx, store, agentId, start, asOf),
+          savedCalendarReconnectClaims(tx, store, agentId, candidates.calendarReconnect),
         ]);
         return distinctDueCommitmentClaims([
-          ...claims,
+          ...claims.filter((claim) => claim !== null),
+          ...calendarReconnect,
           ...closure.map(({ claim }) => claim),
           ...rankedClaims.filter(({ momentKey }) => !reported.has(momentKey)),
           ...schoolClaims,
