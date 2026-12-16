@@ -327,12 +327,14 @@ async function sendPushOutboxLeg(
     return { status: 'skipped', reason: 'leave-trip-expired' };
   if (answerReady && expiresAt !== undefined && +now >= expiresAt)
     return { status: 'skipped', reason: 'answer-ready-expired' };
+  let avoidProviderStorage = false;
   if (answerReady) {
     if (!deps.admitAnswerReady)
       return { status: 'skipped', reason: 'answer-ready-policy-unavailable' };
     const decision = await deps.admitAnswerReady(row.deliveryKey, now);
     if (!decision.deliver)
       return { status: 'skipped', reason: decision.reason ?? 'answer-ready-held' };
+    avoidProviderStorage = decision.avoidProviderStorage === true;
   }
   const omitSnooze =
     alert.category === SNOOZABLE_COMMITMENT_CATEGORY &&
@@ -360,6 +362,7 @@ async function sendPushOutboxLeg(
       );
       if (!decision.deliver)
         return { status: 'skipped', reason: decision.reason ?? 'sleep-window' };
+      avoidProviderStorage ||= decision.avoidProviderStorage === true;
     } catch {
       return {
         status: 'failed',
@@ -383,9 +386,9 @@ async function sendPushOutboxLeg(
       body: healthCanary ? HEALTH_CANARY_PUSH_TEXT : watchdog ? WATCHDOG_BODY : alert.body,
       category: privateNotice ? UPDATE_CATEGORY : omitSnooze ? COMMITMENT_CATEGORY : alert.category,
       // The outbox owns retries so each attempt uses a fresh policy decision.
-      // A timing-only conflict is useful now. Do not store it at APNs,
-      // and do not disclose the appointment time in its expiry header.
-      ...(privateNotice || conflictCutoff !== undefined
+      // A stored alert could reach a sleeping owner without another admission.
+      // Zero also keeps conflict times out of the provider's expiry header.
+      ...(avoidProviderStorage || privateNotice || conflictCutoff !== undefined
         ? { expiresAt: 0 }
         : expiresAt !== undefined
           ? { expiresAt }

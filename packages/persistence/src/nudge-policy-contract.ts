@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { type NudgePolicyRepository, watchdogOutageNudgeChannel } from './nudge-policy.js';
+import {
+  allowedAmbientDispatch,
+  type NudgePolicyRepository,
+  watchdogOutageNudgeChannel,
+} from './nudge-policy.js';
 
 export interface NudgePolicyFixture {
   agentId: string;
@@ -137,6 +141,69 @@ export function nudgePolicyContract(
       ).toEqual({ deliver: false, reason: 'sleep-window' });
       await f.setPrefs({ windDownEnabled: true });
       expect(await evaluate('21:45')).toEqual({ deliver: true });
+    });
+
+    it('prevents provider storage only for allowed ambient dispatches with a live sleep window', async () => {
+      const owner = { id: f.agentId, timezone: 'America/Los_Angeles' };
+      // 21:59:59 and 22:00:00 in the owner's zone.
+      const before = new Date('2026-08-26T04:59:59Z');
+      const bedtime = new Date('2026-08-26T05:00:00Z');
+      const answer = (now: Date) =>
+        f.repository.evaluate(owner, { urgency: 'ambient', channel: 'answer-ready:bedtime', now });
+      const outbox = (now: Date) =>
+        f.repository.evaluate(owner, { urgency: 'ambient', sleepWindowOnly: true, now });
+      const prefs = { sleepStartMin: 22 * 60, sleepEndMin: 7 * 60 };
+      const protectedSend = { deliver: true, avoidProviderStorage: true };
+      await f.setPrefs(prefs);
+      expect(await answer(before)).toEqual(protectedSend);
+      expect(await answer(before)).toEqual(protectedSend);
+      expect(await outbox(before)).toEqual(protectedSend);
+      const held = { deliver: false, reason: 'sleep-window' };
+      expect(await answer(bedtime)).toEqual(held);
+      expect(await outbox(bedtime)).toEqual(held);
+      await f.setPrefs({ ...prefs, windDownEnabled: true });
+      expect(await answer(before)).toEqual(held);
+      expect(await outbox(before)).toEqual(held);
+      await f.setPrefs({ ...prefs, ambientDailyCap: 0 });
+      expect(await answer(before)).toEqual({ deliver: false, reason: 'daily-cap' });
+      await f.setPrefs({ quietStartMin: 22 * 60, quietEndMin: 7 * 60 });
+      expect(await answer(before)).toEqual({ deliver: true });
+      expect(await outbox(before)).toEqual({ deliver: true });
+      await f.setPrefs(null);
+      expect(await answer(bedtime)).toEqual({ deliver: true });
+      expect(await outbox(bedtime)).toEqual({ deliver: true });
+      expect(await f.pings()).toHaveLength(1);
+    });
+
+    it('leaves ordinary admission and interrupt delivery unchanged under sleep protection', async () => {
+      await f.setPrefs({ sleepStartMin: 22 * 60, sleepEndMin: 7 * 60 });
+      expect(await f.repository.evaluate(utcOwner(), { urgency: 'ambient', now: MIDDAY })).toEqual({
+        deliver: true,
+      });
+      expect(
+        await f.repository.evaluate(utcOwner(), {
+          urgency: 'interrupt',
+          channel: 'answer-ready:urgent',
+          now: LATE_NIGHT,
+        }),
+      ).toEqual({ deliver: true });
+    });
+
+    it('requires complete, valid overnight minutes for provider storage protection', () => {
+      for (const prefs of [
+        { sleepStartMin: 1320 },
+        { sleepStartMin: 420, sleepEndMin: 1320 },
+        { sleepStartMin: 420, sleepEndMin: 420 },
+        { sleepStartMin: 1440, sleepEndMin: 420 },
+        { sleepStartMin: 1320, sleepEndMin: -1 },
+        { sleepStartMin: 1320.5, sleepEndMin: 420 },
+      ]) {
+        expect(allowedAmbientDispatch(prefs)).toEqual({ deliver: true });
+      }
+      expect(allowedAmbientDispatch({ sleepStartMin: 1439, sleepEndMin: 0 })).toEqual({
+        deliver: true,
+        avoidProviderStorage: true,
+      });
     });
 
     it('rechecks the sleep window on an existing reservation and before an outbox send', async () => {

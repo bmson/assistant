@@ -105,6 +105,22 @@ describe('ApnsClient', () => {
     expect(fake.requests[0]?.headers['apns-expiration']).toBe(String(Math.floor(expiresAt / 1000)));
   });
 
+  it('sends explicit zero expiration as an APNs header without changing the payload', async () => {
+    const { client, fake } = makeClient({ status: 200 });
+    const alert = {
+      token: 'a'.repeat(64),
+      environment: 'production' as const,
+      title: 'Assistant',
+      body: 'Your reply is ready.',
+    };
+    await client.send(alert);
+    await client.send({ ...alert, expiresAt: 0 });
+    const [ordinary, immediate] = fake.requests;
+    expect(ordinary?.headers).not.toHaveProperty('apns-expiration');
+    expect(immediate?.headers['apns-expiration']).toBe('0');
+    expect(immediate?.payload).toBe(ordinary?.payload);
+  });
+
   it('stands down until every setting is present', () => {
     expect(new ApnsClient('', '', '', '').configured()).toBe(false);
     expect(new ApnsClient('k', 't', 'p', '').configured()).toBe(false);
