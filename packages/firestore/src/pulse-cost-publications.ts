@@ -1,4 +1,5 @@
 import {
+  hasCalendarConflictNotice,
   hasLeaveByNoModelDispatchWitness,
   hasRenewalDigestNotice,
   isPulseRatingCard,
@@ -174,6 +175,12 @@ export async function firestorePulseCostPublications(
               recovery: recoveryCostPublication(agentId, moment, message),
               recoveryMessage: message,
             };
+          // Direct conflicts predate rating controls. Match Activity's delivery
+          // evidence without treating the notice as a vote or a priced task.
+          if (message && moment.kind === 'conflict-proposal')
+            return hasCalendarConflictNotice(message.parts, moment.momentKey)
+              ? { message, moment, renewal }
+              : null;
           if (
             !message ||
             (renewal
