@@ -93,6 +93,8 @@ export interface ProactiveCostPublication {
   cardKeys: string[];
   /** Occurrence keys verified against this Morning publication. Only an independent delivery claim can add a card to the cost denominator. */
   verifiedMorningKeys?: string[];
+  /** Separate saved notices verified against the same scheduled school care job. */
+  verifiedSchoolLeadDays?: readonly (14 | 3)[];
   /** Suggestion keys independently bound to this publication, never inferred from alert IDs. */
   verifiedMorningProposals?: string[];
   /** A single verified scheduled Pulse winner. Still requires its own saved delivery claim. */
@@ -527,11 +529,23 @@ export function savedScheduledPublicationClaims(
   publications: readonly ProactivePublishingCostEvidence[],
 ): PulseDeliveryClaim[] {
   return [
-    ...publications.flatMap(({ kind, publicationKey, canonicalPublication }) =>
-      canonicalPublication && kind !== 'generated-email-card'
-        ? [{ kind, momentKey: publicationKey, hasSavedNotice: true }]
-        : [],
-    ),
+    ...publications.flatMap<PulseDeliveryClaim>((publication) => {
+      const { kind, publicationKey, canonicalPublication } = publication;
+      if (!canonicalPublication || kind === 'generated-email-card') return [];
+      if (kind === 'school-care-lead') {
+        // A single task can publish both lead times. Count a saved notice
+        // once per lead time, independently of the number of cards inside.
+        const days = publication.verifiedSchoolLeadDays ?? [];
+        if (new Set(days).size !== days.length || days.some((day) => day !== 14 && day !== 3))
+          return [];
+        return days.map((day) => ({
+          kind,
+          momentKey: `${publicationKey}:${day}`,
+          hasSavedNotice: true,
+        }));
+      }
+      return [{ kind, momentKey: publicationKey, hasSavedNotice: true }];
+    }),
     ...savedScheduledCardClaims(publications),
   ];
 }

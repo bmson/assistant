@@ -101,6 +101,7 @@ async function schoolCareCosts(
         publicationKey: `school-care-lead:${first.occurrenceId}`,
         messageId: first.messageId,
         taskId: first.taskId,
+        verifiedSchoolLeadDays: group.map(({ leadDays }) => leadDays),
         cardKeys,
         canonicalPublication: true,
         noModelDispatch: true,

@@ -568,6 +568,36 @@ it('counts only uniquely linked scheduled cards whose complete publisher made no
     expect(proactivePublishingCostsView([], rows).sharedWithoutDispatch).toEqual([]);
 });
 
+it('counts the two school care notices separately while pricing their one shared job once', async () => {
+  const lead: BriefingCostPublication = {
+    ...publication,
+    kind: 'school-care-lead',
+    publicationKey: 'school-care-lead:schedule:school:2026-11-09T16:00:00.000Z',
+    cardKeys: [`break-coverage:${'a'.repeat(64)}`, `school-closure:${'b'.repeat(64)}`],
+    noModelDispatch: true,
+  };
+  const both = { ...lead, verifiedSchoolLeadDays: [14, 3] as const };
+  const claims = savedScheduledPublicationClaims([both, both]);
+  const deliveries = await savedPulseDeliveriesView(async () => [], 'owner', new Date(), claims);
+  expect(deliveries).toEqual({
+    delivered: 2,
+    recordOnly: 0,
+    byKind: [{ label: 'School care briefings', delivered: 2, recordOnly: 0 }],
+  });
+  expect(proactivePublishingCostsView([], [both, both])).toMatchObject({
+    schoolCareLeads: { saved: 1, known: 1, provenZero: 1 },
+    byKind: [],
+  });
+  expect(savedScheduledPublicationClaims([lead])).toEqual([]);
+  expect(savedScheduledPublicationClaims([{ ...both, canonicalPublication: false }])).toEqual([]);
+  expect(savedScheduledPublicationClaims([{ ...both, verifiedSchoolLeadDays: [3, 3] }])).toEqual(
+    [],
+  );
+  expect(savedScheduledPublicationClaims([{ ...both, costEvidenceUnavailable: true }])).toEqual(
+    claims.slice(0, 2),
+  );
+});
+
 it('counts one school care task and requires independent delivery and uncontradicted cost evidence', () => {
   const gap = {
     kind: 'break-coverage',
