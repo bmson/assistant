@@ -26,9 +26,9 @@ import type {
 } from '@assistant/persistence';
 import {
   commitmentClosedKind,
+  curiosityPublicationKind,
   isPingSuppression,
   isPulseCardVerdict,
-  isPulseRatingKind,
   pulseRatingKinds,
   scheduledRatingKinds,
 } from '@assistant/persistence';
@@ -282,23 +282,23 @@ export async function pulseCardRatingsView(
       limit: PULSE_DELIVERY_READ_LIMIT + 1,
     });
     if (rows.length > PULSE_DELIVERY_READ_LIMIT) return null;
-    const counts = new Map(
-      [...new Set([...pulseRatingKinds, ...scheduledRatingKinds, commitmentClosedKind])].map(
-        (kind) => [kind, { eligible: 0, rated: 0, useful: 0 }],
-      ),
+    const counts = new Map<string, { eligible: number; rated: number; useful: number }>(
+      [
+        ...new Set([
+          ...pulseRatingKinds,
+          ...scheduledRatingKinds,
+          commitmentClosedKind,
+          curiosityPublicationKind,
+        ]),
+      ].map((kind) => [kind, { eligible: 0, rated: 0, useful: 0 }]),
     );
     const dismissals = new Map<string, number | null>();
     for (const row of rows) {
       if (row.dismissed === null) dismissals.set(row.kind, null);
       else if (row.dismissed && dismissals.get(row.kind) !== null)
         dismissals.set(row.kind, (dismissals.get(row.kind) ?? 0) + 1);
-      if (
-        (!isPulseRatingKind(row.kind) &&
-          !scheduledRatingKinds.has(row.kind) &&
-          row.kind !== commitmentClosedKind) ||
-        (row.verdict !== null && !isPulseCardVerdict(row.verdict))
-      )
-        return null;
+      if (row.verdict !== null && !isPulseCardVerdict(row.verdict)) return null;
+      // The map is the complete list of kinds supported by this report.
       const bucket = counts.get(row.kind);
       if (!bucket) return null;
       bucket.eligible++;

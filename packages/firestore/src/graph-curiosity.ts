@@ -22,6 +22,7 @@ import {
   pushDeviceKey,
 } from '@assistant/persistence';
 import type { QueryDocumentSnapshot } from '@google-cloud/firestore';
+import { curiosityRating } from './curiosity-rating.js';
 import { decodeMemoryRecord } from './memory-record.js';
 import { FirestoreOwnerNoticeRepository } from './owner-notices.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
@@ -340,7 +341,7 @@ export class FirestoreGraphCuriosityRepository implements GraphCuriosityReposito
         updatedAt: input.now,
       };
       tx.create(this.store.doc('suggestions', id), encodeRecord(row));
-      notices.appendNoticeInTransaction(tx, destination, {
+      const posted = notices.appendNoticeInTransaction(tx, destination, {
         id: messageId,
         text: input.question,
         taskId: input.taskId,
@@ -349,6 +350,10 @@ export class FirestoreGraphCuriosityRepository implements GraphCuriosityReposito
         ],
         now: input.now,
       });
+      tx.create(
+        this.store.doc('pulseCardRatings', messageId),
+        encodeRecord(curiosityRating(row, posted, input.observationFence)),
+      );
       return {
         status: 'posted',
         conversationId: destination.row.id,
