@@ -3,19 +3,28 @@ import {
   type LeaveTripPlan,
   type LeaveTripRepository,
   leaveTripCalendarCurrent,
+  leaveTripMomentKey,
   leaveTripPlaces,
   leaveTripRecord,
+  matchesLeaveTripPhonePublication,
   matchesLeaveTripPush,
   savedPlaceRecord,
 } from '@assistant/persistence';
-import { and, eq, isNotNull } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { readLockedPostgresHouseholdCalendar } from './google-calendar-connection-repository.js';
 import {
   lockPostgresPrivacyObservationFence,
   postgresPrivacyObservationFence,
 } from './privacy-erasure-repository.js';
-import { leaveTrips, notificationPrefs, savedPlaces } from './schema.js';
+import {
+  conversations,
+  leaveTrips,
+  messages,
+  notificationPrefs,
+  pulseCardRatings,
+  savedPlaces,
+} from './schema.js';
 
 export async function readPostgresLeaveTrip(db: Pick<Db, 'select'>, agentId: string) {
   const [row] = await db.select().from(leaveTrips).where(eq(leaveTrips.agentId, agentId));
@@ -55,13 +64,45 @@ export async function postgresLeaveAlertsEnabled(db: Pick<Db, 'select'>, agentId
 export function createPostgresLeaveTripRepository(db: Db): LeaveTripRepository {
   return {
     alertsEnabled: (agentId) => postgresLeaveAlertsEnabled(db, agentId),
-    deliveryRecord: (agentId, deliveryKey) =>
+    deliveryRecord: (agentId, deliveryKey, target) =>
       db.transaction(async (tx) => {
         await lockPostgresPrivacyObservationFence(tx, agentId);
         const record = await readPostgresLeaveTrip(tx, agentId);
-        return matchesLeaveTripPush(record, deliveryKey) &&
-          (await postgresLeaveAlertsEnabled(tx, agentId)) &&
-          (await postgresLeaveTripAuthority(tx as unknown as Db, agentId, record.plan))
+        if (
+          !matchesLeaveTripPush(record, deliveryKey) ||
+          !(await postgresLeaveAlertsEnabled(tx, agentId)) ||
+          !(await postgresLeaveTripAuthority(tx as unknown as Db, agentId, record.plan))
+        )
+          return null;
+        // PostgreSQL allocates a random message ID. The publication transaction
+        // binds that ID to the occurrence before the owner gives any feedback.
+        const momentKey = leaveTripMomentKey(agentId, record.plan);
+        const [notice] = await tx
+          .select({
+            id: messages.id,
+            conversationId: messages.conversationId,
+            parts: messages.parts,
+          })
+          .from(messages)
+          .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+          .innerJoin(pulseCardRatings, eq(pulseCardRatings.messageId, messages.id))
+          .where(
+            and(
+              eq(pulseCardRatings.agentId, agentId),
+              eq(pulseCardRatings.cardId, momentKey),
+              eq(messages.id, target.messageId),
+              eq(messages.conversationId, target.conversationId),
+              eq(conversations.agentId, agentId),
+              eq(conversations.channel, 'chat'),
+              eq(messages.role, 'assistant'),
+              eq(messages.origin, 'assistant'),
+              isNull(messages.taskId),
+              isNull(messages.hiddenAt),
+            ),
+          );
+        return notice?.id === target.messageId &&
+          notice.conversationId === target.conversationId &&
+          matchesLeaveTripPhonePublication(momentKey, notice.parts, deliveryKey)
           ? record
           : null;
       }),

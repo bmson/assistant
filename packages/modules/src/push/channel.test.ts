@@ -120,6 +120,35 @@ function channel() {
 }
 
 describe('push navigation identity', () => {
+  it('rejects a leave-by notice without an exact ambient saved Chat destination before queueing', async () => {
+    const { deps, send, rows } = channel();
+    const input = {
+      purpose: 'leave-by' as const,
+      urgency: 'ambient' as const,
+      text: 'Time to leave.',
+      deliveryKey: notificationDeliveryKey('leave-by-push', 'synthetic'),
+      conversationId,
+      savedMessageTarget: {
+        kind: 'pulse-review' as const,
+        agentId: 'owner',
+        conversationId,
+        messageId,
+      },
+    };
+    for (const invalid of [
+      { ...input, savedMessageTarget: undefined },
+      { ...input, taskId },
+      { ...input, urgency: 'interrupt' as const },
+    ]) {
+      const result = await notifyOwnerByPush(deps, invalid);
+      expect(result.legs).toEqual([
+        { channel: 'push', status: 'skipped', reason: 'leave-trip-destination-invalid' },
+      ]);
+    }
+    expect(rows.size).toBe(0);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('retains the owner and actual conversation without changing the notification category', async () => {
     const { deps, send } = channel();
     const delivery = await notifyOwnerByPush(deps, {

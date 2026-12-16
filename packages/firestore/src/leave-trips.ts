@@ -6,16 +6,20 @@ import {
   leaveTripActivity,
   leaveTripActivityLimit,
   leaveTripCalendarCurrent,
+  leaveTripMomentKey,
   leaveTripPlaces,
   leaveTripRecord,
+  matchesLeaveTripPhonePublication,
   matchesLeaveTripPush,
   parseGoogleCalendarConnection,
   pulseDeliveryWindowStart,
+  pulseNoticeMessageId,
   readHouseholdCalendarSettings,
   savedPlaceRecord,
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import { privacyErasureGeneration, privacyErasureIsActive } from './privacy-erasure.js';
+import { savedOwnedChatNotice } from './pulse-deliveries.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
 
 export async function readFirestoreLeaveTrip(
@@ -123,7 +127,7 @@ export async function firestoreLeaveAlertsEnabled(
 export function createFirestoreLeaveTripRepository(store: InstallationStore): LeaveTripRepository {
   return {
     alertsEnabled: (agentId) => firestoreLeaveAlertsEnabled(store, agentId),
-    deliveryRecord: (agentId, deliveryKey) =>
+    deliveryRecord: (agentId, deliveryKey, target) =>
       store.db.runTransaction(
         async (tx) => {
           const [owner, erasure] = await tx.getAll(
@@ -133,9 +137,18 @@ export function createFirestoreLeaveTripRepository(store: InstallationStore): Le
           if (owner?.get('id') !== agentId || !erasure) return null;
           privacyErasureGeneration(erasure, agentId);
           const record = await readFirestoreLeaveTrip(store, tx, agentId);
-          return matchesLeaveTripPush(record, deliveryKey) &&
-            (await firestoreLeaveAlertsEnabled(store, agentId, tx)) &&
-            (await firestoreLeaveTripAuthority(store, tx, agentId, record.plan))
+          if (
+            !matchesLeaveTripPush(record, deliveryKey) ||
+            !(await firestoreLeaveAlertsEnabled(store, agentId, tx)) ||
+            !(await firestoreLeaveTripAuthority(store, tx, agentId, record.plan))
+          )
+            return null;
+          const momentKey = leaveTripMomentKey(agentId, record.plan);
+          if (target.messageId !== pulseNoticeMessageId(agentId, momentKey)) return null;
+          const notice = await savedOwnedChatNotice(tx, store, target.messageId, agentId);
+          return notice?.conversationId === target.conversationId &&
+            notice.taskId == null &&
+            matchesLeaveTripPhonePublication(momentKey, notice.parts, deliveryKey)
             ? record
             : null;
         },
