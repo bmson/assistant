@@ -431,8 +431,12 @@ export function registerWatchTools(
       acceptsUntrustedInput: false,
       execute: async (args, ctx) => {
         const repository = watchesFor(ctx);
+        const literal = ctx.ownerIntent?.quotedWatchCancellationName;
+        if (ctx.ownerIntent?.externalText && !literal) {
+          throw new Error('Use a direct owner request to cancel a watch');
+        }
         const explicitName =
-          ctx.ownerIntent && namedWatchCancellation(ctx.ownerIntent.ownerAuthoredText);
+          literal ?? (ctx.ownerIntent && namedWatchCancellation(ctx.ownerIntent.ownerAuthoredText));
         let watchId = args.watchId;
         let matchedName: string | undefined;
         if (args.query || explicitName) {
@@ -450,11 +454,13 @@ export function registerWatchTools(
           const active = rows.filter((row) => row.expiresAt > now);
           const query = normalizeWatchTopic(explicitName);
           const exact = active.filter(
-            (row) => row.id === query || normalizeWatchTopic(row.name) === query,
+            (row) => (!literal && row.id === query) || normalizeWatchTopic(row.name) === query,
           );
-          const matches = exact.length
-            ? exact
-            : active.filter((row) => ` ${normalizeWatchTopic(row.name)} `.includes(` ${query} `));
+          // A quoted name selects that literal, never a longer or similarly named watch.
+          const matches =
+            literal || exact.length
+              ? exact
+              : active.filter((row) => ` ${normalizeWatchTopic(row.name)} `.includes(` ${query} `));
           if (matches.length > 1)
             return {
               cancelled: false,

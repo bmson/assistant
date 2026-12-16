@@ -63,6 +63,7 @@ export interface OwnerIntent {
   sourceActor: 'owner' | 'assistant' | 'third_party' | 'mixed' | 'unknown';
   requestKind: OwnerIntentKind;
   ownerAuthoredText: string;
+  quotedWatchCancellationName?: string;
   clarificationAnswer?: { question: string; text: string; originalRequest: string };
   externalText: string;
   authorizedScopes: OwnerIntentScope[];
@@ -955,6 +956,20 @@ export function extractOwnerIntent(input: {
   }
   const authored = split.authored;
   const scopes = scopesFor(authored);
+  // A quoted name is the target of a direct owner command. Keep the quoted
+  // words separate so they cannot authorize any other action.
+  const literalWatchTarget =
+    !quoteFlag && !hasProvenance && (triggerSource === 'chat' || !input.trigger) && split.external
+      ? namedWatchCancellation(input.text)
+      : null;
+  const quotedWatchCancellationName =
+    literalWatchTarget && literalWatchTarget === split.external.trim() ? literalWatchTarget : null;
+  if (
+    quotedWatchCancellationName &&
+    !explicitlyDisallowsTools(authored) &&
+    !scopes.includes('personal_write')
+  )
+    scopes.push('personal_write');
   const work = parseOwnerWorkRequest(authored);
   const workScope = work?.action === 'cancel' ? 'personal_write' : 'private_read';
   if (work && !explicitlyDisallowsTools(authored) && !scopes.includes(workScope))
@@ -990,6 +1005,7 @@ export function extractOwnerIntent(input: {
     sourceActor,
     requestKind,
     ownerAuthoredText: authored,
+    ...(quotedWatchCancellationName ? { quotedWatchCancellationName } : {}),
     externalText: split.external,
     authorizedScopes: scopes,
     separation: split.external ? 'clear' : 'none',

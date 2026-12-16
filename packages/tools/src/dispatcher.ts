@@ -1758,6 +1758,9 @@ export class ToolDispatcher {
           ? requiredScopes.filter((scope) => scope !== 'private_read' && scope !== 'external_read')
           : requiredScopes;
       const authorizedScopes = new Set(input.ctx.ownerIntent?.authorizedScopes ?? []);
+      // A directly quoted watch target only authorizes cancelling that watch.
+      if (input.ctx.ownerIntent?.quotedWatchCancellationName && input.toolName !== 'watch.cancel')
+        authorizedScopes.delete('personal_write');
       if (savedNewsRead) authorizedScopes.add('external_read');
       // The scope is local to this call, which still takes personal Calendar approval.
       if (bookingReview) authorizedScopes.add('external_send');

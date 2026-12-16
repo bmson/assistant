@@ -7,14 +7,17 @@ import { ToolRegistry } from './registry.js';
 import type { ToolContext } from './types.js';
 
 describe('ToolDispatcher task scope', () => {
-  it('treats a future-watch request as watch creation authority only', async () => {
+  it.each([
+    ['watch.create', 'Tell me if Alex emails me.'],
+    ['watch.cancel', 'Cancel the “create a reminder” watch.'],
+  ] as const)('limits %s authority to the requested watch action', async (action, text) => {
     const watchExecute = vi.fn(async () => ({ status: 'active' }));
     const reminderExecute = vi.fn(async () => ({ created: true }));
     const registry = new ToolRegistry()
       .register(
         {
-          name: 'watch.create',
-          description: 'create watch',
+          name: action,
+          description: 'change watch',
           inputSchema: z.object({}),
           risk: 'autonomous',
           acceptsUntrustedInput: true,
@@ -43,7 +46,7 @@ describe('ToolDispatcher task scope', () => {
       status: 'running',
       leaseToken: 'scope-test-lease',
       lockedUntil: new Date(Date.now() + 60_000),
-      trigger: { source: 'chat', payload: { text: 'Tell me if Alex emails me.' } },
+      trigger: { source: 'chat', payload: { text } },
     } as never;
     const dispatcher = new ToolDispatcher(
       {} as Db,
@@ -71,7 +74,7 @@ describe('ToolDispatcher task scope', () => {
       tainted: true,
       ownerIntent: extractOwnerIntent({
         trust: 'owner',
-        text: 'Tell me if Alex emails me.',
+        text,
       }),
       db: {} as Db,
       now: () => new Date(),
@@ -89,7 +92,7 @@ describe('ToolDispatcher task scope', () => {
         provenance: { plannerVersion: 1, promptVersion: 1, model: 'test' },
       });
 
-    expect(await dispatch('watch.create')).toMatchObject({ kind: 'executed' });
+    expect(await dispatch(action)).toMatchObject({ kind: 'executed' });
     expect(await dispatch('reminders.create')).toMatchObject({ kind: 'rejected' });
     expect(watchExecute).toHaveBeenCalledTimes(1);
     expect(reminderExecute).not.toHaveBeenCalled();
