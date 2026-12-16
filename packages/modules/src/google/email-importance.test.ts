@@ -451,6 +451,7 @@ describe('affirmative Security admission', () => {
     'Security alert A-77: A sign-in to fixture@example.test from Pixel 9 in Berlin.',
     'A suspicious sign-in attempt was blocked.',
     'New sign-in to fixture@example.test on May 2.',
+    'Recovery copy of <id@provider.example>: A new sign-in to fixture@example.test from Pixel 9.',
     'We blocked a sign-in attempt.',
     'We blocked a sign-in attempt for your account.',
     'Provider notice. We detected a new sign-in to fixture@example.test. If this was you, no action is needed.',

@@ -401,7 +401,10 @@ function affirmativeSignIn(line: string): boolean {
       return true;
 
     // A headline may omit the verb when it states the account or device.
-    const headline = text.replace(/^security alert(?: [\w-]+)?\s*[:：]\s*/iu, '');
+    const headline = text.replace(
+      /^(?:security alert(?: [\w-]+)?|recovery copy of <[^<>\s]+@[^<>\s]+>)\s*[:：]\s*/iu,
+      '',
+    );
     return /^(?:an? )?(?:(?:new|unrecognized|unusual|blocked|suspicious) (?:sign[ -]?in|log[ -]?in|login)(?: attempt)? (?:to\s+[^\s<>]+@[^\s<>]+(?=\s+(?:from|at|on|was (?:detected|blocked))\b|[.!?]?$)|was (?:detected|blocked)\b)|sign-in to\s+[^\s<>]+@[^\s<>]+\s+from\s+\S)/iu.test(
       headline,
     );
