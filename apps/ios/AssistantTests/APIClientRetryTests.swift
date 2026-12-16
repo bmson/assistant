@@ -13187,6 +13187,30 @@ extension APIClientRetryTests {
         XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET"])
         XCTAssertNil(store.load(scope: scope)?.pendingBackgroundCapture)
 
+        let earlier = try encoder.encode(read(capture: "2026-10-22T17:59:59.999Z"))
+        StubURLProtocol.prime([], paths: [
+            path: [.success(status: 200, body: earlier), .failure(URLError(.networkConnectionLost)),
+                   .success(status: 200, body: committed)]
+        ])
+        let advanced = await relaunched.runPhoneCalendarBackgroundRefresh()
+        XCTAssertTrue(advanced)
+        XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET", "PUT", "GET"])
+        XCTAssertNil(store.load(scope: scope)?.pendingBackgroundCapture)
+
+        // The intent just reconciled is gone. A new run cannot claim the
+        // same capture again, including across offsets or after clock rollback.
+        for existing in [freshCapture, "2026-10-22T11:00:00-07:00", "2026-10-22T18:00:00.001Z"] {
+            let previous = try encoder.encode(read(capture: existing))
+            StubURLProtocol.prime([], paths: [
+                path: [.success(status: 200, body: previous), .failure(URLError(.networkConnectionLost)),
+                       .success(status: 200, body: committed)]
+            ])
+            let repeated = await relaunched.runPhoneCalendarBackgroundRefresh()
+            XCTAssertFalse(repeated, existing)
+            XCTAssertNil(store.load(scope: scope)?.pendingBackgroundCapture, existing)
+            XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET"], existing)
+        }
+
         relaunched.setPhoneCalendarBackgroundRefresh(false)
         let optedOut = await newModel().runPhoneCalendarBackgroundRefresh()
         XCTAssertFalse(optedOut)
