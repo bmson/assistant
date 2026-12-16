@@ -18,6 +18,11 @@ struct RootView: View {
 
     private var activeHealthTimeZone: TimeZone? {
         guard scenePhase == .active else { return nil }
+#if !ASSISTANT_UI_TEST_FIXTURES
+        if model.bootstrap == nil, model.hasSavedConnection, let zone = PhoneHealthSettings.live.history?.timeZone {
+            return zone
+        }
+#endif
         return model.bootstrap.flatMap { TimeZone(identifier: $0.conversation.agentTimezone) } ?? .current
     }
 
@@ -250,6 +255,17 @@ struct RootView: View {
             value: model.errorMessage
         )
 #if !ASSISTANT_UI_TEST_FIXTURES
+        .onChange(of: [model.serverURL, model.bootstrap?.identity.id], initial: true) { previous, current in
+#if DEBUG
+            let environment = ProcessInfo.processInfo.environment
+            guard environment["ASSISTANT_VISUAL_REVIEW"] != "1",
+                  environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1",
+                  environment["XCTestConfigurationFilePath"] == nil, !localPendingReview else { return }
+#endif
+            // A cold launch with a saved pairing may still be waiting for bootstrap.
+            guard current[1] != nil || previous[1] != nil || !model.hasSavedConnection else { return }
+            PhoneHealthSettings.live.bindOwner(server: model.serverURL, ownerID: model.bootstrap?.identity.id)
+        }
         .task(id: activeHealthTimeZone) {
 #if DEBUG
             let environment = ProcessInfo.processInfo.environment

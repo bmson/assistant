@@ -222,6 +222,8 @@ When ranked Pulse saves a card, Activity shows why the other ranked candidates w
 
 Activity shows candidate counts for scheduled Morning Stack briefings separately from Pulse. It records which kinds were considered, which hit the briefing limit and which fell below the ranking threshold. Saved briefings retain these counts for retries.
 
+B8 adds separate opt-in background sleep checks and a protected on-device morning count. iOS controls delivery. Real-day coverage requires observation.
+
 B3 shows the last confirmed background sync under iPhone calendars. The phone records a receipt only after an exact server readback for the same account, publisher, generation and capture. Manual sync cannot create this receipt.
 
 B3 background refresh compares the new phone capture to the timestamp already confirmed by the server before recording an upload. A repeated or earlier instant cannot confirm a new publication. A previously interrupted upload can still reconcile through its saved intent. The client check requires a new iOS build.

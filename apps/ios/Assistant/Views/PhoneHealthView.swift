@@ -5,6 +5,7 @@ struct PhoneHealthView: View {
     @State private var settings: PhoneHealthSettings
     @State private var confirmation: PhoneHealthKind?
     @State private var confirmingWakeRefresh = false
+    @State private var confirmingBackground = false
     let timeZone: TimeZone
 
     init(timeZone: TimeZone, settings: PhoneHealthSettings) {
@@ -17,6 +18,9 @@ struct PhoneHealthView: View {
             Section {
                 Text("Summaries stay on this iPhone. Times use \(timeZone.identifier.replacingOccurrences(of: "_", with: " ")).")
                     .foregroundStyle(.secondary)
+                if settings.deletionPending {
+                    Text("Local sleep history couldn’t be removed. Assistant will retry when you return.")
+                }
                 if !settings.isAvailable {
                     Text("Apple Health is unavailable on this device.")
                 }
@@ -45,6 +49,12 @@ struct PhoneHealthView: View {
         } message: {
             Text("Assistant will read sleep analysis when you open or return to the app, even outside Settings. The summary stays on this iPhone.")
         }
+        .alert("Refresh sleep in the background?", isPresented: $confirmingBackground) {
+            Button("Turn on") { settings.enableBackgroundSleep(timeZone: timeZone) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("When Apple Health reports changes, Assistant may read sleep while closed. This iPhone keeps up to 30 days of daily results from all sleep checks for the 07:00 count. No wake times or samples are saved. Turning this off or changing time zone clears the count. Nothing is sent.")
+        }
     }
 
     @ViewBuilder private func row(_ kind: PhoneHealthKind) -> some View {
@@ -69,13 +79,15 @@ struct PhoneHealthView: View {
                     .foregroundStyle(.secondary)
             }
         case .summary(let observation):
-            let updated = observation.availableAt.formatted(
-                Date.FormatStyle(date: .abbreviated, time: .standard, timeZone: timeZone)
-            )
-            Text("Updated \(updated)")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            summaryRows(observation)
+            if scenePhase == .active {
+                let updated = observation.availableAt.formatted(
+                    Date.FormatStyle(date: .abbreviated, time: .standard, timeZone: timeZone)
+                )
+                Text("Updated \(updated)")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                summaryRows(observation)
+            }
         }
 
         if kind == .sleepWake, settings.isEnabled(kind) {
@@ -91,7 +103,7 @@ struct PhoneHealthView: View {
                     .contentShape(Rectangle())
             }
             .accessibilityIdentifier("phone-health.refresh-on-open")
-            Text("Checks sleep when you open or return to Assistant. No background checks.")
+            Text("Checks sleep when you open or return to Assistant.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -105,6 +117,41 @@ struct PhoneHealthView: View {
             Button("Turn on \(kind.title)") { confirmation = kind }
                 .frame(minHeight: 44)
                 .disabled(!settings.isAvailable)
+        }
+        if settings.isEnabled(kind) {
+            if kind == .sleepWake, settings.supportsBackgroundSleep {
+                backgroundRows
+            }
+        }
+    }
+
+    @ViewBuilder private var backgroundRows: some View {
+        Button(settings.history == nil ? "Turn on background refresh" : "Turn off background refresh") {
+            if settings.history == nil { confirmingBackground = true }
+            else { settings.stopBackgroundSleep() }
+        }
+        .frame(minHeight: 44)
+        .disabled(settings.deletionPending)
+        .accessibilityIdentifier("phone-health.background")
+        Text("iOS decides when sleep updates arrive. A check before 07:00 isn’t guaranteed.")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        if settings.backgroundFailed {
+            Text("Background refresh or local storage is unavailable. Review Apple Health access and try again.")
+                .font(.footnote)
+        }
+        if scenePhase == .active, let history = settings.history, history.timeZone == timeZone {
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                let days = history.coverage(at: context.date)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Wake estimate by 07:00 on \(days.byCutoff) of \(days.total) mornings")
+                    Text("\(days.later) later · \(days.unknown) unknown")
+                    Text("Counts any estimate this iPhone saw by 07:00 across sessions. Includes only mornings that reached 07:00 while enabled, up to 30 days.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityIdentifier("phone-health.background-coverage")
+            }
         }
     }
 

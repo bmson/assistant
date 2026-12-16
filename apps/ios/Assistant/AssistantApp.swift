@@ -30,6 +30,17 @@ final class AssistantAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+#if !ASSISTANT_UI_TEST_FIXTURES
+        let environment = ProcessInfo.processInfo.environment
+        if environment["XCTestConfigurationFilePath"] == nil,
+           environment["XCODE_RUNNING_FOR_PREVIEWS"] != "1", environment["ASSISTANT_VISUAL_REVIEW"] != "1" {
+            if UserDefaults.standard.bool(forKey: "assistant.connection-configured") {
+                PhoneHealthSettings.live.resumeBackgroundSleep()
+            } else {
+                PhoneHealthSettings.live.bindOwner(server: "", ownerID: nil)
+            }
+        }
+#endif
         Self.calendarRefresh.register { identifier in
             BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
                 MainActor.assumeIsolated {
