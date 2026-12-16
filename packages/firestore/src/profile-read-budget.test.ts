@@ -46,6 +46,7 @@ function fixture(tables: Record<string, Row[]>) {
     getAllErrorOnce: null as Error | null,
     memoryErrorOnce: null as Error | null,
     memoryPageObserver: null as ((decodedCount: number) => void) | null,
+    contactPageObserver: null as (() => void) | null,
     fence: 0,
     changed: false,
     holdFenceAt: 0,
@@ -88,6 +89,7 @@ function fixture(tables: Record<string, Row[]>) {
     async get() {
       calls.push({ table: this.table, limit: this.cap, filters: this.filters });
       if (this.table === 'memories') control.memoryPageObserver?.(decodedDocuments.memories ?? 0);
+      if (this.table === 'contacts') control.contactPageObserver?.();
       if (control.error) throw control.error;
       if (this.table === 'memories' && control.memoryErrorOnce) {
         const error = control.memoryErrorOnce;
@@ -220,6 +222,68 @@ const input = {
 } as const;
 
 describe('bounded actual profile repository reads (offline)', () => {
+  it.each([0, 1, 2, 3])(
+    'identifies a contact only for exactly one of %i matches',
+    async (count) => {
+      const f = fixture({ contacts: rows(count, { trust: 'owner' }) });
+      const owner = await new FirestoreProfilePeopleReadRepository(
+        f.store,
+        'owner',
+      ).getOwnerContact();
+      if (count === 1) {
+        expect(owner).toMatchObject({
+          id: 'row-00000',
+          relationship: '',
+          trust: 'owner',
+          identityRevision: profileContactIdentityRevision({
+            driver: 'firestore',
+            ownerId: 'owner',
+            id: documentKey('row-00000'),
+            updateTime: { seconds: 1_798_000_000, nanoseconds: 123_456_789 },
+          }),
+        });
+      } else {
+        expect(owner).toBeNull();
+      }
+      expect(f.calls).toEqual([
+        { table: 'contacts', filters: [['trust', '==', 'owner']], limit: 2 },
+      ]);
+      expect(f.decodedDocuments.contacts ?? 0).toBe(count === 1 ? 1 : 0);
+    },
+  );
+
+  it.each([9998, 9999, 10000])(
+    'requires room for the full two-row owner lookup during a shared %i-document scan',
+    async (count) => {
+      const contacts = rows(count);
+      contacts[0] = { ...contacts[0], trust: 'owner' };
+      contacts[1] = { ...contacts[1], trust: 'owner' };
+      const f = fixture({ contacts });
+      const repo = new FirestoreProfilePeopleReadRepository(f.store, 'owner');
+      const lookups: Promise<PromiseSettledResult<unknown>[]>[] = [];
+      f.control.contactPageObserver = () => {
+        if (f.calls.length === 50) lookups.push(Promise.allSettled([repo.getOwnerContact()]));
+      };
+
+      await Promise.allSettled([repo.listContacts()]);
+      expect(lookups).toHaveLength(1);
+      const result = await lookups[0];
+      const ownerCalls = f.calls.filter((call) => call.filters.length > 0);
+      if (count === 9998) {
+        expect(result).toEqual([{ status: 'fulfilled', value: null }]);
+        expect(ownerCalls).toEqual([
+          { table: 'contacts', filters: [['trust', '==', 'owner']], limit: 2 },
+        ]);
+      } else {
+        expect(result).toEqual([
+          { status: 'rejected', reason: expect.any(FirestoreProfileReadLimitError) },
+        ]);
+        expect(ownerCalls).toEqual([]);
+      }
+      await expect(repo.getOwnerContact()).resolves.toBeNull();
+    },
+  );
+
   it('requires native updateTime metadata for contact identity revisions', async () => {
     const f = fixture({ contacts: rows(1) });
     f.control.missingContactUpdateTime = true;

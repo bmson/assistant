@@ -112,19 +112,15 @@ export class FirestoreProfilePeopleReadRepository implements ProfilePeopleReadRe
 
   async getOwnerContact(): Promise<ProfileContactSnapshot | null> {
     return this.reads.run(async (budget) => {
-      const docs = await budget.page(
+      // Reserve both slots so a reduced page cannot conceal a second owner contact.
+      const docs = await budget.records(
         2,
-        async (limit) =>
-          (
-            await this.store
-              .collection('contacts')
-              .where('trust', '==', 'owner')
-              .limit(Math.min(2, limit))
-              .get()
-          ).docs,
+        async () =>
+          (await this.store.collection('contacts').where('trust', '==', 'owner').limit(2).get())
+            .docs,
       );
-      const doc = docs.find((candidate) => candidate.get('trust') === 'owner');
-      if (!doc) return null;
+      const [doc] = docs;
+      if (docs.length !== 1 || !doc || doc.get('trust') !== 'owner') return null;
       const row = decodeProfileContact<ProfileContact>(doc.data());
       if (typeof row.id !== 'string' || documentKey(row.id) !== doc.id)
         throw new Error('Malformed owner contact');

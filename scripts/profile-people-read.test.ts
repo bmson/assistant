@@ -12,6 +12,7 @@ import {
 import { Timestamp } from '@google-cloud/firestore';
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
+import { reviewFamilyOccasions } from '../packages/application/src/profile/family-occasions.js';
 import {
   getOwnerFactsView,
   getPersonProfile,
@@ -292,6 +293,44 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('profile people read parit
             compiledAt,
           });
           expect((await fs.listOccasions(personId))[0]?.createdAt).toEqual(occasion.createdAt);
+          expect((await pg.getOwnerContact())?.id).toBe(owner.id);
+          expect((await fs.getOwnerContact())?.id).toBe(owner.id);
+
+          const claimedOwner = {
+            ...contact(randomUUID(), 'Parity daughter', 'owner'),
+            relationship: 'daughter',
+          };
+          const daughter = {
+            ...contact(randomUUID(), claimedOwner.name),
+            relationship: 'daughter',
+          };
+          await tx.insert(contacts).values([claimedOwner, daughter]);
+          for (const row of [claimedOwner, daughter]) {
+            await installation.doc('contacts', row.id).set(encodeRecord(row));
+          }
+
+          const events = [
+            { summary: "Parity daughter's birthday", start: '2026-03-14', calendar: 'Family' },
+            { summary: 'Anniversary', start: '2026-06-09', calendar: 'Family' },
+          ];
+          for (const repository of [pg, fs]) {
+            await expect(repository.getOwnerContact()).resolves.toBeNull();
+            const review = await reviewFamilyOccasions(repository, events, '');
+            expect(review.hasOwner).toBe(false);
+            expect(review.rows.some((row) => row.kind === 'anniversary')).toBe(false);
+            expect(review.rows.some((row) => row.person.id === claimedOwner.id)).toBe(false);
+            expect(review.rows.find((row) => row.person.id === daughter.id)).toMatchObject({
+              kind: 'birthday',
+              candidates: [],
+            });
+            expect(review.unresolved).toContainEqual({
+              month: 3,
+              day: 14,
+              name: daughter.name,
+              source: 'Calendar',
+              people: [{ id: daughter.id, name: daughter.name, relationship: 'daughter' }],
+            });
+          }
           throw rolledBack;
         });
       } catch (error) {
