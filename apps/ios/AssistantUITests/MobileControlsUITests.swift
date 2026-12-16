@@ -626,6 +626,10 @@ final class MobileControlsUITests: XCTestCase {
         let read = app.staticTexts["fixture.inventory.read"]
         func expectRead(_ label: String) throws {
             try checkBudget()
+            if read.exists && read.label == label {
+                try assertTransport(app)
+                return
+            }
             let condition = XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "label == %@", label), object: read)
             try require(XCTWaiter.wait(for: [condition], timeout: 6) == .completed,
@@ -633,16 +637,25 @@ final class MobileControlsUITests: XCTestCase {
             try assertTransport(app)
         }
 
+        func available(_ element: XCUIElement) -> Bool {
+            element.exists || element.waitForExistence(timeout: 6)
+        }
+
         var observed = Set<String>()
         var reasonEditors = 0
         var denominator = 0
         for (page, row) in sample.enumerated() {
             let surface = app.scrollViews["fixture.inventory.\(page)"]
-            try require(surface.waitForExistence(timeout: 6), "Missing saved message \(page)", app)
+            try require(available(surface), "Missing saved message \(page)", app)
             try expectRead("inventory-\(page)")
             let title = surface.staticTexts[row.title]
-            try require(title.waitForExistence(timeout: 6), "Missing saved title \(row.title)", app)
-            try revealTogether([title], surface: surface, app: app, fullyVisible: false)
+            try require(available(title), "Missing saved title \(row.title)", app)
+            // Static text can be visible without receiving taps. Require the saved
+            // title in this page's viewport and reserve hit testing for the controls.
+            let titleFrame = title.frame
+            let viewport = surface.frame.intersection(app.frame)
+            try require(!titleFrame.isEmpty && viewport.contains(CGPoint(x: titleFrame.midX, y: titleFrame.midY)),
+                        "Expected visible title for \(row.title), frame=\(titleFrame) viewport=\(viewport)", app)
             denominator += 1
             if page == 10 {
                 // Give no credit to the empty briefing that shares this message.
@@ -652,7 +665,7 @@ final class MobileControlsUITests: XCTestCase {
             }
             func enabledButton(_ label: String) throws -> XCUIElement {
                 let button = surface.buttons[label]
-                try require(button.waitForExistence(timeout: 6), "Missing \(label) on \(row.title)", app)
+                try require(available(button), "Missing \(label) on \(row.title)", app)
                 try revealTogether([button], surface: surface, app: app)
                 try require(button.isEnabled && button.isHittable && !button.frame.isEmpty,
                             "Expected an enabled target for \(label) on \(row.title)", app)
@@ -662,11 +675,11 @@ final class MobileControlsUITests: XCTestCase {
             if row.action == "Not useful" {
                 action.tap()
                 let save = surface.buttons["Save feedback"]
-                try require(save.waitForExistence(timeout: 6) && !save.isEnabled,
+                try require(available(save) && !save.isEnabled,
                             "Saving without a reason should be disabled", app)
                 try enabledButton("Choose a reason").tap()
                 let option = app.buttons["Not relevant"].firstMatch
-                try require(option.waitForExistence(timeout: 6) && option.isHittable,
+                try require(available(option) && option.isHittable,
                             "Expected a selectable feedback reason", app)
                 option.tap()
                 let enabled = XCTNSPredicateExpectation(
@@ -685,7 +698,7 @@ final class MobileControlsUITests: XCTestCase {
         // With the same saved shipment but an unavailable route, neither
         // the envelope nor the prior page may supply a phantom action.
         let control = app.scrollViews["fixture.inventory.14"]
-        try require(control.waitForExistence(timeout: 6), "Missing unavailable control", app)
+        try require(available(control), "Missing unavailable control", app)
         try expectRead("shipment unavailable")
         try require(control.staticTexts[sample[10].title].exists &&
                     !control.buttons["Done"].exists && !control.buttons["Snooze 30 min"].exists,
