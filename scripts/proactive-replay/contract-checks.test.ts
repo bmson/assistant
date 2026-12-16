@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { householdTimingReplays } from '../../apps/agent/src/h1-household-replay-cases.js';
+import { birthdayReplay, birthdayReplayCase } from '../../apps/agent/src/proactive-replay-cases.js';
 import { scoreReplayCase } from '../../apps/agent/src/proactive-replay-score.js';
 import { checkReplayContracts } from './contract-checks.js';
 
@@ -44,4 +45,85 @@ it.each([
     verified: false,
     receipts: [{ status: 'verified' }, { status: 'invalid' }],
   });
+});
+
+function pairedObservation(id: string, evidence: unknown, settledThread = '') {
+  const rows = adapters.map(({ adapter }) => ({
+    adapter,
+    cases: [{ ...original, id, sourceEvidence: { settledThread } }],
+  }));
+  return checkReplayContracts(rows, (path) =>
+    path.endsWith(`-${id}-contract.json`)
+      ? { id, driver: path.split('-')[0], evidence }
+      : undefined,
+  ).checks.find((check) => check.id === id)?.verified;
+}
+
+it('requires all seven distinct birthday suppression controls', () => {
+  const quietChecks = Object.entries(birthdayReplayCase.ticks)
+    .filter(([, rule]) => rule.deliveries === 0)
+    .map(([tick]) => ({ tick, observations: 1, violations: 0 }));
+  const observation = {
+    expected: 4,
+    delivered: 4,
+    matched: 4,
+    shippingLeadDays: 14,
+    shippingDeadline: '2031-12-01',
+    birthdayOccurrence: '2031-12-15',
+    quietChecks,
+    deliveries: Object.entries(birthdayReplay).map(([stage, { tick, at }]) => ({
+      tick,
+      scheduledAt: at,
+      savedMessages: 1,
+      pushCalls: 0,
+      cards: [
+        {
+          kind:
+            stage === 'wish'
+              ? 'birthday-wish'
+              : stage === 'prepare'
+                ? 'birthday-preparation'
+                : 'gift-ship-by',
+          exactSource: true,
+          durableCard: true,
+          groundedCard: true,
+          elapsedMinutes: 0,
+        },
+      ],
+    })),
+  };
+  expect(pairedObservation('S02', observation)).toBe(true);
+  expect(
+    pairedObservation('S02', {
+      ...observation,
+      quietChecks: quietChecks.map(() => quietChecks[0]),
+    }),
+  ).toBe(false);
+});
+
+it('requires the approved party to match the accepted date from the settled thread', () => {
+  const approval = {
+    exactSettledThread: true,
+    readOnlyCalendarWrites: 0,
+    readOnlyLogisticsSaved: false,
+    readOnlyApprovalRequests: 0,
+    redundantReplies: 0,
+    approvalBeforeWrite: true,
+    calendarWrites: 1,
+    calendarReadbacks: 1,
+    approvedExecutions: 2,
+    attendees: 0,
+    logisticsRows: 1,
+    start: '2027-12-04T14:30:00-08:00',
+    end: '2027-12-04T16:00:00-08:00',
+  };
+  const thread = (eventDate: string) =>
+    JSON.stringify({
+      response: {
+        invitationResponse: { responseStatus: 'accepted', acceptedEvent: { eventDate } },
+      },
+    });
+  expect(pairedObservation('S19', approval, thread('2027-12-04'))).toBe(true);
+  expect(pairedObservation('S19', approval, thread('2027-12-11'))).toBe(false);
+  expect(pairedObservation('S19', approval, '{')).toBe(false);
 });
