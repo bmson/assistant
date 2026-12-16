@@ -26,6 +26,8 @@ export type PingSuppression = 'quiet-hours' | 'sleep-window' | 'daily-cap';
 export interface PingDecision {
   deliver: boolean;
   reason?: PingSuppression;
+  /** Send-time only. Do not queue an offline push across a protected sleep boundary. */
+  avoidProviderStorage?: true;
 }
 
 export interface PulsePingOrigin {
@@ -180,6 +182,23 @@ export function insideQuietHours(
 }
 
 export const WIND_DOWN_MINUTES = 30;
+
+/** Only for an allowed ambient dispatch, using preferences read by this check. */
+export function allowedAmbientDispatch(
+  prefs: Partial<SleepWindow> | null | undefined,
+): PingDecision {
+  const start = prefs?.sleepStartMin;
+  const end = prefs?.sleepEndMin;
+  return start != null &&
+    end != null &&
+    Number.isInteger(start) &&
+    Number.isInteger(end) &&
+    start < 1440 &&
+    end >= 0 &&
+    start > end
+    ? { deliver: true, avoidProviderStorage: true }
+    : { deliver: true };
+}
 
 /** An owner-confirmed overnight window in the owner's configured timezone. */
 export function insideSleepWindow(

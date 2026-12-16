@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  allowedAmbientDispatch,
   curiosityNudgePingId,
   insideQuietHours,
   insideSleepWindow,
@@ -98,8 +99,9 @@ export class FirestoreNudgePolicyRepository implements NudgePolicyRepository {
               : null;
             const minutes = ownerLocalMinutes(agent.timezone, now);
             const sleepHeld = insideSleepWindow(prefs ?? null, minutes);
+            if (opts.sleepWindowOnly || answerReady) decision = allowedAmbientDispatch(prefs);
             if (opts.sleepWindowOnly)
-              return sleepHeld ? { deliver: false, reason: 'sleep-window' } : { deliver: true };
+              return sleepHeld ? { deliver: false, reason: 'sleep-window' } : decision;
             if (sleepHeld) {
               decision = { deliver: false, reason: 'sleep-window' };
             } else if (prefs && insideQuietHours(prefs, minutes)) {

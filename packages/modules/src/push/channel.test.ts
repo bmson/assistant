@@ -635,6 +635,49 @@ describe('push navigation identity', () => {
 });
 
 describe('ambient push retry', () => {
+  it('rechecks APNs storage for a watch retry without changing the saved destination', async () => {
+    const { deps, send, rows } = channel();
+    const admitAmbientSleepWindow = vi
+      .fn<NonNullable<PushChannelDeps['admitAmbientSleepWindow']>>()
+      .mockResolvedValueOnce({ deliver: true })
+      .mockResolvedValue({ deliver: true, avoidProviderStorage: true });
+    const push = { ...deps, admitAmbientSleepWindow };
+    send.mockResolvedValueOnce({
+      ok: false,
+      unregistered: false,
+      status: 503,
+      reason: 'synthetic rejection',
+    });
+    await notifyOwnerByPush(push, {
+      urgency: 'ambient',
+      text: 'Synthetic watch changed.',
+      savedMessageTarget: { kind: 'topic-watch', agentId: 'owner', conversationId, messageId },
+    });
+    const [first] = rows.values();
+    if (!first) throw new Error('Missing watch outbox leg');
+    const original = send.mock.calls[0]?.[0];
+    expect(original).toMatchObject({
+      data: {
+        route: 'chat',
+        agentId: 'owner',
+        conversationId,
+        messageId,
+        messageKind: 'topic-watch',
+      },
+      retryBeforeDispatch: false,
+    });
+    expect(original).not.toHaveProperty('expiresAt');
+    expect(await drainPushNotificationOutbox(push, first.availableAt)).toBe(1);
+    expect(send).toHaveBeenNthCalledWith(2, { ...original, expiresAt: 0 });
+    expect([...rows.values()][0]).toMatchObject({ status: 'delivered', attempts: 2 });
+    expect(first.payload).not.toHaveProperty('avoidProviderStorage');
+
+    await notifyOwnerByPush(push, { urgency: 'interrupt', text: 'Synthetic interruption.' });
+    expect(admitAmbientSleepWindow).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.lastCall?.[0]).not.toHaveProperty('expiresAt');
+  });
+
   it.each([false, true])(
     'checks policy immediately before submitting (bedtime crossed: %s)',
     async (crossesBedtime) => {
@@ -695,18 +738,59 @@ describe('answer-ready push delivery', () => {
     const { deps, send, rows } = channel();
     await notifyOwnerByPush(deps, answer);
     await notifyOwnerByPush(deps, { ...answer, text: 'Another private answer' });
+    const [leg] = rows.values();
+    if (!leg) throw new Error('Missing answer-ready outbox leg');
     expect(send).toHaveBeenCalledExactlyOnceWith({
       token: 'synthetic',
       environment: 'sandbox',
       title: 'Assistant',
       body: 'Your reply is ready.',
       category: 'ASSISTANT_UPDATE',
-      expiresAt: expect.any(Number),
+      expiresAt: leg.createdAt.getTime() + 15 * 60_000,
       retryBeforeDispatch: false,
       data: { route: 'chat', agentId: 'owner', conversationId },
     });
     expect(JSON.stringify([...rows.values()])).not.toContain(answer.text);
   });
+
+  it.each([
+    { protectedAtAdmission: true, recheck: false },
+    { protectedAtAdmission: true, recheck: true },
+    { protectedAtAdmission: false, recheck: true },
+  ])(
+    'prevents storage when either answer-ready admission requests it ($protectedAtAdmission, $recheck)',
+    async ({ protectedAtAdmission, recheck }) => {
+      const start = new Date('2026-08-25T21:58:59Z');
+      vi.useFakeTimers({ toFake: ['Date'], now: start });
+      try {
+        const { deps, send, rows } = channel();
+        deps.admitAnswerReady.mockImplementation(async () => {
+          if (recheck) vi.setSystemTime(new Date(+start + 1000));
+          return protectedAtAdmission
+            ? { deliver: true, avoidProviderStorage: true }
+            : { deliver: true };
+        });
+        const admitAmbientSleepWindow = vi
+          .fn<NonNullable<PushChannelDeps['admitAmbientSleepWindow']>>()
+          .mockResolvedValue(
+            protectedAtAdmission
+              ? { deliver: true }
+              : { deliver: true, avoidProviderStorage: true },
+          );
+        await notifyOwnerByPush({ ...deps, admitAmbientSleepWindow }, answer);
+        expect(admitAmbientSleepWindow).toHaveBeenCalledTimes(Number(recheck));
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send.mock.calls[0]?.[0]).toMatchObject({
+          expiresAt: 0,
+          retryBeforeDispatch: false,
+          data: { route: 'chat', agentId: 'owner', conversationId },
+        });
+        expect([...rows.values()][0]?.payload).not.toHaveProperty('avoidProviderStorage');
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('holds replay after quiet hours and never sends an expired queued answer', async () => {
     for (const delayedMinutes of [1, 15]) {
