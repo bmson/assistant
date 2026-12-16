@@ -1,5 +1,11 @@
 # G2 health summary consent
 
+## Check a summary on an iPhone
+
+In **Settings → Services → Health summaries**, enable a category and allow access in Apple Health. After a daily summary appears, choose **Check summary format on this iPhone**. The check uses the current owner time zone and the already available observation. It verifies the bounds and exact encoded fields for that category and discards the encoded bytes. It never reads a second category, requests additional permission, writes a file or contacts the server. A successful check confirms the local format only.
+
+## Fictional sharing preview
+
 The local preview uses built-in synthetic observations. The iPhone derives each daily summary before sending it. Sleep & wake, Steps, and Workouts start off and each needs an explicit confirmation. An active kind with no current observation displays “No summary available.” Only a submitted observation can display zero. A missing wake time is unavailable.
 
 A debug iPhone build opens **Settings → Health summaries** on an existing verified connection with a revocable owner-device key. The route also uses the ordinary signed-in owner browser session on the disposable Firestore emulator. Browser mutations require the configured origin. The shared installation bearer cannot enroll a publisher. A separately verified publisher starts off and an explicit opt-in replaces the previous publisher and its summaries. The same owner-device credential represents the same publisher until it is replaced or revoked.
