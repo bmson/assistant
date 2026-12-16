@@ -1646,6 +1646,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
             },
             notificationOutbox: outbox,
             owner: async () => ({ id: owner, name: 'Synthetic owner' }),
+            isWatchdogEpisodeActive: (id, key) => policy.isWatchdogEpisodeActive(id, key),
             admitWatchdog: (deliveryKey, now) =>
               policy.evaluate(
                 { id: owner, timezone: 'UTC' },
@@ -1686,6 +1687,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
       expect(providerAck).not.toHaveBeenCalled();
 
       await setSleepWindow(null, null);
+      const nextOutage = { ...stale, sweepCompletedAt: new Date(base - 5 * hour).toISOString() };
+      if (store) {
+        await recordFirestoreWatchdogEpisode(store, owner, { kind: 'recovered' }, noticeAt);
+        await recordFirestoreWatchdogEpisode(store, owner, nextOutage, noticeAt);
+      } else {
+        await recordPostgresWatchdogEpisode(required(db), owner, { kind: 'recovered' }, noticeAt);
+        await recordPostgresWatchdogEpisode(required(db), owner, nextOutage, noticeAt);
+      }
       const ackKey = `watchdog-outage:${base - 5 * hour}`;
       expect(
         await publishSweepOutage(pulse, owner, { key: ackKey, reason: 'sweep' }, send, noticeAt),

@@ -77,6 +77,7 @@ export const pushModule = defineModule<ApnsClient>({
           now,
         }),
       admitHealthCanary: healthCanaryAdmission(owner, policy, persistence.proactiveCanaries),
+      isWatchdogEpisodeActive: (agentId, key) => policy.isWatchdogEpisodeActive(agentId, key),
       admitWatchdog: async (deliveryKey, now) => {
         const agent = await owner();
         return policy.evaluate(agent, {

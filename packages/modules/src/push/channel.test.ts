@@ -111,6 +111,7 @@ function channel() {
       admitAnswerReady: vi
         .fn<NonNullable<PushChannelDeps['admitAnswerReady']>>()
         .mockResolvedValue({ deliver: true }),
+      isWatchdogEpisodeActive: vi.fn(async (_owner: string, _key: string) => true),
       admitWatchdog: vi
         .fn<NonNullable<PushChannelDeps['admitWatchdog']>>()
         .mockResolvedValue({ deliver: true }),
@@ -981,6 +982,68 @@ describe('watchdog push policy', () => {
     );
     expect(send).not.toHaveBeenCalled();
     expect(JSON.stringify([...rows.values()])).not.toContain(watchdog.text);
+  });
+
+  it.each([true, false])(
+    'only retries the still-active outage after a provider failure (active=%s)',
+    async (active) => {
+      const { deps, send, rows } = channel();
+      send.mockResolvedValueOnce({
+        ok: false,
+        unregistered: false,
+        status: 503,
+        reason: 'synthetic rejection',
+      });
+      await notifyOwnerByPush(deps, watchdog);
+      const [entry] = [...rows.entries()];
+      if (!entry) throw new Error('Missing queued watchdog push');
+      const [key, row] = entry;
+      deps.isWatchdogEpisodeActive.mockResolvedValue(active);
+      await drainPushNotificationOutbox(deps, new Date(+row.createdAt + 60_000));
+      expect(deps.isWatchdogEpisodeActive).toHaveBeenLastCalledWith(
+        'owner',
+        notificationDeliveryKey('outbox', 'owner', watchdog.deliveryKey),
+      );
+      expect(send).toHaveBeenCalledTimes(active ? 2 : 1);
+      expect(deps.admitWatchdog).toHaveBeenCalledTimes(active ? 2 : 1);
+      expect(rows.get(key)).toMatchObject(
+        active
+          ? { status: 'delivered' }
+          : { status: 'skipped', result: { reason: 'watchdog-episode-closed' } },
+      );
+    },
+  );
+
+  it('holds a watchdog if recovery overlaps the asynchronous policy read', async () => {
+    const { deps, send } = channel();
+    deps.isWatchdogEpisodeActive.mockResolvedValueOnce(true).mockResolvedValue(false);
+    expect((await notifyOwnerByPush(deps, watchdog)).legs).toMatchObject([
+      { status: 'skipped', reason: 'watchdog-episode-closed' },
+    ]);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('rechecks sleep if reading the current outage crosses bedtime', async () => {
+    const bedtime = new Date('2026-08-25T22:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(+bedtime - 1) });
+    try {
+      const { deps, send } = channel();
+      deps.isWatchdogEpisodeActive.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
+        vi.setSystemTime(bedtime);
+        return true;
+      });
+      const admitAmbientSleepWindow = vi.fn(async () => ({
+        deliver: false,
+        reason: 'sleep-window' as const,
+      }));
+      expect(
+        (await notifyOwnerByPush({ ...deps, admitAmbientSleepWindow }, watchdog)).legs,
+      ).toMatchObject([{ status: 'skipped', reason: 'sleep-window' }]);
+      expect(admitAmbientSleepWindow).toHaveBeenCalledWith('owner', bedtime);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('sends a generic watchdog once to an eligible device and leaves approval delivery independent', async () => {

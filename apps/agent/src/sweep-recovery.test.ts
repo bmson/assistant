@@ -36,6 +36,7 @@ import {
   isRecoveryPublicationKind,
   type NotificationOutboxRepository,
   type NudgePolicyRepository,
+  notificationDeliveryKey,
   type PulseCardRatingRepository,
   type PulseRepository,
   type ReadPulseCardRatings,
@@ -1132,6 +1133,11 @@ for (const [driver, fixture] of [
           const episode = await f.episode(observation, start);
           if (!episode) throw new Error('Missing briefing outage episode');
           expect(episode.reason).toBe('briefing');
+          const owner = await f.chat.resolveAgent();
+          const active = (key: string, id = owner.id) =>
+            f.nudgePolicy.isWatchdogEpisodeActive(id, notificationDeliveryKey('outbox', id, key));
+          expect(await active(episode.key)).toBe(true);
+          expect(await active(episode.key, randomUUID())).toBe(false);
           const interrupted = vi.fn(async () => {
             throw new Error('Stopped before preparing push');
           });
@@ -1158,10 +1164,14 @@ for (const [driver, fixture] of [
           ]);
 
           expect(await f.episode({ kind: 'recovered' }, end)).toBeNull();
+          expect(await active(episode.key)).toBe(false);
           expect(await f.episode(observation, between)).toBeNull();
           const again = await f.episode(observation, new Date(end.getTime() + 1000));
           expect(again?.key).toBeDefined();
           expect(again?.key).not.toBe(episode.key);
+          expect(await active(episode.key)).toBe(false);
+          if (!again) throw new Error('Missing new outage');
+          expect(await active(again.key)).toBe(true);
         } finally {
           await f.close();
         }
