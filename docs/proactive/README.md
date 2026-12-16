@@ -160,7 +160,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | B6  | Weather at each outdoor event's place and time                         | 1     | S    | B5         | Per-event hourly weather on agendas and briefings, in review                 |
 | B7  | News profile and feeds; public reads without approval                  | 4     | M    | —          | open                                                                         |
 | B8  | HealthKit sleep and activity (opt-in)                                  | 4     | L    | G2         | open · [wake refresh consent](b8-phone-health.md)                            |
-| B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | Mail health respects the cutoff. Daily owner checks remain open              |
+| B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | Mail health flags unconfirmed scores. Daily owner checks remain open         |
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | anniversary reader bridge and operator admission in review                   |
 | C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | Checks sign-in claims for affirmative evidence before Security intake.       |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | in progress (appointment and bounded sent-reply closure)                     |
@@ -208,7 +208,9 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Activity verifies saved Calendar reconnect notices on Firestore.       |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
 
-The A11 and B9 mail health reports count arrivals and extractions through the observation time. An eligible message older than six hours still counts as pending if its extraction finished later. A recent completion of an older arrival counts toward the 24-hour extraction total. These rolling counts alone cannot establish daily coverage.
+The A11 and B9 mail health reports count arrivals and extractions through the observation time. An eligible message older than six hours still counts as pending if its extraction finished later. A recent completion of an older arrival counts toward the 24-hour extraction total. Only eligible arrivals in that window can establish processing for the new mail.
+
+B9 counts a readable arrival as scored when its saved checkpoint confirms a prepared model or deterministic result. Noticing warns when scores cannot be confirmed, including fallback results and missing evidence. The iPhone’s seven-day “Available to the assistant” total still includes readable mail with unconfirmed scores. Counts combine mailboxes. They cannot establish whether every eligible forwarded message arrived or whether the owner’s separate Gmail connection synced successfully.
 
 Morning can surface a short-notice RSVP three days before its deadline, even within the first 48 hours. A saved email response is offered only while its invitation, mailbox and reply window remain valid. Without a verified response channel the reminder links to the original invitation for instructions. Weekly reconnects rank due contacts using saved closeness, overdue days and the evidence for each contact. Scheduled RSS uses verified feed freshness within the existing interest and preference order. Saved searches keep their separate rules.
 

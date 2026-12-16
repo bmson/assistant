@@ -7,6 +7,7 @@ import {
   proactivePings,
 } from '@assistant/db';
 import {
+  CONFIRMED_MAIL_SCORE_OUTCOMES,
   type CostRepository,
   EMAIL_EXTRACTION_ALWAYS_ELIGIBLE,
   EMAIL_EXTRACTION_EXCLUDED,
@@ -109,6 +110,11 @@ export async function sqlMailHealthCounts(
   }: MailHealthWindow,
 ): Promise<MailHealthCounts> {
   const readable = emailIngestReadableSql();
+  const confirmed = and(
+    readable,
+    eq(emailIngest.scoreStatus, 'prepared'),
+    inArray(emailIngest.scoreOutcome, [...CONFIRMED_MAIL_SCORE_OUTCOMES]),
+  );
   const unreadable = sql`${readable} is not true`;
   const stalled = and(unreadable, lt(emailIngest.createdAt, since6h));
   const eligible = and(
@@ -129,7 +135,7 @@ export async function sqlMailHealthCounts(
       .select({
         mailReceived7d: count(),
         mailScored24h:
-          sql<number>`count(*) filter (where ${and(readable, gte(emailIngest.createdAt, since24h))})`.mapWith(
+          sql<number>`count(*) filter (where ${and(confirmed, gte(emailIngest.createdAt, since24h))})`.mapWith(
             Number,
           ),
         mailEligibleIntake24h: sql<number>`count(*) filter (where ${intake24h})`.mapWith(Number),
@@ -137,7 +143,15 @@ export async function sqlMailHealthCounts(
           sql<number>`count(*) filter (where ${and(intake24h, lt(emailIngest.createdAt, since6h), pending)})`.mapWith(
             Number,
           ),
-        mailScored7d: sql<number>`count(*) filter (where ${readable})`.mapWith(Number),
+        completedFromIntake:
+          sql<number>`count(*) filter (where ${and(intake24h, gte(emailIngest.extractedAt, since24h), lte(emailIngest.extractedAt, until))})`.mapWith(
+            Number,
+          ),
+        mailScored7d: sql<number>`count(*) filter (where ${confirmed})`.mapWith(Number),
+        mailUnconfirmedScores7d:
+          sql<number>`count(*) filter (where ${readable} and (${confirmed}) is not true)`.mapWith(
+            Number,
+          ),
         mailProcessed7d:
           sql<number>`count(*) filter (where ${and(readable, lte(emailIngest.extractedAt, until))})`.mapWith(
             Number,
@@ -192,14 +206,14 @@ export async function sqlMailHealthCounts(
   ]);
   const counts = mail[0];
   if (!counts) throw new Error('Mail health aggregation returned no result');
-  const { eligiblePastGrace, ...tallied } = counts;
+  const { eligiblePastGrace, completedFromIntake, ...tallied } = counts;
   const mailExtractionCompleted24h = completed[0]?.n ?? 0;
   return {
     ...tallied,
     mailExtractionCompleted24h,
     mailExtraction24hState: mailExtractionWindowState(
       tallied.mailEligibleIntake24h,
-      mailExtractionCompleted24h,
+      completedFromIntake,
       eligiblePastGrace,
     ),
     lastMailAt: latest[0]?.createdAt ?? null,
@@ -270,6 +284,7 @@ export function proactiveWarnings(
     ProactiveHealth,
     | 'ingestMode'
     | 'mailScored7d'
+    | 'mailUnconfirmedScores7d'
     | 'mailPendingOver6h7d'
     | 'mailAwaitingAdmissionOver6h7d'
     | 'pushDevices'
@@ -279,7 +294,12 @@ export function proactiveWarnings(
   googleEnabled: boolean,
 ): string[] {
   const warnings: string[] = [];
-  if (googleEnabled && health.ingestMode !== 'forwarded' && health.mailScored7d === 0) {
+  const unconfirmed = health.mailUnconfirmedScores7d ?? 0;
+  if (googleEnabled && unconfirmed > 0) {
+    warnings.push(
+      `Scoring could not be confirmed for ${unconfirmed} available ${unconfirmed === 1 ? 'message' : 'messages'} in the last week.`,
+    );
+  } else if (googleEnabled && health.ingestMode !== 'forwarded' && health.mailScored7d === 0) {
     warnings.push(
       'EMAIL_INGEST_MODE is "direct", so mail forwarded from your own inbox is dropped as ' +
         'unauthenticated or automated. Set EMAIL_INGEST_MODE=forwarded if you forward ' +

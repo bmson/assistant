@@ -1069,8 +1069,12 @@ export async function getMobileNoticingHealth(ownerId: string) {
   ]);
   await assertFirestoreInstallationOwner(store, ownerId);
   await assertPrivacyErasureFenceUnchanged(store, ownerId, fence);
+  // Mobile v1 labels mailScored7d “Available to the assistant”. Preserve readable
+  // fallback mail there while the health check uses only confirmed scores.
+  const { mailUnconfirmedScores7d = 0, ...mobileHealth } = health;
   return {
-    ...health,
+    ...mobileHealth,
+    mailScored7d: health.mailScored7d + mailUnconfirmedScores7d,
     quietHoursHeld24h: held.quietHours,
     dailyCapHeld24h: held.dailyCap,
     healthy: health.healthy && briefing.ok && !diagnostics.warnings.length,

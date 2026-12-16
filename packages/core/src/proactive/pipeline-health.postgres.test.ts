@@ -129,3 +129,56 @@ it('measures mail arrival and extraction through the same inclusive observation 
     });
   });
 });
+
+it('separates unconfirmed scoring and old processing from recent intake', async () => {
+  await withMailOwner(async (db, agentId) => {
+    const now = new Date('2031-01-15T12:00:00Z');
+    const ago = (hours: number) => new Date(+now - hours * 3_600_000);
+    const row = () => ({
+      agentId,
+      channelMessageId: randomUUID(),
+      category: 'travel',
+      importance: 2,
+      fromEmail: 'travel@example.test',
+      subject: 'Fixture',
+      pipelineStage: 'complete',
+      ingestMode: 'forwarded',
+      createdAt: ago(25),
+      extractedAt: ago(1),
+    });
+    const read = () =>
+      assessProactiveHealth(db, agentId, { ingestMode: 'forwarded', googleEnabled: true, now });
+    await db
+      .insert(emailIngest)
+      .values({ ...row(), scoreStatus: 'unknown', scoreOutcome: 'fallback_committed_unknown' });
+    const fallback = await read();
+    expect(fallback).toMatchObject({
+      mailScored24h: 0,
+      mailScored7d: 0,
+      mailUnconfirmedScores7d: 1,
+      mailProcessed7d: 1,
+      mailEligibleIntake24h: 0,
+      mailExtractionCompleted24h: 1,
+      mailExtraction24hState: 'no_eligible_mail',
+    });
+    expect(fallback.warnings).toContain(
+      'Scoring could not be confirmed for 1 available message in the last week.',
+    );
+    expect(fallback.warnings.join(' ')).not.toContain('GMAIL_SYNC_ENABLED');
+    await db.insert(emailIngest).values({
+      ...row(),
+      createdAt: ago(7),
+      extractedAt: null,
+      scoreOutcome: 'deterministic_no_model',
+    });
+    expect(await read()).toMatchObject({
+      mailScored24h: 1,
+      mailScored7d: 1,
+      mailUnconfirmedScores7d: 1,
+      mailProcessed7d: 1,
+      mailEligibleIntake24h: 1,
+      mailExtractionCompleted24h: 1,
+      mailExtraction24hState: 'stalled',
+    });
+  });
+});

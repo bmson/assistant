@@ -7,6 +7,7 @@ import type {
   ReadPulsePhoneHoldClaims,
 } from '@assistant/persistence';
 import {
+  CONFIRMED_MAIL_SCORE_OUTCOMES,
   curiosityNudgePingId,
   eligibleEmailExtraction,
   emailIngestReadable,
@@ -109,6 +110,8 @@ export class FirestoreProactiveHealthRepository implements ProactiveHealthReposi
     let mailExtractionCompleted24h = 0;
     let eligiblePastGrace = 0;
     let extractionEvidenceMissing = false;
+    let completedFromIntake = 0;
+    let mailUnconfirmedScores7d = 0;
     let mailScored24h = 0;
     let mailScored7d = 0;
     let lastMailAt: Date | null = null;
@@ -149,14 +152,24 @@ export class FirestoreProactiveHealthRepository implements ProactiveHealthReposi
           }
           continue;
         }
-        mailScored7d += 1;
+        const recent = row.createdAt >= window.since24h;
+        if (
+          row.scoreStatus === 'prepared' &&
+          CONFIRMED_MAIL_SCORE_OUTCOMES.some((outcome) => outcome === row.scoreOutcome)
+        ) {
+          mailScored7d += 1;
+          if (recent) mailScored24h += 1;
+        } else {
+          // A fallback can be read and extracted without establishing that scoring succeeded.
+          mailUnconfirmedScores7d += 1;
+        }
         const eligible = eligibleEmailExtraction(row);
         // A later extraction does not clear a backlog at the observation time.
         const { extractedAt } = row;
         const pending =
           extractedAt === null || (extractedAt instanceof Date && extractedAt > until);
         const pastGrace = row.createdAt < window.since6h;
-        if (eligible && row.createdAt >= window.since24h) {
+        if (eligible && recent) {
           mailEligibleIntake24h += 1;
           if (pending && pastGrace) eligiblePastGrace += 1;
           if (extractedAt !== null && !(extractedAt instanceof Date))
@@ -164,11 +177,13 @@ export class FirestoreProactiveHealthRepository implements ProactiveHealthReposi
         }
         if (extractedAt instanceof Date && extractedAt <= until) {
           mailProcessed7d += 1;
-          if (eligible && extractedAt >= window.since24h) mailExtractionCompleted24h += 1;
+          if (eligible && extractedAt >= window.since24h) {
+            mailExtractionCompleted24h += 1;
+            if (recent) completedFromIntake += 1;
+          }
         } else if (eligible && pending && pastGrace) {
           mailPendingOver6h7d += 1;
         }
-        if (row.createdAt >= window.since24h) mailScored24h += 1;
         if (lastMailAt === null || row.createdAt > lastMailAt) lastMailAt = row.createdAt;
       }
       scanned += page.size;
@@ -187,7 +202,7 @@ export class FirestoreProactiveHealthRepository implements ProactiveHealthReposi
       mailExtractionCompleted24h: completed,
       mailExtraction24hState: mailExtractionWindowState(
         mailEligibleIntake24h,
-        completed,
+        completed === null ? null : completedFromIntake,
         eligiblePastGrace,
       ),
       mailReceived7d,
@@ -199,6 +214,7 @@ export class FirestoreProactiveHealthRepository implements ProactiveHealthReposi
       mailIntakeNeedsReview7d,
       mailScored24h,
       mailScored7d,
+      mailUnconfirmedScores7d,
       lastMailAt,
     };
   }

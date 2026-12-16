@@ -44,6 +44,20 @@ describe('proactiveWarnings', () => {
     );
   });
 
+  it('warns about unconfirmed scores even alongside confirmed mail without diagnosing a sync failure', () => {
+    const mixed = { ...healthy, mailUnconfirmedScores7d: 1 };
+    expect(proactiveWarnings(mixed, true)).toEqual([
+      'Scoring could not be confirmed for 1 available message in the last week.',
+    ]);
+    expect(
+      proactiveWarnings(
+        { ...mixed, mailScored7d: 0, ingestMode: 'direct', mailUnconfirmedScores7d: 2 },
+        true,
+      ),
+    ).toEqual(['Scoring could not be confirmed for 2 available messages in the last week.']);
+    expect(proactiveWarnings(mixed, false)).toEqual([]);
+  });
+
   it('reports a stuck intake even when other messages made it through', () => {
     expect(proactiveWarnings({ ...healthy, mailAwaitingAdmissionOver6h7d: 2 }, true)).toEqual([
       '2 recent messages are still in intake after six hours.',
@@ -75,7 +89,8 @@ describe('proactiveWarnings', () => {
 describe('24-hour mail extraction evidence', () => {
   it.each([
     [0, 0, 0, 'no_eligible_mail'],
-    [0, 1, 0, 'processed'],
+    [0, 1, 0, 'no_eligible_mail'],
+    [1, 1, 0, 'processed'],
     [1, 0, 0, 'within_grace'],
     [1, 0, 1, 'stalled'],
     [1, null, 1, 'unavailable'],

@@ -5,7 +5,10 @@ export interface ProactiveHealthCounts {
   mailProcessed7d: number;
   mailPendingOver6h7d: number;
   mailAwaitingAdmissionOver6h7d: number;
+  /** Readable arrivals with a confirmed scoring checkpoint, pooled across mailboxes. */
   mailScored24h: number;
+  /** Readable arrivals without a confirmed score, including unknown provider outcomes. */
+  mailUnconfirmedScores7d?: number;
   /** Eligible readable rows received during the trailing 24 hours. */
   mailEligibleIntake24h?: number | null;
   /** Eligible rows stamped during the same window, regardless of arrival time. */
@@ -36,6 +39,7 @@ export type MailHealthCounts = Pick<
   | 'mailExtractionCompleted24h'
   | 'mailExtraction24hState'
   | 'mailScored7d'
+  | 'mailUnconfirmedScores7d'
   | 'lastMailAt'
 > & {
   mailStalledAdmissionByStage: Partial<Record<MailAdmissionStage, number>>;
@@ -50,14 +54,17 @@ export interface MailHealthWindow {
   until?: Date;
 }
 
+export const CONFIRMED_MAIL_SCORE_OUTCOMES = ['model_prepared', 'deterministic_no_model'] as const;
+
+/** Describe the arrival cohort. A recent completion from earlier mail is activity only. */
 export function mailExtractionWindowState(
   intake: number | null | undefined,
-  completed: number | null | undefined,
+  completedFromIntake: number | null | undefined,
   pastGrace: number,
 ): NonNullable<ProactiveHealthCounts['mailExtraction24hState']> {
-  if (intake == null || completed == null) return 'unavailable';
-  if (completed > 0) return 'processed';
+  if (intake == null || completedFromIntake == null) return 'unavailable';
   if (intake === 0) return 'no_eligible_mail';
+  if (completedFromIntake > 0) return 'processed';
   return pastGrace > 0 ? 'stalled' : 'within_grace';
 }
 

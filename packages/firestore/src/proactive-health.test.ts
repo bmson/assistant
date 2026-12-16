@@ -5,6 +5,7 @@ import { encodeRecord, type InstallationStore } from './store.js';
 import { disposeStore, emulatorStore } from './test-store.js';
 
 const HOUR = 3_600_000;
+const scored = { scoreStatus: 'prepared', scoreOutcome: 'model_prepared' };
 
 describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore proactive health counts', () => {
   const agentId = randomUUID();
@@ -26,7 +27,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore proactive healt
   }
 
   it("counts only the owner's recent pipeline activity", async () => {
-    const eligible = { agentId, category: 'travel', importance: 2 };
+    const eligible = { ...scored, agentId, category: 'travel', importance: 2 };
     for (const hours of [2, 30, 200])
       await put('emailIngest', { ...eligible, createdAt: ago(hours), extractedAt: null });
     await put('emailIngest', { agentId: randomUUID(), createdAt: ago(1) });
@@ -59,6 +60,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore proactive healt
       mailExtractionCompleted24h: 1,
       mailExtraction24hState: 'processed',
       mailScored7d: 3,
+      mailUnconfirmedScores7d: 0,
       mailReceived7d: 4,
       mailProcessed7d: 1,
       mailAwaitingAdmissionOver6h7d: 1,
@@ -75,7 +77,14 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore proactive healt
     const repository = new FirestoreProactiveHealthRepository(store);
     const next = new Date(now + 1);
     const add = (createdAt: Date, extractedAt: Date | null) =>
-      put('emailIngest', { agentId, category: 'travel', importance: 2, createdAt, extractedAt });
+      put('emailIngest', {
+        ...scored,
+        agentId,
+        category: 'travel',
+        importance: 2,
+        createdAt,
+        extractedAt,
+      });
     const read = (at: Date) =>
       repository.mailCounts(agentId, {
         since6h: new Date(+at - 6 * HOUR),
@@ -119,6 +128,88 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore proactive healt
     });
   });
 
+  it('separates readable unknown and missing checkpoints from confirmed scores', async () => {
+    const row = {
+      agentId,
+      category: 'travel',
+      importance: 2,
+      ingestMode: 'forwarded',
+      pipelineStage: 'complete',
+      createdAt: ago(2),
+      extractedAt: ago(1),
+    };
+    const fallback = { ...row, scoreStatus: 'unknown', scoreOutcome: 'fallback_committed_unknown' };
+    const read = () =>
+      new FirestoreProactiveHealthRepository(store).mailCounts(agentId, {
+        since6h: ago(6),
+        since24h: ago(24),
+        since7d: ago(168),
+        until: ago(0),
+      });
+    await put('emailIngest', fallback);
+    await put('emailIngest', { ...fallback, agentId: randomUUID() });
+    await put('emailIngest', { ...fallback, createdAt: new Date(now + 1) });
+    expect(await read()).toMatchObject({
+      mailScored7d: 0,
+      mailScored24h: 0,
+      mailUnconfirmedScores7d: 1,
+      mailReceived7d: 1,
+      mailProcessed7d: 1,
+      mailEligibleIntake24h: 1,
+      mailExtractionCompleted24h: 1,
+      lastMailAt: ago(2),
+    });
+    await put('emailIngest', row);
+    await put('emailIngest', {
+      ...fallback,
+      ingestMode: 'direct',
+      authenticated: true,
+      pipelineStage: 'message_persisted',
+      admittedSourceKind: 'automated_source',
+      admittedSourceId: 'source',
+    });
+    await put('emailIngest', {
+      ...row,
+      scoreStatus: 'prepared',
+      scoreOutcome: 'provider_outcome_unknown',
+    });
+    await put('emailIngest', { ...row, ...scored, createdAt: ago(25) });
+    await put('emailIngest', { ...row, ...scored, scoreOutcome: 'deterministic_no_model' });
+    expect(await read()).toMatchObject({
+      mailScored7d: 2,
+      mailScored24h: 1,
+      mailUnconfirmedScores7d: 4,
+      mailReceived7d: 6,
+      mailProcessed7d: 6,
+      mailExtractionCompleted24h: 6,
+    });
+  });
+
+  it('keeps old completions in activity without crediting recent arrivals', async () => {
+    const row = { ...scored, agentId, category: 'travel', importance: 2 };
+    const read = () =>
+      new FirestoreProactiveHealthRepository(store).mailCounts(agentId, {
+        since6h: ago(6),
+        since24h: ago(24),
+        since7d: ago(168),
+        until: ago(0),
+      });
+    for (const age of [25, 200])
+      await put('emailIngest', { ...row, createdAt: ago(age), extractedAt: ago(1) });
+    expect(await read()).toMatchObject({
+      mailEligibleIntake24h: 0,
+      mailExtractionCompleted24h: 2,
+      mailExtraction24hState: 'no_eligible_mail',
+    });
+    await put('emailIngest', { ...row, createdAt: ago(3), extractedAt: null });
+    expect(await read()).toMatchObject({ mailExtraction24hState: 'within_grace' });
+    await put('emailIngest', { ...row, createdAt: ago(7), extractedAt: null });
+    expect(await read()).toMatchObject({
+      mailExtraction24hState: 'stalled',
+      mailPendingOver6h7d: 1,
+    });
+  });
+
   it('counts admitted automated mail even when no conversation message was needed', async () => {
     await put('emailIngest', {
       agentId,
@@ -127,6 +218,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore proactive healt
       ingestMode: 'direct',
       authenticated: true,
       scoreStatus: 'prepared',
+      scoreOutcome: 'deterministic_no_model',
       admittedSourceKind: 'automated_source',
       admittedSourceId: 'source',
       messagePersisted: false,
