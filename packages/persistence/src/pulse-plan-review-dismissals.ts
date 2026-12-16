@@ -126,13 +126,17 @@ export const scheduledSuggestionKinds = {
   'birthday-gift-plan': 'Birthday gift plans',
 } as const;
 
-type ScheduledSuggestionKind = keyof typeof scheduledSuggestionKinds;
-export type ReadScheduledSuggestionDismissals = (
-  agentId: string,
-  asOf: Date,
-) => Promise<(PlanReviewDismissals & { kind: ScheduledSuggestionKind })[]>;
+export type ScheduledSuggestionKind = keyof typeof scheduledSuggestionKinds;
+export interface ScheduledSuggestionRatings {
+  useful: number;
+  notUseful: number;
+  unverifiedRatings: number;
+}
+export type ReadScheduledSuggestionDismissals<
+  Counts extends PlanReviewDismissals = PlanReviewDismissals,
+> = (agentId: string, asOf: Date) => Promise<(Counts & { kind: ScheduledSuggestionKind })[]>;
 
-interface ScheduledSuggestionTarget {
+export interface ScheduledSuggestionTarget {
   kind: ScheduledSuggestionKind;
   suggestionId: string;
   sourceRef: string;

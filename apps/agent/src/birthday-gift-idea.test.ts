@@ -46,6 +46,7 @@ import {
   createFirestoreProfileMemoryCommandPersistence,
   embeddingSpaceKey,
   FirestoreApplicationChatPersistence,
+  FirestoreMorningSuggestionRatingRepository,
   FirestoreProfileOccasionCommandRepository,
   FirestoreProfilePeopleReadRepository,
   FirestorePulseCardRatingRepository,
@@ -312,6 +313,21 @@ for (const driver of ['postgres', 'firestore'] as const) {
             },
             { agentId: ownerId, now, taskId: task.id, trigger: task.trigger },
           );
+        const publishForVotes = async (...args: Parameters<typeof run>) => {
+          if (!store) return run(...args);
+          const { tasks } = makeRuntime();
+          const lease = await tasks.claim(args[0].id);
+          if (!lease) throw new Error('Missing scheduled briefing lease');
+          const result = await run(...args);
+          expect(
+            await tasks.completeTask(lease, {
+              status: 'done',
+              briefingOutcome: result.outcome,
+              morningStackActivity: result.morningStackActivity,
+            }),
+          ).toBe(true);
+          return result;
+        };
         const fire = async (day: string) => {
           setClock(clockFor(day));
           const [result] = await runScheduleBatch(repo, zone, { now });
@@ -626,7 +642,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           await db.update(memories).set({ createdAt: now }).where(eq(memories.id, arrivalNote));
         vi.stubEnv('PROACTIVE_PULSE_RANKING_DEDUPE_V2_ENABLED', 'true');
         resetConfigForTest();
-        const firstBird = await run(december);
+        const firstBird = await publishForVotes(december);
         expect(firstBird.outcome?.kind, JSON.stringify(december.trigger)).toBe('delivered');
         const birds = await readback(december.id, {
           idea: 'A pocket bird guide',
@@ -799,11 +815,35 @@ for (const driver of ['postgres', 'firestore'] as const) {
             ),
           );
         const birdPlan = await parkPack(birds.proposal);
-        expect(await dismissals()).toContainEqual({
+        const unrated = store ? { useful: 0, notUseful: 0, unverifiedRatings: 0 } : {};
+        const acceptedGift = {
           kind: 'birthday-gift-plan',
           eligible: 1,
           dismissed: 0,
-        });
+          ...unrated,
+        };
+        expect(await dismissals()).toContainEqual(acceptedGift);
+        // Accepting a plan and liking the ranked idea are separate from rating the plan.
+        const acceptedId = birds.proposal?.suggestionId;
+        if (typeof acceptedId !== 'string') throw new Error('Missing accepted gift target');
+        const acceptedVote = { suggestionId: acceptedId, verdict: 'not_useful' as const };
+        if (store) {
+          const ratings = new FirestoreMorningSuggestionRatingRepository(store, ownerId);
+          expect(await ratings.read(birds.publication)).toEqual([
+            { suggestionId: acceptedId, verdict: null },
+          ]);
+          const acceptedDoc = store.doc('suggestions', acceptedId);
+          const before = (await acceptedDoc.get()).data();
+          expect(before?.status).toBe('accepted');
+          expect(await ratings.rate({ ...birds.publication, ...acceptedVote })).toEqual(
+            acceptedVote,
+          );
+          expect((await acceptedDoc.get()).data()).toEqual(before);
+          expect(await dismissals()).toContainEqual({ ...acceptedGift, notUseful: 1 });
+          expect(await rateGift(ideaKey)).toMatchObject({
+            receipt: { revision: 1, verdict: 'useful' },
+          });
+        }
         expect(await packs()).toHaveLength(1);
         const lateOptOut = await note(bird.contactId, 'For 2032, no gifts.');
         const reopenMixed = async () => {
@@ -819,6 +859,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
         expect(withoutPlan).not.toContain(ideaKey);
         expect(withoutPlan).toContain('Thank Robin Fixture for the gift');
         if (store) {
+          const ratings = new FirestoreMorningSuggestionRatingRepository(store, ownerId);
+          expect(await ratings.read(birds.publication)).toEqual([]);
+          expect(await ratings.rate({ ...birds.publication, ...acceptedVote })).toBeNull();
+          expect(await dismissals()).toContainEqual({ ...acceptedGift, unverifiedRatings: 1 });
           expect(await rateGift(ideaKey)).toBeNull();
           expect(await rateGift(thanksKey)).toMatchObject({
             receipt: { revision: 1, verdict: 'not_useful' },
@@ -1136,7 +1180,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const household = await plan('2032-12-20', null);
         expect(
           (
-            await run(nextYear, undefined, {
+            await publishForVotes(nextYear, undefined, {
               householdAgendaReader: async () => ({
                 householdCalendarSelection: true,
                 complete: true,
@@ -1161,9 +1205,17 @@ for (const driver of ['postgres', 'firestore'] as const) {
         const giftPlan = target.find(({ kind }) => kind === 'birthday-gift-plan');
         if (!handoff || !giftPlan) throw new Error('Both saved briefing decisions are required');
         const initial = [
-          { kind: 'household-handoff', eligible: 1, dismissed: 0 },
-          { kind: 'birthday-gift-plan', eligible: 1, dismissed: 0 },
+          { kind: 'household-handoff', eligible: 1, dismissed: 0, ...unrated },
+          { kind: 'birthday-gift-plan', eligible: 1, dismissed: 0, ...unrated },
         ];
+        const publication = again.publication;
+        const handoffVote = { suggestionId: handoff.suggestionId, verdict: 'useful' as const };
+        const planVote = { suggestionId: giftPlan.suggestionId, verdict: 'not_useful' as const };
+        const votes = [handoffVote, planVote];
+        const reopenedVotes = async () => {
+          if (!store) throw new Error('Firestore votes require a Firestore publication');
+          return new FirestoreMorningSuggestionRatingRepository(store, ownerId).read(publication);
+        };
         expect(await dismissals()).toEqual(initial);
         const suggest = store ? new FirestoreSuggestionDecisionRepository(store, ownerId) : null;
         const dismiss = (id: string) =>
@@ -1175,11 +1227,52 @@ for (const driver of ['postgres', 'firestore'] as const) {
             : snoozeSuggestionUntil(db, giftPlan.suggestionId)),
         ).toMatchObject({ ok: true });
         expect(await dismissals()).toEqual(initial);
+        const rated = store
+          ? initial.map((row) => ({
+              ...row,
+              useful: Number(row.kind === handoff.kind),
+              notUseful: Number(row.kind === giftPlan.kind),
+            }))
+          : initial;
+        if (store) {
+          const ratings = new FirestoreMorningSuggestionRatingRepository(store, ownerId);
+          const pending = await reopenedVotes();
+          expect(pending).toHaveLength(2);
+          expect(pending).toEqual(
+            expect.arrayContaining(
+              votes.map(({ suggestionId }) => ({ suggestionId, verdict: null })),
+            ),
+          );
+          expect(await ratings.rate({ ...publication, ...acceptedVote })).toBeNull();
+          expect(
+            await new FirestoreMorningSuggestionRatingRepository(store, randomUUID()).rate({
+              ...publication,
+              ...handoffVote,
+            }),
+          ).toBeNull();
+          expect(await ratings.rate({ ...publication, ...planVote, verdict: 'useful' })).toEqual({
+            ...planVote,
+            verdict: 'useful',
+          });
+          for (const vote of votes) {
+            const doc = store.doc('suggestions', vote.suggestionId);
+            const before = (await doc.get()).data();
+            expect(before?.linkedMorningPublication).toMatchObject({
+              version: 1,
+              messageId: publication.messageId,
+              kind: vote === planVote ? giftPlan.kind : handoff.kind,
+            });
+            expect(await ratings.rate({ ...publication, ...vote })).toEqual(vote);
+            expect(await ratings.rate({ ...publication, ...vote })).toEqual(vote);
+            expect((await doc.get()).data()).toEqual(before);
+          }
+          expect(await dismissals()).toEqual(rated);
+        }
         for (const id of [handoff.suggestionId, giftPlan.suggestionId]) {
           expect(await dismiss(id)).toMatchObject({ ok: true });
           expect(await dismiss(id)).toMatchObject({ ok: true });
         }
-        const approvedDismissals = initial.map((row) => ({ ...row, dismissed: 1 }));
+        const approvedDismissals = rated.map((row) => ({ ...row, dismissed: 1 }));
         expect(await dismissals()).toEqual(approvedDismissals);
         expect(
           (await readDismissals(randomUUID(), new Date(+now + 1))).map(({ eligible }) => eligible),
@@ -1191,8 +1284,118 @@ for (const driver of ['postgres', 'firestore'] as const) {
             : db.update(messages).set({ hiddenAt }).where(eq(messages.id, savedMessageId));
         await hide(now);
         expect((await dismissals()).map(({ eligible }) => eligible)).toEqual([0, 0]);
+        if (store) {
+          expect(await reopenedVotes()).toEqual([]);
+          expect(
+            await new FirestoreMorningSuggestionRatingRepository(store, ownerId).rate({
+              ...publication,
+              ...planVote,
+            }),
+          ).toBeNull();
+        }
         await hide(null);
         expect(await dismissals()).toEqual(approvedDismissals);
+        if (store) {
+          const ratings = new FirestoreMorningSuggestionRatingRepository(store, ownerId);
+          const saved = await reopenedVotes();
+          expect(saved).toHaveLength(2);
+          expect(saved).toEqual(expect.arrayContaining(votes));
+          // Damage to one proposal must not erase its sibling's vote or infer a new decision.
+          const isolated = async (kind: typeof giftPlan.kind, missing = false) => {
+            const gift = kind === giftPlan.kind;
+            const rejected = gift ? planVote : handoffVote;
+            expect(await reopenedVotes()).toEqual([gift ? handoffVote : planVote]);
+            expect(await ratings.rate({ ...publication, ...rejected })).toBeNull();
+            expect(await dismissals()).toEqual(
+              approvedDismissals.map((row) =>
+                row.kind === kind
+                  ? {
+                      kind,
+                      eligible: missing ? 0 : 1,
+                      dismissed: missing ? 0 : 1,
+                      useful: 0,
+                      notUseful: 0,
+                      unverifiedRatings: missing ? 0 : 1,
+                    }
+                  : row,
+              ),
+            );
+          };
+          const proposal = store.doc('suggestions', giftPlan.suggestionId);
+          const original = (await proposal.get()).data();
+          if (!original?.linkedMorningPublication) throw new Error('Missing gift plan proof');
+          const { linkedMorningPublication, ...legacy } = original;
+          await proposal.set(legacy);
+          try {
+            await isolated(giftPlan.kind);
+            await proposal.update({
+              linkedMorningPublication: {
+                ...linkedMorningPublication,
+                messageId: birds.publication.messageId,
+              },
+            });
+            await isolated(giftPlan.kind);
+          } finally {
+            await proposal.set(original);
+          }
+          const parent = store.doc('pulseCardRatings', savedMessageId);
+          const before = (await parent.get()).data();
+          if (!before?.morningSuggestionVotes?.[handoff.suggestionId])
+            throw new Error('Missing handoff vote');
+          await parent.update({
+            [`morningSuggestionVotes.${handoff.suggestionId}.kind`]: giftPlan.kind,
+          });
+          try {
+            await isolated(handoff.kind);
+          } finally {
+            await parent.set(before);
+          }
+          const message = store.doc('messages', savedMessageId);
+          const parts = (await message.get()).get('parts');
+          if (!Array.isArray(parts)) throw new Error('Missing Morning parts');
+          const gift = parts.find((part) => part.suggestionId === giftPlan.suggestionId);
+          if (!gift) throw new Error('Missing saved plan');
+          await message.update({ parts: [...parts, gift] });
+          try {
+            await isolated(giftPlan.kind, true);
+            await message.update({
+              parts: parts.map((part) =>
+                part === gift ? { ...gift, summary: 'Different plan' } : part,
+              ),
+            });
+            await isolated(giftPlan.kind);
+          } finally {
+            await message.update({ parts });
+          }
+          const receipt = store.doc('maintenanceCursors', again.key);
+          await receipt.update({ cursor: birds.publication.messageId });
+          try {
+            await isolated(giftPlan.kind, true);
+          } finally {
+            await receipt.update({ cursor: savedMessageId });
+          }
+          await setBirthday(bird.id, { ownerConfirmed: false });
+          try {
+            await isolated(giftPlan.kind);
+          } finally {
+            await setBirthday(bird.id, { ownerConfirmed: true });
+          }
+          const current = await handoffs.read(ownerId);
+          if (!current?.plan?.sharing) throw new Error('Missing shared driving plan');
+          for (const replacement of [
+            { ...current, revision: randomUUID() },
+            { ...current, plan: { ...current.plan, sharing: null } },
+          ]) {
+            expect(await handoffs.change(current.revision, replacement)).toBe(true);
+            try {
+              await isolated(handoff.kind);
+            } finally {
+              expect(await handoffs.change(replacement.revision, current)).toBe(true);
+            }
+          }
+          expect(await reopenedVotes()).toEqual(saved);
+          expect(await dismissals()).toEqual(approvedDismissals);
+        }
         console.log(
           'H3_SCHEDULED_SUGGESTION_DISMISSALS',
           driver,

@@ -761,6 +761,24 @@ vi.mock('@/lib/task-activity', () => ({
       : {
           eligible: 2,
           dismissed: 1,
+          scheduledKinds: [
+            {
+              label: 'Household driving handoffs',
+              eligible: 3,
+              dismissed: 1,
+              useful: 1,
+              notUseful: 1,
+              unverifiedRatings: 1,
+            },
+            {
+              label: 'Birthday gift plans',
+              eligible: 1,
+              dismissed: 0,
+              useful: 1,
+              notUseful: 0,
+              unverifiedRatings: 0,
+            },
+          ],
           mailCards: {
             label: 'Saved email cards',
             produced: 3,
@@ -1205,6 +1223,16 @@ it.each(fixtureStates)(
     if (firestoreRow && !page.empty) expect(html).toContain(firestoreRow);
     if (page.productName === 'activity') {
       expect(html).toContain('Plan needs review suggestions');
+      if (!page.empty) {
+        const activity = html.replaceAll('<!-- -->', '');
+        expect(activity).toContain(
+          'Household driving handoffs · 1 of 3 dismissed · 1 useful · 1 not useful · 1 rating unverified',
+        );
+        expect(activity).toContain(
+          'Birthday gift plans · 0 of 1 dismissed · 1 useful · 0 not useful',
+        );
+        expect(activity).not.toContain('0 ratings unverified');
+      }
       expect(html).toContain('Proactive in-app deliveries');
       expect(html).toContain(
         page.empty ? 'saved Chat deliveries in the last 24 hours.' : 'Commitments due',

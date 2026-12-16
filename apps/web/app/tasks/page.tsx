@@ -957,12 +957,22 @@ export default async function TasksPage({
                 ? 'No linked suggestions in the last 24 hours.'
                 : `${planReview.dismissed} of ${planReview.eligible} dismissed among linked suggestions on cards delivered in the last 24 hours.`}
           </p>
-          {[...(planReview?.otherKinds ?? []), ...(planReview?.scheduledKinds ?? [])].map(
-            ({ label, eligible, dismissed }) => (
+          {planReview?.otherKinds?.map(({ label, eligible, dismissed }) => (
+            <p key={label} className="mt-1 text-sm text-muted">
+              {eligible
+                ? `${label} · ${dismissed} of ${eligible} dismissed`
+                : `${label} · No linked suggestions in the last 24 hours.`}
+            </p>
+          ))}
+          {planReview?.scheduledKinds?.map(
+            ({ label, eligible, dismissed, useful, notUseful, unverifiedRatings }) => (
               <p key={label} className="mt-1 text-sm text-muted">
                 {eligible
-                  ? `${label} · ${dismissed} of ${eligible} dismissed`
+                  ? `${label} · ${dismissed} of ${eligible} dismissed · ${useful} useful · ${notUseful} not useful`
                   : `${label} · No linked suggestions in the last 24 hours.`}
+                {unverifiedRatings > 0
+                  ? ` · ${unverifiedRatings} ${unverifiedRatings === 1 ? 'rating' : 'ratings'} unverified`
+                  : null}
               </p>
             ),
           )}

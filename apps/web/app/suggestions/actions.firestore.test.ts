@@ -162,9 +162,11 @@ describe.skipIf(!localEmulator)('Firestore web suggestion actions with PostgreSQ
         .doc('maintenanceCursors', giftSource)
         .set({ name: giftSource, cursor: messageId, updatedAt: now }),
     ]);
+    // This older publication has no saved rating proof. Its decisions still count.
+    const ratings = { useful: 0, notUseful: 0, unverifiedRatings: 1 };
     const counts = (handoff: number, gift: number) => [
-      { label: 'Household driving handoffs', eligible: 1, dismissed: handoff },
-      { label: 'Birthday gift plans', eligible: 1, dismissed: gift },
+      { ...ratings, label: 'Household driving handoffs', eligible: 1, dismissed: handoff },
+      { ...ratings, label: 'Birthday gift plans', eligible: 1, dismissed: gift },
     ];
     const read = async () =>
       (await getActivityPlanReviewDismissals(new Date(Date.now() + 1)))?.scheduledKinds;
@@ -177,14 +179,26 @@ describe.skipIf(!localEmulator)('Firestore web suggestion actions with PostgreSQ
       expect(await read()).toEqual(counts(1, 1));
       await store.doc('messages', messageId).update({ parts: [...parts, linked] });
       expect(await read()).toEqual([
-        { label: 'Household driving handoffs', eligible: 0, dismissed: 0 },
+        {
+          ...ratings,
+          unverifiedRatings: 0,
+          label: 'Household driving handoffs',
+          eligible: 0,
+          dismissed: 0,
+        },
         counts(1, 1)[1],
       ]);
       await store.doc('messages', messageId).update({ parts });
       await store.doc('maintenanceCursors', giftSource).update({ cursor: randomUUID() });
       expect(await read()).toEqual([
         counts(1, 1)[0],
-        { label: 'Birthday gift plans', eligible: 0, dismissed: 0 },
+        {
+          ...ratings,
+          unverifiedRatings: 0,
+          label: 'Birthday gift plans',
+          eligible: 0,
+          dismissed: 0,
+        },
       ]);
       expect(mocks.requireOwner).toHaveBeenCalled();
       expect(mocks.sqlCalls).not.toHaveBeenCalled();

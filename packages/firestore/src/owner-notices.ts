@@ -99,6 +99,7 @@ import { readFirestoreGiftThankYou } from './gift-thank-you.js';
 import { readFirestoreHouseholdCalendarInTransaction } from './google-calendar-connections.js';
 import { readFirestoreGroundedBillNomination } from './grounded-bill.js';
 import { firestoreEveningTravelRatingCurrent } from './leave-trips.js';
+import { linkedMorningPublication } from './linked-morning-suggestions.js';
 import { messageRecord } from './messages.js';
 import { readFirestoreMorningCalendarChanges } from './morning-calendar-changes.js';
 import type { MorningSourceRatingProof } from './morning-source-ratings.js';
@@ -1631,7 +1632,11 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           });
       }
       const ordinaryTask =
-        (ordinaryCommitmentRatings.size || morningSourceRatings.size || ordinarySuggestions.size) &&
+        (ordinaryCommitmentRatings.size ||
+          morningSourceRatings.size ||
+          ordinarySuggestions.size ||
+          handoff ||
+          input.birthdayGift) &&
         input.deduplicateBriefing &&
         !input.evening &&
         input.taskId
@@ -1918,7 +1923,6 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
               publicationNow,
             )
           : null;
-      if (createdHandoff && handoffRef) tx.create(handoffRef, encodeRecord(createdHandoff));
       const createdGiftProposal =
         giftProposal && giftRef && !existingGiftProposal?.exists && importedGiftProposals?.empty
           ? newSuggestionRecord(
@@ -1927,7 +1931,6 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
               publicationNow,
             )
           : null;
-      if (createdGiftProposal && giftRef) tx.create(giftRef, encodeRecord(createdGiftProposal));
       const messageId =
         eveningKey ??
         (input.deduplicateBriefing && input.taskId
@@ -1979,6 +1982,24 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         extraParts: scheduledRatings?.parts ?? noticeParts,
         now: publicationNow,
       });
+      for (const [proposal, ref, kind, source] of [
+        [createdHandoff, handoffRef, 'household-handoff', handoffPlan?.data()],
+        [createdGiftProposal, giftRef, 'birthday-gift-plan', gift],
+      ] as const) {
+        if (!proposal || !ref) continue;
+        const binding =
+          ordinaryTaskMatches && ordinaryTask
+            ? linkedMorningPublication(
+                message,
+                ordinaryTask,
+                proposal,
+                kind,
+                source,
+                currentGeneration,
+              )
+            : undefined;
+        tx.create(ref, encodeRecord({ ...proposal, linkedMorningPublication: binding }));
+      }
       if (ordinaryTaskMatches) {
         const bindings = morningSuggestionPublicationBindings(noticeParts, ordinarySuggestions, {
           agentId: this.agentId,
