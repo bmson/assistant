@@ -25,7 +25,10 @@ if phase == 'calendar':
     result_name = 'household-calendar.xcresult'
     scope = 'synthetic household sharing, calendar picker, school settings and local wake timing'
     qualification = 'synthetic calendar, sharing, school and wake timing controls on a simulator'
-    build_seconds, test_seconds, allowance = 480, 300, '240'
+    # Six journeys plus XCTest startup and result finalization can exceed
+    # five minutes, even when the fixture app builds in under five minutes.
+    # run() caps this allowance at the remaining 14-minute phase deadline.
+    build_seconds, test_seconds, allowance = 480, 480, '240'
 elif phase == 'noticing':
     evidence_name = 'noticing-smoke'
     expected_methods = [
@@ -215,9 +218,6 @@ if action == 'run':
         approval_evidence = root.with_name('native-controls-evidence')
         reuse = phase == 'calendar' and (approval_evidence / 'binary-pins.json').is_file()
         if reuse:
-            # The six settings journeys can use part of the saved compilation
-            # time. The overall phase deadline and cleanup reserve still apply.
-            test_seconds = 480
             prior_source = json.loads((approval_evidence / 'source.json').read_text())
             prior_cleanup = json.loads((approval_evidence / 'cleanup.json').read_text())
             if prior_source['head'] != head or prior_source['pins'] != pins:
