@@ -1662,6 +1662,8 @@ it('shows the school care task once and leaves older cards unpriced in Activity'
   );
   expect(html).toContain('School closure leads · 1 of 2 saved');
   expect(html).toContain('School break coverage · 1 of 1 saved');
+  expect(html).toContain('School closure leads</span><span>$0.000000 per card');
+  expect(html).toContain('1 of 2 saved cards covered · 1 job');
   expect(html).toContain('Known school care briefing totals');
   expect(html).not.toContain(gap);
 });
@@ -1781,6 +1783,11 @@ it('keeps a billed review whole alongside a verified model-free Pulse card', asy
   );
   expect(html).toContain('Commitments due · 1 of 3 saved');
   expect(html).toContain('Known Pulse execution totals · $0.003000 provider-reported');
+  expect(html).toContain('Publishing job cost per covered card');
+  expect(html).toContain('Commitments due</span><span>$0.001500 per card');
+  expect(html).toContain('2 of 3 saved cards covered · 2 jobs');
+  expect(html).toContain('Job totals · $0.003000 provider-reported · $0.000000 estimated');
+  expect(html).toContain('A job can appear in several rows');
   expect(html).not.toContain('commitment-due:private-');
 });
 

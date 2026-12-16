@@ -695,13 +695,26 @@ it('attributes a model-free Pulse job only to its verified saved moment and leav
     pulseExecutions: { saved: 2, known: 2, provenZero: 1, estimatedMicros: 2400 },
     byKind: [{ label: 'Upcoming events', saved: 2, shared: 2, unknown: 0 }],
     sharedWithoutDispatch: [{ label: 'Upcoming events', saved: 2, covered: 1 }],
+    publishingJobsByKind: [
+      {
+        label: 'Upcoming events',
+        saved: 2,
+        covered: 2,
+        jobs: 2,
+        reportedMicros: 0,
+        estimatedMicros: 2400,
+      },
+    ],
   });
   for (const claims of [
     [],
     [{ ...saved, hasSavedNotice: false }],
     [{ ...saved, kind: 'bill-due' }],
-  ])
-    expect(proactivePublishingCostsView(claims, [pulse]).sharedWithoutDispatch).toEqual([]);
+  ]) {
+    const result = proactivePublishingCostsView(claims, [pulse]);
+    expect(result.sharedWithoutDispatch).toEqual([]);
+    expect(result.publishingJobsByKind).toEqual([]);
+  }
   for (const rows of [
     [paid],
     [{ ...pulse, taskDone: false }],
@@ -797,6 +810,131 @@ it('shares mixed Morning costs only with independently delivered occurrences and
       sharedWithoutDispatch: [],
     });
   }
+});
+
+it('counts each complete publishing job once per covered kind and each saved moment once', () => {
+  const bill = (digit: string) => ({
+    kind: 'bill-due',
+    momentKey: `bill-due:${digit.repeat(64)}`,
+    hasSavedNotice: true,
+  });
+  const first = bill('a');
+  const second = bill('b');
+  const free = bill('c');
+  const incomplete = bill('d');
+  const recordOnly = { ...bill('e'), hasSavedNotice: false };
+  const calendar = 'morning-calendar:fixture';
+  const provider = {
+    id: 'reported',
+    reservationId: null,
+    usd: '0.003500',
+    evidence: { basis: 'provider_reported' as const },
+  };
+  const paid = {
+    ...publication,
+    messageId: publication.publicationKey,
+    // The Calendar card is verified by the scheduled publication itself.
+    cardKeys: [calendar],
+    verifiedMorningKeys: [first.momentKey, second.momentKey, recordOnly.momentKey],
+    events: [
+      provider,
+      provider,
+      {
+        id: 'estimated',
+        reservationId: null,
+        usd: '0.000501',
+        evidence: { basis: 'token_rate' as const },
+      },
+    ],
+  };
+  const modelFree = {
+    ...publication,
+    taskId: 'free',
+    messageId: 'briefing:free',
+    publicationKey: 'briefing:free',
+    cardKeys: [],
+    verifiedMorningKeys: [free.momentKey],
+    noModelDispatch: true,
+  };
+  const partial = {
+    ...publication,
+    taskId: 'partial',
+    messageId: 'briefing:partial',
+    publicationKey: 'briefing:partial',
+    cardKeys: [],
+    verifiedMorningKeys: [incomplete.momentKey],
+    events: [{ ...provider, id: 'partial' }],
+    attempts: [{ id: 'open', status: 'reserved', attemptStartedAt: null }],
+  };
+  const claims = [first, second, free, incomplete, recordOnly, first];
+  const costs = proactivePublishingCostsView(claims, [partial, modelFree, paid, { ...paid }]);
+  expect(costs.briefing).toMatchObject({
+    saved: 3,
+    known: 2,
+    unknown: 1,
+    reportedMicros: 3500,
+    estimatedMicros: 501,
+    partialReportedMicros: 3500,
+  });
+  const amount = { reportedMicros: 3500, estimatedMicros: 501 };
+  const bills = { label: 'Bills due', saved: 4, covered: 3, jobs: 2, ...amount };
+  const calendarRow = { label: 'Morning calendar cards', saved: 1, covered: 1, jobs: 1, ...amount };
+  expect(costs.publishingJobsByKind).toEqual([bills, calendarRow]);
+  // An ambiguous child loses coverage without invalidating its siblings.
+  const ambiguous = { ...modelFree, verifiedMorningKeys: [first.momentKey, free.momentKey] };
+  expect(
+    proactivePublishingCostsView(claims, [paid, ambiguous, partial]).publishingJobsByKind,
+  ).toEqual([{ ...bills, covered: 2 }, calendarRow]);
+});
+
+it('withholds per-kind job amounts for unverified, unknown, incomplete or conflicting evidence', () => {
+  const shipment = {
+    kind: 'delivery-today',
+    momentKey: 'delivery-today:fixture',
+    hasSavedNotice: true,
+  };
+  const paid = {
+    ...publication,
+    messageId: publication.publicationKey,
+    verifiedMorningKeys: [shipment.momentKey],
+    events: [
+      {
+        id: 'reported',
+        reservationId: null,
+        usd: '0.012000',
+        evidence: { basis: 'provider_reported' as const },
+      },
+    ],
+  };
+  const report = (rows: BriefingCostPublication[]) =>
+    proactivePublishingCostsView([shipment], rows).publishingJobsByKind;
+  for (const rows of [
+    [{ ...paid, verifiedMorningKeys: undefined }],
+    [{ ...paid, verifiedMorningKeys: [] }],
+    [{ ...paid, taskDone: false }],
+    [{ ...paid, noModelDispatch: true }],
+    [{ ...paid, costEvidenceUnavailable: true as const }],
+    [{ ...paid, canonicalPublication: false }],
+    [paid, { ...paid, events: [] }],
+    [paid, { ...paid, publicationKey: 'briefing:copy', messageId: 'briefing:copy' }],
+    [
+      paid,
+      { ...paid, taskId: 'copy', publicationKey: 'briefing:copy', messageId: 'briefing:copy' },
+    ],
+  ])
+    expect(report(rows)).toEqual([]);
+  expect(
+    proactivePublishingCostsView([{ ...shipment, kind: 'unsupported' }], [paid])
+      .publishingJobsByKind,
+  ).toEqual([]);
+  const pulse = {
+    ...paid,
+    kind: 'pulse-execution' as const,
+    publicationKey: 'pulse-execution:task',
+    noModelDispatch: true,
+    events: [],
+  };
+  expect(proactivePublishingCostsView([shipment], [pulse]).publishingJobsByKind).toEqual([]);
 });
 
 it('joins bounded saved and scheduled cost claims without double-counting a Weekly child', () => {

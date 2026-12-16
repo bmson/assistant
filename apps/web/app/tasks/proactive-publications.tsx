@@ -192,6 +192,37 @@ export function ProactivePublishingCosts({
               </tbody>
             </table>
           </div>
+          {publishingCosts.publishingJobsByKind.length > 0 ? (
+            <div className="mt-5 border-t border-edge pt-4 text-sm">
+              <h3 className="font-semibold text-strong">Publishing job cost per covered card</h3>
+              <p className="mt-1 text-muted">
+                Each row divides the cost of distinct publishing jobs by the number of cards of that
+                kind they published. Only jobs with complete costs count. A job can appear in
+                several rows, so don’t add these amounts together. This average does not assign a
+                charge to an individual card.
+              </p>
+              <ul className="mt-2 divide-y divide-edge tabular-nums">
+                {publishingCosts.publishingJobsByKind.map(
+                  ({ label, saved, covered, jobs, reportedMicros, estimatedMicros }) => (
+                    <li key={label} className="py-2">
+                      <div className="flex flex-wrap items-baseline justify-between gap-x-3 font-medium text-strong">
+                        <span>{label}</span>
+                        <span>{usd((reportedMicros + estimatedMicros) / covered)} per card</span>
+                      </div>
+                      <p className="text-muted">
+                        {covered} of {saved} {saved === 1 ? 'saved card' : 'saved cards'} covered ·{' '}
+                        {jobs} {jobs === 1 ? 'job' : 'jobs'}
+                      </p>
+                      <p className="text-muted">
+                        Job totals · {usd(reportedMicros)} provider-reported ·{' '}
+                        {usd(estimatedMicros)} estimated
+                      </p>
+                    </li>
+                  ),
+                )}
+              </ul>
+            </div>
+          ) : null}
           {publishingCosts.sharedWithoutDispatch.length > 0 ? (
             <div className="mt-3 text-sm">
               <h3 className="font-medium text-strong">Cards published without a model call</h3>
