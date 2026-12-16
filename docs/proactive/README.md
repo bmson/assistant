@@ -203,7 +203,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | done (holiday dates and school searches on both stores)                      |
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | in review · cross-topic owner answers and scheduled briefings                |
 | G2  | Health data minimization                                               | 4     | M    | —          | [Health preview clears on background](g2-derived-health.md)                  |
-| G3  | Permissions live in policy, not memory                                 | 5     | S    | —          | Reject explicit bulk applications. Saved note removal needs a receipt.          |
+| G3  | Permissions live in policy, not memory                                 | 5     | S    | —          | Review job emails and reject explicit bulk applications.          |
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar](g4-household-consent.md) and [Mail](g4-household-mail.md) consent |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | Weekly audit and ranked miss stages. Authorized operating week remains open  |
@@ -221,6 +221,8 @@ When Morning verifies two accepted Calendar commitments overlap, it can save an 
 When ranked Pulse saves a card, Activity shows why the other ranked candidates waited. A Calendar move uses the closer known upcoming time from its previous and replacement slots when ranking competing updates.
 
 Activity shows candidate counts for scheduled Morning Stack briefings separately from Pulse. It records which kinds were considered, which hit the briefing limit and which fell below the ranking threshold. Saved briefings retain these counts for retries.
+
+G3 requires separate approval for Gmail sends that explicitly identify a job application in English, even with a saved recipient rule or an active autonomy grant. Explicit bulk application controls are rejected in browser plans. Ambiguous wording and generic controls cannot establish which posting an action covers. A policy change does not remove a saved note.
 
 H3 includes saved catch-up cards with a Review target in Firestore Activity push results. The exact owner, conversation and saved message must match the push record for that recovery. Missing or contradictory evidence stays unknown. Provider acceptance does not confirm display. For watchdog alerts, Activity matches the generic Chat push to the saved outage by owner and incident key. The alert has no Review action. Repeated attempts count once per incident.
 

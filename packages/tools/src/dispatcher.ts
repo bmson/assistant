@@ -652,6 +652,17 @@ export type DispatchOutcome =
   /** Pre-flight reservation failed — the executor parks the task as waiting_budget. */
   | { kind: 'budget_blocked'; reason: string; resumeAt: Date; budgetRetry?: BudgetRetry };
 
+// A saved recipient or free-range grant does not approve a job application.
+// Check both sides of the optional voice rewrite, plus the owner's request.
+function namesJobApplication(value: unknown): boolean {
+  return (
+    typeof value === 'string' &&
+    /\b(?:(?:job|employment)\s+applications?|(?:apply(?:ing)?|applications?)\s+(?:for|to)\s+[^.!?\n]{0,80}\b(?:roles?|positions?|jobs?|openings?|vacanc(?:y|ies)))\b/iu.test(
+      value,
+    )
+  );
+}
+
 /** Tools whose recipient must be provenance-checked before an autonomous send. */
 const RECIPIENT_TOOLS = new Set([
   'gmail.send',
@@ -2090,7 +2101,12 @@ export class ToolDispatcher {
       input.toolName === 'calendar.create_event' && args.account === 'personal';
     const invitationRsvp = input.toolName === 'gmail.send' && !!input.ctx.invitationRsvp;
     const householdHandoff = input.toolName === 'sms.send' && !!input.ctx.householdHandoff;
-    const emailNeedsReview = input.toolName === 'gmail.send' && hasEmailBodyBinding(args);
+    const emailNeedsReview =
+      input.toolName === 'gmail.send' &&
+      (hasEmailBodyBinding(args) ||
+        [input.ctx.ownerIntent?.ownerAuthoredText, input.args.body, args.body, args.subject].some(
+          namesJobApplication,
+        ));
     const policyAllows =
       !invitationRsvp &&
       !householdHandoff &&
