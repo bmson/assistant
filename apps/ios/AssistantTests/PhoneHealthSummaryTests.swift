@@ -479,6 +479,169 @@ final class PhoneHealthSummaryTests: XCTestCase {
         XCTAssertEqual(reader.authorizations, [.sleepWake])
     }
 
+    @MainActor func testBackgroundRequiresSeparateConsentAndSurvivesRelaunchWithoutSavingReadTimes() async throws {
+        let url = historyURL()
+        let defaults = freshDefaults()
+        let reader = SyntheticPhoneHealthReader()
+        let delivery = SyntheticSleepDelivery()
+        var clock = date("2026-11-19T14:55:00Z")
+        let settings = PhoneHealthSettings(reader: reader, defaults: defaults,
+                                           delivery: delivery, historyURL: url) { clock }
+        settings.bindOwner(server: "fixture", ownerID: "one")
+        settings.enableBackgroundSleep(timeZone: zone)
+        await settings.enable(.sleepWake, timeZone: zone)
+        settings.setRefreshSleepOnOpen(true)
+        settings.resumeBackgroundSleep()
+        XCTAssertTrue(delivery.changes.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        settings.enableBackgroundSleep(timeZone: zone)
+        settings.setRefreshSleepOnOpen(false)
+        let deliver = try XCTUnwrap(delivery.changes.first)
+        reader.sleepResult = syntheticWake(date("2026-11-19T14:42:00Z"))
+        clock = date("2026-11-19T15:00:00Z")
+        await deliver()
+        let data = try Data(contentsOf: url)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), ["consent", "timeZone", "firstDay", "outcomes"])
+        let saved = try JSONDecoder().decode(PhoneWakeHistory.self, from: data)
+        XCTAssertEqual(saved.outcomes, [PhoneHealthDay(at: clock, timeZone: zone).start: true])
+        let restored = PhoneHealthSettings(reader: reader, defaults: defaults,
+                                           delivery: delivery, historyURL: url) { clock }
+        restored.resumeBackgroundSleep()
+        restored.resumeBackgroundSleep()
+        XCTAssertEqual(delivery.changes.count, 2)
+        XCTAssertEqual(restored.history, saved)
+        clock = date("2026-11-19T15:05:00Z")
+        await delivery.changes[1]()
+        XCTAssertEqual(restored.history?.coverage(at: clock), .init(byCutoff: 1))
+        clock = date("2026-11-20T15:00:01Z")
+        reader.sleepResult = syntheticWake(date("2026-11-20T14:42:00Z"))
+        await delivery.changes[1]()
+        clock = date("2026-11-21T15:00:00Z")
+        reader.sleepResult = nil
+        await delivery.changes[1]()
+        XCTAssertEqual(restored.history?.coverage(at: clock), .init(byCutoff: 1, later: 1, unknown: 1))
+        XCTAssertEqual(reader.authorizations, [.sleepWake])
+        XCTAssertEqual(reader.reads, Array(repeating: .sleepWake, count: 5))
+        clock = date("2026-12-25T15:00:00Z")
+        await delivery.changes[1]()
+        XCTAssertEqual(restored.history?.coverage(at: clock), .init(unknown: 30))
+        XCTAssertTrue(try JSONDecoder().decode(PhoneWakeHistory.self, from: Data(contentsOf: url)).outcomes.isEmpty)
+    }
+
+    @MainActor func testSleepChangesDuringForegroundReadCoalesceIntoOneFreshQuery() async throws {
+        let reader = SyntheticPhoneHealthReader()
+        let delivery = SyntheticSleepDelivery()
+        let clock = date("2026-11-19T14:55:00Z")
+        let settings = PhoneHealthSettings(reader: reader, defaults: freshDefaults(),
+                                           delivery: delivery, historyURL: historyURL()) { clock }
+        settings.bindOwner(server: "fixture", ownerID: "one")
+        await settings.enable(.sleepWake, timeZone: zone)
+        settings.enableBackgroundSleep(timeZone: zone)
+        let deliver = try XCTUnwrap(delivery.changes.first)
+        let (events, signal) = AsyncStream<Void>.makeStream()
+        reader.deferredRead = { signal.yield(()) }
+        let foreground = Task { await settings.refresh(timeZone: zone) }
+        var started = events.makeAsyncIterator()
+        _ = await started.next()
+        reader.deferredRead = nil
+        reader.sleepResult = syntheticWake(date("2026-11-19T14:42:00Z"))
+        let first = Task { @MainActor in
+            signal.yield(())
+            await deliver()
+        }
+        _ = await started.next()
+        await deliver()
+        XCTAssertEqual(reader.reads.count, 2)
+        reader.pendingRead?.resume(returning: nil)
+        await foreground.value
+        await first.value
+        XCTAssertEqual(reader.reads, [.sleepWake, .sleepWake, .sleepWake])
+        XCTAssertEqual(try wakeObservation(in: settings).summary, reader.sleepResult)
+        XCTAssertEqual(settings.history?.outcomes, [PhoneHealthDay(at: clock, timeZone: zone).start: true])
+    }
+
+    @MainActor func testBackgroundCancellationAndWithdrawalFenceLateReads() async throws {
+        for action in ["timeout", "stop", "category", "owner", "signOut", "zone"] {
+            let url = historyURL()
+            let reader = SyntheticPhoneHealthReader()
+            let delivery = SyntheticSleepDelivery()
+            let clock = date("2026-11-19T14:55:00Z")
+            let settings = PhoneHealthSettings(reader: reader, defaults: freshDefaults(),
+                                               delivery: delivery, historyURL: url) { clock }
+            settings.bindOwner(server: "fixture", ownerID: "one")
+            await settings.enable(.sleepWake, timeZone: zone)
+            settings.enableBackgroundSleep(timeZone: zone)
+            let deliver = try XCTUnwrap(delivery.changes.first)
+            let (began, signal) = AsyncStream<Void>.makeStream()
+            reader.deferredRead = { signal.yield(()) }
+            let pending = Task { await deliver() }
+            var events = began.makeAsyncIterator()
+            _ = await events.next()
+            switch action {
+            case "timeout": pending.cancel()
+            case "stop": settings.stopBackgroundSleep()
+            case "category": settings.disable(.sleepWake)
+            case "owner": settings.bindOwner(server: "fixture", ownerID: "two")
+            case "signOut": settings.bindOwner(server: "fixture", ownerID: nil)
+            default: await settings.refreshWakeOnOpen(timeZone: TimeZone(identifier: "America/Vancouver"))
+            }
+            reader.pendingRead?.resume(returning: syntheticWake(date("2026-11-19T14:42:00Z")))
+            await pending.value
+            if case .summary = settings.statuses[.sleepWake] { XCTFail("Late callback after \(action)") }
+            if action == "timeout" || action == "zone" {
+                XCTAssertEqual(settings.history?.outcomes, [:])
+                XCTAssertEqual(delivery.stops, 0)
+                continue
+            }
+            XCTAssertNil(settings.history)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+            XCTAssertEqual(settings.isEnabled(.sleepWake), action == "stop")
+            XCTAssertEqual(delivery.stops, 1)
+            reader.deferredRead = nil
+            await deliver()
+            XCTAssertEqual(reader.reads.count, 2)
+        }
+    }
+
+    @MainActor func testBackgroundRejectsUntrustedHistoryAndRemovesOrphan() async throws {
+        let url = historyURL()
+        let defaults = freshDefaults()
+        let delivery = SyntheticSleepDelivery()
+        let settings = PhoneHealthSettings(reader: SyntheticPhoneHealthReader(), defaults: defaults,
+                                           delivery: delivery, historyURL: url)
+        let stale = PhoneWakeHistory(at: date("2026-11-19T14:55:00Z"), timeZone: zone)
+        try stale.save(to: url)
+        settings.resumeBackgroundSleep()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        settings.bindOwner(server: "fixture", ownerID: "one")
+        await settings.enable(.sleepWake, timeZone: zone)
+        settings.enableBackgroundSleep(timeZone: zone)
+        try stale.save(to: url)
+        let reopened = PhoneHealthSettings(reader: SyntheticPhoneHealthReader(), defaults: defaults,
+                                           delivery: delivery, historyURL: url)
+        reopened.resumeBackgroundSleep()
+        XCTAssertNil(reopened.history)
+        XCTAssertTrue(reopened.backgroundFailed)
+        XCTAssertEqual(delivery.changes.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testBackgroundCoverageSkipsPartialMorningAndCountsAcrossDST() {
+        let partial = PhoneWakeHistory(at: date("2026-03-07T15:00:01Z"), timeZone: zone)
+        XCTAssertEqual(partial.coverage(at: date("2026-03-08T13:59:59Z")).total, 0)
+        XCTAssertEqual(partial.coverage(at: date("2026-03-08T14:00:00Z")).unknown, 1)
+        let fall = PhoneWakeHistory(at: date("2026-10-31T13:59:00Z"), timeZone: zone)
+        XCTAssertEqual(fall.coverage(at: date("2026-11-01T14:59:59Z")).unknown, 1)
+        XCTAssertEqual(fall.coverage(at: date("2026-11-01T15:00:00Z")).unknown, 2)
+    }
+
+    private func historyURL() -> URL {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return folder.appending(path: "days.json")
+    }
+
     private func syntheticWake(_ wake: Date, duration: TimeInterval = 8 * 3600) -> PhoneHealthSummary {
         .sleep(.init(window: DateInterval(start: wake.addingTimeInterval(-duration), end: wake), estimatedWake: wake))
     }
@@ -545,4 +708,15 @@ final class PhoneHealthSummaryTests: XCTestCase {
         case .workouts: return nil
         }
     }
+}
+
+@MainActor private final class SyntheticSleepDelivery: PhoneSleepDelivery {
+    private(set) var changes: [@MainActor () async -> Void] = []
+    private(set) var stops = 0
+
+    func start(onChange: @escaping @MainActor () async -> Void, onFailure: @escaping @MainActor () -> Void) {
+        changes.append(onChange)
+    }
+
+    func stop() { stops += 1 }
 }

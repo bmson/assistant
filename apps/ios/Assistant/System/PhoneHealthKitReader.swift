@@ -1,3 +1,5 @@
+import Foundation
+
 import HealthKit
 
 @MainActor
@@ -63,7 +65,59 @@ struct PhoneHealthKitReader: PhoneHealthReading {
     }
 }
 
+/// HealthKit decides when a sleep change can wake the app. No timer polls Health.
+@MainActor
+private final class PhoneSleepObserver: PhoneSleepDelivery {
+    private let store = HKHealthStore()
+    private let type = HKCategoryType(.sleepAnalysis)
+    private var observer: HKObserverQuery?
+    private var registration: Task<Void, Never>?
+
+    func start(onChange: @escaping @MainActor () async -> Void, onFailure: @escaping @MainActor () -> Void) {
+        guard observer == nil else { return }
+        let query = HKObserverQuery(sampleType: type, predicate: nil) { [weak self] query, finish, error in
+            Task { @MainActor in
+                guard self?.observer === query else { finish(); return }
+                guard error == nil else { onFailure(); finish(); return }
+                // A suspended or uncooperative read must never hold HealthKit's acknowledgement.
+                let read = Task { await onChange() }
+                let deadline = Task {
+                    do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                    guard !Task.isCancelled else { return }
+                    read.cancel()
+                    finish()
+                }
+                await read.value
+                if !read.isCancelled {
+                    deadline.cancel()
+                    finish()
+                }
+            }
+        }
+        observer = query
+        store.execute(query)
+        // Serialize registration and withdrawal so a late enable cannot undo a stop.
+        registration = Task { [registration, store, type] in
+            await registration?.value
+            do { try await store.enableBackgroundDelivery(for: type, frequency: .immediate) }
+            catch { onFailure() }
+        }
+    }
+
+    func stop() {
+        if let observer { store.stop(observer) }
+        observer = nil
+        registration = Task { [registration, store, type] in
+            await registration?.value
+            try? await store.disableBackgroundDelivery(for: type)
+        }
+    }
+}
+
 extension PhoneHealthSettings {
     // One device-level choice and request lifecycle, even if Settings opens again.
-    static let live = PhoneHealthSettings(reader: PhoneHealthKitReader(), defaults: .standard)
+    static let live = PhoneHealthSettings(
+        reader: PhoneHealthKitReader(), defaults: .standard, delivery: PhoneSleepObserver(),
+        historyURL: URL.applicationSupportDirectory.appending(path: "LocalWakeCoverage/days.json")
+    )
 }

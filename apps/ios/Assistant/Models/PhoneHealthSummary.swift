@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 
@@ -58,6 +59,7 @@ struct PhoneSleepSample {
 struct PhoneSleepSummary: Equatable {
     let window: DateInterval
     let estimatedWake: Date?
+    var asleepDuration: TimeInterval? = nil
 
     static func derive(from samples: [PhoneSleepSample], day: PhoneHealthDay, asOf: Date) -> Self? {
         let usable = samples.filter {
@@ -101,7 +103,7 @@ struct PhoneSleepSummary: Equatable {
         let tied = sorted.prefix { $0.asleep == best.asleep && $0.summary.window == best.summary.window }
         let wake = tied.allSatisfy { $0.summary.estimatedWake == best.summary.estimatedWake }
             ? best.summary.estimatedWake : nil
-        return Self(window: best.summary.window, estimatedWake: wake)
+        return Self(window: best.summary.window, estimatedWake: wake, asleepDuration: best.asleep)
     }
 
     private static func episode(
@@ -165,6 +167,79 @@ protocol PhoneHealthReading {
 }
 
 @MainActor
+protocol PhoneSleepDelivery: AnyObject {
+    func start(onChange: @escaping @MainActor () async -> Void, onFailure: @escaping @MainActor () -> Void)
+    func stop()
+}
+
+/// One outcome per owner-local day. Never save a wake time, sample, source or read timestamp.
+struct PhoneWakeHistory: Codable, Equatable {
+    struct Coverage: Equatable {
+        var byCutoff = 0
+        var later = 0
+        var unknown = 0
+        var total: Int { byCutoff + later + unknown }
+    }
+
+    let consent: UUID
+    let timeZone: TimeZone
+    private(set) var firstDay: Date
+    private(set) var outcomes: [Date: Bool] = [:]
+
+    init(at date: Date, timeZone: TimeZone, consent: UUID = UUID()) {
+        self.consent = consent
+        self.timeZone = timeZone
+        let day = PhoneHealthDay(at: date, timeZone: timeZone)
+        firstDay = date <= day.cutoff ? day.start : day.end
+    }
+
+    private func windowStart(at date: Date) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let today = calendar.startOfDay(for: date)
+        return max(firstDay, calendar.date(byAdding: .day, value: -29, to: today)!)
+    }
+
+    mutating func prune(at date: Date) {
+        firstDay = windowStart(at: date)
+        outcomes = outcomes.filter { $0.key >= firstDay && $0.key <= date }
+    }
+
+    mutating func record(_ evidence: PhoneHealthObservation.WakeEvidence) {
+        let day = evidence.day
+        guard day.timeZone == timeZone, day.start >= firstDay, day.contains(evidence.estimate),
+              day.contains(evidence.firstAvailableAt), evidence.estimate <= evidence.firstAvailableAt else { return }
+        prune(at: evidence.firstAvailableAt)
+        outcomes[day.start] = outcomes[day.start] == true || evidence.knownByCutoff
+    }
+
+    func coverage(at date: Date) -> Coverage {
+        var result = Coverage()
+        var cursor = windowStart(at: date)
+        while cursor <= date {
+            let day = PhoneHealthDay(at: cursor, timeZone: timeZone)
+            guard day.cutoff <= date else { break }
+            if let known = outcomes[day.start] {
+                if known { result.byCutoff += 1 } else { result.later += 1 }
+            } else {
+                result.unknown += 1
+            }
+            cursor = day.end
+        }
+        return result
+    }
+
+    func save(to url: URL) throws {
+        var folder = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var attributes = URLResourceValues()
+        attributes.isExcludedFromBackup = true
+        try folder.setResourceValues(attributes)
+        try JSONEncoder().encode(self).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+}
+
+@MainActor
 @Observable
 final class PhoneHealthSettings {
     enum Status: Equatable {
@@ -179,16 +254,37 @@ final class PhoneHealthSettings {
     private let reader: any PhoneHealthReading
     private let defaults: UserDefaults
     private let now: () -> Date
-    private var currentTimeZone: TimeZone? {
+    private static let backgroundKey = "phoneHealth.sleepBackgroundConsent"
+    private static let ownerKey = "phoneHealth.ownerScope"
+    private let delivery: (any PhoneSleepDelivery)?
+    private let historyURL: URL?
+    private var backgroundRevision: UUID?
+    private var deliveryRevision: UUID?
+    @ObservationIgnored private var sleepUpdateWaiter: AsyncStream<Void>.Continuation?
+    private(set) var history: PhoneWakeHistory?
+    private(set) var backgroundFailed = false
+    private(set) var deletionPending = false
+    private var needsResume = false
+    private(set) var currentTimeZone: TimeZone? {
         didSet {
-            if oldValue != currentTimeZone { wakeEvidence = nil }
+            guard oldValue != currentTimeZone else { return }
+            wakeEvidence = nil
+            if let currentTimeZone, let history, history.timeZone != currentTimeZone {
+                cancelBackgroundRead()
+                saveHistory(.init(at: now(), timeZone: currentTimeZone, consent: history.consent))
+            }
         }
     }
     private var wakeEvidence: PhoneHealthObservation.WakeEvidence?
     private var requests: [PhoneHealthKind: Task<Void, Never>] = [:]
     private var revisions: [PhoneHealthKind: UUID] = [:]
 
-    init(reader: any PhoneHealthReading, defaults: UserDefaults, now: @escaping () -> Date = Date.init) {
+    init(
+        reader: any PhoneHealthReading, defaults: UserDefaults, delivery: (any PhoneSleepDelivery)? = nil,
+        historyURL: URL? = nil, now: @escaping () -> Date = Date.init
+    ) {
+        self.delivery = delivery
+        self.historyURL = historyURL
         self.reader = reader
         self.defaults = defaults
         refreshesSleepOnOpen = defaults.bool(forKey: Self.wakeOnOpenKey)
@@ -197,8 +293,150 @@ final class PhoneHealthSettings {
     }
 
     var isAvailable: Bool { reader.isAvailable }
+    var localCheckTime: Date { now() }
 
     func isEnabled(_ kind: PhoneHealthKind) -> Bool { defaults.bool(forKey: Self.preferenceKey(kind)) }
+
+    var supportsBackgroundSleep: Bool { delivery != nil && historyURL != nil && isAvailable }
+
+    // A connection transition must never transfer health choices or results between owners.
+    func bindOwner(server: String, ownerID: String?) {
+        let scope = ownerID.map {
+            Data(SHA256.hash(data: Data("\(server)\u{0}\($0)".utf8))).base64EncodedString()
+        }
+        if let previous = defaults.string(forKey: Self.ownerKey), previous != scope {
+            for kind in PhoneHealthKind.allCases { disable(kind) }
+            currentTimeZone = nil
+        }
+        defaults.set(scope, forKey: Self.ownerKey)
+    }
+
+    func resumeBackgroundSleep() {
+        guard deliveryRevision == nil, supportsBackgroundSleep, let historyURL else { return }
+        needsResume = false
+        guard let consent = defaults.string(forKey: Self.backgroundKey) else {
+            clearHistoryFile()
+            return
+        }
+        let data: Data
+        do { data = try Data(contentsOf: historyURL) }
+        catch let error as CocoaError where error.code == .fileReadNoPermission {
+            // A protected file can be inaccessible before first unlock. Retry in the active scene.
+            needsResume = true
+            return
+        } catch {
+            stopBackgroundSleep()
+            backgroundFailed = true
+            return
+        }
+        guard isEnabled(.sleepWake), defaults.string(forKey: Self.ownerKey) != nil,
+              var saved = try? JSONDecoder().decode(PhoneWakeHistory.self, from: data),
+              saved.consent.uuidString == consent else {
+            stopBackgroundSleep()
+            backgroundFailed = true
+            return
+        }
+        saved.prune(at: now())
+        currentTimeZone = saved.timeZone
+        saveHistory(saved)
+        startDelivery()
+    }
+
+    func enableBackgroundSleep(timeZone: TimeZone) {
+        guard supportsBackgroundSleep, isEnabled(.sleepWake), history == nil, !needsResume, !deletionPending,
+              defaults.string(forKey: Self.ownerKey) != nil else { return }
+        currentTimeZone = timeZone
+        let saved = PhoneWakeHistory(at: now(), timeZone: timeZone)
+        saveHistory(saved)
+        guard history != nil else { return }
+        defaults.set(saved.consent.uuidString, forKey: Self.backgroundKey)
+        startDelivery()
+    }
+
+    private func startDelivery() {
+        guard history != nil else { return }
+        let token = UUID()
+        deliveryRevision = token
+        backgroundFailed = false
+        delivery?.start(onChange: { [weak self] in
+            guard let self, self.deliveryRevision == token, !Task.isCancelled,
+                  let zone = self.history?.timeZone, self.isEnabled(.sleepWake) else { return }
+            guard await self.waitForSleepSlot(), !Task.isCancelled, self.deliveryRevision == token,
+                  self.history?.timeZone == zone, self.isEnabled(.sleepWake),
+                  self.requests[.sleepWake] == nil else { return }
+            await self.run(.sleepWake, status: .loading, background: true) { revision in
+                await self.read(.sleepWake, timeZone: zone, revision: revision)
+            }
+        }, onFailure: { [weak self] in
+            guard self?.deliveryRevision == token else { return }
+            self?.backgroundFailed = true
+        })
+    }
+
+    // An update may arrive after another query took its snapshot. Coalesce the burst
+    // into one new read without cancelling that query or holding the observer indefinitely.
+    private func waitForSleepSlot() async -> Bool {
+        guard requests[.sleepWake] != nil else { return true }
+        guard sleepUpdateWaiter == nil else { return false }
+        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        sleepUpdateWaiter = continuation
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            continuation.finish()
+        }
+        defer {
+            timeout.cancel()
+            sleepUpdateWaiter = nil
+        }
+        var iterator = stream.makeAsyncIterator()
+        return await iterator.next() != nil
+    }
+
+    func stopBackgroundSleep() {
+        let subscribed = deliveryRevision != nil || defaults.string(forKey: Self.backgroundKey) != nil
+        defaults.removeObject(forKey: Self.backgroundKey)
+        deliveryRevision = nil
+        cancelBackgroundRead()
+        if subscribed { delivery?.stop() }
+        history = nil
+        backgroundFailed = false
+        needsResume = false
+        clearHistoryFile()
+    }
+
+    private func clearHistoryFile() {
+        guard let historyURL else { return }
+        deletionPending = false
+        do { try FileManager.default.removeItem(at: historyURL) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile { return }
+        catch { deletionPending = true }
+    }
+
+    private func pruneHistory() {
+        guard var updated = history else { return }
+        updated.prune(at: now())
+        if updated != history { saveHistory(updated) }
+    }
+
+    private func cancelBackgroundRead() {
+        sleepUpdateWaiter?.finish()
+        guard let revision = backgroundRevision, revisions[.sleepWake] == revision else { return }
+        backgroundRevision = nil
+        revisions[.sleepWake] = nil
+        requests.removeValue(forKey: .sleepWake)?.cancel()
+        statuses[.sleepWake] = .unavailable
+    }
+
+    private func saveHistory(_ updated: PhoneWakeHistory) {
+        guard let historyURL else { return }
+        do {
+            try updated.save(to: historyURL)
+            history = updated
+        } catch {
+            stopBackgroundSleep()
+            backgroundFailed = true
+        }
+    }
 
     func enable(_ kind: PhoneHealthKind, timeZone: TimeZone) async {
         guard isAvailable, !isEnabled(kind), statuses[kind] != .requesting else { return }
@@ -233,6 +471,11 @@ final class PhoneHealthSettings {
             cancelAutomaticWakeRead()
             return
         }
+        if needsResume || deletionPending { resumeBackgroundSleep() }
+        if history != nil {
+            currentTimeZone = timeZone
+            pruneHistory()
+        }
         guard refreshesSleepOnOpen, isEnabled(.sleepWake) else { return }
         if currentTimeZone == timeZone, requests[.sleepWake]?.isCancelled == false { return }
         currentTimeZone = timeZone
@@ -246,11 +489,15 @@ final class PhoneHealthSettings {
         automaticWakeRevision = nil
         revisions[.sleepWake] = nil
         requests.removeValue(forKey: .sleepWake)?.cancel()
+        sleepUpdateWaiter?.yield(())
         statuses[.sleepWake] = .unavailable
     }
 
     func disable(_ kind: PhoneHealthKind) {
-        if kind == .sleepWake { setRefreshSleepOnOpen(false) }
+        if kind == .sleepWake {
+            setRefreshSleepOnOpen(false)
+            stopBackgroundSleep()
+        }
         defaults.removeObject(forKey: Self.preferenceKey(kind))
         revisions[kind] = nil
         requests.removeValue(forKey: kind)?.cancel()
@@ -281,7 +528,10 @@ final class PhoneHealthSettings {
     }
 
     private func read(_ kind: PhoneHealthKind, timeZone: TimeZone, revision: UUID) async {
+        if kind == .sleepWake { pruneHistory() }
+        guard isCurrent(kind, revision) else { return }
         statuses[kind] = .loading
+        let consentAtStart = history?.consent
         let asOf = now()
         let day = PhoneHealthDay(at: asOf, timeZone: timeZone)
         do {
@@ -294,7 +544,8 @@ final class PhoneHealthSettings {
                 return
             }
             if kind == .sleepWake {
-                rememberWake(in: summary, day: day, availableAt: availableAt)
+                rememberWake(in: summary, day: day, availableAt: availableAt, consentAtStart: consentAtStart)
+                guard isCurrent(kind, revision) else { return }
             }
             statuses[kind] = .summary(.init(
                 summary: summary, availableAt: availableAt, wakeEvidence: kind == .sleepWake ? wakeEvidence : nil
@@ -306,31 +557,40 @@ final class PhoneHealthSettings {
         }
     }
 
-    private func rememberWake(in summary: PhoneHealthSummary, day: PhoneHealthDay, availableAt: Date) {
+    private func rememberWake(
+        in summary: PhoneHealthSummary, day: PhoneHealthDay, availableAt: Date, consentAtStart: UUID?
+    ) {
         guard case .sleep(let sleep) = summary, let wake = sleep.estimatedWake,
               day.contains(wake), wake <= availableAt else {
             wakeEvidence = nil
             return
+        }
+        if var updated = history, consentAtStart == updated.consent {
+            updated.record(.init(day: day, estimate: wake, firstAvailableAt: availableAt))
+            if updated != history { saveHistory(updated) }
         }
         if wakeEvidence?.day == day, wakeEvidence?.estimate == wake { return }
         wakeEvidence = .init(day: day, estimate: wake, firstAvailableAt: availableAt)
     }
 
     private func run(
-        _ kind: PhoneHealthKind, status: Status, automatic: Bool = false,
+        _ kind: PhoneHealthKind, status: Status, automatic: Bool = false, background: Bool = false,
         operation: @escaping @MainActor (UUID) async -> Void
     ) async {
         requests[kind]?.cancel()
         let revision = UUID()
         revisions[kind] = revision
-        if kind == .sleepWake { automaticWakeRevision = automatic ? revision : nil }
+        if kind == .sleepWake {
+            automaticWakeRevision = automatic ? revision : nil
+            backgroundRevision = background ? revision : nil
+        }
         statuses[kind] = status
         let task = Task {
             guard isCurrent(kind, revision) else { return }
             await operation(revision)
         }
         requests[kind] = task
-        if automatic {
+        if automatic || background {
             // SwiftUI may cancel the active scene task without starting an inactive one.
             // Cancel only its read, even if a new scene is already refreshing the same day.
             await withTaskCancellationHandler {
@@ -342,9 +602,11 @@ final class PhoneHealthSettings {
             await task.value
         }
         if revisions[kind] == revision {
-            if automatic, task.isCancelled, statuses[kind] == .loading { statuses[kind] = .unavailable }
+            if automatic || background, task.isCancelled, statuses[kind] == .loading { statuses[kind] = .unavailable }
             requests[kind] = nil
+            if kind == .sleepWake { sleepUpdateWaiter?.yield(()) }
             if automaticWakeRevision == revision { automaticWakeRevision = nil }
+            if backgroundRevision == revision { backgroundRevision = nil }
         }
     }
 
