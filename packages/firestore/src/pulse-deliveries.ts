@@ -8,6 +8,8 @@ import {
   hasRenewalDigestNotice,
   isCommitmentClosedGroup,
   isPulseRatingCard,
+  isPulseRatingKind,
+  isReasonedCalendarPulseKind,
   isTextOnlyProactiveNotice,
   isWeeklyLogisticsKind,
   matchesCommitmentClosedReceipt,
@@ -235,6 +237,26 @@ export async function savedOwnedChatNotice(
     chat.get('channel') === 'chat'
     ? row
     : null;
+}
+
+// Native Pulse writes both identities atomically, including on releases before
+// card ratings. A conflicting explicit reference must never redirect the lookup.
+export async function savedDirectPulseNotice(
+  tx: Transaction,
+  store: InstallationStore,
+  moment: Records['proactiveMoments'],
+  documentId: string,
+) {
+  const { agentId, momentKey } = moment;
+  if (
+    moment.id !== proactiveMomentDocumentId(agentId, momentKey) ||
+    documentId !== documentKey(moment.id)
+  )
+    return null;
+  const id = pulseNoticeMessageId(agentId, momentKey);
+  if (moment.messageId !== undefined && moment.messageId !== id) return null;
+  const notice = await savedOwnedChatNotice(tx, store, id, agentId);
+  return notice?.createdAt.getTime() === moment.deliveredAt.getTime() ? notice : null;
 }
 
 async function readCommitmentClosureEvidence(
@@ -559,25 +581,27 @@ export function firestoreSavedPulseDeliveryClaims(
             }
 
             const { momentKey, kind } = moment;
-            // A copy with the same timestamp cannot replace the original conflict notice.
+            // Imported PostgreSQL receipts use UUIDs. Grounded Morning bills
+            // use encoded IDs and have their own briefing publication checks.
+            const ordinary =
+              isPulseRatingKind(kind) &&
+              !isReasonedCalendarPulseKind(kind) &&
+              !isTextOnlyProactiveNotice(kind);
+            const historicalLookup =
+              moment.messageId === undefined &&
+              (/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu.test(moment.id) ||
+                matchesEncodedBriefingMomentId(moment, doc.id));
             if (
               kind === 'leave-by' ||
-              (kind === 'conflict-proposal' && publishedPulseNoticeId(agentId, kind, momentKey))
+              (kind === 'conflict-proposal' && publishedPulseNoticeId(agentId, kind, momentKey)) ||
+              (ordinary && !historicalLookup)
             ) {
-              const notice =
-                moment.id === proactiveMomentDocumentId(agentId, momentKey)
-                  ? await savedOwnedChatNotice(
-                      tx,
-                      store,
-                      pulseNoticeMessageId(agentId, momentKey),
-                      agentId,
-                    )
-                  : null;
+              const notice = await savedDirectPulseNotice(tx, store, moment, doc.id);
               return {
                 momentKey,
                 kind,
                 hasSavedNotice:
-                  notice?.createdAt.getTime() === moment.deliveredAt.getTime() &&
+                  !!notice &&
                   (kind === 'conflict-proposal'
                     ? hasCalendarConflictNotice(notice.parts, momentKey)
                     : isPulseRatingCard(notice.parts, momentKey, kind)),
@@ -661,6 +685,7 @@ export function firestoreSavedPulseDeliveryClaims(
               return (
                 chat.exists &&
                 chat.get('agentId') === agentId &&
+                (!ordinary || chat.get('channel') === 'chat') &&
                 typeof id === 'string' &&
                 chat.id === documentKey(id)
               );
