@@ -17,6 +17,7 @@ import {
   renewalNoModelDispatchEvidence,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
+import { savedMonthlyRenewalCardKeys } from './monthly-renewal-ratings.js';
 import {
   assertPrivacyErasureInactiveInTransaction,
   pulseObservationGeneration,
@@ -255,7 +256,10 @@ export async function firestorePulseCostPublications(
             publicationKey: moment.momentKey,
             messageId: message.id,
             taskId: task.id,
-            cardKeys: [],
+            // A failed optional child read cannot invalidate the saved digest.
+            cardKeys: await savedMonthlyRenewalCardKeys(tx, store, task, message, moment).catch(
+              () => [],
+            ),
             canonicalPublication: true,
             taskDone: task.status === 'done',
             noModelDispatch: witness === 'verified',
@@ -297,11 +301,17 @@ export async function firestorePulseCostPublications(
             .catch(() => undefined)
         : undefined;
       const publications = await Promise.all([
-        ...renewalPublications.map((publication) =>
-          publication.costEvidenceUnavailable
-            ? { ...publication, events: [], attempts: [] }
-            : readFirestorePublicationCosts(tx, store, publication),
-        ),
+        ...renewalPublications.map((publication) => {
+          const unavailable = {
+            ...publication,
+            costEvidenceUnavailable: true as const,
+            events: [],
+            attempts: [],
+          };
+          return publication.costEvidenceUnavailable
+            ? unavailable
+            : readFirestorePublicationCosts(tx, store, publication).catch(() => unavailable);
+        }),
         ...executions.map((execution) =>
           readPulseExecutionCosts(tx, store, execution, observationFence),
         ),

@@ -18,6 +18,7 @@ import {
 } from './pulse-deliveries.js';
 import { scheduledSuggestionKinds } from './pulse-plan-review-dismissals.js';
 import type { Records } from './records.js';
+import { isMonthlyRenewalRatingCardId, monthlyRenewalRatingKind } from './renewal-schedule.js';
 import { isEveningSchoolDeadlineKey } from './school-deadline-reminder.js';
 import { isMorningSuggestionKind, suggestionUuid } from './suggestions.js';
 import {
@@ -469,6 +470,15 @@ export function savedScheduledCardClaims(
   return publications.flatMap((publication) => {
     const { kind, taskId, cardKeys, canonicalPublication, publicationKey, messageId } = publication;
     if (!canonicalPublication) return [];
+    if (kind === 'renewal')
+      return publication.taskDone &&
+        /^renewal:digest:[0-9]{4}-(?:0[1-9]|1[0-2])$/u.test(publicationKey)
+        ? cardKeys.filter(isMonthlyRenewalRatingCardId).map((momentKey) => ({
+            kind: monthlyRenewalRatingKind,
+            momentKey,
+            hasSavedNotice: true,
+          }))
+        : [];
     if (kind === 'weekly-review' || kind === 'weekly-renewal-lead')
       return cardKeys.flatMap<PulseDeliveryClaim>((momentKey) => {
         const childKind = isWeeklyRenewalMomentKey(momentKey)

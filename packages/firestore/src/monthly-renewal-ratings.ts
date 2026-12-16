@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import {
   isMonthlyRenewalRatingCardId,
+  monthlyRenewalActivityEvidence,
   monthlyRenewalRatingKind,
+  monthlyRenewalTaskDueAt,
   pulseNoticeMessageId,
   RENEWAL_DIGEST_MESSAGE_PART,
   RENEWAL_DIGEST_SCHEDULE,
@@ -16,6 +18,7 @@ import {
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
 import { z } from 'zod';
+import { monthlyPublicationHash } from './monthly-renewal-activity.js';
 import { privacyErasureIsActive } from './privacy-erasure.js';
 import type { ScheduledCardRatings } from './scheduled-card-ratings.js';
 import { readFirestoreRenewalSource } from './signals.js';
@@ -209,4 +212,58 @@ export async function liveMonthlyRenewalRatings(
     }),
   );
   return selected;
+}
+
+/** Called for a visible digest in the owner's Chat. Bind the complete ordered
+ * publication before checking each card's current source independently. */
+export async function savedMonthlyRenewalCardKeys(
+  tx: Transaction,
+  store: InstallationStore,
+  task: Records['tasks'] & { monthlyRenewalActivity?: unknown },
+  message: Records['messages'],
+  moment: Records['proactiveMoments'],
+) {
+  const due = monthlyRenewalTaskDueAt(task);
+  const counts = monthlyRenewalActivityEvidence.safeParse(task.monthlyRenewalActivity);
+  if (
+    !due ||
+    task.status !== 'done' ||
+    task.archivedAt ||
+    !counts.success ||
+    counts.data.occurrenceId !== task.externalEventId ||
+    counts.data.recordedAt < due ||
+    +counts.data.recordedAt !== +message.createdAt ||
+    counts.data.messageId !== message.id ||
+    counts.data.momentKey !== moment.momentKey ||
+    counts.data.saved > maxRatingItems ||
+    !Array.isArray(message.parts)
+  )
+    return [];
+  const items = message.parts.find((part) => part?.type === RENEWAL_DIGEST_MESSAGE_PART)?.data
+    ?.items;
+  if (
+    !Array.isArray(items) ||
+    items.length !== counts.data.saved ||
+    monthlyPublicationHash(moment.summary, items) !== counts.data.publicationHash
+  )
+    return [];
+  const binding = decodeRecord<ScheduledCardRatings | undefined>(
+    (await tx.get(store.doc('pulseCardRatings', message.id))).data(),
+  );
+  const cards = message.parts.filter((part) => part?.type === 'data-card');
+  if (
+    binding?.source !== 'monthly-renewal' ||
+    binding.agentId !== task.agentId ||
+    binding.taskId !== task.id ||
+    binding.messageId !== message.id ||
+    !(binding.deliveredAt instanceof Date) ||
+    +binding.deliveredAt !== +message.createdAt ||
+    !Array.isArray(binding.cards) ||
+    binding.cards.length !== items.length ||
+    cards.length !== items.length ||
+    cards.some((part, index) => part.data?.id !== binding.cards[index]?.cardId)
+  )
+    return [];
+  const live = await liveMonthlyRenewalRatings(tx, store, binding, message, task);
+  return live.flatMap((row) => (row ? [row.cardId] : []));
 }
