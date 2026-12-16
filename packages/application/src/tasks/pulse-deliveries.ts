@@ -148,18 +148,36 @@ export function eveningCandidateActivityView(checks: readonly EveningActivityEvi
     .sort((left, right) => left.label.localeCompare(right.label));
 }
 
-export function verifiedProactiveCohort(rows: readonly PulseDeliveryClaim[]) {
-  if (rows.length > pulseDeliveryReadLimit)
+// Capacity only. Keep every raw row for the view's validation, including
+// contradictions that share a key. Neither reader can exceed its own bound.
+export function proactiveCohortWithinLimit(
+  rows: readonly PulseDeliveryClaim[],
+  scheduled: readonly PulseDeliveryClaim[],
+) {
+  if (rows.length > pulseDeliveryReadLimit || scheduled.length > pulseDeliveryReadLimit)
+    return false;
+  if (rows.length + scheduled.length <= pulseDeliveryReadLimit) return true;
+  return (
+    new Set([...rows, ...scheduled].map((row) => row?.momentKey)).size <= pulseDeliveryReadLimit
+  );
+}
+
+export function verifiedProactiveCohort(
+  rows: readonly PulseDeliveryClaim[],
+  scheduled: readonly PulseDeliveryClaim[] = [],
+) {
+  if (rows.length > pulseDeliveryReadLimit || scheduled.length > pulseDeliveryReadLimit)
     throw new Error('Pulse delivery read exceeded its bound');
 
   const occurrences = new Map<string, PulseDeliveryClaim>();
-  for (const row of rows) {
+  function record(row: PulseDeliveryClaim, fromPublication: boolean) {
     if (
-      typeof row.momentKey !== 'string' ||
+      typeof row?.momentKey !== 'string' ||
       !row.momentKey.trim() ||
       typeof row.kind !== 'string' ||
       !row.kind.trim() ||
-      typeof row.hasSavedNotice !== 'boolean'
+      typeof row.hasSavedNotice !== 'boolean' ||
+      (fromPublication && !row.hasSavedNotice)
     ) {
       throw new Error('Invalid Pulse delivery record');
     }
@@ -168,7 +186,11 @@ export function verifiedProactiveCohort(rows: readonly PulseDeliveryClaim[]) {
       throw new Error('Conflicting Pulse kinds for one occurrence');
     if (!previous || row.hasSavedNotice) occurrences.set(row.momentKey, row);
   }
-
+  for (const row of rows) record(row, false);
+  for (const row of scheduled) record(row, true);
+  // Validate every receipt before reporting capacity. A malformed key is not an occurrence.
+  if (occurrences.size > pulseDeliveryReadLimit)
+    throw new Error('Pulse delivery read exceeded its bound');
   return occurrences;
 }
 
@@ -176,8 +198,9 @@ export async function savedPulseDeliveriesView(
   read: ReadSavedPulseDeliveryClaims,
   agentId: string,
   asOf: Date,
+  scheduled: readonly PulseDeliveryClaim[] = [],
 ) {
-  const occurrences = verifiedProactiveCohort(await read(agentId, asOf));
+  const occurrences = verifiedProactiveCohort(await read(agentId, asOf), scheduled);
   const counts = new Map<string, { delivered: number; recordOnly: number }>();
   let delivered = 0;
   for (const row of occurrences.values()) {

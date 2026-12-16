@@ -102,10 +102,7 @@ export function proactivePublishingCostsView(
 ) {
   if (publications.length > 5 * briefingCostReadLimit + pulseDeliveryReadLimit)
     throw new Error('Proactive publication read exceeded its bound');
-  const occurrences = verifiedProactiveCohort([
-    ...claims,
-    ...savedScheduledCardClaims(publications),
-  ]);
+  const occurrences = verifiedProactiveCohort(claims, savedScheduledCardClaims(publications));
   const byOccurrence = new Map<string, Map<string, ProactivePublishingCostEvidence>>();
   const conflicts = new Set<string>();
   const taskBindings = new Map<string, Set<string>>();

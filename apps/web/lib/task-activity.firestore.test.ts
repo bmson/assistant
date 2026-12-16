@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import { resetConfigForTest } from '@assistant/config';
 import * as firestore from '@assistant/firestore';
 import {
@@ -251,6 +252,104 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
     );
     await store.doc('messages', result.messageId).update({ hiddenAt: now });
     expect((await activity.getActivityProactivePublications(asOf)).catchUpCandidates).toBeNull();
+  });
+
+  it('joins bounded weekly evidence in Activity and Costs while preserving independent panels on overflow', async () => {
+    const asOf = new Date('2026-07-17T12:00:00Z');
+    const baseline = await firestore.firestoreBriefingPublicationEvidence(store, true)(
+      agentId,
+      asOf,
+    );
+    const gap = {
+      kind: 'break-coverage',
+      momentKey: `break-coverage:${'a'.repeat(64)}`,
+      hasSavedNotice: true,
+    };
+    const publication = {
+      kind: 'weekly-review' as const,
+      publicationKey: 'weekly-review:synthetic',
+      messageId: randomUUID(),
+      taskId: randomUUID(),
+      cardKeys: [gap.momentKey],
+      noModelDispatch: true,
+      canonicalPublication: true,
+      taskDone: true,
+      events: [],
+      attempts: [],
+    };
+    const counts = { produced: 2, capacityHeld: 1 };
+    const ordinary = Array.from({ length: pulseDeliveryReadLimit - 1 }, (_, i) => ({
+      kind: 'gift-ship-by',
+      momentKey: `ship-day-${i}`,
+      hasSavedNotice: true,
+    }));
+    const briefings = vi.spyOn(firestore, 'firestoreBriefingPublicationEvidence').mockReturnValue(
+      vi.fn().mockResolvedValue({
+        ...baseline,
+        publications: [publication],
+        weeklyVehicleCandidates: counts,
+      }),
+    );
+    const raw = vi
+      .fn()
+      .mockResolvedValueOnce([...ordinary.slice(1), gap])
+      .mockResolvedValueOnce([...ordinary, gap])
+      .mockResolvedValueOnce([...ordinary, { ...gap, momentKey: 'different' }])
+      .mockResolvedValueOnce([{ ...gap, kind: 'school-day-change' }]);
+    const ledger = vi.spyOn(firestore, 'firestoreSavedPulseDeliveryClaims').mockReturnValue(raw);
+    const cards = vi.spyOn(firestore, 'firestoreSavedCostCardClaims').mockReturnValue(
+      vi
+        .fn()
+        .mockResolvedValueOnce({ morning: ordinary, school: [gap] })
+        .mockResolvedValueOnce({ morning: ordinary, school: [gap, gap] })
+        .mockResolvedValueOnce({
+          morning: ordinary,
+          school: [{ ...gap, kind: 'school-day-change' }],
+        }),
+    );
+    try {
+      const atLimit = await activity.getActivityProactivePublications(asOf);
+      expect(atLimit.deliveries).toMatchObject({
+        delivered: pulseDeliveryReadLimit,
+        recordOnly: 0,
+      });
+      expect(atLimit.deliveries?.byKind).toContainEqual({
+        label: 'School break coverage',
+        delivered: 1,
+        recordOnly: 0,
+      });
+      expect(atLimit.weeklyVehicleCandidates).toEqual(counts);
+      // Activity also counts the review itself. Costs uses only its child in the card cohort.
+      const extraParent = await activity.getActivityProactivePublications(asOf);
+      expect(extraParent.deliveries).toBeNull();
+      expect(extraParent.publishingCosts?.weeklyReviews.saved).toBe(1);
+      expect(extraParent.weeklyVehicleCandidates).toEqual(counts);
+      for (const reason of ['distinct overflow', 'conflicting kinds']) {
+        const result = await activity.getActivityProactivePublications(asOf);
+        expect(result.deliveries, reason).toBeNull();
+        expect(result.publishingCosts, reason).toBeNull();
+        expect(result.weeklyVehicleCandidates, reason).toEqual(counts);
+      }
+      const { readFirestoreProactivePublicationEvidence: read } = await import(
+        './proactive-publication-evidence.js'
+      );
+      const costs = await read(store, agentId, asOf, 'costs');
+      expect(costs.pulseClaims).toEqual([...ordinary, gap]);
+      expect(costs.missingKinds).not.toContain('School care cards');
+      const rawOverflow = await read(store, agentId, asOf, 'costs');
+      expect(rawOverflow.pulseClaims).toEqual(ordinary);
+      expect(rawOverflow.missingKinds).toContain('School care cards');
+      // The Costs page isolates view errors. Reject contradictory evidence
+      // there without turning an optional read into a page-level failure.
+      const conflict = await read(store, agentId, asOf, 'costs');
+      expect(() =>
+        proactivePublishingCostsView(conflict.pulseClaims, conflict.publications ?? []),
+      ).toThrow('Conflicting Pulse kinds');
+    } finally {
+      cards.mockRestore();
+      ledger.mockRestore();
+      briefings.mockRestore();
+    }
   });
 
   it('lists and opens owner-scoped Activity detail without touching PostgreSQL', async () => {

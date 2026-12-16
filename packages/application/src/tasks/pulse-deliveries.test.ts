@@ -235,3 +235,29 @@ it('returns zero for a complete empty read and rejects incomplete or contradicto
     ),
   ).rejects.toThrow('exceeded its bound');
 });
+
+it('joins bounded delivery readers at 500 distinct occurrences and rejects contradictory evidence', async () => {
+  const rows = Array.from({ length: pulseDeliveryReadLimit }, (_, i) => ({
+    ...upcoming,
+    momentKey: `event-lead:${i}`,
+    hasSavedNotice: false,
+  }));
+  const scheduled = rows.map((row) => ({ ...row, hasSavedNotice: true }));
+  const view = (extra: typeof scheduled) =>
+    savedPulseDeliveriesView(async () => rows, 'owner', now, extra);
+  expect(await view(scheduled)).toEqual({
+    delivered: pulseDeliveryReadLimit,
+    recordOnly: 0,
+    byKind: [{ label: 'Upcoming events', delivered: pulseDeliveryReadLimit, recordOnly: 0 }],
+  });
+  const overlap = { ...upcoming, momentKey: 'event-lead:0' };
+  await expect(view([upcoming])).rejects.toThrow('exceeded its bound');
+  await expect(view(Array(pulseDeliveryReadLimit + 1).fill(overlap))).rejects.toThrow(
+    'exceeded its bound',
+  );
+  await expect(view([{ ...overlap, kind: 'bill-due' }])).rejects.toThrow('Conflicting Pulse kinds');
+  await expect(view([{ ...overlap, momentKey: ' ' }])).rejects.toThrow('Invalid Pulse delivery');
+  await expect(view([{ ...overlap, hasSavedNotice: false }])).rejects.toThrow(
+    'Invalid Pulse delivery',
+  );
+});

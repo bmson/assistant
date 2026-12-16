@@ -300,14 +300,15 @@ export async function getActivityProactivePublications(asOf: Date) {
       };
     const publications = evidence.status === 'fulfilled' ? evidence.value.publications : null;
     const missingKinds = evidence.status === 'fulfilled' ? evidence.value.missingKinds : [];
-    const scheduled = savedScheduledPublicationClaims(
-      publications?.filter(({ kind }) => kind !== 'pulse-execution') ?? [],
-    );
-    const deliveries = await savedPulseDeliveriesView(
-      async () => [...claims.value, ...scheduled],
-      id,
-      asOf,
-    );
+    let deliveries: Awaited<ReturnType<typeof savedPulseDeliveriesView>> | null = null;
+    try {
+      const scheduled = savedScheduledPublicationClaims(
+        publications?.filter(({ kind }) => kind !== 'pulse-execution') ?? [],
+      );
+      deliveries = await savedPulseDeliveriesView(async () => claims.value, id, asOf, scheduled);
+    } catch {
+      // A delivery overflow or conflicting receipt does not invalidate independently read panels.
+    }
     let publishingCosts: ReturnType<typeof proactivePublishingCostsView> | null = null;
     try {
       if (publications) publishingCosts = proactivePublishingCostsView(claims.value, publications);
