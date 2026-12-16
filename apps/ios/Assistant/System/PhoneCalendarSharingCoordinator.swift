@@ -25,6 +25,24 @@ struct PhoneCalendarSharingLocalRecord: Codable {
     var lastRead: PhoneCalendarSharingRead?
     var lastState: PhoneCalendarSharingState?
     var pendingBackgroundCapture: String? = nil
+    // Store only the latest confirmed background receipt in the existing
+    // account-scoped Keychain record. Foreground sync never populates it.
+    var backgroundReceipt: BackgroundReceipt? = nil
+
+    struct BackgroundReceipt: Codable {
+        let publisherID: String
+        let generation: Int
+        let capturedAt: String
+        let receivedAt: String
+    }
+
+    mutating func confirmBackground(_ state: PhoneCalendarSharingState) {
+        guard let capture = state.capturedAt, let receipt = state.receivedAt,
+              state.publisherId == publisherId, state.generation == generation else { return }
+        backgroundReceipt = BackgroundReceipt(
+            publisherID: publisherId, generation: generation, capturedAt: capture, receivedAt: receipt
+        )
+    }
 }
 
 struct PhoneCalendarReplacementBaseline: Equatable {
@@ -110,6 +128,13 @@ final class PhoneCalendarSharingCoordinator {
         serverState?.enabled == true && !requiresReplace
             && !requiresPermissionReview
             && localRecord?.pendingRevocation == nil
+    }
+    var lastBackgroundReceipt: String? {
+        guard isOwnerVerified, isSharingEnabled, canStopSharing, !hasPendingMutation,
+              let receipt = localRecord?.backgroundReceipt,
+              let state = serverState, receipt.publisherID == state.publisherId,
+              receipt.generation == state.generation else { return nil }
+        return receipt.receivedAt
     }
     var localPublisherID: String? { localRecord?.publisherId }
     var hasPendingMutation: Bool { localRecord?.pendingMutation != nil }
@@ -791,8 +816,10 @@ final class PhoneCalendarSharingCoordinator {
                 record.pendingBackgroundCapture = nil
                 record.lastRead = read
                 record.lastState = state
+                let confirmed = state.capturedAt == pendingCapture && isCurrent(state, read: read)
+                if confirmed { record.confirmBackground(state) }
                 guard recordStore.save(record, scope: binding.scope) else { return false }
-                if state.capturedAt == pendingCapture, isCurrent(state, read: read) { return true }
+                if confirmed { return true }
             }
 
             guard let snapshot = prepareSnapshot(
@@ -826,8 +853,10 @@ final class PhoneCalendarSharingCoordinator {
             settled.pendingBackgroundCapture = nil
             settled.lastRead = confirmation
             settled.lastState = confirmed
+            let fresh = isCurrent(confirmed, read: confirmation)
+            if fresh { settled.confirmBackground(confirmed) }
             guard recordStore.save(settled, scope: binding.scope) else { return false }
-            return isCurrent(confirmed, read: confirmation)
+            return fresh
         } catch {
             return false
         }
