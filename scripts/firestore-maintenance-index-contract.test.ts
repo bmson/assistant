@@ -32,23 +32,34 @@ function expectIndex(
 }
 
 describe('Firestore maintenance query index contracts', () => {
-  it('supports stale dispatch-reservation reconciliation by status and attempt time', () => {
+  it('supports paged stale reservation scans by status, time and document ID', () => {
     const costs = source('packages/firestore/src/costs.ts');
-    const start = costs.indexOf('const staleDispatches = await this.store');
-    const end = costs.indexOf('for (const doc of staleDispatches.docs)', start);
+    const start = costs.indexOf('private async staleReservationPage(');
+    const end = costs.indexOf('async releaseStale(', start);
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
     const query = costs.slice(start, end);
+    const sweep = costs.slice(end);
 
+    expect(query).toContain("const field = status === 'held' ? 'createdAt' : 'attemptStartedAt'");
     expect(query).toContain(".collection('costReservations')");
-    expect(query).toContain(".where('status', '==', 'dispatching')");
-    expect(query).toContain(".where('attemptStartedAt', '<', cutoff)");
-    expect(query).toContain(".orderBy('attemptStartedAt')");
-    expect(query).toContain('.limit(batch) .get()');
-    expectIndex('costReservations', [
-      { fieldPath: 'status', order: 'ASCENDING' },
-      { fieldPath: 'attemptStartedAt', order: 'ASCENDING' },
-    ]);
+    expect(query).toContain(".where('status', '==', status)");
+    expect(query).toContain(".where(field, '<', cutoff)");
+    expect(query).toContain('.orderBy(field) .orderBy(FieldPath.documentId())');
+    expect(query).toContain('.startAfter(new Timestamp(position[0], position[1]), position[2])');
+    expect(query).toContain('.limit(batch).get()');
+
+    for (const [status, fieldPath] of [
+      ['held', 'createdAt'],
+      ['dispatching', 'attemptStartedAt'],
+    ] as const) {
+      expect(sweep).toContain(`this.staleReservationPage('${status}', cutoff, batch)`);
+      // Firestore appends the document ID in the final field's direction.
+      expectIndex('costReservations', [
+        { fieldPath: 'status', order: 'ASCENDING' },
+        { fieldPath, order: 'ASCENDING' },
+      ]);
+    }
   });
 
   it('supports pending and failed watch-effect polling ordered by update time', () => {
