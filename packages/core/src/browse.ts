@@ -87,6 +87,16 @@ export const MAX_BROWSER_STEPS = 30;
 export const APPLICATION_PLAN_LIMIT =
   'Use a separate approval for each application. Start at one posting, fill the form, and finish with at most one click or key press.';
 
+/** Some portals submit several applications with one activation. Inspect the
+ * actual plan, not a broader owner request that may be split into single plans. */
+function namesBulkApplication(text?: string): boolean {
+  if (!text) return false;
+  const label = text.replace(/[-_]+/gu, ' ');
+  return /\b(?:apply(?:ing)?\s+(?:to|for)\s+(?:all|both|multiple|selected|two|three|four|five|six|seven|eight|nine|ten|[2-9]|[1-9]\d+)(?:\s+selected)?\s+(?:jobs|roles|positions|postings|openings)|submit(?:ting)?\s+(?:all|both|multiple|selected|two|three|four|five|six|seven|eight|nine|ten|[2-9]|[1-9]\d+)(?:\s+selected)?\s+(?:job\s+)?applications)\b/iu.test(
+    label,
+  );
+}
+
 /** A single approval cannot cover a sequence of application submissions.
  * Check the original request too, since the planner can paraphrase the goal. */
 export function bundledApplicationPlan(
@@ -94,6 +104,15 @@ export function bundledApplicationPlan(
   ownerRequest = '',
 ): boolean {
   if (isReadOnlyPlan(plan)) return false;
+  if (
+    namesBulkApplication(plan.goal) ||
+    plan.steps.some(
+      (step) =>
+        (step.action === 'click' || step.action === 'press') &&
+        (namesBulkApplication(step.note) || namesBulkApplication(step.selector)),
+    )
+  )
+    return true;
   const application =
     /\b(?:(?:job|role|employment|career)\s+applications?|applications?\s+(?:to|for)|apply(?:ing)?\s+(?:for|to)|(?:submit(?:ting)?|review|complete|fill(?: out)?|send)\b.{0,80}\bapplications?)\b/iu;
   if (!application.test(ownerRequest) && !application.test(plan.goal)) return false;

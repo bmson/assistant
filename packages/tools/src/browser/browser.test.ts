@@ -177,6 +177,31 @@ describe('one application per approval', () => {
     expect(BrowserPlanSchema.safeParse({ ...plan, steps }).success).toBe(false);
   });
 
+  it.each([
+    { action: 'click', selector: 'text=Apply to all selected jobs' },
+    { action: 'press', key: 'Enter', note: 'Submit both applications' },
+    { action: 'click', selector: '#submit-four-job-applications' },
+    { action: 'click', selector: '[aria-label="Apply for 3 positions"]' },
+  ] as const)('refuses an explicit bulk action even with one activation: %o', async (step) => {
+    const bulk = { ...plan, goal: 'Complete the steps', steps: [goto, step] };
+    expect(BrowserPlanSchema.safeParse(bulk).success).toBe(false);
+    const { registry, launches } = makeRegistry();
+    const context = ctx();
+    await expect(
+      tool(registry, 'browser.execute').execute({ plan: bulk }, context),
+    ).rejects.toThrow('separate approval');
+    expect(context.stageBrowserJob).not.toHaveBeenCalled();
+    expect(launches).toHaveLength(0);
+  });
+
+  it('distinguishes applying filters and reading multiple postings from applying to them', () => {
+    const filter = { action: 'click', selector: 'text=Apply all filters' };
+    expect(BrowserPlanSchema.safeParse({ ...plan, steps: [goto, filter] }).success).toBe(true);
+    const bulk = { ...plan, goal: 'Apply to both roles', steps: [goto, click] };
+    expect(BrowserPlanSchema.safeParse(bulk).success).toBe(false);
+    expect(BrowserPlanSchema.safeParse({ ...bulk, steps: [goto, goto] }).success).toBe(true);
+  });
+
   it('uses the owner request even when the plan goal omits the application', async () => {
     const { registry, launches } = makeRegistry();
     const context = ctx('owner', {
