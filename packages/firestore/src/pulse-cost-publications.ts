@@ -212,7 +212,7 @@ export async function firestorePulseCostPublications(
           const { kind, publicationKey } = binding.recovery;
           claims.push({ kind, momentKey: publicationKey, hasSavedNotice: true });
           recoveryPublications.push(binding.recovery);
-          if (includePhoneOutcomes && kind === 'sweep-recovery') {
+          if (includePhoneOutcomes) {
             const target = pulsePhoneTarget(
               { momentKey: publicationKey, kind },
               binding.recoveryMessage,

@@ -44,6 +44,7 @@ import {
   pushDeviceKey,
   reminderOccurrenceOperation,
   sendNotificationOutboxLeg,
+  WATCHDOG_OUTAGE_PUSH_BODY,
   WATCHDOG_OUTAGE_TEXT,
 } from '@assistant/persistence';
 import type { ApnsClient } from '@assistant/tools/modules/push';
@@ -148,7 +149,6 @@ const INVOICE_SNOOZE_CATEGORY = 'ASSISTANT_INVOICE_SNOOZE';
 const SHIPMENT_CATEGORY = 'ASSISTANT_SHIPMENT';
 const REMINDER_OCCURRENCE_CATEGORY = 'ASSISTANT_REMINDER_OCCURRENCE';
 const REMINDER_FOLLOW_UP_CATEGORY = 'ASSISTANT_REMINDER_FOLLOW_UP';
-const WATCHDOG_BODY = 'Scheduled checks need attention. Open Assistant for details.';
 const ANSWER_READY_TTL_MS = 15 * 60_000;
 const ANSWER_READY_MAX_ATTEMPTS = 3;
 
@@ -424,7 +424,11 @@ async function sendPushOutboxLeg(
       environment: device.environment,
       // Older Calendar conflict rows may still carry the owner's name.
       title: privateNotice || conflictCutoff !== undefined ? 'Assistant' : alert.title,
-      body: healthCanary ? HEALTH_CANARY_PUSH_TEXT : watchdog ? WATCHDOG_BODY : alert.body,
+      body: healthCanary
+        ? HEALTH_CANARY_PUSH_TEXT
+        : watchdog
+          ? WATCHDOG_OUTAGE_PUSH_BODY
+          : alert.body,
       category: privateNotice ? UPDATE_CATEGORY : omitSnooze ? COMMITMENT_CATEGORY : alert.category,
       // The outbox owns retries so each attempt uses a fresh policy decision.
       // A stored alert could reach a sleeping owner without another admission.
@@ -730,7 +734,7 @@ export async function notifyOwnerByPush(
       body: healthCanary
         ? HEALTH_CANARY_PUSH_TEXT
         : watchdog
-          ? WATCHDOG_BODY
+          ? WATCHDOG_OUTAGE_PUSH_BODY
           : answerReady
             ? 'Your reply is ready.'
             : plain(shipmentData ? `Delivery today. ${input.text}` : input.text),

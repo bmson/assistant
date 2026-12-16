@@ -28,6 +28,7 @@ export function exactSettledPushLeg(
   owner: string,
   savedAt: Date,
   asOf: Date,
+  urgency: 'ambient' | 'interrupt' = 'ambient',
 ): SettledPushOutcome {
   const legKey: unknown = leg.get('legKey');
   if (typeof legKey !== 'string' || !/^push:[a-f0-9]{64}$/u.test(legKey)) return 'unknown';
@@ -40,7 +41,8 @@ export function exactSettledPushLeg(
     leg.id !== documentKey(legId) ||
     leg.get('agentId') !== owner ||
     leg.get('deliveryKey') !== key ||
-    leg.get('payload.urgency') !== 'ambient' ||
+    // The sender omits urgency for interrupts.
+    leg.get('payload.urgency') !== (urgency === 'ambient' ? 'ambient' : undefined) ||
     !(created instanceof Date && finished instanceof Date) ||
     !(savedAt <= created && created <= finished && finished < asOf) ||
     typeof attempts !== 'number' ||

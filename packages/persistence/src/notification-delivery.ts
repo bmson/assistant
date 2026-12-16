@@ -136,6 +136,9 @@ export function healthCanaryDeliveryDay(key: string): string | null {
   return /^health-canary:(\d{4}-\d{2}-\d{2})$/.exec(key)?.[1] ?? null;
 }
 
+export const WATCHDOG_OUTAGE_PUSH_BODY =
+  'Scheduled checks need attention. Open Assistant for details.';
+
 export const WATCHDOG_OUTAGE_TEXT = {
   sweep: 'Scheduled checks have been unavailable for at least 30 minutes.',
   briefing: 'The daily briefing is overdue. No scheduled briefing has completed within 26 hours.',
