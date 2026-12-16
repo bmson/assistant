@@ -30,11 +30,11 @@ export function DismissiblePulseCard({ children }: { children: ReactNode }) {
   }, []);
   if (view === 'dismissed')
     return (
-      <div className="flex items-center gap-3 text-sm text-muted">
+      <div className="paper flex flex-wrap items-center justify-between gap-x-2 rounded-[var(--radius-card)] border border-edge/70 bg-raised px-3 py-1 text-sm text-strong">
         <span role="status">Card dismissed in Chat</span>
         <button
           type="button"
-          className="min-h-11 px-2 text-accent underline"
+          className="min-h-11 min-w-11 px-2 font-medium text-accent underline"
           onClick={() => setView('revealed')}
         >
           Show card

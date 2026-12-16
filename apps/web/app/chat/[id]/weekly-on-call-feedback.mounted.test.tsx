@@ -205,6 +205,9 @@ it('keeps verified vehicle feedback separate from the booking link and other sta
     expect(dismiss).toHaveBeenCalledWith(target, expect.any(String));
     expect(container.querySelector('a')).toBeNull();
     expect(container.textContent).toContain('Another update');
+    const notice = container.querySelector('[role="status"]')?.closest('.paper.bg-raised');
+    expect(notice?.textContent).toContain('Card dismissed in Chat');
+    expect(notice?.querySelector('button')?.textContent).toBe('Show card');
     await click('Show card');
     expect(container.querySelector('a')?.getAttribute('href')).toBe(card.link.url);
     expect(container.querySelector('[aria-pressed="true"]')?.textContent).toBe('Useful');
