@@ -37,6 +37,33 @@ export interface BookingCancellationBinding {
   bookingIdentity: string;
 }
 
+// Creation and publication must classify the same source revision identically.
+export function ordinaryMorningSuggestionKind(
+  row: Pick<
+    SuggestionRecord,
+    'origin' | 'sourceRef' | 'bookingKey' | 'bookingVersion' | 'bookingCancellation'
+  >,
+): MorningSuggestionKind | null {
+  if (row.origin !== 'briefing' || typeof row.sourceRef !== 'string') return null;
+  if (row.bookingKey != null || row.bookingVersion != null || row.bookingCancellation != null) {
+    if (!/^[a-f0-9]{64}$/u.test(row.bookingKey ?? '') || !Number.isSafeInteger(row.bookingVersion))
+      return null;
+    const prefix = `booking:${row.bookingKey}:${row.bookingVersion}:`;
+    if (row.bookingCancellation)
+      return row.sourceRef.startsWith(`${prefix}cancel:`) &&
+        typeof row.bookingCancellation.calendarEventId === 'string' &&
+        row.bookingCancellation.calendarEventId &&
+        typeof row.bookingCancellation.bookingIdentity === 'string' &&
+        row.bookingCancellation.bookingIdentity
+        ? 'morning-cancellation-suggestion'
+        : null;
+    return row.sourceRef.startsWith(`${prefix}event_start:`) ? 'morning-booking-suggestion' : null;
+  }
+  return /^gmail:[A-Za-z0-9_-]{1,180}:payment_due:\d{4}-\d{2}-\d{2}/u.test(row.sourceRef)
+    ? 'morning-payment-suggestion'
+    : null;
+}
+
 export interface CreateSuggestionRecord {
   agentId: string;
   conversationId?: string;

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isMorningSuggestionKind, morningSuggestionKinds } from './suggestions.js';
 
 const kind = z.enum([
   'bill-due',
@@ -77,10 +78,29 @@ const newsCandidate = z.strictObject({
 });
 export type MorningNewsCandidateCount = z.infer<typeof newsCandidate>;
 
+// Proposals are appended to the briefing, outside the ranked stack. Bound the
+// whole proposal batch, including those no longer eligible when it is saved.
+export const morningSuggestionCandidateLimit = 64;
+const suggestionCandidate = z
+  .strictObject({
+    kind: z.enum(morningSuggestionKinds),
+    produced: count.positive().max(morningSuggestionCandidateLimit),
+    publicationHeld: count.positive().optional(),
+  })
+  .refine((row) => (row.publicationHeld ?? 0) <= row.produced);
+export type MorningSuggestionCandidateCount = z.infer<typeof suggestionCandidate>;
+
 export const morningStackCandidateCounts = z
-  .array(z.union([byKind, newsCandidate]))
-  .max(kind.options.length + 1)
-  .refine((rows) => new Set(rows.map((row) => row.kind)).size === rows.length);
+  .array(z.union([byKind, newsCandidate, suggestionCandidate]))
+  .max(kind.options.length + 1 + morningSuggestionKinds.length)
+  .refine((rows) => new Set(rows.map((row) => row.kind)).size === rows.length)
+  .refine(
+    (rows) =>
+      rows.reduce(
+        (total, row) => total + (isMorningSuggestionKind(row.kind) ? row.produced : 0),
+        0,
+      ) <= morningSuggestionCandidateLimit,
+  );
 export type MorningStackCandidateCounts = z.infer<typeof morningStackCandidateCounts>;
 
 export const morningStackActivityEvidence = z.strictObject({

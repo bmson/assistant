@@ -3,6 +3,8 @@ import {
   type EveningCandidateKind,
   type MorningStackActivityKind,
   type MorningStackCandidateCounts,
+  type MorningSuggestionCandidateCount,
+  type MorningSuggestionKind,
   type PulseActivityEvidence,
   type PulseCandidateHold,
   type PulseCandidateObservation,
@@ -79,7 +81,11 @@ export function proactiveKindLabel(kind: string): string {
 
 export function morningStackCandidateActivityView(
   checks: readonly MorningStackCandidateCounts[],
-): Array<Omit<RankedMorningCandidateCount, 'kind'> & { label: string; authorityHeld: number }> {
+): Array<
+  | (Omit<RankedMorningCandidateCount, 'kind'> & { label: string; authorityHeld: number })
+  | (Omit<MorningSuggestionCandidateCount, 'kind'> & { label: string })
+> {
+  const proposals = new Map<MorningSuggestionKind, MorningSuggestionCandidateCount>();
   const totals = new Map<MorningStackActivityKind, RankedMorningCandidateCount>();
   const news = new Map<'feed' | 'query', { produced: number; authorityHeld: number }>();
   for (const counts of checks) {
@@ -89,6 +95,17 @@ export function morningStackCandidateActivityView(
         total.produced += row.produced;
         total.authorityHeld += row.authorityHeld;
         news.set(row.source, total);
+        continue;
+      }
+      if (!('capacityHeld' in row)) {
+        const total: MorningSuggestionCandidateCount = proposals.get(row.kind) ?? {
+          kind: row.kind,
+          produced: 0,
+        };
+        total.produced += row.produced;
+        if (row.publicationHeld)
+          total.publicationHeld = (total.publicationHeld ?? 0) + row.publicationHeld;
+        proposals.set(row.kind, total);
         continue;
       }
       const total: RankedMorningCandidateCount = totals.get(row.kind) ?? {
@@ -114,6 +131,10 @@ export function morningStackCandidateActivityView(
       label: proactiveKindLabel(kind),
       ...counts,
       authorityHeld: 0,
+    })),
+    ...[...proposals.values()].map(({ kind, ...counts }) => ({
+      label: proactiveKindLabel(kind),
+      ...counts,
     })),
     ...[...news.entries()].map(([source, counts]) => ({
       label: source === 'feed' ? 'Personal news from feed' : 'Personal news from saved search',

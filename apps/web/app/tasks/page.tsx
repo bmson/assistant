@@ -149,7 +149,7 @@ export default async function TasksPage({
     proactivePublications,
     scheduledCandidates,
     leaveByCandidates,
-    morningStackCandidates,
+    morningCandidates,
     eveningCandidates,
     pulsePhoneHolds,
     reminderPhoneOutcomes,
@@ -185,6 +185,8 @@ export default async function TasksPage({
   const weeklySchoolCandidates = proactivePublications?.weeklySchoolCandidates;
   const weeklyReconnectCandidates = proactivePublications?.weeklyReconnectCandidates;
   const pulsePhoneOutcomes = proactivePublications?.pulsePhoneOutcomes ?? null;
+  const morningStackCandidates = morningCandidates?.filter((row) => 'capacityHeld' in row) ?? null;
+  const morningProposals = morningCandidates?.filter((row) => !('capacityHeld' in row));
   const morningSuggestionFeedback = proactivePublications?.morningSuggestionFeedback?.filter(
     ({ saved }) => saved > 0,
   );
@@ -391,6 +393,29 @@ export default async function TasksPage({
               <p className="mt-1 text-sm text-muted">No Morning Stack candidates observed.</p>
             )}
           </section>
+          {morningProposals?.length ? (
+            <section
+              aria-labelledby="morning-suggestion-candidates"
+              className="mt-4 border-t border-edge pt-4"
+            >
+              <h3 id="morning-suggestion-candidates" className="font-semibold text-strong">
+                Morning Briefing suggestion candidates
+              </h3>
+              <p className="mt-1 text-sm text-muted">
+                Suggestions checked in the last 24 hours. These are separate from ranked cards.
+              </p>
+              <ul className="mt-3 grid gap-1 text-sm text-strong sm:grid-cols-2">
+                {morningProposals.map(({ label, produced, publicationHeld }) => (
+                  <li key={label}>
+                    {label} · {produced} produced
+                    {publicationHeld
+                      ? ` · ${publicationHeld} no longer eligible at publication`
+                      : null}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
           {showFirestoreActivity && morningSuggestionFeedback?.length ? (
             <section
               aria-labelledby="morning-suggestion-feedback"
