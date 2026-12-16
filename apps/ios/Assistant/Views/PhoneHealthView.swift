@@ -39,6 +39,12 @@ struct PhoneHealthView: View {
         } message: { kind in
             Text("\(kind.disclosure) This summary stays on this iPhone.")
         }
+        .alert("Refresh Sleep & wake when Assistant opens?", isPresented: $confirmingWakeRefresh) {
+            Button("Turn on") { settings.setRefreshSleepOnOpen(true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Assistant will read sleep analysis when you open or return to the app, even outside Settings. The summary stays on this iPhone.")
+        }
     }
 
     @ViewBuilder private func row(_ kind: PhoneHealthKind) -> some View {
@@ -73,21 +79,18 @@ struct PhoneHealthView: View {
         }
 
         if kind == .sleepWake, settings.isEnabled(kind) {
-            Toggle("Refresh Sleep & wake on open", isOn: Binding(
-                get: { settings.refreshesSleepOnOpen },
-                set: { enabled in
-                    if enabled { confirmingWakeRefresh = true }
-                    else { settings.setRefreshSleepOnOpen(false) }
+            Button {
+                if settings.refreshesSleepOnOpen {
+                    settings.setRefreshSleepOnOpen(false)
+                } else {
+                    confirmingWakeRefresh = true
                 }
-            ))
-            .frame(minHeight: 44)
-            .accessibilityIdentifier("phone-health.refresh-on-open")
-            .alert("Refresh Sleep & wake when Assistant opens?", isPresented: $confirmingWakeRefresh) {
-                Button("Turn on") { settings.setRefreshSleepOnOpen(true) }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Assistant will read sleep analysis when you open or return to the app, even outside Settings. The summary stays on this iPhone.")
+            } label: {
+                Text(settings.refreshesSleepOnOpen ? "Turn off automatic refresh" : "Turn on automatic refresh")
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
             }
+            .accessibilityIdentifier("phone-health.refresh-on-open")
             Text("Checks sleep when you open or return to Assistant. No background checks.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)

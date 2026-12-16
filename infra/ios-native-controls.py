@@ -333,6 +333,19 @@ else:
         text=output.decode(errors='replace')
         receipt['commands'].append({'args':args,'pid':p.pid,'exit':code,'closed':closed,'problem':problem,'detail':text[-2000:]})
         return code,text
+    def fixture_processes(udid):
+        # A slow simulator can miss the first inventory after an XCTest exit.
+        # Retry only this read after its process group has drained. Retain
+        # both receipts and the overall deadline, never replay a mutation.
+        args=['xcrun','simctl','spawn',udid,'launchctl','list']
+        before=len(receipt['commands'])
+        result=call(args)
+        if len(receipt['commands']) > before:
+            last=receipt['commands'][-1]
+            if (last['problem']=='Cleanup command timeout' and last['closed']
+                    and deadline-time.monotonic()>22):
+                return call(args)
+        return result
     def app_inventory(text):
         path=root/'cleanup-app-inventory.plist';path.write_text(text)
         code,encoded=call(['/usr/bin/plutil','-convert','json','-o','-',str(path)])
@@ -353,7 +366,7 @@ else:
             owned=json.loads(lease.read_text());udid=owned['udid']
             if owned['createdByRun']!=os.environ['GITHUB_RUN_ID'] or owned['mode']!='hosted-job-fixture': raise RuntimeError('Fixture lease owner mismatch')
             bundles=['com.baldvinsmarason.assistant.uitesthost','com.baldvinsmarason.assistant.uitesthost.tests.xctrunner']
-            code,running=call(['xcrun','simctl','spawn',udid,'launchctl','list'])
+            code,running=fixture_processes(udid)
             if code: errors.append('Cannot inspect fixture app processes')
             else:
                 for bundle in bundles:
@@ -372,7 +385,7 @@ else:
             absent=code==0 and not any(bundle in app_inventory(text) for bundle in bundles)
             receipt['fixtureBundlesAbsent']=absent
             if not absent: errors.append('Fixture app absence unverified')
-            code,running=call(['xcrun','simctl','spawn',udid,'launchctl','list'])
+            code,running=fixture_processes(udid)
             processes_absent=code==0 and not any(bundle in running for bundle in bundles)
             receipt['fixtureProcessesAbsent']=processes_absent
             if not processes_absent: errors.append('Fixture app process absence unverified')
