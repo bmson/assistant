@@ -165,7 +165,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | in review (typed mail notices, gift arrivals and Security intake)            |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | in progress (appointment and bounded sent-reply closure)                     |
 | C4  | People cleanup                                                         | 1     | M    | —          | in review (private self entry and family recall; owner evidence open)        |
-| C5  | Rebuild occasions                                                      | 1     | M    | C4         | in progress (family date review merged, owner check open)                    |
+| C5  | Rebuild occasions                                                      | 1     | M    | C4         | Rejects impossible source dates and preserves yearless leap birthdays.       |
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | Selected household school sources and attribution in Settings                |
 | C7  | Time-off and coverage model                                            | 2     | M    | C6         | Sunday and morning care reconcile time away, rota and caregiver coverage     |
 | C8  | Relationship cadence                                                   | 4     | M    | C4         | in review (mail, confirmed meetings, owner-reported texts)                   |

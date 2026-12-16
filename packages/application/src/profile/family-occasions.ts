@@ -58,8 +58,20 @@ function validDate(month: number, day: number): MonthDay | undefined {
 }
 
 function compactDate(value: string): MonthDay | undefined {
-  const date = /^(?:(?:\d{4}-?)|--)(\d{2})-?(\d{2})(?:$|T)/u.exec(value);
-  return date ? validDate(Number(date[1]), Number(date[2])) : undefined;
+  const match = /^(?:(\d{4})-?|--)(\d{2})-?(\d{2})(?:$|T)/u.exec(value);
+  if (!match) return undefined;
+  const [, year, rawMonth, rawDay] = match;
+  const month = Number(rawMonth);
+  const day = Number(rawDay);
+  const monthDay = validDate(month, day);
+  if (year === undefined || !monthDay) return monthDay;
+
+  const fullYear = Number(year);
+  const date = new Date(0);
+  date.setUTCFullYear(fullYear, month - 1, day);
+  return fullYear > 0 && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+    ? monthDay
+    : undefined;
 }
 
 /** Only birthday/identity fields are read. The export is never stored. */
