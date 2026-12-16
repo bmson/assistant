@@ -33,6 +33,7 @@ const labels = {
   'morning-cancellation-suggestion': 'Booking cancellation suggestions',
   ...scheduledSuggestionKinds,
   'break-coverage': 'School break coverage',
+  'school-care-lead': 'School care briefings',
   'school-day-change': 'School closure leads',
   'evening-calendar': 'Evening calendar changes',
   'evening-calendar-conflict': 'Evening calendar conflicts',

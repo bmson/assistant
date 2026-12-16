@@ -66,6 +66,7 @@ import {
   eveningPublicationKey,
   GOOGLE_CALENDAR_READ_SCOPE,
   type PhoneCalendarSnapshotInput,
+  savedScheduledPublicationClaims,
   savedWeeklyReviewEvidence,
   schoolCareDeliveryReceiptName,
   schoolCareRatingKind,
@@ -125,6 +126,9 @@ async function schoolCareCosts(store: InstallationStore, ownerId: string, asOf: 
   if (!supplement.school) throw new Error('Missing school cost claims');
   return {
     leads: publications.filter(({ kind }) => kind === 'school-care-lead'),
+    notices: savedScheduledPublicationClaims(publications).filter(
+      ({ kind }) => kind === 'school-care-lead',
+    ),
     costs: proactivePublishingCostsView(supplement.school, publications),
   };
 }
@@ -155,6 +159,13 @@ async function checkLeadCostEvidence(
       attempts: [],
     },
   ]);
+  expect(verified.notices).toEqual([
+    {
+      kind: 'school-care-lead',
+      momentKey: `school-care-lead:${task.externalEventId}:14`,
+      hasSavedNotice: true,
+    },
+  ]);
   const keys = verified.leads[0]?.cardKeys ?? [];
   expect(new Set(keys).size).toBe(closureCount + 1);
   expect(keys).toHaveLength(closureCount + 1);
@@ -182,6 +193,7 @@ async function checkLeadCostEvidence(
       await bindingRef.set(altered);
       const unpriced = await read();
       expect(unpriced.leads).toEqual([]);
+      expect(unpriced.notices).toEqual([]);
       expect(unpriced.costs).toMatchObject({
         schoolCareLeads: { saved: 0, provenZero: 0 },
         sharedWithoutDispatch: [],
@@ -214,6 +226,7 @@ async function checkLeadCostEvidence(
     await call.update({ taskId });
     const disputed = await read();
     expect(disputed.leads).toMatchObject([{ taskId, modelCallObserved: true }]);
+    expect(disputed.notices).toEqual(verified.notices);
     expect(disputed.costs).toMatchObject({
       schoolCareLeads: { saved: 1, known: 0, provenZero: 0, unknown: 1 },
       sharedWithoutDispatch: [],
@@ -2099,9 +2112,13 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 expect((await costCards(ownerId, afterLead)).school).toEqual(leadClaims);
                 const copied = await schoolCareCosts(actualStore, ownerId, afterLead);
                 expect(copied.leads).toMatchObject([{ messageId: leadGap.messageId }]);
+                expect(copied.notices).toHaveLength(1);
                 expect(copied.costs.schoolCareLeads).toMatchObject({ saved: 1, provenZero: 1 });
                 await messageRef.update({ hiddenAt: afterLead });
-                expect((await schoolCareCosts(actualStore, ownerId, afterLead)).leads).toEqual([]);
+                expect(await schoolCareCosts(actualStore, ownerId, afterLead)).toMatchObject({
+                  leads: [],
+                  notices: [],
+                });
                 expect(await readClosures()).toBeUndefined();
                 expect((await costCards(ownerId, afterLead)).school).toEqual([]);
               } finally {
@@ -2313,11 +2330,18 @@ for (const driver of ['PostgreSQL', 'Firestore'] as const) {
                 });
                 expect(await readReminder()).toEqual(reminder);
                 const afterCompletion = new Date(+lastSlot + 60_000);
-                const { leads, costs } = await schoolCareCosts(
+                const { leads, costs, notices } = await schoolCareCosts(
                   actualStore,
                   ownerId,
                   afterCompletion,
                 );
+                expect(notices).toEqual([
+                  {
+                    kind: 'school-care-lead',
+                    momentKey: `school-care-lead:${reminderRun.task.externalEventId}:3`,
+                    hasSavedNotice: true,
+                  },
+                ]);
                 expect(leads).toMatchObject([
                   {
                     taskId: reminderRun.task.id,

@@ -205,7 +205,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar](g4-household-consent.md) and [Mail](g4-household-mail.md) consent |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | Weekly audit and ranked miss stages. Authorized operating week remains open  |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Costs shows publishing job cost per covered card by kind.              |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Activity separates school care briefings from their shared job.       |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
 
 The A11 and B9 mail health reports count arrivals and extractions through the observation time. An eligible message older than six hours still counts as pending if its extraction finished later. A recent completion of an older arrival counts toward the 24-hour extraction total. These rolling counts alone cannot establish daily coverage.
@@ -340,7 +340,7 @@ A10 verifies that a saved Morning briefing has one matching message for its task
 
 On Firestore, Activity counts school closure leads only when the visible scheduled card still matches its saved binding and delivery receipt. A successful scheduler run alone earns no delivery credit.
 
-H3 counts a completed school care job once in Activity and Costs, even if it saved both a two-week lead and a three-day reminder. Each card needs its own delivery receipt. New Firestore jobs can show zero publishing cost when the saved evidence confirms no model dispatch. An unfinished job, missing evidence or a conflicting model record leaves the cost unknown.
+Activity counts a verified two-week school care notice and three-day reminder as separate briefings. The cost panels in Activity and Costs count their shared publishing job once. Each closure and coverage gap needs its own delivery receipt. New Firestore jobs can show zero publishing cost when the saved evidence confirms no model dispatch. An unfinished job, missing evidence or a conflicting model record leaves the cost unknown.
 
 D7 supports a local field check with `pnpm exec tsx packages/application/scripts/ofx-gateway.ts diagnose FILE`. It prints only a status and missing field names. A positive result establishes field presence alone. Payroll admission still requires the verified source and owner selection.
 
