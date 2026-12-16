@@ -3433,18 +3433,26 @@ final class APIClientRetryTests: XCTestCase {
     /// button disabled for two more round-trips.
     @MainActor
     func testApprovalReturnsAsSoonAsTheServerAcceptsIt() async throws {
-        let slow = try overviewBody(pending: [])
+        let overview = "/api/mobile/v1/overview"
+        let reading = expectation(description: "The inbox response is held")
+        let returned = expectation(description: "The decision finished before the inbox response")
         StubURLProtocol.prime([
-            .success(status: 200, body: Data(#"{"ok":true,"taskId":"t1","toolCallId":"tc1","approvalId":"a1"}"#.utf8)),
-            .delayed(after: 1.5, status: 200, body: slow)
-        ])
+            .success(status: 200, body: Data(#"{"ok":true,"taskId":"t1","toolCallId":"tc1","approvalId":"a1"}"#.utf8))
+        ], paths: [overview: [.held(status: 200, body: try overviewBody(pending: []), didHold: reading)]])
         let model = AppModel(apiClient: makeClient())
-        let started = ContinuousClock.now
-        let accepted = await model.decideApproval(id: "a1", decision: "approved")
-        let elapsed = ContinuousClock.now - started
+        let approval = Task {
+            let accepted = await model.decideApproval(id: "a1", decision: "approved")
+            returned.fulfill()
+            return accepted
+        }
 
+        // Both events must happen while the inbox is blocked, in either order.
+        // Release before joining even if the expectation times out.
+        await fulfillment(of: [reading, returned], timeout: 15)
+        XCTAssertTrue(StubURLProtocol.isHoldingResponse(path: overview))
+        StubURLProtocol.releaseHeldResponse(path: overview)
+        let accepted = await approval.value
         XCTAssertTrue(accepted)
-        XCTAssertLessThan(elapsed, .milliseconds(750), "The decision waited on the inbox re-read")
         await model.settleApprovalReconciliation()
         XCTAssertEqual(StubURLProtocol.attempts, ["POST", "GET"], "The re-read still happens, just not in front of the control")
     }
@@ -11428,11 +11436,14 @@ extension APIClientRetryTests {
         let itemID = "lookup-1"
         let projection = #"{"id":"123e4567-e89b-12d3-a456-426614174000","eligible":true,"revision":0,"items":[{"id":"lookup-1","label":"Find my flight from Berlin"}]}"#
         let unmatchedAudit = #"{"id":"123e4567-e89b-12d3-a456-426614174000","revision":1,"audit":{"revision":1,"ownerMessageId":"other-operation","itemId":"lookup-1","toLabel":"Find my flight from Berlin to Paris","toKind":"lookup"}}"#
+        // Return a gateway timeout for each ambiguous write. The transport
+        // timeout and the shared deadline have separate tests. Here both
+        // attempts must reach their operation-specific audit readback.
         StubURLProtocol.prime([
             .success(status: 200, body: Data(projection.utf8)),
-            .failure(URLError(.timedOut)),
+            .success(status: 504, body: Data()),
             .success(status: 200, body: Data(unmatchedAudit.utf8)),
-            .failure(URLError(.timedOut)),
+            .success(status: 504, body: Data()),
             .success(status: 200, body: Data(unmatchedAudit.utf8)),
         ])
         let controller = ChecklistCorrectionController(
@@ -11460,6 +11471,14 @@ extension APIClientRetryTests {
         XCTAssertEqual(controller.operationID, operationID)
         XCTAssertEqual(controller.draft, "Find my flight from Berlin to Paris")
         XCTAssertEqual(StubURLProtocol.attempts, ["GET", "POST", "GET", "POST", "GET"])
+
+        let auditReads = StubURLProtocol.requests.filter { $0.0 == "GET" }.dropFirst()
+        for read in auditReads {
+            XCTAssertEqual(read.1.path, "/api/mobile/v1/activity/\(taskID)")
+            XCTAssertEqual(URLComponents(url: read.1, resolvingAgainstBaseURL: false)?.queryItems, [
+                URLQueryItem(name: "correctionOwnerMessageId", value: operationID)
+            ])
+        }
 
         let postBodies = StubURLProtocol.requests.filter { $0.0 == "POST" }.map { $0.3 }
         let retryOperationIDs = try postBodies.map { data -> String in
