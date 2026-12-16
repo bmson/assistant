@@ -13,6 +13,10 @@ import {
   reviewFamilyOccasions,
 } from '@assistant/application/profile';
 import { decideSuggestion, snoozeSuggestionUntil } from '@assistant/application/suggestions';
+import {
+  proactivePublishingCostsView,
+  savedPulseDeliveriesView,
+} from '@assistant/application/tasks';
 import { resetConfigForTest } from '@assistant/config';
 import { runBriefing } from '@assistant/core';
 import { listSituationPacks } from '@assistant/core/situations';
@@ -54,6 +58,7 @@ import {
   FirestoreSituationPackReadRepository,
   FirestoreSituationToolRepository,
   FirestoreSuggestionDecisionRepository,
+  firestoreBriefingPublicationEvidence,
   firestorePulseCardRatings,
   firestoreSavedPulseDeliveryClaims,
   firestoreScheduledSuggestionDismissals,
@@ -73,6 +78,8 @@ import {
   parseGiftThankYouReference,
   type Records,
   savedMorningStackParts,
+  savedScheduledCardClaims,
+  scheduledSuggestionKinds,
   scheduledSuggestionTargets,
 } from '@assistant/persistence';
 import { registerSituationTools, ToolDispatcher, ToolRegistry } from '@assistant/tools';
@@ -1209,6 +1216,44 @@ for (const driver of ['postgres', 'firestore'] as const) {
           { kind: 'birthday-gift-plan', eligible: 1, dismissed: 0, ...unrated },
         ];
         const publication = again.publication;
+        const verifyLinkedDeliveries = async (expected: typeof target, includeActivity = false) => {
+          if (!store) throw new Error('Linked delivery evidence requires Firestore');
+          const asOf = new Date(+now + 1);
+          const { publications } = await firestoreBriefingPublicationEvidence(
+            store,
+            includeActivity,
+          )(ownerId, asOf);
+          const claims = savedScheduledCardClaims(publications).filter(
+            ({ kind }) => kind === handoff.kind || kind === giftPlan.kind,
+          );
+          expect(claims).toHaveLength(expected.length);
+          for (const { kind, suggestionId } of expected)
+            expect(claims).toContainEqual({
+              kind,
+              momentKey: `${kind}:${suggestionId}`,
+              hasSavedNotice: true,
+            });
+          // Repeated reads of a single shared briefing must not add another
+          // delivery, or move the publisher's expense onto either suggestion.
+          const costs = proactivePublishingCostsView([], publications);
+          const deliveries = await savedPulseDeliveriesView(async () => [], ownerId, asOf, claims);
+          for (const { kind } of target) {
+            const label = scheduledSuggestionKinds[kind];
+            const delivered = expected.some((row) => row.kind === kind);
+            expect(deliveries.byKind.find((row) => row.label === label)).toEqual(
+              delivered ? { label, delivered: 1, recordOnly: 0 } : undefined,
+            );
+            expect(costs.byKind.find((row) => row.label === label)).toEqual(
+              delivered ? { label, saved: 1, shared: 1, unknown: 0 } : undefined,
+            );
+          }
+          if (expected.length === 2) {
+            expect(costs.briefing.saved).toBe(1);
+            expect(
+              proactivePublishingCostsView(claims, [...publications, ...publications]),
+            ).toEqual(costs);
+          }
+        };
         const handoffVote = { suggestionId: handoff.suggestionId, verdict: 'useful' as const };
         const planVote = { suggestionId: giftPlan.suggestionId, verdict: 'not_useful' as const };
         const votes = [handoffVote, planVote];
@@ -1236,6 +1281,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           : initial;
         if (store) {
           const ratings = new FirestoreMorningSuggestionRatingRepository(store, ownerId);
+          await verifyLinkedDeliveries([handoff, giftPlan], true);
           const pending = await reopenedVotes();
           expect(pending).toHaveLength(2);
           expect(pending).toEqual(
@@ -1285,6 +1331,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
         await hide(now);
         expect((await dismissals()).map(({ eligible }) => eligible)).toEqual([0, 0]);
         if (store) {
+          await verifyLinkedDeliveries([]);
           expect(await reopenedVotes()).toEqual([]);
           expect(
             await new FirestoreMorningSuggestionRatingRepository(store, ownerId).rate({
@@ -1300,6 +1347,18 @@ for (const driver of ['postgres', 'firestore'] as const) {
           const saved = await reopenedVotes();
           expect(saved).toHaveLength(2);
           expect(saved).toEqual(expect.arrayContaining(votes));
+          await verifyLinkedDeliveries([handoff, giftPlan]);
+          const message = store.doc('messages', savedMessageId);
+          const originalMessage = (await message.get()).data();
+          if (!originalMessage) throw new Error('Missing shared briefing');
+          const copyId = `briefing:${randomUUID()}`;
+          const copy = store.doc('messages', copyId);
+          await copy.create({ ...originalMessage, id: copyId, channelMessageId: copyId });
+          try {
+            await verifyLinkedDeliveries([]);
+          } finally {
+            await copy.delete();
+          }
           // Damage to one proposal must not erase its sibling's vote or infer a new decision.
           const isolated = async (kind: typeof giftPlan.kind, missing = false) => {
             const gift = kind === giftPlan.kind;
@@ -1328,6 +1387,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           await proposal.set(legacy);
           try {
             await isolated(giftPlan.kind);
+            await verifyLinkedDeliveries([handoff]);
             await proposal.update({
               linkedMorningPublication: {
                 ...linkedMorningPublication,
@@ -1347,17 +1407,19 @@ for (const driver of ['postgres', 'firestore'] as const) {
           });
           try {
             await isolated(handoff.kind);
+            // Corrupt feedback cannot invalidate a saved publication.
+            await verifyLinkedDeliveries([handoff, giftPlan]);
           } finally {
             await parent.set(before);
           }
-          const message = store.doc('messages', savedMessageId);
-          const parts = (await message.get()).get('parts');
+          const parts = originalMessage.parts;
           if (!Array.isArray(parts)) throw new Error('Missing Morning parts');
           const gift = parts.find((part) => part.suggestionId === giftPlan.suggestionId);
           if (!gift) throw new Error('Missing saved plan');
           await message.update({ parts: [...parts, gift] });
           try {
             await isolated(giftPlan.kind, true);
+            await verifyLinkedDeliveries([handoff]);
             await message.update({
               parts: parts.map((part) =>
                 part === gift ? { ...gift, summary: 'Different plan' } : part,
@@ -1377,6 +1439,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           await setBirthday(bird.id, { ownerConfirmed: false });
           try {
             await isolated(giftPlan.kind);
+            await verifyLinkedDeliveries([handoff]);
           } finally {
             await setBirthday(bird.id, { ownerConfirmed: true });
           }
@@ -1389,12 +1452,23 @@ for (const driver of ['postgres', 'firestore'] as const) {
             expect(await handoffs.change(current.revision, replacement)).toBe(true);
             try {
               await isolated(handoff.kind);
+              await verifyLinkedDeliveries([giftPlan]);
             } finally {
               expect(await handoffs.change(replacement.revision, current)).toBe(true);
             }
           }
           expect(await reopenedVotes()).toEqual(saved);
           expect(await dismissals()).toEqual(approvedDismissals);
+          // At the handoff deadline only the voting window ends. The
+          // original visible publication still counts in the 24-hour report.
+          const beforeDeadline = now.toISOString();
+          setClock(household.evidence.deadline.toISOString());
+          try {
+            expect(await reopenedVotes()).toEqual([planVote]);
+            await verifyLinkedDeliveries([handoff, giftPlan], true);
+          } finally {
+            setClock(beforeDeadline);
+          }
         }
         console.log(
           'H3_SCHEDULED_SUGGESTION_DISMISSALS',
