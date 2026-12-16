@@ -31,6 +31,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore push notifier',
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await disposeStore(store);
     resetConfigForTest();
     vi.unstubAllEnvs();
@@ -120,18 +121,30 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore push notifier',
         doc.get('reason'),
       ]);
 
-    // Quiet all day: an ambient notice is held and recorded as held.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // This UTC owner's quiet window excludes its end minute. Keep Firestore timers real.
+    vi.setSystemTime(new Date('2026-12-15T23:58:59.999Z'));
     await store
       .doc('notificationPrefs', agentId)
       .set({ agentId, quietStartMin: 0, quietEndMin: 1439, ambientDailyCap: null });
     await deps.outOfBandNotifier.notifyOwner({ text: 'Ambient', urgency: 'ambient' });
     expect(await pings()).toEqual([[false, 'quiet-hours']]);
 
-    // Outside quiet hours it is delivered (the unconfigured APNs leg then no-ops).
+    // At 23:59 the same policy lets it through. The unconfigured APNs leg no-ops.
+    vi.setSystemTime(new Date('2026-12-15T23:59:00.000Z'));
+    await deps.outOfBandNotifier.notifyOwner({ text: 'At the cutoff', urgency: 'ambient' });
+    expect((await pings()).sort()).toEqual([
+      [false, 'quiet-hours'],
+      [true, null],
+    ]);
+
+    // Removing preferences allows a ping even at the old window's inclusive start.
     await store.doc('notificationPrefs', agentId).delete();
+    vi.setSystemTime(new Date('2026-12-16T00:00:00.000Z'));
     await deps.outOfBandNotifier.notifyOwner({ text: 'Ambient again', urgency: 'ambient' });
     expect((await pings()).sort()).toEqual([
       [false, 'quiet-hours'],
+      [true, null],
       [true, null],
     ]);
   });

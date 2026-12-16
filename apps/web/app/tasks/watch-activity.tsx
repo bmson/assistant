@@ -84,6 +84,12 @@ export function WatchActivity({ totals }: { totals: Totals }) {
               {suggestions.produced} produced · {suggestions.delivered} delivered in Chat ·{' '}
               {suggestions.dismissed} dismissed
             </p>
+            <p className="mt-1 text-sm text-muted">
+              {suggestions.useful} useful · {suggestions.notUseful} not useful
+              {suggestions.voteUnknown > 0
+                ? ` · ${suggestions.voteUnknown} with unverified ratings`
+                : null}
+            </p>
             {suggestions.delivered > 0 && (
               <p className="mt-1 text-sm text-muted">
                 {suggestions.knownCost > 0

@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { rateMorningSuggestion, readMorningSuggestionRatings } from '@/app/suggestions/actions';
+import { rateSuggestionInline, readSuggestionRatings } from '@/app/suggestions/actions';
 import { focusRing } from '@/lib/ui';
 import type { InlineSuggestionPart } from './inline-suggestion';
 
@@ -11,32 +11,53 @@ const choices = [
 ] as const;
 type Verdict = (typeof choices)[number][0];
 
-// The keyed parent owns this state across decisions, including the switch to a collapsed receipt.
-export function useMorningSuggestionRatings(
-  conversationId: string | undefined,
-  messageId: string | undefined,
+// Ordinary Chat replies also have UUIDs. Avoid a lookup unless the saved channel
+// identifies a watch delivery. The server independently verifies the publication.
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+function watchCandidate(
+  messageId: string,
+  channel: string | undefined,
   parts: InlineSuggestionPart[],
 ) {
-  const [votes, setVotes] = useState(() => new Map<string, Verdict | null>());
+  return (
+    uuid.test(messageId) &&
+    channel?.startsWith('watch-suggest:') &&
+    uuid.test(channel.slice('watch-suggest:'.length)) &&
+    parts.length === 1 &&
+    uuid.test(parts[0]?.suggestionId ?? '')
+  );
+}
+
+// The keyed parent owns this state across decisions, including the switch to a collapsed receipt.
+export function useSuggestionRatings(
+  conversationId: string | undefined,
+  messageId: string | undefined,
+  channelMessageId: string | undefined,
+  parts: InlineSuggestionPart[],
+) {
+  const [votes, setVotes] = useState<Map<string, Verdict | null> | null>(null);
   const [readFailed, setReadFailed] = useState(false);
   const reading = useRef(false);
   const [saving, setSaving] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const writing = useRef(false);
 
+  const eligible =
+    messageId &&
+    (messageId.startsWith('briefing:') || watchCandidate(messageId, channelMessageId, parts));
   const load = useCallback(async () => {
-    if (!conversationId || !messageId?.startsWith('briefing:') || reading.current) return;
+    if (!conversationId || !messageId || !eligible || reading.current) return;
     reading.current = true;
     setReadFailed(false);
     try {
-      const rows = await readMorningSuggestionRatings({ conversationId, messageId });
+      const rows = await readSuggestionRatings({ conversationId, messageId });
       setVotes(new Map(rows.map(({ suggestionId, verdict }) => [suggestionId, verdict])));
     } catch {
       setReadFailed(true);
     } finally {
       reading.current = false;
     }
-  }, [conversationId, messageId]);
+  }, [conversationId, messageId, eligible]);
 
   useEffect(() => {
     void load();
@@ -47,14 +68,14 @@ export function useMorningSuggestionRatings(
       !conversationId ||
       !messageId ||
       writing.current ||
-      (failed !== suggestionId && votes.get(suggestionId) === verdict)
+      (failed !== suggestionId && votes?.get(suggestionId) === verdict)
     )
       return;
     writing.current = true;
     setSaving(suggestionId);
     setFailed(null);
     try {
-      const saved = await rateMorningSuggestion({
+      const saved = await rateSuggestionInline({
         conversationId,
         messageId,
         suggestionId,
@@ -80,7 +101,14 @@ export function useMorningSuggestionRatings(
     counts.set(suggestionId, (counts.get(suggestionId) ?? 0) + 1);
 
   function controls({ suggestionId, summary }: InlineSuggestionPart) {
-    const current = votes.get(suggestionId);
+    // A watch suggestion can be the last row in Chat. Reserve the rating line while
+    // verifying it so late controls do not open underneath the floating composer.
+    if (!votes && !readFailed && conversationId && eligible && uuid.test(messageId)) {
+      return (
+        <p className="mt-2 flex min-h-[44px] items-center text-sm text-muted">Checking ratings…</p>
+      );
+    }
+    const current = votes?.get(suggestionId);
     if (current === undefined || counts.get(suggestionId) !== 1) return null;
     return (
       <fieldset

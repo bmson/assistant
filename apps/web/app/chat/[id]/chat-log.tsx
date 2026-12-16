@@ -148,6 +148,8 @@ const ChatMessageRow = memo(function ChatMessageRow({
     .filter((part) => visibleQuotes === null || visibleQuotes.has(estimatedCostQuoteKey(part)));
   if (estimatedCostParts.length === 0 && parts.length > 0 && parts.every(isCostQuotePayload))
     return null;
+  const channelMessageId = (message.metadata as { channelMessageId?: unknown } | undefined)
+    ?.channelMessageId;
   const suggestionParts = parts.filter(
     (part): part is InlineSuggestionPart =>
       part.type === 'suggestion' &&
@@ -382,6 +384,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
         timeZone={agentTimezone}
         conversationId={conversationId}
         messageId={message.role === 'assistant' ? message.id : undefined}
+        channelMessageId={typeof channelMessageId === 'string' ? channelMessageId : undefined}
       />
       {approvalSummary ? <ApprovalSummaryCard summary={approvalSummary} /> : null}
       {renderCards ? (

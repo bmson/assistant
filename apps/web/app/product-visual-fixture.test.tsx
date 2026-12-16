@@ -737,6 +737,9 @@ vi.mock('@/lib/task-activity', () => ({
           produced: 3,
           delivered: 2,
           dismissed: 1,
+          useful: 1,
+          notUseful: 0,
+          voteUnknown: 1,
           knownCost: 1,
           reportedMicros: 17_000,
           estimatedMicros: 0,
@@ -1894,6 +1897,7 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   expect(text).toContain('Email watch suggestions');
   expect(text).toContain('1 acknowledged by Apple Push · 1 skipped at send time · 1 unknown');
   expect(text).toContain('3 produced · 2 delivered in Chat · 1 dismissed');
+  expect(text).toContain('1 useful · 0 not useful · 1 with unverified ratings');
   expect(text).toContain('$0.017000 model cost per priced suggestion');
   expect(text).toContain('1 with unknown model cost');
   expect(html).toContain('Phone alerts held');

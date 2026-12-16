@@ -8,6 +8,8 @@ import {
   createFirestoreExecutionPersistence,
   createInstallationStore,
   FirestoreSuggestionDecisionRepository,
+  FirestoreWatchSuggestionRatingRepository,
+  firestorePulseCardRatings,
   readFirestoreWatchSuggestionActivity,
 } from '@assistant/firestore';
 import { watchesModule } from '@assistant/modules';
@@ -16,6 +18,7 @@ import { ToolRegistry } from '@assistant/tools/registry';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { firestoreEmailIngestId } from '../../../packages/firestore/src/email-ingest-id.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
+import { fireEffectDocumentId } from '../../../packages/firestore/src/watches.js';
 import { matchEmailWatches } from '../../../packages/modules/src/watches/email-watches.js';
 
 describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
@@ -322,7 +325,22 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
             await store.collection('messages').where('taskId', '==', task.id).get()
           ).docs[0];
           if (!published) throw new Error('Missing exact saved proposal message');
+          const messageId = published.get('id');
+          const channel = published.get('channelMessageId');
+          if (
+            typeof messageId !== 'string' ||
+            typeof channel !== 'string' ||
+            !channel.startsWith('watch-suggest:')
+          )
+            throw new Error('Missing watch delivery channel');
+          const fireId = channel.slice('watch-suggest:'.length);
           return {
+            target: { messageId, conversationId },
+            effect: store.doc(
+              'watchFireEffects',
+              fireEffectDocumentId(fireId, 'suggestion_message'),
+            ),
+            receipt: store.doc('messageChannelIds', channel),
             task,
             suggestion,
             suggestionId,
@@ -332,7 +350,30 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         }
 
         const first = await publish();
+        const ratings = new FirestoreWatchSuggestionRatingRepository(store, agentId);
+        const unrated = { useful: 0, notUseful: 0, voteUnknown: 0 };
+        const useful = { suggestionId: first.suggestionId, verdict: 'useful' } as const;
+        const negative = { ...useful, verdict: 'not_useful' } as const;
+        const rate = (vote: typeof useful | typeof negative) =>
+          ratings.rate({ ...first.target, ...vote });
+        const denied = async () => {
+          expect(await ratings.read(first.target)).toEqual([]);
+          expect(await rate(negative)).toBeNull();
+        };
+        expect(await ratings.read(first.target)).toEqual([
+          { suggestionId: first.suggestionId, verdict: null },
+        ]);
+        const foreign = new FirestoreWatchSuggestionRatingRepository(store, randomUUID());
+        expect(await foreign.read(first.target)).toEqual([]);
+        expect(await foreign.rate({ ...first.target, ...useful })).toBeNull();
+        expect(
+          await ratings.rate({ ...first.target, ...useful, conversationId: randomUUID() }),
+        ).toBeNull();
+        expect(
+          await ratings.rate({ ...first.target, ...useful, suggestionId: randomUUID() }),
+        ).toBeNull();
         expect(await read()).toMatchObject({
+          ...unrated,
           produced: 1,
           delivered: 1,
           dismissed: 0,
@@ -341,7 +382,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           unknownCost: 0,
         });
         expect(await decisions.decide(first.suggestionId, 'snoozed')).toMatchObject({ ok: true });
-        expect(await read()).toMatchObject({ dismissed: 0 });
+        expect(await read()).toMatchObject({ ...unrated, dismissed: 0 });
         expect(await decisions.decide(first.suggestionId, 'dismissed')).toMatchObject({
           ok: true,
         });
@@ -350,11 +391,73 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           ok: true,
         });
         expect((await first.suggestion.ref.get()).get('updatedAt')).toEqual(dismissedAt);
-        expect(await read()).toMatchObject({ delivered: 1, dismissed: 1 });
+        expect(await read()).toMatchObject({ ...unrated, delivered: 1, dismissed: 1 });
+
+        // Revising a vote changes neither the decision nor the message, even on retry.
+        const firstRating = store.doc('pulseCardRatings', first.target.messageId);
+        expect(await rate(negative)).toEqual(negative);
+        const saved = (await firstRating.get()).data();
+        if (!saved) throw new Error('Missing independent watch vote');
+        const retryClock = vi.spyOn(store, 'now').mockReturnValue(new Date(Date.now() + 100));
+        try {
+          expect(await rate(negative)).toEqual(negative);
+          expect((await firstRating.get()).data()).toEqual(saved);
+        } finally {
+          retryClock.mockRestore();
+        }
+        expect(await read()).toMatchObject({ ...unrated, notUseful: 1, dismissed: 1 });
+        expect(await rate(useful)).toEqual(useful);
+        const reopened = new FirestoreWatchSuggestionRatingRepository(store, agentId);
+        expect(await reopened.read(first.target)).toEqual([useful]);
+        expect((await first.suggestion.ref.get()).data()).toMatchObject({
+          status: 'dismissed',
+          updatedAt: dismissedAt,
+        });
+        expect((await first.published.ref.get()).data()).toEqual(first.published.data());
+        expect(await read()).toMatchObject({
+          ...unrated,
+          useful: 1,
+          dismissed: 1,
+          reportedMicros: 17_000,
+        });
+        const privacy = store.doc('privacyErasureJobs', agentId);
+        await privacy.set({ agentId, status: 'active' });
+        try {
+          await denied();
+        } finally {
+          await privacy.delete();
+        }
+        const chat = store.doc('conversations', conversationId);
+        const compose = store.doc('tasks', first.task.id);
+        const watchRef = store.doc('watches', watch.id);
+        for (const [ref, mutation] of [
+          [chat, { archivedAt: new Date() }],
+          [compose, { archivedAt: new Date() }],
+          [watchRef, { status: 'cancelled' }],
+          [first.receipt, { messageId: randomUUID() }],
+          [first.effect, { status: 'pending' }],
+          [first.effect, { 'payload.summary': 'Another proposal' }],
+          [first.effect, { 'result.channelMessageId': 'watch-suggest:another' }],
+          [first.suggestion.ref, { sourceRef: 'watch:another' }],
+          [first.published.ref, { text: 'A copied notice' }],
+        ] as const) {
+          const before = (await ref.get()).data();
+          if (!before) throw new Error('Missing original watch evidence');
+          await ref.update(mutation);
+          try {
+            await denied();
+            expect(await read()).toMatchObject(unrated);
+          } finally {
+            await ref.set(before);
+          }
+        }
+        expect(await reopened.read(first.target)).toEqual([useful]);
 
         // Old sends recovered without an original task still have exact saved delivery.
         await first.published.ref.update({ taskId: null });
+        expect(await reopened.read(first.target)).toEqual([useful]);
         expect(await read()).toMatchObject({
+          useful: 1,
           delivered: 1,
           dismissed: 1,
           knownCost: 0,
@@ -364,8 +467,19 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         const copyId = randomUUID();
         const copy = store.doc('messages', copyId);
         await copy.set({ ...first.published.data(), id: copyId });
+        const copied = { conversationId, messageId: copyId };
+        expect(await ratings.read(copied)).toEqual([]);
+        expect(await ratings.rate({ ...copied, ...negative })).toBeNull();
+        await first.receipt.update({ messageId: copyId });
+        try {
+          expect(await ratings.rate({ ...copied, ...negative })).toBeNull();
+        } finally {
+          await first.receipt.update({ messageId: first.target.messageId });
+        }
         await first.published.ref.update({ hiddenAt: new Date() });
+        await denied();
         expect(await read()).toMatchObject({
+          ...unrated,
           produced: 1,
           delivered: 0,
           dismissed: 0,
@@ -377,7 +491,27 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         const second = await publish(true);
         const accepted = await decisions.decide(second.suggestionId, 'accepted');
         expect(accepted).toMatchObject({ ok: true });
+        expect(await read()).toMatchObject({ ...unrated, useful: 1, dismissed: 1 });
+        expect(await reopened.read(second.target)).toEqual([
+          { suggestionId: second.suggestionId, verdict: null },
+        ]);
+        const acceptedVote = { suggestionId: second.suggestionId, verdict: 'not_useful' } as const;
+        expect(await ratings.rate({ ...second.target, ...acceptedVote })).toEqual(acceptedVote);
+        expect(await decisions.decide(second.suggestionId, 'accepted')).toEqual(accepted);
+        expect(await reopened.read(second.target)).toEqual([acceptedVote]);
+        expect(await reopened.read(first.target)).toEqual([useful]);
+        expect(
+          await firestorePulseCardRatings(store)({
+            agentId,
+            since: now,
+            until: new Date(Date.now() + 1_000),
+            limit: 1,
+          }),
+        ).toEqual([]);
         expect(await read()).toMatchObject({
+          useful: 1,
+          notUseful: 1,
+          voteUnknown: 0,
           produced: 2,
           delivered: 2,
           dismissed: 1,
@@ -386,7 +520,35 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         });
         if (!accepted.ok || !accepted.taskId)
           throw new Error('Missing the separate accepted action task');
+        const originalVote = (await firstRating.get()).data();
+        if (!originalVote) throw new Error('Missing revised watch vote');
+        for (const change of [
+          { suggestionId: second.suggestionId },
+          { messageId: second.target.messageId },
+          { fireId: randomUUID() },
+          { verdict: 'accepted' },
+          { ratedAt: new Date(0) },
+          { ratedAt: new Date(Date.now() + 60_000) },
+        ]) {
+          await firstRating.update(change);
+          try {
+            await denied();
+            expect(await read()).toMatchObject({
+              delivered: 2,
+              dismissed: 1,
+              useful: 0,
+              notUseful: 1,
+              voteUnknown: 1,
+              knownCost: 2,
+              reportedMicros: 34_000,
+            });
+          } finally {
+            await firstRating.set(originalVote);
+          }
+        }
+        expect(await reopened.read(first.target)).toEqual([useful]);
         await first.published.ref.update({ taskId: accepted.taskId });
+        await denied();
         expect(await read()).toMatchObject({
           delivered: 2,
           dismissed: 1,
@@ -395,7 +557,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         });
         await first.published.ref.update({ taskId: first.task.id });
         await first.source.update({ hiddenAt: new Date() });
+        await denied();
         expect(await read()).toMatchObject({
+          ...unrated,
+          notUseful: 1,
           produced: 1,
           delivered: 1,
           dismissed: 0,
@@ -403,7 +568,22 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
           reportedMicros: 17_000,
         });
         await second.source.delete();
-        expect(await read()).toMatchObject({ produced: 0, delivered: 0, dismissed: 0 });
+        expect(await reopened.read(second.target)).toEqual([]);
+        expect(
+          await reopened.rate({ ...second.target, ...acceptedVote, verdict: 'useful' }),
+        ).toBeNull();
+        expect(await read()).toMatchObject({ ...unrated, produced: 0, delivered: 0, dismissed: 0 });
+
+        await persistence.maintenance.purgeAgedHistory({
+          now: new Date(Date.now() + 2 * 86_400_000),
+          historyDays: 1,
+          costDays: 0,
+          batch: 20,
+        });
+        for (const { target, published } of [first, second]) {
+          expect((await published.ref.get()).exists).toBe(false);
+          expect((await store.doc('pulseCardRatings', target.messageId).get()).exists).toBe(false);
+        }
       } finally {
         await disposeStore(store);
       }
