@@ -842,7 +842,11 @@ export function firestoreSavedPulseDeliveryClaims(
             }
             if (isTextOnlyProactiveNotice(kind) || kind === 'renewal') {
               const id = publishedPulseNoticeId(agentId, kind, momentKey);
-              const notice = id ? await savedOwnedChatNotice(tx, store, id, agentId) : null;
+              // Older receipts omit the pointer. An explicit one must agree with the publication.
+              const notice =
+                id && (moment.messageId === undefined || moment.messageId === id)
+                  ? await savedOwnedChatNotice(tx, store, id, agentId)
+                  : null;
               return {
                 momentKey,
                 kind,
