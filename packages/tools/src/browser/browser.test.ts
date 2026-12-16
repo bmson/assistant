@@ -1,5 +1,5 @@
 import type { BrowserPlan, Trust } from '@assistant/core';
-import { isBrowserJobPending } from '@assistant/core';
+import { BrowserPlanSchema, extractOwnerIntent, isBrowserJobPending } from '@assistant/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ToolRegistry } from '../registry.js';
 import type { AssistantTool, ToolContext } from '../types.js';
@@ -122,6 +122,72 @@ describe('browser.execute risk tiers', () => {
     expect(summary).toContain('news.ycombinator.com');
     expect(summary).toContain('type');
     expect(summary).toContain('browser/attachments/resume.pdf');
+  });
+});
+
+describe('one application per approval', () => {
+  const goto = { action: 'goto', url: 'https://careers.example.test/jobs/12' } as const;
+  const click = { action: 'click', selector: 'button[type=submit]' } as const;
+  const plan: BrowserPlan = {
+    ...interactivePlan,
+    goal: 'Apply for the engineer role',
+    steps: [
+      goto,
+      { action: 'type', selector: '#name', text: 'Taylor' },
+      click,
+      { action: 'extract', what: 'Confirmation receipt' },
+    ],
+  };
+
+  it('keeps one reviewed form and its receipt valid', () => {
+    expect(BrowserPlanSchema.parse(plan)).toEqual(plan);
+    const { registry } = makeRegistry();
+    const risk = tool(registry, 'browser.execute').risk as (
+      input: unknown,
+      context: ToolContext,
+    ) => string;
+    expect(risk({ plan }, ctx())).toBe('approval');
+    expect(BrowserPlanSchema.safeParse({ ...plan, steps: [goto, goto] }).success).toBe(true);
+    expect(
+      BrowserPlanSchema.safeParse({
+        ...plan,
+        goal: 'Adjust the chart',
+        steps: [goto, click, click],
+      }).success,
+    ).toBe(true);
+  });
+
+  it.each([
+    [goto, click, click],
+    [goto, click, { action: 'press', key: 'Enter' }],
+    [
+      goto,
+      { action: 'press', key: 'Enter' },
+      { action: 'type', selector: '#next', text: 'Taylor' },
+    ],
+    [goto, { ...goto, url: 'https://careers.example.test/jobs/22' }, click],
+  ])('rejects bundled application actions before approval', (...steps) => {
+    expect(BrowserPlanSchema.safeParse({ ...plan, steps }).success).toBe(false);
+  });
+
+  it('uses the owner request even when the plan goal omits the application', async () => {
+    const { registry, launches } = makeRegistry();
+    const context = ctx('owner', {
+      ownerIntent: extractOwnerIntent({
+        trust: 'owner',
+        text: 'Apply to both roles for me.',
+      }),
+    });
+    await expect(
+      tool(registry, 'browser.execute').execute(
+        {
+          plan: { ...plan, goal: 'Complete the steps', steps: [goto, click, click] },
+        },
+        context,
+      ),
+    ).rejects.toThrow('separate approval');
+    expect(context.stageBrowserJob).not.toHaveBeenCalled();
+    expect(launches).toHaveLength(0);
   });
 });
 

@@ -1,9 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import {
+  APPLICATION_PLAN_LIMIT,
   BROWSER_JOB_PENDING,
   type BrowserJobPendingResult,
   type BrowserPlan,
   BrowserPlanSchema,
+  bundledApplicationPlan,
   INTERACTIVE_ACTIONS,
   isReadOnlyPlan,
 } from '@assistant/core';
@@ -139,6 +141,8 @@ export function registerBrowserTools(registry: ToolRegistry, deps: BrowserDeps):
       },
       execute: async (args, ctx) => {
         const plan = args.plan;
+        if (bundledApplicationPlan(plan, ctx.ownerIntent?.ownerAuthoredText))
+          throw new Error(APPLICATION_PLAN_LIMIT);
         if (plan.rung !== 'headless' && plan.rung !== 'visual') {
           throw new Error(
             `plan rung is "${plan.rung}" — no browser needed; use web.fetch with the plan's fetchSuggestion`,

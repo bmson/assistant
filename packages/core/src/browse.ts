@@ -84,6 +84,30 @@ export const BrowserLadderSchema = z.enum([
 /** A browse plan never runs more than this many steps; enforced post-parse. */
 export const MAX_BROWSER_STEPS = 30;
 
+export const APPLICATION_PLAN_LIMIT =
+  'Use a separate approval for each application. Start at one posting, fill the form, and finish with at most one click or key press.';
+
+/** A single approval cannot cover a sequence of application submissions.
+ * Check the original request too, since the planner can paraphrase the goal. */
+export function bundledApplicationPlan(
+  plan: { goal: string; steps: BrowserStep[] },
+  ownerRequest = '',
+): boolean {
+  if (isReadOnlyPlan(plan)) return false;
+  const application =
+    /\b(?:job applications?|applications? (?:to|for)\b|apply(?:ing)? (?:for|to)\b|submit(?:ting)?\b.{0,80}\bapplications?)\b/iu;
+  if (!application.test(ownerRequest) && !application.test(plan.goal)) return false;
+  let activated = false;
+  let navigations = 0;
+  for (const step of plan.steps) {
+    if (step.action === 'goto' && ++navigations > 1) return true;
+    if (!INTERACTIVE_ACTIONS.has(step.action)) continue;
+    if (activated) return true;
+    if (step.action === 'click' || step.action === 'press') activated = true;
+  }
+  return false;
+}
+
 export const BrowserPlanSchema = z
   .object({
     goal: z.string().min(3).max(500),
@@ -104,6 +128,9 @@ export const BrowserPlanSchema = z
     maxDurationSeconds: z.number().int().min(30).max(600).default(180),
   })
   .superRefine((plan, ctx) => {
+    if (bundledApplicationPlan(plan)) {
+      ctx.addIssue({ code: 'custom', path: ['steps'], message: APPLICATION_PLAN_LIMIT });
+    }
     plan.steps.forEach((step, index) => {
       if (
         step.action === 'upload' &&
@@ -188,6 +215,8 @@ so prefer read-only step sequences (goto, waitFor, extract, screenshot) when the
 For a file upload, first obtain the exact Workspace path with drive.download, then use its browser/attachments/ path
 in an upload step with a file-input selector. Uploads always require owner approval and must be followed by a clear
 confirmation extract; never guess that a form was submitted.
+For a job application, plan only one posting per approval. Start with its URL, fill fields, then use at most
+one final click or key press. Only read the receipt afterward. Request another approval for each additional posting.
 Set useProfile=true only when the goal explicitly requires an existing authenticated session; otherwise keep it false.
 For research and discovery, prefer sources that are readable signed-out, and avoid sites that gate content behind a
 login or whose terms forbid automated access (LinkedIn in particular). There is almost always a public equivalent —
