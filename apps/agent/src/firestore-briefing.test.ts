@@ -12,6 +12,7 @@ import {
   FirestoreSuggestionDecisionRepository,
   firestoreBriefingCostPublications,
   firestoreBriefingPublicationEvidence,
+  readFirestoreMorningStackActivity,
   suggestionIdFor,
 } from '@assistant/firestore';
 import type { ExecutionPersistence } from '@assistant/persistence';
@@ -19,6 +20,7 @@ import {
   briefingMessageKey,
   emailBookingKey,
   emailBookingOccurrenceId,
+  isMorningSuggestionKind,
   savedScheduledPublicationClaims,
 } from '@assistant/persistence';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -842,7 +844,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     expect(secondSuggestion.size).toBe(1);
   });
 
-  it('reports exact ordinary booking, payment and cancellation suggestions from one scheduled briefing', async () => {
+  async function publishScheduledProposals() {
     const at = new Date();
     const sourceDay = new Date(+at + 5 * 24 * HOUR).toISOString().slice(0, 10);
     const cancellationIdentity = 'synthetic-cancelled-booking';
@@ -948,6 +950,126 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     const ids = parts.flatMap(({ type, suggestionId }) =>
       type === 'suggestion' && suggestionId ? [suggestionId] : [],
     );
+    return {
+      at,
+      bookingKey,
+      scheduleId,
+      repository,
+      taskId,
+      messageId,
+      message,
+      saved,
+      parts,
+      ids,
+    };
+  }
+
+  async function verifyProposalCounts(taskId: string, paymentHeld: boolean) {
+    const asOf = new Date(Date.now() + 2_000);
+    const activity = () => readFirestoreMorningStackActivity(store, agentId, asOf);
+    const initial = await activity();
+    expect(initial).toHaveLength(1);
+    const counts = initial[0]?.counts;
+    expect(
+      counts
+        ?.filter(({ kind }) => isMorningSuggestionKind(kind))
+        .sort((a, b) => a.kind.localeCompare(b.kind)),
+    ).toEqual([
+      { kind: 'morning-booking-suggestion', produced: 1 },
+      { kind: 'morning-cancellation-suggestion', produced: 1 },
+      {
+        kind: 'morning-payment-suggestion',
+        produced: 2,
+        ...(paymentHeld ? { publicationHeld: 1 } : {}),
+      },
+    ]);
+
+    // A completed task cannot run twice, and publication recovery reopens its original counts.
+    expect((await executeTask(deps, taskId)).outcome).toBe('not_claimable');
+    const fresh = createFirestoreExecutionPersistence(store, agentId, SPACE);
+    const replay = await runBriefing({ ...deps, persistence: fresh }, { agentId, taskId });
+    expect(replay.outcome).toEqual({ kind: 'delivered', messageId: briefingMessageKey(taskId) });
+    expect(replay.morningStackActivity).toStrictEqual(counts);
+    expect(await activity()).toStrictEqual(initial);
+  }
+
+  it('holds only the payment dismissed before the scheduled Morning publication', async () => {
+    const notices = persistence.ownerNotices;
+    if (!notices?.postWithDecisionFence) throw new Error('Missing owner notice fence');
+    const post = notices.postWithDecisionFence.bind(notices);
+    let heldId: string | undefined;
+    const fence = vi
+      .spyOn(notices, 'postWithDecisionFence')
+      .mockImplementationOnce(async (input) => {
+        const source = input.requiredSuggestionSourceRefs.find((ref) =>
+          ref.startsWith('gmail:payment-alpha:payment_due:'),
+        );
+        if (!source) throw new Error('Missing newly created payment proposal');
+        heldId = suggestionIdFor(agentId, source);
+        expect(input.extraParts).toContainEqual(
+          expect.objectContaining({ type: 'suggestion', suggestionId: heldId }),
+        );
+        const decisions = new FirestoreSuggestionDecisionRepository(store, agentId);
+        expect(await decisions.decide(heldId, 'dismissed')).toEqual({ ok: true });
+        const stale = await post(input);
+        expect(stale).toMatchObject({ status: 'stale', inactiveSuggestionSourceRefs: [source] });
+        return stale;
+      });
+    const { taskId, ids, messageId } = await publishScheduledProposals().finally(() =>
+      fence.mockRestore(),
+    );
+    if (!heldId) throw new Error('The real decision fence was not exercised');
+    expect(ids).toHaveLength(3);
+    expect(ids).not.toContain(heldId);
+    const held = await store.doc('suggestions', heldId).get();
+    expect(held.get('status')).toBe('dismissed');
+    expect(held.get('morningPublication')).toBeUndefined();
+    const asOf = new Date(Date.now() + 2_000);
+    const saved = await Promise.all(ids.map((id) => store.doc('suggestions', id).get()));
+    expect(saved.map((row) => row.get('morningPublication.kind')).sort()).toEqual([
+      'morning-booking-suggestion',
+      'morning-cancellation-suggestion',
+      'morning-payment-suggestion',
+    ]);
+    for (const row of saved) expect(row.get('morningPublication.messageId')).toBe(messageId);
+    const feedback = async () =>
+      (await firestoreBriefingPublicationEvidence(store, true)(agentId, asOf))
+        .morningSuggestionFeedback;
+    const observed = await feedback();
+    expect(observed).toEqual(
+      [
+        'morning-booking-suggestion',
+        'morning-cancellation-suggestion',
+        'morning-payment-suggestion',
+      ].map((kind) => ({
+        kind,
+        saved: 1,
+        dismissed: 0,
+        unknown: 0,
+        useful: 0,
+        notUseful: 0,
+        voteUnknown: 0,
+      })),
+    );
+    await verifyProposalCounts(taskId, true);
+    expect(await feedback()).toEqual(observed);
+    expect((await store.collection('messages').where('taskId', '==', taskId).get()).size).toBe(1);
+  }, 40_000);
+
+  it('reports exact ordinary booking, payment and cancellation suggestions from one scheduled briefing', async () => {
+    const {
+      at,
+      bookingKey,
+      scheduleId,
+      repository,
+      taskId,
+      messageId,
+      message,
+      saved,
+      parts,
+      ids,
+    } = await publishScheduledProposals();
+    await verifyProposalCounts(taskId, false);
     expect(ids).toHaveLength(4);
     const references = await Promise.all(ids.map((id) => store.doc('suggestions', id).get()));
     const kinds = [

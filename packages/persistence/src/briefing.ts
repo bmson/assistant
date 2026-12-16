@@ -382,17 +382,18 @@ export function savedMorningStackActivity(parts: unknown, taskId: string) {
   const envelope = parts[stack.firstCardIndex - 1];
   const counts = morningStackCandidateCounts.safeParse(envelope?.data?.morningStackActivity);
   if (!counts.success) return undefined;
-  const ranked = counts.data.filter((row) => row.kind !== 'news-digest');
+  const withoutNews = counts.data.filter((row) => row.kind !== 'news-digest');
+  const ranked = withoutNews.filter((row) => 'capacityHeld' in row);
   const selected = ranked.reduce(
     (total, row) => total + row.produced - rankedMorningHeldCount(row),
     0,
   );
   if (selected !== envelope.data.morningStackCount) return undefined;
   const news = counts.data.find((row) => row.kind === 'news-digest');
-  if (!news) return ranked;
-  if (!Array.isArray(stack.sections)) return ranked;
+  if (!news) return counts.data;
+  if (!Array.isArray(stack.sections)) return withoutNews;
   const sections = stack.sections.filter((section) => section?.type === 'news');
-  if (news.authorityHeld) return sections.length === 0 ? counts.data : ranked;
+  if (news.authorityHeld) return sections.length === 0 ? counts.data : withoutNews;
   const items: unknown = sections[0]?.items;
   return sections.length === 1 &&
     Array.isArray(items) &&
@@ -405,7 +406,7 @@ export function savedMorningStackActivity(parts: unknown, taskId: string) {
         item.source === (news.source === 'query' ? 'query' : undefined),
     )
     ? counts.data
-    : ranked;
+    : withoutNews;
 }
 
 export function briefingCursorName(agentId: string, scheduleId: string) {

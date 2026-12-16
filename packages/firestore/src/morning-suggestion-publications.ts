@@ -3,6 +3,8 @@ import {
   isMorningSuggestionKind,
   isScheduledMorningStackActivityTask,
   type MorningSuggestionKind,
+  morningSuggestionCandidateLimit,
+  ordinaryMorningSuggestionKind,
   type PulseCardVerdict,
   type Records,
   type SuggestionRecord,
@@ -12,7 +14,7 @@ import type { Transaction } from '@google-cloud/firestore';
 import { decodeRecord, type InstallationStore } from './store.js';
 import { suggestionIdFor } from './suggestions.js';
 
-export const maxSuggestions = 64;
+export const maxSuggestions = morningSuggestionCandidateLimit;
 
 interface SuggestionPart {
   type: 'suggestion';
@@ -37,27 +39,6 @@ function suggestionPart(part: unknown): part is SuggestionPart {
   );
 }
 
-function ordinaryKind(row: SuggestionRecord): MorningSuggestionKind | null {
-  if (row.origin !== 'briefing' || typeof row.sourceRef !== 'string') return null;
-  if (row.bookingKey != null || row.bookingVersion != null || row.bookingCancellation != null) {
-    if (!/^[a-f0-9]{64}$/u.test(row.bookingKey ?? '') || !Number.isSafeInteger(row.bookingVersion))
-      return null;
-    const prefix = `booking:${row.bookingKey}:${row.bookingVersion}:`;
-    if (row.bookingCancellation)
-      return row.sourceRef.startsWith(`${prefix}cancel:`) &&
-        typeof row.bookingCancellation.calendarEventId === 'string' &&
-        row.bookingCancellation.calendarEventId &&
-        typeof row.bookingCancellation.bookingIdentity === 'string' &&
-        row.bookingCancellation.bookingIdentity
-        ? 'morning-cancellation-suggestion'
-        : null;
-    return row.sourceRef.startsWith(`${prefix}event_start:`) ? 'morning-booking-suggestion' : null;
-  }
-  return /^gmail:[A-Za-z0-9_-]{1,180}:payment_due:\d{4}-\d{2}-\d{2}/u.test(row.sourceRef)
-    ? 'morning-payment-suggestion'
-    : null;
-}
-
 function matchingKind(
   part: SuggestionPart,
   row: SuggestionRecord | undefined,
@@ -75,7 +56,7 @@ function matchingKind(
     !(row.createdAt <= target.at && target.at < row.expiresAt)
   )
     return null;
-  const kind = ordinaryKind(row);
+  const kind = ordinaryMorningSuggestionKind(row);
   return kind && row.id === suggestionIdFor(target.agentId, row.sourceRef) ? kind : null;
 }
 

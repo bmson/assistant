@@ -115,6 +115,104 @@ it('reopens only Morning counts whose remaining candidates match the saved ranke
   }
 });
 
+const booking = { kind: 'morning-booking-suggestion', produced: 2, publicationHeld: 1 } as const;
+const cancellation = {
+  kind: 'morning-cancellation-suggestion',
+  produced: 1,
+  publicationHeld: 1,
+} as const;
+const payment = { kind: 'morning-payment-suggestion', produced: 1 } as const;
+
+it('bounds all Morning proposals together without admitting ranking or source fields', () => {
+  const ranked = { kind: 'morning-calendar', produced: 9, capacityHeld: 2, scoreHeld: 0 };
+  const batch = [ranked, booking, cancellation, { ...payment, produced: 61 }];
+  expect(morningStackCandidateCounts.parse(batch)).toStrictEqual(batch);
+  for (const invalid of [
+    [booking, cancellation, { ...payment, produced: 62, publicationHeld: 62 }],
+    [booking, booking],
+    [{ ...booking, produced: 65 }],
+    [{ ...booking, produced: 0 }],
+    [{ ...payment, produced: 0 }],
+    [{ ...payment, produced: 1.5 }],
+    [{ ...booking, publicationHeld: 0 }],
+    [{ ...booking, publicationHeld: -1 }],
+    [{ ...booking, publicationHeld: 0.5 }],
+    [{ ...booking, publicationHeld: 3 }],
+    [{ ...booking, capacityHeld: 0, scoreHeld: 0 }],
+    [{ ...booking, priorReceiptHeld: 1 }],
+    [{ ...booking, birthdayLimitHeld: 1 }],
+    [{ ...booking, authorityHeld: 1 }],
+    [{ ...booking, source: 'query' }],
+    [{ ...booking, reason: 'changed' }],
+    [{ ...booking, suggestionId: 'private' }],
+    [{ ...booking, kind: 'unrecognized-suggestion' }],
+  ]) {
+    expect(morningStackCandidateCounts.safeParse(invalid).success).toBe(false);
+  }
+});
+
+it('preserves proposals on replay without counting them as ranked cards or depending on news', () => {
+  const proposals = [booking, cancellation, payment];
+  const ranked = { kind: 'morning-calendar', produced: 1, capacityHeld: 0, scoreHeld: 0 };
+  const news = { kind: 'news-digest', source: 'feed', produced: 1, authorityHeld: 0 };
+  const section = { type: 'news', items: [{ title: 'Synthetic update' }] };
+  const saved = (
+    morningStackActivity: unknown[],
+    morningStackCount: number,
+    sections?: unknown[],
+  ) =>
+    savedMorningStackActivity(
+      [
+        {
+          type: 'data-card',
+          data: {
+            kind: 'briefing',
+            id: 'briefing-task',
+            timeZone: 'UTC',
+            morningStackCount,
+            morningStackActivity,
+            sections,
+          },
+        },
+        ...(morningStackCount
+          ? [{ type: 'data-card', data: { kind: 'proactive-alert', id: 'calendar' } }]
+          : []),
+      ],
+      'task',
+    );
+  expect(saved(proposals, 0)).toStrictEqual(proposals);
+  expect(saved([cancellation], 0)).toStrictEqual([cancellation]);
+  expect(saved([payment], 1)).toBeUndefined();
+  expect(saved([ranked, ...proposals], 0)).toBeUndefined();
+  const mixed = [ranked, ...proposals];
+  expect(saved(mixed, 1)).toStrictEqual(mixed);
+  expect(saved([...mixed, news], 1)).toStrictEqual(mixed);
+  expect(saved([...mixed, news], 1, [])).toStrictEqual(mixed);
+  expect(saved([...mixed, { ...news, authorityHeld: 1 }], 1, [section])).toStrictEqual(mixed);
+  expect(saved([...mixed, news], 1, [section])).toStrictEqual([...mixed, news]);
+});
+
+it('aggregates proposals by kind without crediting rank, delivery, dismissal or a rating', () => {
+  expect(
+    morningStackCandidateActivityView([
+      [booking, cancellation, payment],
+      [booking, payment],
+      [{ kind: 'morning-calendar', produced: 2, capacityHeld: 1, scoreHeld: 0 }],
+    ]),
+  ).toStrictEqual([
+    { label: 'Booking cancellation suggestions', produced: 1, publicationHeld: 1 },
+    { label: 'Booking suggestions', produced: 4, publicationHeld: 2 },
+    {
+      label: 'Morning calendar cards',
+      produced: 2,
+      capacityHeld: 1,
+      scoreHeld: 0,
+      authorityHeld: 0,
+    },
+    { label: 'Payment reminder suggestions', produced: 2 },
+  ]);
+});
+
 it('groups verified Morning News candidates by source without creating zero rows', () => {
   expect(morningStackCandidateActivityView([[]])).toEqual([]);
   expect(

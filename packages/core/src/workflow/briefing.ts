@@ -34,6 +34,8 @@ import type {
   HouseholdCalendarConsumerLink,
   MorningStackActivityKind,
   MorningStackCandidateCounts,
+  MorningSuggestionCandidateCount,
+  MorningSuggestionKind,
   NewsBriefingResult,
   RankedMorningCandidateCount,
 } from '@assistant/persistence';
@@ -80,8 +82,10 @@ import {
   morningCommitmentRowAction,
   morningGiftIdeaKey,
   morningGiftThanksKey,
+  morningSuggestionCandidateLimit,
   type OwnerNoticeDecisionFenceResult,
   ordinaryBirthdayRatingKey,
+  ordinaryMorningSuggestionKind,
   parseSignal,
   resolveBookingLocalDateTime,
   type SchoolDeadlineCandidate,
@@ -90,6 +94,7 @@ import {
   schoolDeadlineDay,
   schoolDeadlineMomentKey,
   schoolDeadlinesDue,
+  suggestionUuid,
 } from '@assistant/persistence';
 import { parseCalendarSubjectAttribution } from '@assistant/persistence/calendar-household-day';
 import { and, desc, eq, gt, gte, isNull, lt, sql } from 'drizzle-orm';
@@ -1332,10 +1337,27 @@ export async function runBriefing(
   return composeBriefing(deps, opts);
 }
 
+// These proposals do not compete for ranked slots. Retain identities only for
+// this composition and its rebuild, and publish only the totals by kind.
+type MorningProposal = { kind: MorningSuggestionKind; held: boolean };
+
+function morningProposalCounts(proposals: ReadonlyMap<string, MorningProposal>) {
+  if (proposals.size > morningSuggestionCandidateLimit) return [];
+  const counts = new Map<MorningSuggestionKind, MorningSuggestionCandidateCount>();
+  for (const { kind, held } of proposals.values()) {
+    const row: MorningSuggestionCandidateCount = counts.get(kind) ?? { kind, produced: 0 };
+    row.produced++;
+    if (held) row.publicationHeld = (row.publicationHeld ?? 0) + 1;
+    counts.set(kind, row);
+  }
+  return [...counts.values()];
+}
+
 async function composeBriefing(
   deps: Parameters<typeof runBriefing>[0],
   opts: NonNullable<Parameters<typeof runBriefing>[1]>,
   priorClaims?: readonly SecurityIncidentAttentionCandidate[],
+  proposals = new Map<string, MorningProposal>(),
 ): Promise<BriefingResult> {
   const { db, router } = deps;
   const now = opts.now ?? new Date();
@@ -2238,7 +2260,8 @@ async function composeBriefing(
           row.birthdayLimitHeld = (row.birthdayLimitHeld ?? 0) + 1;
         }
       }
-      if (morningStack) result.morningStackActivity = activity;
+      if (morningStack)
+        result.morningStackActivity = [...activity, ...morningProposalCounts(proposals)];
       return selection;
     };
     const outdoorEvents = visibleOutdoorForecastEvents(
@@ -2730,18 +2753,20 @@ async function composeBriefing(
     let news = await readNews?.()?.catch(() => null);
     const newsSource = morningStack && news ? (news.fence.source ?? 'feed') : undefined;
     let newsAuthorityHeld = false;
-    const activityWithNews = (counts: MorningStackCandidateCounts): MorningStackCandidateCounts =>
-      newsSource
-        ? [
-            ...counts,
-            {
-              kind: 'news-digest',
-              source: newsSource,
-              produced: 1,
-              authorityHeld: newsAuthorityHeld ? 1 : 0,
-            },
-          ]
-        : counts;
+    const briefingActivity = (): MorningStackCandidateCounts => {
+      const counts: MorningStackCandidateCounts = [
+        ...stack.activity,
+        ...morningProposalCounts(proposals),
+      ];
+      if (newsSource)
+        counts.push({
+          kind: 'news-digest',
+          source: newsSource,
+          produced: 1,
+          authorityHeld: newsAuthorityHeld ? 1 : 0,
+        });
+      return counts;
+    };
     if (!news && !hasBriefingContent(claimedSecurity.length)) {
       result.outcome = quietOutcome;
       return result;
@@ -3180,17 +3205,16 @@ async function composeBriefing(
       ...(morningStack
         ? {
             morningStackCount: stack.cards.length,
-            morningStackActivity: activityWithNews(stack.activity),
+            morningStackActivity: briefingActivity(),
           }
         : {}),
     });
-    let card = buildCard();
 
     // Propose the obvious next step for each upcoming date, as an inert row the
     // owner can accept. Created BEFORE the message so the parts can carry real
     // ids; a proposal the producer already made returns null and is skipped, so
     // a daily briefing never re-asks a question that was already answered.
-    const parts: unknown[] = [{ type: 'data-card', data: card }];
+    const parts: unknown[] = [];
     const proposalSourceById = new Map<string, string>();
     for (const entry of [...upcoming, ...cancelledBookingProposals]) {
       if (entry.bookingKey && entry.dateRole === 'event_start' && !proposalCalendarComplete)
@@ -3221,8 +3245,22 @@ async function composeBriefing(
         proposedAction: created.proposedAction,
       });
       proposalSourceById.set(created.id, entry.sourceRef);
+      if (
+        morningStack &&
+        created.agentId === agent.id &&
+        created.status === 'pending' &&
+        created.sourceRef === entry.sourceRef &&
+        suggestionUuid.test(created.id) &&
+        !proposals.has(created.id)
+      ) {
+        const kind = ordinaryMorningSuggestionKind(created);
+        if (kind) proposals.set(created.id, { kind, held: false });
+      }
       result.suggested += 1;
     }
+    let card = buildCard();
+    parts.unshift({ type: 'data-card', data: card });
+    if (morningStack && proposals.size) result.morningStackActivity = card.morningStackActivity;
 
     const dropUnavailableCalendarBirthday = (window: BriefingCalendarWindow | null) => {
       const [birthday] = calendarBirthdays;
@@ -3380,7 +3418,7 @@ async function composeBriefing(
         if (commitmentsChanged || calendarChanged) {
           if (!priorClaims) {
             try {
-              const rebuilt = await composeBriefing(deps, opts, claimedSecurity);
+              const rebuilt = await composeBriefing(deps, opts, claimedSecurity, proposals);
               if (!rebuilt.delivered) await settleSecurity('unknown');
               return rebuilt;
             } catch (error) {
@@ -3698,6 +3736,12 @@ async function composeBriefing(
           .filter(([, sourceRef]) => inactiveRefs.has(sourceRef))
           .map(([suggestionId]) => suggestionId),
       );
+      // The fence also covers previously open suggestions and household
+      // handoffs. Only a newly proposed row rejected here is a publication hold.
+      for (const id of droppedProposalIds) {
+        const proposal = proposals.get(id);
+        if (proposal) proposal.held = true;
+      }
       result.suggested = Math.max(0, result.suggested - droppedProposalIds.size);
       proposalSourceById.forEach((sourceRef, suggestionId) => {
         if (inactiveRefs.has(sourceRef)) proposalSourceById.delete(suggestionId);
@@ -3716,7 +3760,7 @@ async function composeBriefing(
       stack = selectStack(stack.publicationCandidates);
       publicationHolds = stack.publicationHolds;
       if (!news && !hasBriefingContent(claimedSecurity.length)) {
-        if (newsAuthorityHeld) result.morningStackActivity = activityWithNews(stack.activity);
+        if (newsAuthorityHeld) result.morningStackActivity = briefingActivity();
         result.outcome = quietOutcome;
         await settleSecurity(
           'unknown',
@@ -3760,7 +3804,7 @@ async function composeBriefing(
         : stack.cards.length;
     if (publicationReceipt.replayed)
       result.morningStackActivity = publicationReceipt.morningStackActivity;
-    else if (morningStack) result.morningStackActivity = activityWithNews(stack.activity);
+    else if (morningStack) result.morningStackActivity = briefingActivity();
     if (publicationReceipt.messageId)
       result.outcome = { kind: 'delivered', messageId: publicationReceipt.messageId };
     // A household coverage review belongs in the scheduled stack. An independently
