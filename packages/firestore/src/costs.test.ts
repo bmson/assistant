@@ -1000,6 +1000,45 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore atomic cost led
     },
   );
 
+  it.each(['held', 'dispatching'] as const)(
+    'resumes a stale %s scan past a protected first page without releasing protected funds',
+    async (status) => {
+      const pair = [];
+      for (let i = 0; i < 2; i++) {
+        const item = await costs.reserve({ source: 'model', estimatedUsd: 0.2 });
+        if (!item.ok) throw new Error('Fixture failed to reserve');
+        const id = item.reservationId;
+        if (status === 'dispatching')
+          expect(await costs.beginAttempt(id, attemptMetadata(id))).toBe(true);
+        pair.push(store.doc('costReservations', id));
+      }
+      // Identical timestamps require the stored document key as a tie-breaker.
+      const [protectedRow, eligible] = pair.sort((a, b) => (a.id < b.id ? -1 : 1));
+      if (!protectedRow || !eligible) throw new Error('Missing synthetic reservations');
+      if (status === 'held') await protectedRow.update({ reservationKind: 'escrow' });
+      else await protectedRow.update({ createdAt: new Date(+now + 1) });
+      const before = (await protectedRow.get()).data();
+      now = new Date(+now + 121 * 60_000);
+      expect(await costs.releaseStale(120, 1)).toEqual({ released: 0, markedUnknown: 0 });
+      expect((await costs.totals()).heldUsd).toBe(0.4);
+      const resumed = new FirestoreCostRepository(store);
+      expect(await resumed.releaseStale(120, 1)).toEqual(
+        status === 'held' ? { released: 1, markedUnknown: 0 } : { released: 0, markedUnknown: 1 },
+      );
+      expect((await protectedRow.get()).data()).toEqual(before);
+      expect((await eligible.get()).get('status')).toBe(status === 'held' ? 'released' : 'unknown');
+      expect((await costs.totals()).heldUsd).toBe(status === 'held' ? 0.2 : 0.4);
+      if (status === 'held') {
+        // Revisit earlier pages once the scan reaches the end.
+        await protectedRow.update({ reservationKind: 'attempt' });
+        expect(await resumed.releaseStale(120, 1)).toEqual({ released: 0, markedUnknown: 0 });
+        expect(await resumed.releaseStale(120, 1)).toEqual({ released: 1, markedUnknown: 0 });
+        expect((await costs.totals()).heldUsd).toBe(0);
+      }
+      expect((await store.collection('costEvents').get()).empty).toBe(true);
+    },
+  );
+
   it('resumes a bounded scan past protected attempts with identical dispatch times', async () => {
     const started = new Date(now.getTime() - 60 * 60_000);
     for (let i = 0; i < 5; i++) {

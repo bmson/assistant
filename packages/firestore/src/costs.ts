@@ -1287,6 +1287,54 @@ export class FirestoreCostRepository implements CostRepository {
     );
   }
 
+  // A page of escrow, pending calls or invalid records can remain protected
+  // indefinitely. Continue after the last scanned document, including ties.
+  private async staleReservationPage(status: 'held' | 'dispatching', cutoff: Date, batch: number) {
+    const field = status === 'held' ? 'createdAt' : 'attemptStartedAt';
+    const name = `stale-${status}-reservation-scan`;
+    const checkpoint = this.store.doc('maintenanceCursors', name);
+    const saved: unknown = (await checkpoint.get()).get('cursor');
+    let query = this.store
+      .collection('costReservations')
+      .where('status', '==', status)
+      .where(field, '<', cutoff)
+      .orderBy(field)
+      .orderBy(FieldPath.documentId());
+    if (typeof saved === 'string') {
+      try {
+        const position: unknown = JSON.parse(saved);
+        if (
+          Array.isArray(position) &&
+          position.length === 3 &&
+          Number.isInteger(position[0]) &&
+          Number.isInteger(position[1]) &&
+          typeof position[2] === 'string' &&
+          position[2] &&
+          !position[2].includes('/')
+        ) {
+          query = query.startAfter(new Timestamp(position[0], position[1]), position[2]);
+        }
+      } catch {
+        // A damaged checkpoint is a reason to restart, never to skip a reservation.
+      }
+    }
+    const page = await query.limit(batch).get();
+    const last = page.docs.at(-1);
+    const stamp = last?.get(field);
+    const next =
+      page.size === batch && last && stamp instanceof Timestamp
+        ? JSON.stringify([stamp.seconds, stamp.nanoseconds, last.id])
+        : null;
+    const advance = async () => {
+      if ((saved ?? null) === next) return;
+      await this.store.db.runTransaction(async (tx) => {
+        if ((await tx.get(checkpoint)).get('cursor') !== saved) return;
+        tx.set(checkpoint, { name, cursor: next, updatedAt: this.store.now() });
+      });
+    };
+    return { docs: page.docs, advance };
+  }
+
   async releaseStale(
     olderThanMinutes = 120,
     batch = 500,
@@ -1384,13 +1432,7 @@ export class FirestoreCostRepository implements CostRepository {
         samples,
       });
     const cutoff = new Date(this.store.now().getTime() - olderThanMinutes * 60_000);
-    const stale = await this.store
-      .collection('costReservations')
-      .where('status', '==', 'held')
-      .where('createdAt', '<', cutoff)
-      .orderBy('createdAt')
-      .limit(batch)
-      .get();
+    const stale = await this.staleReservationPage('held', cutoff, batch);
     let released = 0;
     for (const doc of stale.docs) {
       const id = sweepReservationId(doc);
@@ -1416,13 +1458,8 @@ export class FirestoreCostRepository implements CostRepository {
       )
         released++;
     }
-    const staleDispatches = await this.store
-      .collection('costReservations')
-      .where('status', '==', 'dispatching')
-      .where('attemptStartedAt', '<', cutoff)
-      .orderBy('attemptStartedAt')
-      .limit(batch)
-      .get();
+    await stale.advance();
+    const staleDispatches = await this.staleReservationPage('dispatching', cutoff, batch);
     let markedUnknown = 0;
     for (const doc of staleDispatches.docs) {
       const id = sweepReservationId(doc);
@@ -1467,6 +1504,7 @@ export class FirestoreCostRepository implements CostRepository {
       );
       if (transitioned) markedUnknown++;
     }
+    await staleDispatches.advance();
     return { released, markedUnknown, ...(settledAtEstimate ? { settledAtEstimate } : {}) };
   }
 }

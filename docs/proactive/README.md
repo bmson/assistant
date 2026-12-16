@@ -156,7 +156,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | A17 | Texts only for urgent items                                            | 0     | S    | —          | Checks answer-ready expiry again before push submission.                     |
 | B1  | Calendar connection health and warning                                 | 1     | S    | —          | in progress (read-only reconnect merged, owner warning open)                 |
 | B2  | Household calendar setup and classification                            | 1     | M    | B1         | Verifies saved calendar choices and sharing in six simulator journeys.       |
-| B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | Reject same-time rewrites of committed snapshots                         |
+| B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | Reject same-time rewrites of committed snapshots                             |
 | B4  | iPhone Contacts import (opt-in)                                        | 4     | M    | C4         | Anniversary and normalized family links in review                            |
 | B5  | Places and home-place weather fallback                                 | 1     | M    | —          | in progress (Home and Saved places local)                                    |
 | B6  | Weather at each outdoor event's place and time                         | 1     | S    | B5         | Per-event hourly weather on agendas and briefings, in review                 |
@@ -203,7 +203,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | done (holiday dates and school searches on both stores)                      |
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | in review · cross-topic owner answers and scheduled briefings                |
 | G2  | Health data minimization                                               | 4     | M    | —          | [Health preview clears on background](g2-derived-health.md)                  |
-| G3  | Permissions live in policy, not memory                                 | 5     | S    | —          | Review job emails and reject explicit bulk applications.          |
+| G3  | Permissions live in policy, not memory                                 | 5     | S    | —          | Review job emails and reject explicit bulk applications.                     |
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar](g4-household-consent.md) and [Mail](g4-household-mail.md) consent |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | Weekly audit and ranked miss stages. Authorized operating week remains open  |
@@ -391,6 +391,8 @@ G2 keeps Calendar provider errors out of agenda, booking reconciliation and Puls
 G2 uses a generic title for Calendar conflict pushes, including retries from previously saved outbox rows. The delivery cutoff remains in force.
 
 F6 checks the run, model, case and repeat for each evaluation reservation. The terminal marker binds the exact results file to that run. Older evidence without those fields cannot qualify for a verified comparison.
+
+A1 resumes bounded Firestore cleanup after a full page of protected holds or dispatches. The next scan continues in timestamp and document order. A protected reservation stays held and each later reservation still needs its own age and identity checks.
 
 A1 verifies a delayed cost receipt racing estimated settlement and duplicate retries. The emulator retained one corrected cost event and preserved an unrelated hold.
 
