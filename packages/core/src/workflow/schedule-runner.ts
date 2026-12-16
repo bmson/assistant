@@ -6,7 +6,6 @@ import {
   isWeeklyRenewalLeadSchedule,
   isWeeklyReviewSchedule,
   newsSearchFromTemplate,
-  nextCivilDay,
   ownerLocalDay,
   REPAIR_POLL_INTERVAL_MS,
   SAVED_NEWS_SEARCH,
@@ -19,9 +18,8 @@ import {
 import { InboundEventSchema } from '../events.js';
 import { isCodeJobEnabled } from '../memory/jobs.js';
 import type { AutonomyGrant } from './autonomy.js';
-import { calendarCivilBoundary } from './calendar-read-window.js';
 import { deriveTaskTitle, type TaskType } from './machine.js';
-import { nextRun, startOfZonedDay, zonedParts } from './schedule-time.js';
+import { nextRun, startOfZonedDay, zonedDaySpanMs, zonedParts } from './schedule-time.js';
 import {
   careLeadWindow,
   weeklyRenewalLeadWindow,
@@ -61,14 +59,19 @@ export interface ScheduleRunnerOptions {
   onCreated?: (taskId: string, generation: number) => void;
 }
 
+let cachedRepairDay: { timezone: string; day: string; interval: number } | undefined;
+
 // Spread at most 96 poll opportunities over the owner's day, including
 // half-hour and full-hour clock changes. Short days keep the 15-minute floor.
 function repairPollInterval(timezone: string, now: Date): number {
   const day = ownerLocalDay(timezone, now);
-  const start = calendarCivilBoundary(day, timezone);
-  const end = calendarCivilBoundary(nextCivilDay(day), timezone);
-  if (start === undefined || end === undefined) return REPAIR_POLL_INTERVAL_MS;
-  return Math.max(REPAIR_POLL_INTERVAL_MS, Math.ceil((end - start) / 96));
+  if (cachedRepairDay?.timezone === timezone && cachedRepairDay.day === day)
+    return cachedRepairDay.interval;
+
+  const span = zonedDaySpanMs(timezone, day);
+  const interval = Math.max(REPAIR_POLL_INTERVAL_MS, Math.ceil(span / 96));
+  cachedRepairDay = { timezone, day, interval };
+  return interval;
 }
 
 /** Bounded provider-neutral tick. Persistence rechecks snapshots at every mutation. */
