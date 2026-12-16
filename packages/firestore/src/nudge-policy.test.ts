@@ -78,3 +78,35 @@ it.skipIf(!emulator)('refuses an owner other than the configured one', async () 
     await disposeStore(store);
   }
 });
+
+it.skipIf(!emulator)(
+  'holds a reserved answer when a stored Firestore cap drops to zero',
+  async () => {
+    const store = emulatorStore();
+    try {
+      const agentId = randomUUID();
+      const owner = { id: agentId, timezone: 'UTC' };
+      await store.doc('agents', agentId).set(owner);
+      const prefs = store.doc('notificationPrefs', agentId);
+      await prefs.set({ agentId, sleepStartMin: 1320, sleepEndMin: 420, ambientDailyCap: 1 });
+      const repository = new FirestoreNudgePolicyRepository(store, agentId);
+      const options = {
+        urgency: 'ambient' as const,
+        channel: 'answer-ready:retry',
+        now: new Date('2026-08-26T21:59:59Z'),
+      };
+      expect(await repository.evaluate(owner, options)).toEqual({
+        deliver: true,
+        avoidProviderStorage: true,
+      });
+      await prefs.update({ ambientDailyCap: 0 });
+      expect(await repository.evaluate(owner, options)).toEqual({
+        deliver: false,
+        reason: 'daily-cap',
+      });
+      expect((await store.collection('proactivePings').get()).size).toBe(1);
+    } finally {
+      await disposeStore(store);
+    }
+  },
+);
