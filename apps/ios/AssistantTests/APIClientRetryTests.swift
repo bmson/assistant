@@ -7169,9 +7169,14 @@ extension APIClientRetryTests {
             ])
 
             model.send("Continue the task")
-            // Wait for the event under test rather than racing repeated
-            // main-actor timer callbacks against the notification task.
-            await fulfillment(of: [notificationScheduled], timeout: 5)
+            XCTAssertTrue(model.isSending)
+            // Register on the main actor before the send task can run. The
+            // status poll settles before the overview refresh chooses a route.
+            let sendSettled = expectation(description: "The send settles for \(scenario.status), task \(scenario.taskId)")
+            withObservationTracking { _ = model.isSending } onChange: { sendSettled.fulfill() }
+            await fulfillment(of: [sendSettled, notificationScheduled], timeout: 15, enforceOrder: true)
+            XCTAssertFalse(model.isSending)
+            XCTAssertTrue(model.messages.contains { $0.id == reply.id })
 
             let scheduled = try XCTUnwrap(recorder.entries.first,
                 "Expected one task attention notification for \(scenario.status), task \(scenario.taskId); sending=\(model.isSending), activity=\(model.activityDetail ?? "none")")

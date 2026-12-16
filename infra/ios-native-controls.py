@@ -141,7 +141,7 @@ if action == 'run':
             log=(root/(name+'.log')).open('wb')
             while selector.get_map():
                 if time.monotonic()>=deadline: raise TimeoutError(name+' deadline')
-                if name=='test' and live_evidence_bytes(root)>128*1024*1024: raise RuntimeError('Total evidence cap exceeded')
+                if name in ('test', 'cards-test') and live_evidence_bytes(root)>128*1024*1024: raise RuntimeError('Total evidence cap exceeded')
                 for key,_ in selector.select(.2):
                     chunk=os.read(key.fd,65536)
                     if not chunk: selector.unregister(key.fileobj);continue
@@ -258,27 +258,47 @@ if action == 'run':
         if phase == 'calendar':
             save('build-origin.json', {'reusedApprovalBuild':reuse,'sourceHead':head})
         if any(hashlib.sha256(Path(p).read_bytes()).hexdigest()!=h for p,h in pins.items()): raise RuntimeError('Source drift')
-        selection = ['-only-testing:AssistantUITests/' + method for method in expected_methods]
-        result = root / result_name
-        output = run('test', ['xcodebuild','test-without-building','-xctestrun',str(runs[0]),'-destination','id='+udid,'-destination-timeout','30','-collect-test-diagnostics','never','-parallel-testing-enabled','NO','-maximum-concurrent-test-simulator-destinations','1','-test-timeouts-enabled','YES','-default-test-execution-time-allowance',allowance,'-maximum-test-execution-time-allowance',allowance,*selection,'-resultBundlePath',str(result)], test_seconds)
-        # A small smoke bundle still pays the same xcresulttool startup cost.
-        # run() also caps each invocation at the phase deadline minus drain time.
-        metadata_seconds = 60
-        summary = json.loads(run('summary', ['xcrun','xcresulttool','get','test-results','summary','--path',str(result)], metadata_seconds))
-        tests = json.loads(run('named-tests', ['xcrun','xcresulttool','get','test-results','tests','--path',str(result)], metadata_seconds))
-        test_class, test_method = expected_methods[0].split('/')
-        named = re.search(re.escape(test_class)+r'[^\n]{0,160}'+re.escape(test_method)+r'[^\n]{0,80}\bpassed\b', output, re.I)
-        cases = []
-        def visit(node, bundle=False):
-            bundle = bundle or (node.get('nodeType')=='UI test bundle' and node.get('name','').removesuffix('.xctest')=='AssistantUITests')
-            if node.get('nodeType')=='Test Case': cases.append((node,bundle))
-            for child in node.get('children',[]): visit(child,bundle)
-        for node in tests.get('testNodes',[]): visit(node)
-        identities = {node.get('nodeIdentifier','').removesuffix('()').removeprefix('AssistantUITests/') for node, _ in cases}
-        count = len(expected_methods)
-        structured = len(cases)==count and identities == set(expected_methods) and all(bundle and node.get('result')=='Passed' for node,bundle in cases)
-        if not structured or not named or [summary.get(k) for k in ['totalTestCount','passedTests','failedTests','skippedTests']] != [count,count,0,0]:
-            raise RuntimeError('Missing exact named PASS/zero-skip evidence')
+        # XCTest stages automatic attachments until the result bundle closes,
+        # even with keepNever. Finalize the accessibility matrix before starting
+        # the card journeys. Both invocations share the same evidence cap, time
+        # allowance, pinned build and destination. No test is run twice.
+        def qualify(methods, bundle_name, prefix, remaining):
+            selection = ['-only-testing:AssistantUITests/' + method for method in methods]
+            result = root / bundle_name
+            output = run(prefix+'test', ['xcodebuild','test-without-building','-xctestrun',str(runs[0]),'-destination','id='+udid,'-destination-timeout','30','-collect-test-diagnostics','never','-parallel-testing-enabled','NO','-maximum-concurrent-test-simulator-destinations','1','-test-timeouts-enabled','YES','-default-test-execution-time-allowance',allowance,'-maximum-test-execution-time-allowance',allowance,*selection,'-resultBundlePath',str(result)], remaining)
+            # A small smoke bundle still pays the same xcresulttool startup cost.
+            # run() also caps each invocation at the phase deadline minus drain time.
+            metadata_seconds = 60
+            summary = json.loads(run(prefix+'summary', ['xcrun','xcresulttool','get','test-results','summary','--path',str(result)], metadata_seconds))
+            tests = json.loads(run(prefix+'named-tests', ['xcrun','xcresulttool','get','test-results','tests','--path',str(result)], metadata_seconds))
+            test_class, test_method = methods[0].split('/')
+            named = re.search(re.escape(test_class)+r'[^\n]{0,160}'+re.escape(test_method)+r'[^\n]{0,80}\bpassed\b', output, re.I)
+            cases = []
+            def visit(node, bundle=False):
+                bundle = bundle or (node.get('nodeType')=='UI test bundle' and node.get('name','').removesuffix('.xctest')=='AssistantUITests')
+                if node.get('nodeType')=='Test Case': cases.append((node,bundle))
+                for child in node.get('children',[]): visit(child,bundle)
+            for node in tests.get('testNodes',[]): visit(node)
+            identities = {node.get('nodeIdentifier','').removesuffix('()').removeprefix('AssistantUITests/') for node, _ in cases}
+            count = len(methods)
+            structured = len(cases)==count and identities == set(methods) and all(bundle and node.get('result')=='Passed' for node,bundle in cases)
+            if not structured or not named or [summary.get(k) for k in ['totalTestCount','passedTests','failedTests','skippedTests']] != [count,count,0,0]:
+                raise RuntimeError('Missing exact named PASS/zero-skip evidence')
+            return summary
+        if smoke:
+            summary = qualify(expected_methods, result_name, '', test_seconds)
+        else:
+            first = expected_methods[:2]
+            cards = expected_methods[2:]
+            deadline = time.monotonic() + test_seconds
+            capability = qualify(first, result_name, '', test_seconds)
+            remaining = int(deadline - time.monotonic())
+            if remaining <= 0:
+                raise TimeoutError('No time left for saved cards')
+            saved_cards = qualify(cards, 'cards.xcresult', 'cards-', remaining)
+            summary = {k: capability[k] + saved_cards[k] for k in
+                       ['totalTestCount','passedTests','failedTests','skippedTests']}
+            summary['bundles'] = {result_name: capability, 'cards.xcresult': saved_cards}
         save('outcome.json', {'result':'PASS','namedTests':['AssistantUITests/'+method for method in expected_methods],'summary':summary,'sourceHead':head,'pullRequestHead':os.environ['PR_HEAD'],'qualification':qualification})
     except BaseException as error:
         save('failure.json', {'result':'HOLD','error':repr(error)})
