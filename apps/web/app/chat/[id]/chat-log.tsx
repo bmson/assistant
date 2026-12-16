@@ -325,6 +325,9 @@ const ChatMessageRow = memo(function ChatMessageRow({
                     }`}
                   >
                     <MessageMarkdown text={part.text} />
+                    {emailCardTarget && index === renderedTextParts.length - 1 ? (
+                      <SavedCardRating key={JSON.stringify(emailCardTarget)} {...emailCardTarget} />
+                    ) : null}
                     {date !== null && !streamingCaret && index === renderedTextParts.length - 1 ? (
                       <ReplyContextFooter
                         key={JSON.stringify([formSessionScope, conversationId, message.id])}
@@ -385,7 +388,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
           trackingRefreshKey={costTrackingRefreshKey}
         />
       ))}
-      {emailCardTarget ? (
+      {notificationMode && emailCardTarget ? (
         <SavedCardRating key={JSON.stringify(emailCardTarget)} {...emailCardTarget} />
       ) : null}
       <SuggestionCard

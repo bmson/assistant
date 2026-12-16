@@ -983,7 +983,8 @@ export default async function TasksPage({
                 {planReview.mailCards.produced === null
                   ? 'Card creation counts are unavailable.'
                   : `${planReview.mailCards.produced} created in Cards`}{' '}
-                · {planReview.mailCards.eligible} verified Chat notices ·{' '}
+                · {planReview.mailCards.eligible} verified Chat{' '}
+                {planReview.mailCards.eligible === 1 ? 'notice' : 'notices'} ·{' '}
                 {planReview.mailCards.dismissed} dismissed
               </p>
               <p className="mt-1 text-muted">
