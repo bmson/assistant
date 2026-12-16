@@ -57,3 +57,43 @@ export function startOfZonedDay(timeZone: string, at: Date): Date {
   start = guess - zonedOffsetMs(timeZone, new Date(start));
   return new Date(start);
 }
+
+/** UTC span covering every instant of a local date, including a repeated midnight. */
+export function zonedDaySpanMs(timeZone: string, day: string): number {
+  const midnight = Date.parse(`${day}T00:00:00Z`);
+  const dayMs = 86_400_000;
+  const offsetAt = (at: number) => zonedOffsetMs(timeZone, new Date(at));
+  let first = Infinity;
+  let end = -Infinity;
+
+  function include(from: number, to: number, offset: number) {
+    const start = Math.max(from, midnight - offset);
+    const stop = Math.min(to, midnight + dayMs - offset);
+    if (start >= stop) return;
+    first = Math.min(first, start);
+    end = Math.max(end, stop);
+  }
+
+  // The search spans all UTC instants of the local date. Split each UTC day
+  // at its offset change, if any, before intersecting with the local date.
+  for (let from = midnight - dayMs; from < midnight + 2 * dayMs; from += dayMs) {
+    const to = from + dayMs;
+    const initial = offsetAt(from);
+    const final = offsetAt(to - 1_000);
+    if (initial === final) {
+      include(from, to, initial);
+      continue;
+    }
+    let low = from / 1_000;
+    let high = to / 1_000 - 1;
+    while (high - low > 1) {
+      const middle = Math.floor((low + high) / 2);
+      if (offsetAt(middle * 1_000) === initial) low = middle;
+      else high = middle;
+    }
+    const transition = high * 1_000;
+    include(from, transition, initial);
+    include(transition, to, final);
+  }
+  return end - first;
+}

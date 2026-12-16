@@ -141,7 +141,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | A4  | Stop mirroring secondary-chat replies into the primary chat            | 0     | M    | —          | in review (private push and Firestore Notifications)                         |
 | A5  | Checklist dedupe ignores trailing punctuation                          | 0     | S    | —          | in review                                                                    |
 | A6  | Guard against promises without a tool call                             | 2     | M    | —          | done (action replies checked against saved results)                          |
-| A7  | Self-repair cadence respects its daily limit                           | 0     | S    | —          | Limits repair polls to 96 even when the clock moves back.                    |
+| A7  | Self-repair cadence respects its daily limit                           | 0     | S    | —          | Caps polls at 96, including days with two local midnights.                   |
 | A8  | Truthful "Needs you" count; archive needs_attention in Firestore       | 1     | M    | —          | done (matching inbox counts and Firestore attention archival)                |
 | A9  | Firestore parity for every route the phone calls                       | 1     | M    | —          | done (iPhone route and method contract)                                      |
 | A10 | Retire `morning-brief` in Firestore                                    | 0     | S    | —          | in review                                                                    |

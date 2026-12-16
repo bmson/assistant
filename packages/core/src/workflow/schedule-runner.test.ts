@@ -87,6 +87,9 @@ it('limits a repair schedule rearmed every minute to 96 task creations in 24 hou
 
 it.each([
   ['America/Los_Angeles', '2026-11-01T07:00:00Z', 1500, 94],
+  ['Asia/Amman', '2021-10-28T21:00:00Z', 1500, 94],
+  ['America/Santiago', '2026-09-06T04:00:00Z', 1380, 92],
+  ['America/St_Johns', '1988-10-29T01:30:00Z', 1560, 92],
   ['Australia/Lord_Howe', '2026-04-04T13:00:00Z', 1470, 92],
   ['America/Los_Angeles', '2026-03-08T08:00:00Z', 1380, 92],
   ['America/Los_Angeles', '2026-11-02T08:00:00Z', 1440, 96],
@@ -113,7 +116,7 @@ it.each([
     expect(commits).toHaveLength(count);
     const gaps = commits.slice(1).map(({ now }, i) => +now - Number(commits[i]?.now));
     expect(Math.min(...gaps)).toBeGreaterThanOrEqual(15 * 60_000);
-    expect(Math.max(...gaps)).toBeLessThanOrEqual(16 * 60_000);
+    expect(Math.max(...gaps)).toBeLessThanOrEqual(Math.max(15, Math.ceil(minutes / 96)) * 60_000);
   },
 );
 
