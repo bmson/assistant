@@ -31,6 +31,7 @@ import {
   morningSourceRatingEnvelope,
   verifiedBirthdayRows,
 } from './morning-source-ratings.js';
+import { ordinaryRatingRows, verifiedOrdinaryCommitments } from './ordinary-morning-commitments.js';
 import {
   decodeRecord,
   documentKey,
@@ -158,6 +159,7 @@ export function rankedMorningStack(message: RankedMorningMessage) {
     unique,
     shipmentKeys: shipmentKeys.length <= pulseDeliveryReadLimit ? shipmentKeys : [],
     birthdays,
+    commitments: ordinaryRatingRows(message.parts, message.taskId),
     invitationKeys: invitationKeys.length <= INVITATION_REMINDER_LIMIT ? invitationKeys : [],
     schoolKeys: schoolKeys.length <= SCHOOL_DEADLINE_DAY_LIMIT ? schoolKeys : [],
   };
@@ -171,7 +173,8 @@ export function hasMorningDeliveryCandidates(stack: RankedMorningStack) {
       stack.invitationKeys.length ||
       stack.shipmentKeys.length ||
       stack.schoolKeys.length ||
-      stack.birthdays.length,
+      stack.birthdays.length ||
+      stack.commitments.length,
   );
 }
 
@@ -304,7 +307,7 @@ export async function readRankedMorningDeliveryClaims(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
-  message: RankedMorningMessage,
+  message: Records['messages'],
   stack: RankedMorningStack,
 ): Promise<PulseDeliveryClaim[]> {
   if (
@@ -432,7 +435,14 @@ export async function readRankedMorningDeliveryClaims(
           new Set(stack.cards.map(({ id }) => id)),
         )
       : [];
-  return [...claims, ...invitations, ...boundCards, ...birthdays].filter((claim) => claim !== null);
+  const ordinary = stack.commitments.length
+    ? await verifiedOrdinaryCommitments(tx, store, agentId, message, task, stack.commitments).catch(
+        () => [],
+      )
+    : [];
+  return [...claims, ...invitations, ...boundCards, ...birthdays, ...ordinary].filter(
+    (claim) => claim !== null,
+  );
 }
 
 async function matchesMorningMention(
@@ -541,7 +551,7 @@ export async function verifiedMorningCostKeys(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
-  message: RankedMorningMessage,
+  message: Records['messages'],
 ) {
   const stack = rankedMorningStack(message);
   if (!stack || !Array.isArray(message.parts) || !(message.createdAt instanceof Date)) return [];
