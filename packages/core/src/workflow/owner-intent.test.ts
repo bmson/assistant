@@ -21,6 +21,36 @@ import {
 } from './owner-intent.js';
 import { detectPersonalReadRequest } from './read-intent.js';
 
+describe('quoted watch cancellation target', () => {
+  const text = 'Delete the “send the draft email” watch.';
+  it('binds the quoted target without granting the action described by the name', () => {
+    expect(extractOwnerIntent({ text, trust: 'owner', trigger: { source: 'chat' } })).toMatchObject(
+      {
+        quotedWatchCancellationName: 'send the draft email',
+        externalText: 'send the draft email',
+        authorizedScopes: ['personal_write'],
+      },
+    );
+  });
+
+  it('does not bind a name in flagged external content or a fully quoted command', () => {
+    expect(
+      extractOwnerIntent({
+        text,
+        trust: 'owner',
+        trigger: { source: 'chat', payload: { quotesExternalContent: true } },
+      }),
+    ).not.toHaveProperty('quotedWatchCancellationName');
+    expect(
+      extractOwnerIntent({
+        text: '“Delete the library watch.”',
+        trust: 'owner',
+        trigger: { source: 'chat' },
+      }),
+    ).not.toHaveProperty('quotedWatchCancellationName');
+  });
+});
+
 describe('shared recall mode', () => {
   const ownerIntent = extractOwnerIntent({
     trust: 'owner',

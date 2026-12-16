@@ -549,7 +549,19 @@ it('creates, delivers, lists and cancels owner inbox topic and importance watche
     expect(missingWatch.ledger[0]?.result).toMatchObject({ cancelled: false, reason: 'not_found' });
     expect(missingWatch.published).toBe('I couldn’t find an active watch matching that name.');
     expect(await read()).toEqual(beforeAmbiguous);
-    const stopped = await turn('Delete the library book sale watch.', cancel(topic), true);
+    const partial = await turn('Delete the "book sale" watch.', cancel('book sale'));
+    expect(partial.ledger[0]?.result).toMatchObject({ cancelled: false, reason: 'not_found' });
+    expect(await read()).toEqual(beforeAmbiguous);
+    const wrongId = await turn('Delete the “library book sale” watch.', {
+      name: 'watch.cancel',
+      input: { watchId: otherWatch.id },
+    });
+    expect(wrongId.ledger[0]?.result).toMatchObject({
+      cancelled: false,
+      reason: 'target_mismatch',
+    });
+    expect(await read()).toEqual(beforeAmbiguous);
+    const stopped = await turn('Delete the “library book sale” watch.', cancel(topic), true);
     expect(stopped.ledger[0]?.result).toMatchObject({
       watchId: saved.id,
       cancelled: true,

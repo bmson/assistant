@@ -78,11 +78,14 @@ export function normalizeWatchTopic(text: string): string {
 }
 
 export function namedWatchCancellation(text: string): string | null {
-  return (
-    /^\s*(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:cancel|delete)\s+(?:the\s+|my\s+)?(.+?)\s+(?:inbox\s+)?watch[.!?]?\s*$/i
-      .exec(text)?.[1]
-      ?.trim() ?? null
-  );
+  const match =
+    /^\s*(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:cancel|delete)\s+(?:the\s+|my\s+)?(?:"([^"“”\r\n]+)"|“([^"“”\r\n]+)”|([^"“”\r\n]+?))\s+(?:inbox\s+)?watch[.!?]?\s*$/i.exec(
+      text,
+    );
+  const quoted = match?.[1] ?? match?.[2];
+  const name = (quoted ?? match?.[3])?.trim();
+  if (!name || name.length > 120 || (!quoted && /^(?:the|my)$/i.test(name))) return null;
+  return name;
 }
 
 function futureImportanceWatch(text: string): 'inbox' | 'needs_source' | undefined {
