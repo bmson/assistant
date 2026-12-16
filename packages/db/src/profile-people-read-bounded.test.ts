@@ -12,7 +12,10 @@ function fixture(count: number, failure?: Error) {
     order: [],
     reads: 0,
   };
-  const rows = Array.from({ length: count }, (_, id) => ({ id: String(id) }));
+  const rows = Array.from({ length: count }, (_, index) => {
+    const contact = { id: String(index), trust: 'owner' };
+    return { ...contact, contact, native: contact };
+  });
   const query = {
     from() {
       return query;
@@ -41,6 +44,32 @@ function fixture(count: number, failure?: Error) {
   };
   return { db: { select: () => query } as unknown as Db, state };
 }
+describe('PostgreSQL owner contact cardinality', () => {
+  it.each([0, 1, 2, 3])(
+    'identifies a contact only for exactly one of %i matches',
+    async (count) => {
+      const f = fixture(count);
+      const owner = await createPostgresProfilePeopleReadRepository(
+        f.db,
+        'owner',
+      ).getOwnerContact();
+      if (count === 1) {
+        expect(owner).toMatchObject({
+          id: '0',
+          trust: 'owner',
+          identityRevision: expect.any(String),
+        });
+      } else {
+        expect(owner).toBeNull();
+      }
+      expect(f.state.limit).toBe(2);
+      expect(f.state.reads).toBe(1);
+      if (!f.state.where) throw new Error('Expected an owner trust predicate');
+      expect(new PgDialect().sqlToQuery(f.state.where).params).toEqual(['owner']);
+    },
+  );
+});
+
 describe('browse-only profile occasion output bound', () => {
   it.each([0, 999, 1000])(
     'returns complete %i-row output in one owner-scoped ordered query',

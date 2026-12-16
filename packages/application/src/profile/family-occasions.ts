@@ -37,6 +37,7 @@ export async function loadFamilyOccasionRoster(read: ProfilePeopleReadRepository
   const family = contacts.filter(
     (person) =>
       person.id !== owner?.id &&
+      person.trust !== 'owner' &&
       person.trust !== 'unknown' &&
       derivePersonGroup(person) === 'family',
   );

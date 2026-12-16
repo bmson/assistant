@@ -37,12 +37,13 @@ export function createPostgresProfilePeopleReadRepository(
     kind: 'profile-people-read-repository',
 
     async getOwnerContact(): Promise<ProfileContactSnapshot | null> {
-      const [selected] = await db
+      const matches = await db
         .select({ contact: contacts, native: sql<Record<string, unknown>>`to_jsonb(${contacts})` })
         .from(contacts)
         .where(eq(contacts.trust, 'owner'))
-        .limit(1);
-      return selected ? snapshot(selected.contact, selected.native) : null;
+        .limit(2);
+      const [selected] = matches;
+      return matches.length === 1 && selected ? snapshot(selected.contact, selected.native) : null;
     },
 
     async getContact(id) {
