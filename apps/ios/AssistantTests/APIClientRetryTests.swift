@@ -6308,19 +6308,29 @@ extension APIClientRetryTests {
         let path = "/api/mobile/v1/chat/status"
         let waiting = try JSONEncoder().encode(ChatUpdates(taskStatus: "waiting_estimated_cost", messages: [],
             refreshed: [], superseded: nil, nextCursor: nil, hasMore: false, activity: []))
+        let secondPoll = expectation(description: "Second request reached its own status poll")
         StubURLProtocol.prime([], paths: [
             "/api/mobile/v1/chat": [.taskStream(body: Data("data: [DONE]\n\n".utf8), taskId: first),
                                     .taskStream(body: Data("data: [DONE]\n\n".utf8), taskId: second)],
-            path: [.success(status: 200, body: waiting), .success(status: 200, body: try replyFinalFixture(taskID: second))],
+            "\(path)?taskId=\(first)": [.success(status: 200, body: waiting)],
+            "\(path)?taskId=\(second)": [.held(status: 200, body: try replyFinalFixture(taskID: second), didHold: secondPoll)],
         ])
+        defer { StubURLProtocol.retireHeldResponse(path: path, testCaseID: testCaseID) }
         model.send("Synthetic request A")
-        let firstSettled = try await waitForReplyPollFixture { model.canAdmitOrdinarySend }
-        XCTAssertTrue(firstSettled)
+        let firstSettled = try await waitForReplyPollFixture(seconds: 10) { model.canAdmitOrdinarySend }
+        try requireReplyPollFixtureStage(firstSettled, "Parking the first request must release send admission")
         XCTAssertEqual(StubURLProtocol.urls.filter { $0.path == path }.count, 1)
         let revision = model.costTrackingRevision
         model.send("Synthetic request B")
-        let secondSettled = try await waitForReplyPollFixture { model.messages.contains { $0.id == "final-\(second)" } && model.canAdmitOrdinarySend }
-        XCTAssertTrue(secondSettled)
+        await fulfillment(of: [secondPoll], timeout: 10)
+        try requireReplyPollFixtureStage(StubURLProtocol.isHoldingResponse(path: path), "Second poll must be held before completion")
+        XCTAssertEqual(StubURLProtocol.urls.filter { $0.path == "/api/mobile/v1/chat" }.count, 2)
+        XCTAssertEqual(model.costTrackingRevision, revision)
+        StubURLProtocol.releaseHeldResponse(path: path)
+        let secondSettled = try await waitForReplyPollFixture(seconds: 10) {
+            model.messages.contains { $0.id == "final-\(second)" } && model.canAdmitOrdinarySend
+        }
+        try requireReplyPollFixtureStage(secondSettled, "The second request must publish its final reply and release send admission")
         XCTAssertGreaterThan(model.costTrackingRevision, revision)
         model.scenePhaseDidChange(.active)
         XCTAssertGreaterThan(model.costTrackingRevision, revision + 1)
