@@ -200,7 +200,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | F6  | Model evaluation for proactive jobs                                    | 4     | M    | H1         | Offline role evaluations verified, live model comparison pending             |
 | F7  | Relative dates in every calendar and mail path                         | 2     | S    | —          | done (holiday dates and school searches on both stores)                      |
 | G1  | Sensitive-topic filter                                                 | 4     | M    | —          | in review · cross-topic owner answers and scheduled briefings                |
-| G2  | Health data minimization                                               | 4     | M    | —          | [Local Firestore preview and recovery](g2-derived-health.md)                 |
+| G2  | Health data minimization                                               | 4     | M    | —          | [Health preview clears on background](g2-derived-health.md)                  |
 | G3  | Permissions live in policy, not memory                                 | 5     | S    | —          | open · owner-only note review and reviewed removal in review                 |
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar](g4-household-consent.md) and [Mail](g4-household-mail.md) consent |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
@@ -360,7 +360,7 @@ F6 compares completed local evaluation directories with `pnpm exec tsx scripts/c
 
 A Weekly Review recovered on the local shipping deadline suppresses a second Morning copy only when the exact saved item and owner receipt match. A Sunday preview preserves the separate ship-day reminder.
 
-In the debug-only G2 preview, a pending withdrawal pauses sample uploads across restarts. The iPhone checks the same operation against the owner, paired publisher, workspace authority and summary category before resuming. The preview remains limited to synthetic data.
+In the debug-only G2 preview, leaving the screen or switching away clears displayed summaries and sharing controls until the next verified read. Returning during a consent change queues a read after the change settles. A pending withdrawal pauses sample uploads across restarts. The iPhone checks the same operation against the owner, paired publisher, workspace authority and summary category before resuming. The preview remains limited to synthetic data.
 
 A10 verifies the message, matching task receipts and conversation ownership in a single Firestore snapshot. Emulator tests cover a receipt replacement and an insertion between reads.
 
