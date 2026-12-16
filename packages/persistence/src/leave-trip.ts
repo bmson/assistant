@@ -4,7 +4,12 @@ import {
   GOOGLE_CALENDAR_READ_SCOPE,
   type GoogleCalendarConnectionState,
 } from './google-calendar-connection.js';
-import { notificationDeliveryKey, notificationOutboxDeliveryKey } from './notification-delivery.js';
+import {
+  notificationDeliveryKey,
+  notificationOutboxDeliveryKey,
+  type SavedMessageNotificationTarget,
+} from './notification-delivery.js';
+import { hasPulseNoticeCard } from './pulse-deliveries.js';
 import type { ActiveSavedPlace } from './saved-places.js';
 
 export const LEAVE_TRIP_BUFFER_MS = 600_000;
@@ -120,9 +125,18 @@ export type LeaveTripCalendarReader = (
   expected?: LeaveTripPlan,
 ) => Promise<LeaveTripRead | null>;
 
+export type LeaveTripPhoneTarget = Pick<
+  SavedMessageNotificationTarget,
+  'conversationId' | 'messageId'
+>;
+
 export interface LeaveTripRepository {
   alertsEnabled(agentId: string): Promise<boolean>;
-  deliveryRecord(agentId: string, deliveryKey: string): Promise<LeaveTripRecord | null>;
+  deliveryRecord(
+    agentId: string,
+    deliveryKey: string,
+    target: LeaveTripPhoneTarget,
+  ): Promise<LeaveTripRecord | null>;
   read(agentId: string): Promise<{ record: LeaveTripRecord | null; generation: string | null }>;
   change(
     input: {
@@ -283,6 +297,16 @@ export function savedLeaveTripPhoneDeliveryKey(parts: unknown): string | null {
   if (witnesses.length !== 1) return null;
   const parsed = leaveTripPhonePublication.safeParse(witnesses[0]);
   return parsed.success ? parsed.data.data.deliveryKey : null;
+}
+
+export function matchesLeaveTripPhonePublication(
+  momentKey: string,
+  parts: unknown,
+  deliveryKey: string,
+): boolean {
+  return (
+    savedLeaveTripPhoneDeliveryKey(parts) === deliveryKey && hasPulseNoticeCard(parts, momentKey)
+  );
 }
 
 export function matchesLeaveTripPush(

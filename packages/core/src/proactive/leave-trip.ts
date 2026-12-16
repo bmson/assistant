@@ -7,6 +7,7 @@ import {
   LEAVE_TRIP_TOLERANCE_MS,
   type LeaveTripCalendarReader,
   type LeaveTripOccurrence,
+  type LeaveTripPhoneTarget,
   type LeaveTripPlan,
   type LeaveTripRecord,
   type LeaveTripRepository,
@@ -88,15 +89,16 @@ function sameOccurrenceDetails(left: LeaveTripOccurrence, right: LeaveTripOccurr
   );
 }
 
-/** Revalidate the published occurrence and independent grant before a phone attempt. */
+/** Revalidate the published notice, occurrence and independent grant before a phone attempt. */
 export async function leaveTripPushDeadline(
   trips: Pick<LeaveTripRepository, 'deliveryRecord'>,
   calendar: LeaveTripCalendarReader,
   agentId: string,
   deliveryKey: string,
   now: Date,
+  target: LeaveTripPhoneTarget,
 ) {
-  const record = await trips.deliveryRecord(agentId, deliveryKey);
+  const record = await trips.deliveryRecord(agentId, deliveryKey, target);
   if (!record?.leaveBy) return null;
   const leaveBy = Date.parse(record.leaveBy);
   const deadline = leaveBy + LEAVE_TRIP_TOLERANCE_MS;
@@ -114,7 +116,7 @@ export async function leaveTripPushDeadline(
     !sameOccurrenceDetails(event, plan.occurrence)
   )
     return null;
-  return (await trips.deliveryRecord(agentId, deliveryKey)) ? deadline : null;
+  return (await trips.deliveryRecord(agentId, deliveryKey, target)) ? deadline : null;
 }
 
 export async function runLeaveTripWake(

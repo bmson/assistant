@@ -44,7 +44,9 @@ import {
   GOOGLE_CALENDAR_READ_SCOPE,
   type GoogleCalendarConnectionRepository,
   LEAVE_TRIP_PHONE_PUBLICATION_PART,
+  LEAVE_TRIP_PUSH_TEXT,
   type LeaveTripOccurrence,
+  type LeaveTripPhoneTarget,
   type LeaveTripRepository,
   leaveTripMomentKey,
   leaveTripPushKey,
@@ -927,65 +929,115 @@ describe.each([
           await accepted.ref.update({ 'payload.purpose': 'leave-by' });
           expect(await readPhoneSettlements()).toEqual([settled]);
         }
-        expect(await leaveTripPushDeadline(trips, provider.read, agentId, key, new Date())).toBe(
-          Date.parse('2026-12-02T22:39:00Z'),
-        );
+        const expiresAt = new Date('2026-12-02T22:39:00Z');
+        expect(
+          await leaveTripPushDeadline(trips, provider.read, agentId, key, new Date(), savedTarget),
+        ).toBe(+expiresAt);
         raw.status = 'cancelled';
         expect(
-          await leaveTripPushDeadline(trips, provider.read, agentId, key, new Date()),
+          await leaveTripPushDeadline(trips, provider.read, agentId, key, new Date(), savedTarget),
         ).toBeNull();
         raw.status = 'confirmed';
         raw.start.dateTime = '2026-12-02T17:11:00-06:00';
         expect(
-          await leaveTripPushDeadline(trips, provider.read, agentId, key, new Date()),
+          await leaveTripPushDeadline(trips, provider.read, agentId, key, new Date(), savedTarget),
         ).toBeNull();
         raw.start.dateTime = '2026-12-02T17:10:00-06:00';
         expect(
-          await leaveTripPushDeadline(
-            trips,
-            provider.read,
-            agentId,
-            key,
-            new Date('2026-12-02T22:39:00Z'),
-          ),
+          await leaveTripPushDeadline(trips, provider.read, agentId, key, expiresAt, savedTarget),
         ).toBeNull();
+
+        const queueTripLeg = async (token: string, target: LeaveTripPhoneTarget = savedTarget) => {
+          const device = { token, environment: 'sandbox' as const };
+          listedDevices.push(device);
+          const deviceKey = pushDeviceKey(device.token);
+          const legKey = `push:${deviceKey}`;
+          await state.outbox.prepare({
+            agentId,
+            deliveryKey: key,
+            adapter: 'push',
+            legKey,
+            destination: { deviceKey, environment: device.environment },
+            payload: {
+              purpose: 'leave-by',
+              urgency: 'ambient',
+              title: 'Assistant',
+              body: LEAVE_TRIP_PUSH_TEXT,
+              category: 'ASSISTANT_PULSE_REVIEW',
+              data: {
+                route: 'chat',
+                agentId,
+                conversationId: target.conversationId,
+                messageId: target.messageId,
+                messageKind: 'pulse-review',
+              },
+            },
+            now: new Date(),
+          });
+          return legKey;
+        };
+        const expectSkippedTripLeg = async (legKey: string, reason: string) => {
+          expect(await state.readOutbox()).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                deliveryKey: key,
+                legKey,
+                status: 'skipped',
+                result: expect.objectContaining({ reason }),
+              }),
+            ]),
+          );
+        };
+
+        // The older saved message is real and in the same Chat, with a different grant witness.
+        expect(deliveredTarget.conversationId).toBe(savedTarget.conversationId);
+        const wrongMessage = await queueTripLeg('synthetic-wrong-message', deliveredTarget);
+        const wrongConversation = await queueTripLeg('synthetic-wrong-conversation', {
+          ...savedTarget,
+          conversationId: randomUUID(),
+        });
+        await drainPushNotificationOutbox(push);
+        expect(transport).toHaveBeenCalledTimes(2);
+        await expectSkippedTripLeg(wrongMessage, 'leave-trip-authority-changed-or-expired');
+        await expectSkippedTripLeg(wrongConversation, 'leave-trip-authority-changed-or-expired');
+
+        // Copying the current card and phone witness does not republish it under an older ID.
+        const replaceParts = async (id: string, parts: unknown[]) => {
+          if (store) await store.doc('messages', id).update({ parts });
+          else if (db) await db.update(messages).set({ parts }).where(eq(messages.id, id));
+        };
+        const currentParts = publishedNotice?.parts;
+        const previousParts = heldNotice?.parts;
+        if (!Array.isArray(currentParts) || !Array.isArray(previousParts))
+          throw new Error('Missing saved notices');
+        try {
+          await replaceParts(deliveredTarget.messageId, currentParts);
+          expect(await trips.deliveryRecord(agentId, key, deliveredTarget)).toBeNull();
+          const withoutWitness = currentParts.filter(
+            (part) => part?.type !== LEAVE_TRIP_PHONE_PUBLICATION_PART,
+          );
+          const withoutCard = currentParts.filter((part) => part?.type !== 'data-card');
+          for (const invalid of [withoutWitness, withoutCard, [...currentParts, ...withoutCard]]) {
+            await replaceParts(savedTarget.messageId, invalid);
+            expect(await trips.deliveryRecord(agentId, key, savedTarget)).toBeNull();
+          }
+        } finally {
+          await replaceParts(deliveredTarget.messageId, previousParts);
+          await replaceParts(savedTarget.messageId, currentParts);
+        }
+        expect(await trips.deliveryRecord(agentId, key, savedTarget)).toEqual(publication);
+
         // A saved sleep window holds a grant-bound push after an earlier delivery was admitted.
-        const sleepDevice = { token: 'synthetic-sleep-device', environment: 'sandbox' as const };
-        listedDevices.push(sleepDevice);
-        const sleepDeviceKey = pushDeviceKey(sleepDevice.token);
+        const sleepLeg = await queueTripLeg('synthetic-sleep-device');
         expect(
           await state.settings.updateSleepWindow(agentId, {
             sleepStartMin: 15 * 60 + 30,
             sleepEndMin: 7 * 60,
           }),
         ).toBe(true);
-        await state.outbox.prepare({
-          agentId,
-          deliveryKey: key,
-          adapter: 'push',
-          legKey: `push:${sleepDeviceKey}`,
-          destination: { deviceKey: sleepDeviceKey, environment: sleepDevice.environment },
-          payload: {
-            purpose: 'leave-by',
-            urgency: 'ambient',
-            title: 'Assistant',
-            body: 'Synthetic sleep-window retry',
-            category: 'ASSISTANT_UPDATE',
-          },
-          now: new Date(),
-        });
         await drainPushNotificationOutbox(push);
         expect(transport).toHaveBeenCalledTimes(2);
-        expect(await state.readOutbox()).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              deliveryKey: key,
-              legKey: `push:${sleepDeviceKey}`,
-              status: 'skipped',
-              result: expect.objectContaining({ reason: 'sleep-window' }),
-            }),
-          ]),
-        );
+        await expectSkippedTripLeg(sleepLeg, 'sleep-window');
         expect(await trip(trips, agentId)).toEqual(publication);
         expect(
           await state.settings.updateSleepWindow(agentId, {
@@ -994,40 +1046,31 @@ describe.each([
           }),
         ).toBe(true);
 
-        const revokedDevice = { token: 'synthetic-new-device', environment: 'sandbox' as const };
-        listedDevices.push(revokedDevice);
-        const deviceKey = pushDeviceKey(revokedDevice.token);
-        await state.outbox.prepare({
-          agentId,
-          deliveryKey: key,
-          adapter: 'push',
-          legKey: `push:${deviceKey}`,
-          destination: { deviceKey, environment: revokedDevice.environment },
-          payload: {
-            purpose: 'leave-by',
-            title: 'Assistant',
-            body: 'Synthetic retry',
-            category: 'ASSISTANT_UPDATE',
-          },
-          now: new Date(),
+        const beforeCutoffTest = new Date();
+        const lastEligible = new Date(+expiresAt - 1);
+        const admitAmbientSleepWindow = vi.fn(async () => {
+          vi.setSystemTime(expiresAt);
+          return { deliver: true };
         });
+        try {
+          vi.setSystemTime(lastEligible);
+          const expiryLeg = await queueTripLeg('synthetic-cutoff-device');
+          await drainPushNotificationOutbox({ ...push, admitAmbientSleepWindow });
+          expect(admitAmbientSleepWindow).toHaveBeenNthCalledWith(1, agentId, lastEligible);
+          expect(admitAmbientSleepWindow).toHaveBeenNthCalledWith(2, agentId, expiresAt);
+          expect(transport).toHaveBeenCalledTimes(2);
+          await expectSkippedTripLeg(expiryLeg, 'leave-trip-expired');
+        } finally {
+          vi.setSystemTime(beforeCutoffTest);
+        }
+
+        const revokedLeg = await queueTripLeg('synthetic-new-device');
         expect(await revokeLeaveTrip(trips, agentId, publication.plan.grantId)).toHaveProperty(
           'record',
         );
         await drainPushNotificationOutbox(push);
         expect(transport).toHaveBeenCalledTimes(2);
-        expect(await state.readOutbox()).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              deliveryKey: key,
-              legKey: `push:${deviceKey}`,
-              status: 'skipped',
-              result: expect.objectContaining({
-                reason: 'leave-trip-authority-changed-or-expired',
-              }),
-            }),
-          ]),
-        );
+        await expectSkippedTripLeg(revokedLeg, 'leave-trip-authority-changed-or-expired');
         expect((await state.readNotices()).moments).toEqual(['leave-by', 'leave-by']);
 
         // A venue-only change needs a fresh confirmation before another Maps request.

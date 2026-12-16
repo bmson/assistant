@@ -172,7 +172,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | D1  | Moment framework v2 (scoring, horizons, lead policy)                   | 3     | M    | C1, C2     | Partial. Staged conflicts, Calendar changes within 24h and qualified leads.  |
 | D2  | 14-day change detection and change digest                              | 3     | M    | D1         | [operator opt-in](d2-calendar-change-digest.md)                              |
 | D3  | Conflict proposals                                                     | 3     | L    | C6, D1     | Household conflict review, timed trip estimates and approved handoffs        |
-| D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | [installed worker, synthetic qualification](d4-leave-times.md)               |
+| D4  | Leave-by with live traffic                                             | 3     | M    | B5, D1     | [Push checks the saved Chat target and departure cutoff.](d4-leave-times.md) |
 | D5  | Weather impact on outdoor events                                       | 3     | M    | B6, D1     | Evening and ranked morning weather source checks in review                   |
 | D6  | Occasions and gifts                                                    | 3     | M    | C5, D1     | in review (birthday logistics, gift idea and thank-you merged)               |
 | D7  | Money: bills, renewals, unusual charges                                | 3     | M    | C2, C3     | Synthetic delivery; separate bill due-day stack reminder in review           |

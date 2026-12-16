@@ -5,6 +5,7 @@ import type {
   DeviceTokenRepository,
   ExecutionContextRepository,
   LeaveTripCalendarReader,
+  LeaveTripPhoneTarget,
   LeaveTripRepository,
   NotificationOutboxLeg,
   NotificationOutboxRepository,
@@ -61,6 +62,7 @@ export interface PushChannelDeps {
   admitLeaveTrip?: (
     agentId: string,
     deliveryKey: string,
+    target: LeaveTripPhoneTarget,
     now: Date,
   ) => Promise<{ expiresAt: number; decision: PingDecision } | null>;
   admitWatchdog?: (deliveryKey: string, now: Date) => Promise<PingDecision>;
@@ -99,10 +101,17 @@ export function leaveTripPushAdmission(
   trips: LeaveTripRepository,
   calendar: LeaveTripCalendarReader,
 ): NonNullable<PushChannelDeps['admitLeaveTrip']> {
-  return async (agentId, deliveryKey, now) => {
+  return async (agentId, deliveryKey, target, now) => {
     const agent = await owner();
     if (agent.id !== agentId) return null;
-    const expiresAt = await leaveTripPushDeadline(trips, calendar, agentId, deliveryKey, now);
+    const expiresAt = await leaveTripPushDeadline(
+      trips,
+      calendar,
+      agentId,
+      deliveryKey,
+      now,
+      target,
+    );
     const policyTime = new Date(Math.max(+now, Date.now()));
     if (expiresAt === null || +policyTime >= expiresAt) return null;
     const decision = await policy.evaluate(agent, {
@@ -110,7 +119,8 @@ export function leaveTripPushAdmission(
       channel: notificationDeliveryKey('leave-by', deliveryKey),
       now: policyTime,
     });
-    if (decision.deliver && !(await trips.deliveryRecord(agentId, deliveryKey))) return null;
+    if (decision.deliver && !(await trips.deliveryRecord(agentId, deliveryKey, target)))
+      return null;
     return { decision, expiresAt };
   };
 }
@@ -304,8 +314,27 @@ async function sendPushOutboxLeg(
   if (leaveTrip) {
     if (!deps.admitLeaveTrip)
       return { status: 'skipped', reason: 'leave-trip-authority-unavailable' };
+    const { conversationId, messageId } = data ?? {};
+    if (
+      alert.category !== PULSE_REVIEW_CATEGORY ||
+      alert.urgency !== 'ambient' ||
+      data?.route !== 'chat' ||
+      data.agentId !== row.agentId ||
+      data.messageKind !== 'pulse-review' ||
+      data.taskId !== undefined ||
+      typeof conversationId !== 'string' ||
+      !uuid(conversationId) ||
+      typeof messageId !== 'string' ||
+      !isSavedNotificationMessageId('pulse-review', messageId)
+    )
+      return { status: 'skipped', reason: 'leave-trip-destination-invalid' };
     try {
-      const admission = await deps.admitLeaveTrip(row.agentId, row.deliveryKey, now);
+      const admission = await deps.admitLeaveTrip(
+        row.agentId,
+        row.deliveryKey,
+        { conversationId, messageId },
+        now,
+      );
       if (!admission)
         return { status: 'skipped', reason: 'leave-trip-authority-changed-or-expired' };
       if (!admission.decision.deliver)
@@ -374,6 +403,8 @@ async function sendPushOutboxLeg(
       };
     }
   }
+  if (leaveTripExpiry !== undefined && Math.max(+now, Date.now()) >= leaveTripExpiry)
+    return { status: 'skipped', reason: 'leave-trip-expired' };
   if (answerReady && expiresAt !== undefined && Math.max(+now, Date.now()) >= expiresAt)
     return { status: 'skipped', reason: 'answer-ready-expired' };
   if (typeof conflictCutoff === 'number' && Date.now() >= conflictCutoff)
@@ -482,7 +513,11 @@ export async function notifyOwnerByPush(
   const leaveTrip = input.purpose === 'leave-by';
   if (
     leaveTrip &&
-    (!uuid(input.conversationId) || !input.deliveryKey?.startsWith('leave-by-push:'))
+    (!uuid(input.conversationId) ||
+      !input.savedMessageTarget ||
+      input.taskId !== undefined ||
+      input.urgency !== 'ambient' ||
+      !input.deliveryKey?.startsWith('leave-by-push:'))
   )
     return notificationLeg('push', 'skipped', 'leave-trip-destination-invalid');
   const applicationReview = input.purpose === 'application-confirmation-review';
