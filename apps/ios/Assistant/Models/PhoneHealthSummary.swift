@@ -260,6 +260,7 @@ final class PhoneHealthSettings {
     private let historyURL: URL?
     private var backgroundRevision: UUID?
     private var deliveryRevision: UUID?
+    @ObservationIgnored private var sleepUpdateWaiter: AsyncStream<Void>.Continuation?
     private(set) var history: PhoneWakeHistory?
     private(set) var backgroundFailed = false
     private(set) var deletionPending = false
@@ -359,7 +360,9 @@ final class PhoneHealthSettings {
         backgroundFailed = false
         delivery?.start(onChange: { [weak self] in
             guard let self, self.deliveryRevision == token, !Task.isCancelled,
-                  let zone = self.history?.timeZone, self.isEnabled(.sleepWake),
+                  let zone = self.history?.timeZone, self.isEnabled(.sleepWake) else { return }
+            guard await self.waitForSleepSlot(), !Task.isCancelled, self.deliveryRevision == token,
+                  self.history?.timeZone == zone, self.isEnabled(.sleepWake),
                   self.requests[.sleepWake] == nil else { return }
             await self.run(.sleepWake, status: .loading, background: true) { revision in
                 await self.read(.sleepWake, timeZone: zone, revision: revision)
@@ -368,6 +371,25 @@ final class PhoneHealthSettings {
             guard self?.deliveryRevision == token else { return }
             self?.backgroundFailed = true
         })
+    }
+
+    // An update may arrive after another query took its snapshot. Coalesce the burst
+    // into one new read without cancelling that query or holding the observer indefinitely.
+    private func waitForSleepSlot() async -> Bool {
+        guard requests[.sleepWake] != nil else { return true }
+        guard sleepUpdateWaiter == nil else { return false }
+        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        sleepUpdateWaiter = continuation
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            continuation.finish()
+        }
+        defer {
+            timeout.cancel()
+            sleepUpdateWaiter = nil
+        }
+        var iterator = stream.makeAsyncIterator()
+        return await iterator.next() != nil
     }
 
     func stopBackgroundSleep() {
@@ -397,6 +419,7 @@ final class PhoneHealthSettings {
     }
 
     private func cancelBackgroundRead() {
+        sleepUpdateWaiter?.finish()
         guard let revision = backgroundRevision, revisions[.sleepWake] == revision else { return }
         backgroundRevision = nil
         revisions[.sleepWake] = nil
@@ -466,6 +489,7 @@ final class PhoneHealthSettings {
         automaticWakeRevision = nil
         revisions[.sleepWake] = nil
         requests.removeValue(forKey: .sleepWake)?.cancel()
+        sleepUpdateWaiter?.yield(())
         statuses[.sleepWake] = .unavailable
     }
 
@@ -580,6 +604,7 @@ final class PhoneHealthSettings {
         if revisions[kind] == revision {
             if automatic || background, task.isCancelled, statuses[kind] == .loading { statuses[kind] = .unavailable }
             requests[kind] = nil
+            if kind == .sleepWake { sleepUpdateWaiter?.yield(()) }
             if automaticWakeRevision == revision { automaticWakeRevision = nil }
             if backgroundRevision == revision { backgroundRevision = nil }
         }

@@ -529,6 +529,38 @@ final class PhoneHealthSummaryTests: XCTestCase {
         XCTAssertTrue(try JSONDecoder().decode(PhoneWakeHistory.self, from: Data(contentsOf: url)).outcomes.isEmpty)
     }
 
+    @MainActor func testSleepChangesDuringForegroundReadCoalesceIntoOneFreshQuery() async throws {
+        let reader = SyntheticPhoneHealthReader()
+        let delivery = SyntheticSleepDelivery()
+        let clock = date("2026-11-19T14:55:00Z")
+        let settings = PhoneHealthSettings(reader: reader, defaults: freshDefaults(),
+                                           delivery: delivery, historyURL: historyURL()) { clock }
+        settings.bindOwner(server: "fixture", ownerID: "one")
+        await settings.enable(.sleepWake, timeZone: zone)
+        settings.enableBackgroundSleep(timeZone: zone)
+        let deliver = try XCTUnwrap(delivery.changes.first)
+        let (events, signal) = AsyncStream<Void>.makeStream()
+        reader.deferredRead = { signal.yield(()) }
+        let foreground = Task { await settings.refresh(timeZone: zone) }
+        var started = events.makeAsyncIterator()
+        _ = await started.next()
+        reader.deferredRead = nil
+        reader.sleepResult = syntheticWake(date("2026-11-19T14:42:00Z"))
+        let first = Task { @MainActor in
+            signal.yield(())
+            await deliver()
+        }
+        _ = await started.next()
+        await deliver()
+        XCTAssertEqual(reader.reads.count, 2)
+        reader.pendingRead?.resume(returning: nil)
+        await foreground.value
+        await first.value
+        XCTAssertEqual(reader.reads, [.sleepWake, .sleepWake, .sleepWake])
+        XCTAssertEqual(try wakeObservation(in: settings).summary, reader.sleepResult)
+        XCTAssertEqual(settings.history?.outcomes, [PhoneHealthDay(at: clock, timeZone: zone).start: true])
+    }
+
     @MainActor func testBackgroundCancellationAndWithdrawalFenceLateReads() async throws {
         for action in ["timeout", "stop", "category", "owner", "signOut", "zone"] {
             let url = historyURL()
