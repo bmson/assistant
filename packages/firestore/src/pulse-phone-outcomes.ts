@@ -6,6 +6,7 @@ import {
   type PulseRatingKind,
   type Records,
   savedLeaveTripPhoneDeliveryKey,
+  WATCHDOG_OUTAGE_PUSH_BODY,
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import {
@@ -17,21 +18,27 @@ import {
 } from './settled-push-outcomes.js';
 import type { InstallationStore } from './store.js';
 
+type PhoneKind = PulseRatingKind | 'watchdog-outage';
+
 export type PulsePhoneOutcomeCounts = {
-  kind: PulseRatingKind;
+  kind: PhoneKind;
 } & SettledPushCounts;
 
 type Target = {
-  kind: PulseRatingKind;
+  kind: PhoneKind;
   momentKey: string;
   message: Records['messages'];
-} & ({ mode: 'mail' | 'commitment' | 'review' } | { mode: 'leave-by'; deliveryKey: string | null });
+} & (
+  | { mode: 'watchdog' | 'mail' | 'commitment' | 'review' }
+  | { mode: 'leave-by'; deliveryKey: string | null }
+);
 
 export function pulsePhoneTarget(
-  moment: { momentKey: string; kind: PulseRatingKind },
+  moment: { momentKey: string; kind: PhoneKind },
   message: Records['messages'],
 ): Target | null {
   const { momentKey, kind } = moment;
+  if (kind === 'watchdog-outage') return { mode: 'watchdog', kind, momentKey, message };
   if (kind === 'mail-action') return { mode: 'mail', kind, momentKey, message };
   if (kind === 'commitment-due') return { mode: 'commitment', kind, momentKey, message };
   if (kind === 'leave-by') {
@@ -59,6 +66,18 @@ export function pulsePhoneTarget(
 function matchesTarget(leg: DocumentSnapshot, target: Target, owner: string): boolean {
   const { message, mode, momentKey } = target;
   const data = leg.get('payload.data');
+  if (mode === 'watchdog') {
+    // The incident key binds this generic Chat alert. There is no Review action.
+    return (
+      data?.route === 'chat' &&
+      data.agentId === owner &&
+      Object.keys(data).length === 2 &&
+      leg.get('payload.purpose') === 'watchdog-outage' &&
+      leg.get('payload.category') === 'ASSISTANT_UPDATE' &&
+      leg.get('payload.title') === 'Assistant' &&
+      leg.get('payload.body') === WATCHDOG_OUTAGE_PUSH_BODY
+    );
+  }
   if (
     data?.route !== 'chat' ||
     data.agentId !== owner ||
@@ -106,7 +125,14 @@ function settledPush(
   asOf: Date,
 ): SettledPushOutcome {
   return matchesTarget(leg, target, owner)
-    ? exactSettledPushLeg(leg, key, owner, target.message.createdAt, asOf)
+    ? exactSettledPushLeg(
+        leg,
+        key,
+        owner,
+        target.message.createdAt,
+        asOf,
+        target.mode === 'watchdog' ? 'interrupt' : 'ambient',
+      )
     : 'unknown';
 }
 
@@ -125,8 +151,8 @@ export async function readPulsePhoneOutcomes(
         ? target.deliveryKey
         : notificationOutboxDeliveryKey(
             owner,
-            // Catch-up passes its occurrence key directly to the notifier.
-            target.kind === 'sweep-recovery'
+            // Recovery and outage notices pass their occurrence key directly.
+            target.kind === 'sweep-recovery' || target.mode === 'watchdog'
               ? target.momentKey
               : notificationDeliveryKey('pulse-notice', target.momentKey),
           ),
@@ -141,42 +167,51 @@ export async function readPulsePhoneOutcomes(
     } else byKey.set(key, target);
   }
   const keys = [...byKey.keys()];
+  const watchdogKeys = keys.filter((key) => byKey.get(key)?.mode === 'watchdog');
+  const cardKeys = keys.filter((key) => byKey.get(key)?.mode !== 'watchdog');
   const legs = new Map<string, SettledPushOutcome[]>();
   const batchSize = 30;
-  for (let i = 0; i < keys.length; i += batchSize) {
-    const batch = keys.slice(i, i + batchSize);
-    const maxLegs = batch.length * 20;
-    const rows = await tx.get(
-      store
-        .collection('notificationOutbox')
-        .where('deliveryKey', 'in', batch)
-        .select(
-          ...settledPushLegFields,
-          'payload.purpose',
-          'payload.category',
-          'payload.data.route',
-          'payload.data.agentId',
-          'payload.data.conversationId',
-          'payload.data.taskId',
-          'payload.data.messageId',
-          'payload.data.messageKind',
-          'payload.data.commitmentMessageId',
-          'payload.data.commitmentId',
-          'payload.data.commitmentDueAt',
-        )
-        .limit(maxLegs + 1),
-    );
-    if (rows.size > maxLegs) continue;
-    for (const row of rows.docs) {
-      const key = row.get('deliveryKey');
-      const target = byKey.get(key);
-      if (!target || row.get('adapter') !== 'push') continue;
-      const results = legs.get(key) ?? [];
-      results.push(settledPush(row, key, owner, target, asOf));
-      legs.set(key, results);
+  // Keep generic outage payload verification separate so card bodies are never read.
+  for (const group of [cardKeys, watchdogKeys]) {
+    for (let i = 0; i < group.length; i += batchSize) {
+      const batch = group.slice(i, i + batchSize);
+      const maxLegs = batch.length * 20;
+      const rows = await tx.get(
+        store
+          .collection('notificationOutbox')
+          .where('deliveryKey', 'in', batch)
+          .select(
+            ...settledPushLegFields,
+            'payload.purpose',
+            'payload.category',
+            ...(group === watchdogKeys
+              ? ['payload.data', 'payload.title', 'payload.body']
+              : [
+                  'payload.data.route',
+                  'payload.data.agentId',
+                  'payload.data.conversationId',
+                  'payload.data.taskId',
+                  'payload.data.messageId',
+                  'payload.data.messageKind',
+                  'payload.data.commitmentMessageId',
+                  'payload.data.commitmentId',
+                  'payload.data.commitmentDueAt',
+                ]),
+          )
+          .limit(maxLegs + 1),
+      );
+      if (rows.size > maxLegs) continue;
+      for (const row of rows.docs) {
+        const key = row.get('deliveryKey');
+        const target = byKey.get(key);
+        if (!target || row.get('adapter') !== 'push') continue;
+        const results = legs.get(key) ?? [];
+        results.push(settledPush(row, key, owner, target, asOf));
+        legs.set(key, results);
+      }
     }
   }
-  const counts = new Map<PulseRatingKind, PulsePhoneOutcomeCounts>();
+  const counts = new Map<PhoneKind, PulsePhoneOutcomeCounts>();
   for (const {
     key,
     target: { kind },

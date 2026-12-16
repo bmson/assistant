@@ -222,7 +222,7 @@ When ranked Pulse saves a card, Activity shows why the other ranked candidates w
 
 Activity shows candidate counts for scheduled Morning Stack briefings separately from Pulse. It records which kinds were considered, which hit the briefing limit and which fell below the ranking threshold. Saved briefings retain these counts for retries.
 
-H3 includes saved catch-up cards with a Review target in Firestore Activity push results. The exact owner, conversation and saved message must match the push record for that recovery. Missing or contradictory evidence stays unknown. Provider acceptance does not confirm display. Watchdog alerts have no equivalent Review target.
+H3 includes saved catch-up cards with a Review target in Firestore Activity push results. The exact owner, conversation and saved message must match the push record for that recovery. Missing or contradictory evidence stays unknown. Provider acceptance does not confirm display. For watchdog alerts, Activity matches the generic Chat push to the saved outage by owner and incident key. The alert has no Review action. Repeated attempts count once per incident.
 
 H3 counts a saved Firestore watchdog alert, catch-up or monthly renewal digest only when any explicit message ID on the receipt matches the publication. A conflicting ID leaves the occurrence in Activity as record-only. Receipts without that field still use the original publication lookup.
 

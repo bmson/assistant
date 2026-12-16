@@ -788,13 +788,14 @@ export default async function TasksPage({
               <p className="mt-1 text-sm text-muted">Pulse push results are unavailable.</p>
             ) : pulsePhoneOutcomes.length === 0 ? (
               <p className="mt-1 text-sm text-muted">
-                No verified Pulse cards with an exact push target were saved in the last 24 hours.
+                No verified Pulse cards or outage alerts with a matching push target were saved in
+                the last 24 hours.
               </p>
             ) : (
               <>
                 <p className="mt-1 text-sm text-muted">
-                  Results count saved cards from the last 24 hours once across devices. Apple Push
-                  can confirm acceptance. Display on a phone is unverified.
+                  Results count each saved card or outage alert from the last 24 hours once across
+                  devices. Apple Push can confirm acceptance. Display on a phone is unverified.
                 </p>
                 {pulsePhoneOutcomes.map(({ label, ...counts }) => (
                   <div key={label} className="mt-3 text-sm text-strong">

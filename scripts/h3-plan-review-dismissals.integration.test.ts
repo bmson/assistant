@@ -65,6 +65,7 @@ import {
   momentReceiptId,
   nextCivilDay,
   notificationLeg,
+  notificationOutboxDeliveryKey,
   ownerLocalDay,
   ownerLocalMinutes,
   pulseNoticeMessageId,
@@ -1716,8 +1717,51 @@ for (const driver of ['postgres', 'firestore'] as const) {
         origin: 'assistant',
         text: WATCHDOG_OUTAGE_TEXT.sweep,
       });
-      if (store) await store.doc('messages', ackId).delete();
-      else await required(db).delete(messages).where(eq(messages.id, ackId));
+      if (store) {
+        const watchdogResults = async () => {
+          const { phoneOutcomes } = await firestorePulseCostPublications(
+            store,
+            owner,
+            new Date(Date.now() + 1),
+            true,
+          );
+          return phoneOutcomes?.find(({ kind }) => kind === 'watchdog-outage');
+        };
+        const expected = {
+          kind: 'watchdog-outage',
+          saved: 2,
+          acknowledged: 1,
+          skipped: 1,
+          failed: 0,
+          unknown: 0,
+        };
+        expect(await watchdogResults()).toEqual(expected);
+        const legs = await store
+          .collection('notificationOutbox')
+          .where('deliveryKey', '==', notificationOutboxDeliveryKey(owner, ackKey))
+          .get();
+        const leg = required(legs.docs.find((row) => row.get('adapter') === 'push'));
+        for (const change of [
+          { 'payload.data.agentId': foreign },
+          { 'payload.data.messageId': ackId },
+          { 'payload.data.route': 'activity' },
+          { 'payload.data.conversationId': recovered.conversationId },
+          { 'payload.purpose': 'answer-ready' },
+          { 'payload.category': 'ASSISTANT_PULSE_REVIEW' },
+          { 'payload.body': 'Unrelated notice' },
+          { 'payload.urgency': 'ambient' },
+          { retryable: true },
+          { providerMessageId: null },
+          { deliveryKey: notificationOutboxDeliveryKey(foreign, ackKey) },
+        ]) {
+          await leg.ref.update(change);
+          expect(await watchdogResults()).toEqual({ ...expected, acknowledged: 0, unknown: 1 });
+          await leg.ref.set(leg.data());
+        }
+        expect(await watchdogResults()).toEqual(expected);
+        await store.doc('messages', ackId).delete();
+        expect(await watchdogResults()).toEqual({ ...expected, saved: 1, acknowledged: 0 });
+      } else await required(db).delete(messages).where(eq(messages.id, ackId));
       issued.messages.push(outageId);
 
       // A legacy recovery row with a near-identical message in another owner's
