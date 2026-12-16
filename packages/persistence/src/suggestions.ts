@@ -15,6 +15,25 @@ export function isMorningSuggestionKind(kind: unknown): kind is MorningSuggestio
   return morningSuggestionKinds.some((candidate) => candidate === kind);
 }
 
+export type MorningSuggestionRatingTarget = { conversationId: string; messageId: string };
+export type MorningSuggestionVote = { suggestionId: string; verdict: PulseCardVerdict };
+export type MorningSuggestionRating = { suggestionId: string; verdict: PulseCardVerdict | null };
+
+/** An opinion on a saved proposal never accepts, snoozes, or dismisses it. */
+export interface MorningSuggestionRatingRepository {
+  read(target: MorningSuggestionRatingTarget): Promise<MorningSuggestionRating[]>;
+  rate(
+    choice: MorningSuggestionRatingTarget & MorningSuggestionVote,
+  ): Promise<MorningSuggestionVote | null>;
+}
+
+export interface BookingCancellationBinding {
+  /** Exact provider event selected from the owner's primary calendar. */
+  calendarEventId: string;
+  /** Exact booking marker copied from authenticated source evidence. */
+  bookingIdentity: string;
+}
+
 // Creation and publication must classify the same source revision identically.
 export function ordinaryMorningSuggestionKind(
   row: Pick<
@@ -40,25 +59,6 @@ export function ordinaryMorningSuggestionKind(
   return /^gmail:[A-Za-z0-9_-]{1,180}:payment_due:\d{4}-\d{2}-\d{2}/u.test(row.sourceRef)
     ? 'morning-payment-suggestion'
     : null;
-}
-
-export type MorningSuggestionRatingTarget = { conversationId: string; messageId: string };
-export type MorningSuggestionVote = { suggestionId: string; verdict: PulseCardVerdict };
-export type MorningSuggestionRating = { suggestionId: string; verdict: PulseCardVerdict | null };
-
-/** An opinion on a saved proposal never accepts, snoozes, or dismisses it. */
-export interface MorningSuggestionRatingRepository {
-  read(target: MorningSuggestionRatingTarget): Promise<MorningSuggestionRating[]>;
-  rate(
-    choice: MorningSuggestionRatingTarget & MorningSuggestionVote,
-  ): Promise<MorningSuggestionVote | null>;
-}
-
-export interface BookingCancellationBinding {
-  /** Exact provider event selected from the owner's primary calendar. */
-  calendarEventId: string;
-  /** Exact booking marker copied from authenticated source evidence. */
-  bookingIdentity: string;
 }
 
 export interface CreateSuggestionRecord {
