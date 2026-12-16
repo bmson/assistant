@@ -21,6 +21,7 @@ import { taskFixture } from '@assistant/persistence/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { ToolDispatcher } from './dispatcher.js';
+import { registerGmailTools } from './google/gmail.js';
 import { policyTemplates } from './policies.js';
 import { ToolRegistry } from './registry.js';
 import type { ToolContext } from './types.js';
@@ -1459,6 +1460,94 @@ describe('P03 owner intent at ToolDispatcher boundary (synthetic repositories on
       ),
     ).toMatchObject({ kind: 'rejected' });
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe('job application email approval', () => {
+  it.each([
+    ['Job application — Analyst', 'Please consider my experience.', 'awaiting_approval'],
+    ['Analyst role', 'Please consider my experience.', 'awaiting_approval'],
+    ['Job application — Designer', 'Please consider my experience.', 'rejected'],
+    ['Analyst', 'I am applying for the analyst position.', 'awaiting_approval'],
+    ['Visit', 'Please confirm our meeting time.', 'executed'],
+    ['Application update', 'The application for iOS is now available.', 'executed'],
+  ])('handles “%s” with a saved recipient rule', async (subject, body, kind) => {
+    const { task, repositories } = fixture();
+    const text =
+      subject === 'Analyst role'
+        ? 'Send my application for the analyst role to careers@example.test.'
+        : 'Send an email to careers@example.test.';
+    const current = {
+      ...task,
+      trigger: { source: 'chat', payload: { text } },
+      autonomyGrant: {
+        grantedAt: new Date(Date.now() - 1000).toISOString(),
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        revokedAt: null,
+        grantedVia: 'composer' as const,
+      },
+    };
+    repositories.setCurrentTask(current);
+    const api = vi.fn(async () => ({ id: 'synthetic', threadId: 'synthetic-thread' }));
+    const registry = registerGmailTools(new ToolRegistry(), {
+      client: { api } as never,
+      botEmail: 'assistant@example.test',
+    });
+    repositories.approvals.create = vi.fn(async () => ({
+      approvalId: randomUUID(),
+      toolCallId: randomUUID(),
+      shortCode: 'A1AA',
+      summary: 'Review email',
+    }));
+    repositories.policies.list = async () => [
+      {
+        id: randomUUID(),
+        agentId: task.agentId,
+        toolName: 'gmail.send',
+        templateKey: 'gmail.send.to_recipient',
+        effect: kind === 'rejected' ? 'deny' : 'allow',
+        enabled: true,
+        version: 1,
+        match: { recipient: 'careers@example.test' },
+        createdVia: 'approval_dialog',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ];
+    const db = {} as Db;
+    const dispatcher = new ToolDispatcher(
+      db,
+      registry,
+      repositories.execution,
+      repositories.costs,
+      repositories.approvals,
+      repositories.policies,
+    );
+    const result = await dispatcher.dispatch({
+      task: current,
+      step: 1,
+      modelToolCallId: 'fictional-send',
+      toolName: 'gmail.send',
+      args: { to: ['careers@example.test'], subject, body },
+      ctx: {
+        taskId: task.id,
+        agentId: task.agentId,
+        trust: 'owner',
+        tainted: false,
+        ownerIntent: extractOwnerIntent({ trust: 'owner', text }),
+        knownAddresses: { emails: ['careers@example.test'], phones: [] },
+        db,
+        now: () => new Date(),
+        signal: new AbortController().signal,
+        log: async () => {},
+      },
+      provenance: { plannerVersion: 1, promptVersion: 1, model: 'synthetic' },
+    });
+    expect.soft(result).toMatchObject({ kind });
+    expect.soft(api).toHaveBeenCalledTimes(kind === 'executed' ? 1 : 0);
+    expect(repositories.approvals.create).toHaveBeenCalledTimes(
+      kind === 'awaiting_approval' ? 1 : 0,
+    );
   });
 });
 
