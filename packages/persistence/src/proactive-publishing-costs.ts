@@ -16,6 +16,7 @@ import {
   type PulseDeliveryClaim,
   pulseNoticeMessageId,
 } from './pulse-deliveries.js';
+import { scheduledSuggestionKinds } from './pulse-plan-review-dismissals.js';
 import type { Records } from './records.js';
 import { isEveningSchoolDeadlineKey } from './school-deadline-reminder.js';
 import { isMorningSuggestionKind, suggestionUuid } from './suggestions.js';
@@ -92,6 +93,8 @@ export interface ProactiveCostPublication {
   cardKeys: string[];
   /** Occurrence keys verified against this Morning publication. Only an independent delivery claim can add a card to the cost denominator. */
   verifiedMorningKeys?: string[];
+  /** Suggestion keys independently bound to this publication, never inferred from alert IDs. */
+  verifiedMorningProposals?: string[];
   /** A single verified scheduled Pulse winner. Still requires its own saved delivery claim. */
   verifiedPulseKind?: string;
   noModelDispatch: boolean;
@@ -337,6 +340,10 @@ type BriefingMessage = Pick<
   'id' | 'role' | 'origin' | 'parts' | 'taskId' | 'hiddenAt' | 'channelMessageId'
 >;
 
+function isMorningProposalKind(kind: string) {
+  return isMorningSuggestionKind(kind) || Object.hasOwn(scheduledSuggestionKinds, kind);
+}
+
 /** The repositories read the owned message and its publishing task from one snapshot. */
 export function briefingCostPublication(
   message: BriefingMessage,
@@ -377,6 +384,7 @@ export function briefingCostPublication(
           kind === 'proactive-alert' &&
           typeof id === 'string' &&
           id &&
+          !isMorningProposalKind(id.split(':', 1)[0] ?? '') &&
           !id.startsWith(`${newsDigestKind}:`)
             ? [id]
             : [],
@@ -481,8 +489,12 @@ export function savedScheduledCardClaims(
       const separator = momentKey.indexOf(':');
       if (separator < 0 || separator === momentKey.length - 1) return [];
       const cardKind = momentKey.slice(0, separator);
-      if (isMorningSuggestionKind(cardKind))
-        return kind === 'morning-briefing' && suggestionUuid.test(momentKey.slice(separator + 1))
+      if (isMorningProposalKind(cardKind))
+        return kind === 'morning-briefing' &&
+          messageId === publicationKey &&
+          messageId === briefingMessageKey(taskId) &&
+          suggestionUuid.test(momentKey.slice(separator + 1)) &&
+          publication.verifiedMorningProposals?.includes(momentKey)
           ? [{ kind: cardKind, momentKey, hasSavedNotice: true }]
           : [];
       if (cardKind === 'school-form-deadline')

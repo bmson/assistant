@@ -284,6 +284,29 @@ it('counts exact Pulse dispositions and excludes duplicates and legacy unverifie
   expect(() => evidence(0, [candidate(1, { hold: 'daily-cap', outcome: 'saved' })])).toThrow();
 });
 
+it('counts distinct handoff and gift plan deliveries once across both briefing readers', async () => {
+  const handoff = {
+    kind: 'household-handoff',
+    momentKey: 'household-handoff:one',
+    hasSavedNotice: true,
+  };
+  const plan = {
+    kind: 'birthday-gift-plan',
+    momentKey: 'birthday-gift-plan:two',
+    hasSavedNotice: true,
+  };
+  expect(
+    await savedPulseDeliveriesView(async () => [handoff], 'owner', now, [handoff, plan]),
+  ).toEqual({
+    delivered: 2,
+    recordOnly: 0,
+    byKind: [
+      { label: 'Household driving handoffs', delivered: 1, recordOnly: 0 },
+      { label: 'Birthday gift plans', delivered: 1, recordOnly: 0 },
+    ],
+  });
+});
+
 it('separates record-only claims and deduplicates occurrences backed by Chat', async () => {
   const rows = [
     { ...upcoming, hasSavedNotice: false },

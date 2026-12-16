@@ -97,7 +97,9 @@ export function linkedMorningPublication(
   }
 }
 
-async function currentProof(
+type ProofPurpose = 'feedback' | 'publication';
+
+async function matchesProof(
   tx: Transaction,
   store: InstallationStore,
   message: Message,
@@ -105,19 +107,23 @@ async function currentProof(
   suggestion: Suggestion & { linkedMorningPublication?: LinkedPublication },
   target: ScheduledSuggestionTarget,
   generation: string | null,
+  purpose: ProofPurpose,
 ) {
   const saved = suggestion.linkedMorningPublication;
-  const now = store.now();
+  // A delivery survives its decision deadline. Still fetch the current source
+  // and compare it with the original witness, including sharing and generation.
+  const at = purpose === 'publication' ? message.createdAt : store.now();
   if (
     saved?.version !== 1 ||
     saved.kind !== target.kind ||
     saved.messageId !== message.id ||
     !suggestionUuid.test(task.id) ||
     !Number.isSafeInteger(saved.deadlineMs) ||
-    saved.deadlineMs <= +now ||
+    saved.deadlineMs <= +at ||
     !(suggestion.expiresAt instanceof Date) ||
     !(+suggestion.expiresAt >= saved.deadlineMs) ||
-    !['pending', 'snoozed', 'accepted', 'dismissed'].includes(suggestion.status) ||
+    (!['pending', 'snoozed', 'accepted', 'dismissed'].includes(suggestion.status) &&
+      !(purpose === 'publication' && suggestion.status === 'expired')) ||
     suggestion.id !== suggestionIdFor(suggestion.agentId, target.sourceRef)
   )
     return false;
@@ -131,14 +137,14 @@ async function currentProof(
       !plan.success ||
       plan.data.agentId !== agentId ||
       !plan.data.plan?.sharing ||
-      Date.parse(plan.data.plan.availabilityEnd) <= +now
+      Date.parse(plan.data.plan.availabilityEnd) <= +at
     )
       return false;
     source = plan.data;
   } else {
     const gift = storedBirthdayGiftReference(message.parts);
     if (!gift) return false;
-    const current = await readFirestoreBirthdayGift(store, tx, agentId, gift, now, message.id);
+    const current = await readFirestoreBirthdayGift(store, tx, agentId, gift, at, message.id);
     if (!current || !sameBirthdayGift(current.reference, gift)) return false;
     source = gift;
   }
@@ -165,6 +171,7 @@ export async function linkedMorningSuggestions(
   targets: readonly ScheduledSuggestionTarget[],
   until: Date,
   generation: string | null | undefined,
+  purpose: ProofPurpose = 'feedback',
 ) {
   const rows = await Promise.all(
     targets.map(async (target) => {
@@ -178,21 +185,42 @@ export async function linkedMorningSuggestions(
         (Suggestion & { linkedMorningPublication?: LinkedPublication }) | undefined
       >(snapshot?.data());
       if (!suggestion) return [];
+      const cursor = decodeRecord<Records['maintenanceCursors'] | undefined>(receipt?.data());
+      if (
+        purpose === 'publication' &&
+        target.kind === 'birthday-gift-plan' &&
+        (!(cursor?.updatedAt instanceof Date) || +cursor.updatedAt !== +message.createdAt)
+      )
+        return [];
       const [link] = scheduledSuggestionDisposition(
         target,
         message,
         agentId,
         suggestion,
         until,
-        decodeRecord<Records['maintenanceCursors'] | undefined>(receipt?.data()),
+        cursor,
       );
       if (!link) return [];
-      const canRate =
+      const verified =
         generation !== undefined &&
-        (await currentProof(tx, store, message, task, suggestion, target, generation).catch(
-          () => false,
-        ));
-      return [{ ...link, suggestionId: target.suggestionId, canRate }];
+        (await matchesProof(
+          tx,
+          store,
+          message,
+          task,
+          suggestion,
+          target,
+          generation,
+          purpose,
+        ).catch(() => false));
+      return [
+        {
+          ...link,
+          suggestionId: target.suggestionId,
+          canRate: purpose === 'feedback' && verified,
+          verifiedPublication: purpose === 'publication' && verified,
+        },
+      ];
     }),
   );
   return rows.flat();

@@ -9,23 +9,30 @@ import {
   type ReadBriefingCostPublications,
   type Records,
   savedWeeklyReviewEvidence,
+  scheduledSuggestionTargets,
   type WeeklySchoolCapacityKind,
   weeklyLogisticsKindForKey,
   weeklyRenewalReceiptName,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
 import {
+  linkedMorningSuggestions,
+  linkedSuggestionGeneration,
+} from './linked-morning-suggestions.js';
+import {
   readMorningBriefingPhoneOutcomes,
   type SavedMorningMessage,
 } from './morning-briefing-phone-outcomes.js';
 import {
   type MorningSuggestionFeedback,
+  maxSuggestions,
   savedMorningSuggestions,
   summarizeMorningSuggestionFeedback,
 } from './morning-suggestion-publications.js';
 import {
   morningSuggestionEnvelope,
   readMorningSuggestionVotes,
+  uniqueMorningPublication,
 } from './morning-suggestion-ratings.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import {
@@ -111,6 +118,49 @@ async function schoolCareCosts(
     }),
   );
   return publications.filter((publication) => publication !== null);
+}
+
+// Only the two source-linked proposals need the extra authority reads. A
+// missing or ambiguous witness withholds that child, never its parent's cost.
+async function linkedProposalKeys(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  message: Records['messages'],
+  task: Records['tasks'],
+  asOf: Date,
+) {
+  if (
+    !Array.isArray(message.parts) ||
+    !message.parts.some((part) => part?.type === 'suggestion') ||
+    message.parts.filter((part) => part?.type === 'suggestion').length > maxSuggestions ||
+    !(message.createdAt instanceof Date) ||
+    !(message.createdAt <= store.now()) ||
+    !morningSuggestionEnvelope(message, task)
+  )
+    return [];
+  const targets = scheduledSuggestionTargets(message.parts, task.id, agentId);
+  if (!targets.length) return [];
+  const generation = linkedSuggestionGeneration(
+    await tx.get(store.doc('privacyErasureJobs', agentId)),
+    agentId,
+  );
+  if (generation === undefined || !(await uniqueMorningPublication(tx, store, task.id, message.id)))
+    return [];
+  const rows = await linkedMorningSuggestions(
+    tx,
+    store,
+    agentId,
+    message,
+    task,
+    targets,
+    asOf,
+    generation,
+    'publication',
+  );
+  return rows.flatMap(({ verifiedPublication, kind, suggestionId }) =>
+    verifiedPublication ? [`${kind}:${suggestionId}`] : [],
+  );
 }
 
 export function firestoreBriefingCostPublications(
@@ -474,6 +524,13 @@ export function firestoreBriefingPublicationEvidence(
               publication.kind === 'morning-briefing' && publication.canonicalPublication
                 ? await savedMorningSuggestions(tx, store, agentId, message, task, asOf)
                 : [];
+            const linked =
+              publication.kind === 'morning-briefing' &&
+              publication.canonicalPublication &&
+              chat?.get('archivedAt') == null
+                ? await linkedProposalKeys(tx, store, agentId, message, task, asOf).catch(() => [])
+                : [];
+            const verifiedMorningProposals = [...suggestions.map(({ key }) => key), ...linked];
             if (
               includeActivityEvidence &&
               publication.kind === 'morning-briefing' &&
@@ -503,12 +560,13 @@ export function firestoreBriefingPublicationEvidence(
             const costPublication = {
               ...publication,
               ...(publication.kind === 'morning-briefing' ? { verifiedMorningKeys } : {}),
+              ...(verifiedMorningProposals.length ? { verifiedMorningProposals } : {}),
               cardKeys: [
                 ...publication.cardKeys.filter((key) => !key.startsWith('conference-heads-up:')),
                 ...eveningWeatherKeys,
                 ...eveningSchoolKeys,
                 ...conferenceKeys,
-                ...suggestions.map(({ key }) => key),
+                ...verifiedMorningProposals,
               ],
               noModelDispatch: publication.noModelDispatch || eveningEvidence === 'verified',
             };

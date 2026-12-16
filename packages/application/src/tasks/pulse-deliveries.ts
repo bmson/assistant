@@ -12,6 +12,7 @@ import {
   pulseDeliveryReadLimit,
   type RankedMorningCandidateCount,
   type ReadSavedPulseDeliveryClaims,
+  scheduledSuggestionKinds,
 } from '@assistant/persistence';
 
 const labels = {
@@ -31,6 +32,7 @@ const labels = {
   'morning-booking-suggestion': 'Booking suggestions',
   'morning-payment-suggestion': 'Payment reminder suggestions',
   'morning-cancellation-suggestion': 'Booking cancellation suggestions',
+  ...scheduledSuggestionKinds,
   'break-coverage': 'School break coverage',
   'school-day-change': 'School closure leads',
   'evening-calendar': 'Evening calendar changes',
