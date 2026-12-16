@@ -1,6 +1,7 @@
 import {
   type BriefingCostPublication,
   briefingCostPublication,
+  briefingModelNotDispatched,
   DAILY_BRIEFING,
   morningCalendarBirthdayKey,
   pulseDeliveryReadLimit,
@@ -183,6 +184,55 @@ it.each([newsMessage, { ...newsMessage, id: 'db-news-message', channelMessageId:
     });
   },
 );
+
+it('requires a unique Morning envelope before crediting a shared model-free job', () => {
+  const plain = newsEnvelope([]);
+  const free = { ...plain, data: { ...plain.data, modelDispatch: briefingModelNotDispatched } };
+  const calendar = {
+    type: 'data-card',
+    data: { kind: 'proactive-alert', id: 'morning-calendar:day' },
+  };
+  const report = (envelopes: unknown[], metered = false) => {
+    const saved = briefingCostPublication(
+      { ...newsMessage, parts: [...envelopes, calendar] },
+      newsTask,
+      newsTask.agentId,
+    );
+    if (!saved) throw new Error('Missing morning publication');
+    const event = {
+      id: 'prior-attempt',
+      reservationId: null,
+      usd: '0.003000',
+      evidence: { basis: 'provider_reported' as const },
+    };
+    return proactivePublishingCostsView(
+      [],
+      [{ ...saved, verifiedMorningKeys: [], events: metered ? [event] : [], attempts: [] }],
+    );
+  };
+  expect(report([free])).toMatchObject({
+    briefing: { saved: 1, known: 1, provenZero: 1 },
+    sharedWithoutDispatch: [{ label: 'Morning calendar cards', covered: 1, saved: 1 }],
+  });
+  expect(report([plain], true).briefing).toMatchObject({ known: 1, reportedMicros: 3000 });
+  for (const parts of [
+    [free, { ...plain, data: { ...plain.data, id: 'briefing-other' } }],
+    [free, plain],
+    [plain, free],
+    [free, free],
+  ]) {
+    expect(report(parts)).toMatchObject({
+      briefing: { saved: 1, known: 0, unknown: 1, provenZero: 0 },
+      byKind: [{ label: 'Morning calendar cards', saved: 1 }],
+      sharedWithoutDispatch: [],
+      publishingJobsByKind: [],
+    });
+    expect(report(parts, true)).toMatchObject({
+      briefing: { known: 0, unknown: 1, partialReportedMicros: 3000 },
+      publishingJobsByKind: [],
+    });
+  }
+});
 
 it('requires valid news in the canonical briefing envelope for a verified owner task', () => {
   const spoofed = { type: 'data-card', data: { kind: 'proactive-alert', id: newsMomentKey } };

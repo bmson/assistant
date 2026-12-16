@@ -24,7 +24,7 @@ export function publicationModelCost(publication: PublicationModelCostEvidence) 
   let reportedMicros = 0;
   let estimatedMicros = 0;
   let hasPricedEvent = false;
-  let incomplete = !publication.taskDone;
+  let incomplete = !publication.taskDone || publication.conflictingModelDispatch === true;
   const attemptsById = new Map(attempts.map((attempt) => [attempt.id, attempt]));
   if (attemptsById.size !== attempts.length) throw new Error('Duplicate Briefing cost reservation');
   for (const event of events) {
