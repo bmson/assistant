@@ -405,7 +405,7 @@ final class PhoneHealthSummaryTests: XCTestCase {
     }
 
     @MainActor func testInactiveOrWithdrawnAppOpenIgnoresDelayedSleep() async {
-        for action in ["inactive", "disable automatic", "withdraw"] {
+        for action in ["inactive", "cancel task", "disable automatic", "withdraw"] {
             let reader = SyntheticPhoneHealthReader()
             let now = date("2026-11-19T14:55:00Z")
             let settings = PhoneHealthSettings(reader: reader, defaults: freshDefaults()) { now }
@@ -418,18 +418,42 @@ final class PhoneHealthSummaryTests: XCTestCase {
             _ = await events.next()
             switch action {
             case "inactive": await settings.refreshWakeOnOpen(timeZone: nil)
+            case "cancel task": pending.cancel()
             case "withdraw": settings.disable(.sleepWake)
             default: settings.setRefreshSleepOnOpen(false)
             }
             reader.pendingRead?.resume(returning: syntheticWake(date("2026-11-19T14:42:00Z")))
             await pending.value
             XCTAssertEqual(settings.statuses[.sleepWake], action == "withdraw" ? .off : .unavailable)
-            XCTAssertEqual(settings.refreshesSleepOnOpen, action == "inactive")
+            let remainsEnabled = action == "inactive" || action == "cancel task"
+            XCTAssertEqual(settings.refreshesSleepOnOpen, remainsEnabled)
             XCTAssertEqual(settings.isEnabled(.sleepWake), action != "withdraw")
             reader.deferredRead = nil
             await settings.refreshWakeOnOpen(timeZone: zone)
-            XCTAssertEqual(reader.reads.count, action == "inactive" ? 3 : 2)
+            XCTAssertEqual(reader.reads.count, remainsEnabled ? 3 : 2)
         }
+    }
+
+    @MainActor func testAppOpenCanRestartBeforeCancelledReadReturns() async throws {
+        let reader = SyntheticPhoneHealthReader()
+        let clock = date("2026-11-19T14:55:00Z")
+        let settings = PhoneHealthSettings(reader: reader, defaults: freshDefaults()) { clock }
+        await settings.enable(.sleepWake, timeZone: zone)
+        settings.setRefreshSleepOnOpen(true)
+        let (began, signal) = AsyncStream<Void>.makeStream()
+        reader.deferredRead = { signal.yield(()) }
+        let old = Task { await settings.refreshWakeOnOpen(timeZone: zone) }
+        var events = began.makeAsyncIterator()
+        _ = await events.next()
+        old.cancel()
+        reader.deferredRead = nil
+        reader.sleepResult = syntheticWake(date("2026-11-19T14:42:00Z"))
+        await settings.refreshWakeOnOpen(timeZone: zone)
+        reader.pendingRead?.resume(returning: nil)
+        await old.value
+        XCTAssertEqual(reader.reads, [.sleepWake, .sleepWake, .sleepWake])
+        XCTAssertEqual(try wakeObservation(in: settings).summary, reader.sleepResult)
+        XCTAssertEqual(reader.authorizations, [.sleepWake])
     }
 
     @MainActor func testAppOpenZoneChangeDiscardsLateOldZoneResult() async throws {

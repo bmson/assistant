@@ -234,7 +234,7 @@ final class PhoneHealthSettings {
             return
         }
         guard refreshesSleepOnOpen, isEnabled(.sleepWake) else { return }
-        if currentTimeZone == timeZone, requests[.sleepWake] != nil { return }
+        if currentTimeZone == timeZone, requests[.sleepWake]?.isCancelled == false { return }
         currentTimeZone = timeZone
         await run(.sleepWake, status: .loading, automatic: true) { revision in
             await self.read(.sleepWake, timeZone: timeZone, revision: revision)
@@ -271,7 +271,7 @@ final class PhoneHealthSettings {
     private func refresh(_ kind: PhoneHealthKind, timeZone: TimeZone) async {
         guard isEnabled(kind) else { return }
         // Settings and the app can become active together. Share that sleep read.
-        if kind == .sleepWake, automaticWakeRevision != nil, let request = requests[kind] {
+        if kind == .sleepWake, automaticWakeRevision != nil, let request = requests[kind], !request.isCancelled {
             await request.value
             return
         }
@@ -330,8 +330,19 @@ final class PhoneHealthSettings {
             await operation(revision)
         }
         requests[kind] = task
-        await task.value
+        if automatic {
+            // SwiftUI may cancel the active scene task without starting an inactive one.
+            // Cancel only its read, even if a new scene is already refreshing the same day.
+            await withTaskCancellationHandler {
+                await task.value
+            } onCancel: {
+                task.cancel()
+            }
+        } else {
+            await task.value
+        }
         if revisions[kind] == revision {
+            if automatic, task.isCancelled, statuses[kind] == .loading { statuses[kind] = .unavailable }
             requests[kind] = nil
             if automaticWakeRevision == revision { automaticWakeRevision = nil }
         }
