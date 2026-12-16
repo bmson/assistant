@@ -1474,6 +1474,28 @@ describe('job application email approval', () => {
     ['Analyst and Designer', 'I’m applying for the analyst and designer roles.', 'rejected'],
     ['Rewrite', 'Please consider my experience.', 'rejected'],
     ['Two postings', 'I am applying for the analyst role and the designer position.', 'rejected'],
+    [
+      'Separate statements',
+      'I am applying for the engineer role. I am applying for the analyst role.',
+      'rejected',
+    ],
+    ['Two titles', 'I am applying for the analyst role and project manager position.', 'rejected'],
+    ['Application for the analyst role', 'I am applying for the designer role.', 'rejected'],
+    [
+      'Application for the analyst role',
+      'I am applying for your Analyst position.',
+      'awaiting_approval',
+    ],
+    [
+      'One target',
+      'I am applying for the analyst role and my previous job involved analysis.',
+      'awaiting_approval',
+    ],
+    [
+      'Continued interest',
+      'I am applying for the analyst role and would like to discuss the position.',
+      'awaiting_approval',
+    ],
     ['Openings', 'I am applying for both job openings.', 'rejected'],
     ['Two options', 'I would like to apply for the two open jobs.', 'rejected'],
     [
