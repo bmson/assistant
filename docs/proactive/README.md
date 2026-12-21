@@ -185,7 +185,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8 / G2    | Sleep holds cover repeated clock times. Phone observation remains open.      |
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (birthday pack and trip reschedule)                                |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | in review (shared invoice and owner-promise admission)                       |
-| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Daily highlights prioritize nearby deadlines. [Wake](g2-derived-health.md)   |
+| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Scannable deadlines and booking suggestions. [Wake](g2-derived-health.md)    |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday highlights and expandable week. Renewal catch-up records holds.       |
 | E4  | Card actions                                                           | 3     | M    | —          | Checks visible card titles and enabled actions in web and iOS fixtures.      |
@@ -396,7 +396,7 @@ Catch-up skips ordinary mail that is already resolved or superseded. Before savi
 
 The daily briefing and Sunday review show up to three highlights across the entire message on iPhone and web. A quiet day shows at most one background item. A departure instruction stays ahead of routine updates. The briefing picks commitments due today or tomorrow in the owner’s time zone before older records can fill the five available places. A past date describes the saved deadline and leaves completion status open.
 
-Expand the briefing to see the full saved list, news sources, actions and feedback. Recognized suggestion formats separate the subject, date, sender when available and proposed action. The original task and reminder lead time stay unchanged. Coverage warnings stay visible when the associated row is outside the preview. Dedicated calendar agendas keep their existing layout.
+Expand the briefing to see the full saved list, news sources, actions and feedback. Recognized suggestion formats separate the subject, date, sender when available and proposed action. Booking suggestions show the saved local date and time on a separate line. A cancelled booking asks whether to remove the event from the calendar. The original task and reminder lead time stay unchanged. Coverage warnings stay visible when the associated row is outside the preview. Dedicated calendar agendas keep their existing layout.
 
 On iPhone, once the existing feedback request confirms a dismissal, the matching highlight stays hidden for that saved revision in the current session. A fresh launch may still show it until the app reads the saved feedback. Opening the transcript does not fetch feedback separately for every historical highlight.
 

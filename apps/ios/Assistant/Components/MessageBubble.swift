@@ -5641,7 +5641,9 @@ struct SuggestionCard: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(proposal.subject).font(.headline)
                     Text(proposal.when).font(.subheadline)
-                    Text(proposal.source).font(.caption).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                    if !proposal.source.isEmpty {
+                        Text(proposal.source).font(.caption).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                    }
                     Text(proposal.question).font(.body).padding(.top, 4)
                 }
             } else {

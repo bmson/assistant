@@ -3079,6 +3079,29 @@ final class APIModelsTests: XCTestCase {
         XCTAssertNil(DailyBriefingLayout.Proposal("Add or update “Title” for later on your calendar?"))
     }
 
+    func testBriefingBookingProposalsKeepTheOriginalTimeAndDistinguishCancellation() throws {
+        let date = "Feb 29, 2028 at 4:15 PM GMT+5:45"
+        for label in ["booking", "flight", "hotel check-in", "hotel check-out", "booking departure", "booking arrival"] {
+            let add = try XCTUnwrap(DailyBriefingLayout.Proposal("Add or update your \(label) for \(date) on your calendar?"))
+            XCTAssertEqual(add.subject, label.prefix(1).uppercased() + label.dropFirst())
+            XCTAssertEqual(add.when, date)
+            XCTAssertEqual(add.question, "Add or update this event?")
+            XCTAssertTrue(add.source.isEmpty)
+            let remove = try XCTUnwrap(DailyBriefingLayout.Proposal("Remove the cancelled \(label) on Feb 29, 2028 from your calendar?"))
+            XCTAssertEqual(remove.subject, "Cancelled " + label)
+            XCTAssertEqual(remove.when, "Feb 29, 2028")
+            XCTAssertEqual(remove.question, "Remove from your calendar?")
+            XCTAssertTrue(remove.source.isEmpty)
+        }
+        XCTAssertNil(DailyBriefingLayout.Proposal("Remove the cancelled flight and meeting on \(date) from your calendar?"))
+        XCTAssertNil(DailyBriefingLayout.Proposal("Add or update your flight for \(date) on your calendar? Extra"))
+        for invalid in ["Feb 29, 2026", "Apr 31, 2027", "Dec 9, 2026 at 13:10 PM PDT",
+                        "Dec 9, 2026 at 3:00 PM UNKNOWN", "Dec 9, 2026 at 3:00 PM GMT+15", "Dec 9, 2026\n"] {
+            XCTAssertNil(DailyBriefingLayout.Proposal("Remove the cancelled flight on \(invalid) from your calendar?"))
+            XCTAssertNil(DailyBriefingLayout.Proposal("Add or update “Lesson” for \(invalid) on your calendar?"))
+        }
+    }
+
     func testBriefingDoesNotFillQuietDaysWithBacklog() throws {
         let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
             "id": .string("briefing-demo"),
