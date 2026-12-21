@@ -48,7 +48,8 @@ export function isHealthOccurrence(task: Records['tasks'], agentId: string, task
   return Number.isFinite(+due) && occurrence === prefix + due.toISOString();
 }
 
-type Decision = {
+export type CalendarReconnectDecision = {
+  publication?: { messageId: string; occurrenceId: string; modelDispatch: 'none-v1' };
   taskId: string;
   key: string;
   recordedAt: Date;
@@ -65,6 +66,7 @@ export async function recordCalendarReconnectDecision(
   chat: DocumentSnapshot,
   duplicate: boolean,
   now: Date,
+  messageId?: string,
 ) {
   const { taskId, channelMessageId, calendarReconnectFence: fence } = input;
   if (!fence || !taskId || !channelMessageId) throw new Error('Missing Calendar notice fence');
@@ -101,9 +103,9 @@ export async function recordCalendarReconnectDecision(
     marker.get('conversationId') !== input.conversationId
   )
     throw new Error('Missing Calendar notice context');
-  const task = decodeRecord<Records['tasks'] & { calendarReconnectActivity?: Decision }>(
-    taskDoc.data(),
-  );
+  const task = decodeRecord<
+    Records['tasks'] & { calendarReconnectActivity?: CalendarReconnectDecision }
+  >(taskDoc.data());
   if (
     !leaseToken ||
     task.status !== 'running' ||
@@ -134,7 +136,15 @@ export async function recordCalendarReconnectDecision(
   // A retry that sees its own channel pointer cannot turn a saved decision into a hold.
   const prior = task.calendarReconnectActivity;
   if (prior?.generation === generation && prior.key === key && duplicate) return false;
-  const decision: Decision = { taskId, key, generation, recordedAt: now, outcome };
+  const decision: CalendarReconnectDecision = { taskId, key, generation, recordedAt: now, outcome };
+  // Bind the producer's explicit no-call statement to this append, not
+  // another health check or an older saved notice on the same connection.
+  if (outcome === 'saved' && messageId && task.externalEventId && fence.modelDispatch === 'none-v1')
+    decision.publication = {
+      messageId,
+      occurrenceId: task.externalEventId,
+      modelDispatch: fence.modelDispatch,
+    };
   tx.update(taskRef, { calendarReconnectActivity: decision });
   return outcome === 'saved';
 }
@@ -177,11 +187,11 @@ export function readFirestoreCalendarReconnectCandidates(
           .limit(pulseDeliveryReadLimit + 1),
       );
       if (rows.size > pulseDeliveryReadLimit) return null;
-      const decisions = new Map<string, Decision['outcome']>();
+      const decisions = new Map<string, CalendarReconnectDecision['outcome']>();
       for (const row of rows.docs) {
-        const task = decodeRecord<Records['tasks'] & { calendarReconnectActivity: Decision }>(
-          row.data(),
-        );
+        const task = decodeRecord<
+          Records['tasks'] & { calendarReconnectActivity: CalendarReconnectDecision }
+        >(row.data());
         if (task.agentId !== agentId) continue;
         const decision = task.calendarReconnectActivity;
         if (

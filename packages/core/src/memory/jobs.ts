@@ -462,7 +462,13 @@ export async function runCodeJob(
       text,
       channelMessageId,
       ...(job === 'health.monitor' && deps.persistence?.driver === 'firestore' && task.leaseToken
-        ? { calendarReconnectFence: { agentId: task.agentId, leaseToken: task.leaseToken } }
+        ? {
+            calendarReconnectFence: {
+              agentId: task.agentId,
+              leaseToken: task.leaseToken,
+              modelDispatch: 'none-v1',
+            },
+          }
         : {}),
     });
     return Boolean(saved);

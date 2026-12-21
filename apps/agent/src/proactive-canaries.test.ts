@@ -30,6 +30,7 @@ import {
 import {
   createFirestoreExecutionPersistence,
   FirestoreScheduleRepository,
+  firestoreBriefingPublicationEvidence,
   firestoreSavedCostCardClaims,
   firestoreSavedPulseDeliveryClaims,
   readFirestoreCalendarReconnectCandidates,
@@ -297,6 +298,28 @@ async function firestore(): Promise<Fixture> {
       const data = message.data();
       if (!data || !taskId || !channelMessageId)
         throw new Error('Missing synthetic health publication');
+      const publications = async (at = asOf, activity = false) =>
+        (await firestoreBriefingPublicationEvidence(store, activity)(owner, at)).reconnectCosts ??
+        [];
+      const priced = async () =>
+        proactivePublishingCostsView(claims, await publications()).calendarReconnect;
+      const noCalls = { saved: 1, known: 1, provenZero: 1, unknown: 0 };
+      const evidence = await publications();
+      expect(evidence).toHaveLength(1);
+      expect(evidence[0]).toMatchObject({
+        taskId,
+        messageId: id,
+        publicationKey: claims[0]?.momentKey,
+        noModelDispatch: true,
+      });
+      expect(await publications(asOf, true)).toEqual(evidence);
+      expect(await priced()).toMatchObject(noCalls);
+      expect(proactivePublishingCostsView([], evidence).calendarReconnect.saved).toBe(0);
+      expect(proactivePublishingCostsView(claims, evidence).byKind).not.toContainEqual(
+        expect.objectContaining({ label }),
+      );
+      expect(await publications(createdAt)).toEqual([]);
+      expect(await publications(new Date(+createdAt + day + 1))).toEqual([]);
       const fakeId = randomUUID();
       const fake = store.doc('proactiveMoments', fakeId);
       await fake.set({
@@ -313,13 +336,16 @@ async function firestore(): Promise<Fixture> {
       await store.doc('messages', copyId).set({ ...data, id: copyId });
       expect(await readKind(asOf)).toEqual(delivery);
       expect((await costCards()).calendarReconnect).toEqual(claims);
+      expect(await publications()).toEqual(evidence);
       await messageRef.update({ hiddenAt: createdAt });
+      expect(await publications()).toEqual([]);
       expect(await decisions()).toBeNull();
       expect((await costCards()).calendarReconnect).toEqual([]);
       expect(await readKind(asOf)).toBeUndefined();
       await messageRef.set(data);
 
       await messageRef.update({ text: 'Another health message' });
+      expect(await publications()).toEqual([]);
       expect(await readKind(asOf)).toBeUndefined();
       await messageRef.set(data);
       await messageRef.update({ parts: [{ type: 'text', text: 'Another health message' }] });
@@ -331,6 +357,8 @@ async function firestore(): Promise<Fixture> {
       if (!originalPointer) throw new Error('Missing synthetic channel pointer');
       await pointer.update({ conversationId: randomUUID() });
       expect(await readKind(asOf)).toBeUndefined();
+      await pointer.update({ conversationId: data.conversationId, messageId: copyId });
+      expect(await publications()).toEqual([]);
       await pointer.delete();
       expect(await readKind(asOf)).toBeUndefined();
       await pointer.set(originalPointer);
@@ -347,6 +375,29 @@ async function firestore(): Promise<Fixture> {
       const taskRef = store.doc('tasks', taskId);
       const originalTask = (await taskRef.get()).data();
       if (!originalTask) throw new Error('Missing synthetic health task');
+      for (const patch of [
+        { status: 'running' },
+        { 'calendarReconnectActivity.publication': null },
+        { 'calendarReconnectActivity.publication.messageId': copyId },
+        { 'calendarReconnectActivity.publication.occurrenceId': 'other' },
+        { 'calendarReconnectActivity.publication.modelDispatch': 'unknown' },
+        { 'calendarReconnectActivity.recordedAt': new Date(+createdAt - 1) },
+      ]) {
+        await taskRef.update(patch);
+        expect(await publications()).toEqual([]);
+        expect(await readKind(asOf)).toEqual(delivery);
+        await taskRef.set(originalTask);
+      }
+      for (const collection of ['costEvents', 'costReservations', 'modelCalls'] as const) {
+        const key = randomUUID();
+        const ref = store.doc(collection, key);
+        await ref.set({ id: key, taskId: randomUUID() });
+        expect(await priced()).toMatchObject(noCalls);
+        await ref.update({ taskId });
+        expect(await priced()).toMatchObject({ saved: 1, known: 0, provenZero: 0, unknown: 1 });
+        await ref.delete();
+      }
+      expect(await priced()).toMatchObject(noCalls);
       for (const replacement of [
         { 'trigger.externalEventId': 'schedule:wrong:occurrence' },
         { 'trigger.payload.job': 'pulse.check' },
@@ -369,6 +420,7 @@ async function firestore(): Promise<Fixture> {
 
       for (const field of ['taskId', 'generation', 'outcome', 'key']) {
         await taskRef.update({ [`calendarReconnectActivity.${field}`]: randomUUID() });
+        expect(await publications()).toEqual([]);
         expect(await decisions()).toBeNull();
         await taskRef.set(originalTask);
       }

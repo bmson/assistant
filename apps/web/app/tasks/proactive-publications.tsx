@@ -74,6 +74,11 @@ export function ProactivePublishingCosts({
           ...publishingCosts.commitmentClosed,
         },
         {
+          label: 'Calendar reconnect notices',
+          summary: 'Calendar reconnect notice',
+          ...publishingCosts.calendarReconnect,
+        },
+        {
           label: 'Watchdog alerts',
           summary: 'watchdog alert',
           ...publishingCosts.watchdog,
@@ -112,6 +117,12 @@ export function ProactivePublishingCosts({
             {publishingCosts.leaveBy.saved > 0 &&
               ' Leave-by costs cover the alert text only. Maps and phone delivery are excluded.'}
           </p>
+          {publishingCosts.calendarReconnect.saved > 0 ? (
+            <p className="mt-1 text-sm text-muted">
+              Calendar reconnect costs cover the saved notice only. They exclude provider and phone
+              delivery costs.
+            </p>
+          ) : null}
           {publishingCosts.commitmentClosed.saved > 0 ? (
             <p className="mt-1 text-sm text-muted">
               Follow-up costs cover the closure notice only. They exclude mail analysis and reply

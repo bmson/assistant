@@ -36,6 +36,11 @@ import {
 } from './morning-suggestion-ratings.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import {
+  calendarReconnectCandidate,
+  calendarReconnectCostBindings,
+  type ReconnectCandidate,
+} from './pulse-deliveries.js';
+import {
   verifiedEveningSchoolDeadlineKeys,
   verifiedMorningCostKeys,
 } from './ranked-morning-deliveries.js';
@@ -199,8 +204,11 @@ export function firestoreBriefingPublicationEvidence(
         if (snapshot.size > briefingCostMessageReadLimit)
           throw new Error('Briefing message read exceeded its bound');
 
+        const reconnect: ReconnectCandidate[] = [];
         const candidates = snapshot.docs.flatMap((doc) => {
           const row = decodeRecord<Records['messages']>(doc.data());
+          const candidate = calendarReconnectCandidate(agentId, row);
+          if (candidate && doc.id === documentKey(candidate.id)) reconnect.push(candidate);
           return typeof row.id === 'string' &&
             doc.id === documentKey(row.id) &&
             row.role === 'assistant' &&
@@ -604,6 +612,24 @@ export function firestoreBriefingPublicationEvidence(
             seen.add(key);
           }
         }
+        // One bounded message snapshot serves both reports. Missing, historical
+        // or ambiguous proof leaves the independent saved claim unpriced.
+        const bindings =
+          reconnect.length <= briefingCostReadLimit
+            ? await calendarReconnectCostBindings(tx, store, agentId, reconnect).catch(() => [])
+            : [];
+        const reconnectCosts = await Promise.all(
+          bindings.map((publication) =>
+            readFirestorePublicationCosts(tx, store, publication, {
+              requireEmptyLedger: true,
+            }).catch(() => ({
+              ...publication,
+              costEvidenceUnavailable: true as const,
+              events: [],
+              attempts: [],
+            })),
+          ),
+        );
         const activityAllowed = includeActivityEvidence && (await privacyAllowsRead());
         const morningPhoneOutcomes = activityAllowed
           ? await readMorningBriefingPhoneOutcomes(
@@ -615,6 +641,7 @@ export function firestoreBriefingPublicationEvidence(
             ).catch(() => null)
           : null;
         return {
+          ...(reconnectCosts.length ? { reconnectCosts } : {}),
           publications: [
             ...result.filter((entry) => entry !== null),
             ...(await schoolCareCosts(tx, store, schoolLeads)),

@@ -174,7 +174,7 @@ export interface AppendMessageInput {
   text: string;
   channelMessageId?: string;
   /** Scheduled Firestore health check. Revalidate the grant before saving a reconnect notice. */
-  calendarReconnectFence?: { agentId: string; leaseToken: string };
+  calendarReconnectFence?: { agentId: string; leaseToken: string; modelDispatch?: 'none-v1' };
   /** Actual write instant sampled by a transactional notice producer. */
   createdAt?: Date;
   weeklyCareFences?: import('./weekly-care-plan.js').WeeklyCarePlanFence[];

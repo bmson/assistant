@@ -34,7 +34,10 @@ import {
   vehicleServiceKind,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
-import { isHealthOccurrence } from './calendar-reconnect-activity.js';
+import {
+  type CalendarReconnectDecision,
+  isHealthOccurrence,
+} from './calendar-reconnect-activity.js';
 import { distinctDueCommitmentClaims } from './ordinary-morning-commitments.js';
 import { privacyErasureGeneration } from './privacy-erasure.js';
 import {
@@ -92,7 +95,7 @@ async function savedBriefingCandidates(
 
   const keysByChat = new Map<string, Set<string>>();
   const calendarReconnect: ReconnectCandidate[] = [];
-  const reconnectPrefix = `calendar-reconnect:${agentId}:`;
+
   const ranked: { message: Records['messages']; stack: RankedMorningStack }[] = [];
   const schoolBreaks: { message: Records['messages']; gapKeys: string[] }[] = [];
   const schoolPublications: {
@@ -122,27 +125,8 @@ async function savedBriefingCandidates(
       if (cards.length || (scope === 'all' && hasWeeklySchoolPublicationRows(row.parts)))
         schoolPublications.push({ message: row, cards });
     }
-    if (
-      row.hiddenAt === null &&
-      typeof row.channelMessageId === 'string' &&
-      row.channelMessageId.startsWith(reconnectPrefix) &&
-      /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/iu.test(
-        row.channelMessageId.slice(reconnectPrefix.length),
-      ) &&
-      typeof row.taskId === 'string' &&
-      row.taskId &&
-      row.taskId.length <= 128 &&
-      Array.isArray(row.parts) &&
-      row.parts.length === 1 &&
-      row.parts[0]?.type === 'text' &&
-      row.parts[0].text === GOOGLE_CALENDAR_RECONNECT_NOTICE
-    )
-      calendarReconnect.push({
-        id: row.id,
-        conversationId: row.conversationId,
-        channelMessageId: row.channelMessageId,
-        taskId: row.taskId,
-      });
+    const reconnect = calendarReconnectCandidate(agentId, row);
+    if (reconnect) calendarReconnect.push(reconnect);
     if (scope !== 'all') continue;
     const keys = shipmentNoticeKeys(row.parts);
     if (keys.length) {
@@ -194,7 +178,42 @@ async function savedBriefingCandidates(
 
 type BriefingCandidates = Awaited<ReturnType<typeof savedBriefingCandidates>>;
 
-type ReconnectCandidate = {
+export function calendarReconnectCandidate(
+  agentId: string,
+  row: Records['messages'],
+): ReconnectCandidate | undefined {
+  const reconnectPrefix = `calendar-reconnect:${agentId}:`;
+  if (
+    row.role === 'assistant' &&
+    row.origin === 'assistant' &&
+    typeof row.id === 'string' &&
+    row.conversationId &&
+    row.hiddenAt === null &&
+    typeof row.channelMessageId === 'string' &&
+    row.channelMessageId.startsWith(reconnectPrefix) &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/iu.test(
+      row.channelMessageId.slice(reconnectPrefix.length),
+    ) &&
+    typeof row.taskId === 'string' &&
+    row.taskId &&
+    row.taskId.length <= 128 &&
+    Array.isArray(row.parts) &&
+    row.parts.length === 1 &&
+    row.parts[0]?.type === 'text' &&
+    row.parts[0].text === GOOGLE_CALENDAR_RECONNECT_NOTICE
+  )
+    return {
+      id: row.id,
+      createdAt: row.createdAt,
+      conversationId: row.conversationId,
+      channelMessageId: row.channelMessageId,
+      taskId: row.taskId,
+    };
+  return undefined;
+}
+
+export type ReconnectCandidate = {
+  createdAt: Date;
   id: string;
   conversationId: string;
   channelMessageId: string;
@@ -203,7 +222,7 @@ type ReconnectCandidate = {
 
 // The health job uses an idempotent Notifications append, without a Pulse moment.
 // Resolve each channel pointer once, even if the bounded scan also found copies.
-async function savedCalendarReconnectClaims(
+async function verifiedReconnectNotices(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,
@@ -265,6 +284,8 @@ async function savedCalendarReconnectClaims(
         'trigger.payload.schedule',
         'trigger.payload.scheduleId',
         'trigger.payload.occurrenceId',
+        'status',
+        'calendarReconnectActivity',
       ],
     }),
   ]);
@@ -274,19 +295,80 @@ async function savedCalendarReconnectClaims(
       .map((row) => row.id),
   );
   const byTask = new Map(tasks.map((row) => [row.id, row]));
-  return originals.flatMap(({ channelMessageId, taskId, id }) => {
-    const task = byTask.get(documentKey(taskId))?.data();
+  return originals.flatMap(({ channelMessageId, taskId, id, createdAt }) => {
+    const raw = byTask.get(documentKey(taskId))?.data();
+    const task =
+      raw &&
+      decodeRecord<Records['tasks'] & { calendarReconnectActivity?: CalendarReconnectDecision }>(
+        raw,
+      );
+    if (!verified.has(documentKey(id)) || !task || !isHealthOccurrence(task, agentId, taskId))
+      return [];
+    return [
+      {
+        id,
+        createdAt,
+        task,
+        claim: {
+          kind: 'calendar-reconnect',
+          momentKey: momentReceiptId(agentId, channelMessageId),
+          hasSavedNotice: true,
+        },
+      },
+    ];
+  });
+}
+
+async function savedCalendarReconnectClaims(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  candidates: ReconnectCandidate[],
+) {
+  return (await verifiedReconnectNotices(tx, store, agentId, candidates)).map(({ claim }) => claim);
+}
+
+export async function calendarReconnectCostBindings(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  candidates: ReconnectCandidate[],
+) {
+  if (!candidates.length) return [];
+  const generation = privacyErasureGeneration(
+    await tx.get(store.doc('privacyErasureJobs', agentId)),
+    agentId,
+  );
+  const notices = await verifiedReconnectNotices(tx, store, agentId, candidates);
+  return notices.flatMap(({ id, createdAt, task, claim }) => {
+    const decision = task.calendarReconnectActivity;
+    const proof = decision?.publication;
     if (
-      !verified.has(documentKey(id)) ||
-      !task ||
-      !isHealthOccurrence(decodeRecord<Records['tasks']>(task), agentId, taskId)
+      !decision ||
+      !proof ||
+      task.status !== 'done' ||
+      decision.outcome !== 'saved' ||
+      decision.generation !== generation ||
+      decision.taskId !== task.id ||
+      decision.key !== claim.momentKey ||
+      !(decision.recordedAt instanceof Date) ||
+      !(createdAt instanceof Date) ||
+      +decision.recordedAt !== +createdAt ||
+      proof.messageId !== id ||
+      proof.occurrenceId !== task.externalEventId ||
+      proof.modelDispatch !== 'none-v1'
     )
       return [];
     return [
       {
-        kind: 'calendar-reconnect',
-        momentKey: momentReceiptId(agentId, channelMessageId),
-        hasSavedNotice: true,
+        kind: 'calendar-reconnect' as const,
+        taskId: task.id,
+        messageId: id,
+        publicationKey: claim.momentKey,
+        canonicalPublication: true,
+        taskDone: true,
+        cardKeys: [],
+        noModelDispatch: true,
       },
     ];
   });

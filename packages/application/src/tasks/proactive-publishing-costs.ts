@@ -157,6 +157,7 @@ export function proactivePublishingCostsView(
   const emailCards = empty();
   const catchUp = empty();
   const watchdog = empty();
+  const calendarReconnect = empty();
   const leaveBy = empty();
   const commitmentClosed = empty();
   const totalsByKind = {
@@ -174,6 +175,7 @@ export function proactivePublishingCostsView(
     'generated-email-card': emailCards,
     'sweep-recovery': catchUp,
     'watchdog-outage': watchdog,
+    'calendar-reconnect': calendarReconnect,
     'leave-by': leaveBy,
     'commitment-closed': commitmentClosed,
   };
@@ -184,6 +186,15 @@ export function proactivePublishingCostsView(
   for (const candidates of byOccurrence.values()) {
     const [publication] = candidates.values();
     if (!publication) continue;
+    if (publication.kind === 'calendar-reconnect') {
+      const claim = occurrences.get(publication.publicationKey);
+      if (
+        claim?.kind !== publication.kind ||
+        !claim.hasSavedNotice ||
+        !publication.canonicalPublication
+      )
+        continue;
+    }
     const totals = totalsByKind[publication.kind];
     totals.saved++;
     if (
@@ -198,7 +209,15 @@ export function proactivePublishingCostsView(
     for (const cardKey of publishingChildKeys(publication)) {
       if (childParents.get(cardKey)?.size === 1) sharedKeys.add(cardKey);
     }
-    if (publication.costEvidenceUnavailable) {
+    if (
+      publication.costEvidenceUnavailable ||
+      (publication.kind === 'calendar-reconnect' &&
+        (!publication.noModelDispatch ||
+          !publication.taskId ||
+          !publication.taskDone ||
+          publication.attempts.length > 0 ||
+          publication.events.length > 0))
+    ) {
       totals.unknown++;
       continue;
     }
@@ -311,6 +330,7 @@ export function proactivePublishingCostsView(
     'curiosity',
     'sweep-recovery',
     'watchdog-outage',
+    'calendar-reconnect',
     'leave-by',
     'commitment-closed',
   ]);
@@ -358,6 +378,7 @@ export function proactivePublishingCostsView(
     emailCards,
     catchUp,
     watchdog,
+    calendarReconnect,
     leaveBy,
     commitmentClosed,
     byKind: sortedKinds.map(([label, count]) => ({ label, ...count })),

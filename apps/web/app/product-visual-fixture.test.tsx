@@ -1620,6 +1620,48 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
   expect(html).not.toContain('0 saved Chat deliveries');
 });
 
+it('shows Calendar reconnect publishing separately from provider and delivery costs', async () => {
+  state.path = '/tasks';
+  state.empty = false;
+  state.firestore = true;
+  const { proactivePublishingCostsView } = await vi.importActual<
+    typeof import('@assistant/application/tasks')
+  >('@assistant/application/tasks');
+  const { getActivityProactivePublications } = await import('@/lib/task-activity');
+  const key = 'a'.repeat(64);
+  const publishingCosts = proactivePublishingCostsView(
+    [{ kind: 'calendar-reconnect', momentKey: key, hasSavedNotice: true }],
+    [
+      {
+        kind: 'calendar-reconnect',
+        publicationKey: key,
+        taskId: 'health-task',
+        messageId: 'private-notice',
+        cardKeys: [],
+        canonicalPublication: true,
+        taskDone: true,
+        noModelDispatch: true,
+        events: [],
+        attempts: [],
+      },
+    ],
+  );
+  vi.mocked(getActivityProactivePublications).mockResolvedValueOnce({
+    ...unavailablePublications,
+    deliveries: { delivered: 1, recordOnly: 0, byKind: [] },
+    scheduledCoverageUnavailable: false,
+    missingPublicationKinds: [],
+    publishingCosts,
+  });
+  const html = (await renderActivityPage()).replaceAll('<!-- -->', '');
+  expect(html).toContain(
+    'Calendar reconnect notices</th><td>1</td><td>1</td><td>0</td><td>0</td><td>$0.000000</td>',
+  );
+  expect(html).toContain('Calendar reconnect costs cover the saved notice only');
+  expect(html).not.toContain(key);
+  expect(html).not.toContain('private-notice');
+});
+
 it('shows the school care task once and leaves older cards unpriced in Activity', async () => {
   state.path = '/tasks';
   state.empty = false;
