@@ -127,6 +127,94 @@ it('replays unique candidate counts across the seven-card limit without exposing
   }
 });
 
+it('counts one prior Calendar alert only when every eligible copy was already covered', () => {
+  const input: Parameters<typeof selectMorningStack>[0] = {
+    now: new Date('2026-03-08T08:00:00Z'),
+    timeZone: 'UTC',
+    rankingV2: true,
+    invitations: [],
+    deliveries: [],
+    groundedBill: null,
+    commitments: [],
+    calendar: [],
+    calendarLeadKeys: new Map(),
+    alreadyLedCalendar: new Set(),
+    schoolPickups: [],
+    schoolCare: [],
+    morningWeather: [],
+    birthdayReminders: [],
+    calendarBirthdays: [],
+    schoolDeadlines: [],
+    displayEvent: (event) => event,
+  };
+  const event: BriefingCalendarEvent = {
+    eventId: 'studio',
+    iCalUID: 'studio@example.test',
+    calendarId: 'synth',
+    calendar: 'Schedule',
+    summary: 'Rehearsal',
+    start: '2026-03-08T08:05:00Z',
+    end: '2026-03-08T09:00:00Z',
+    allDay: false,
+    blocksTime: true,
+    status: 'confirmed',
+    calendarPurpose: 'commitments',
+  };
+  const key = `event-lead:v2:${'a'.repeat(64)}`;
+  const copy = { ...event, calendarId: 'shared', eventId: 'studio-copy' };
+  const calendar = [event, copy].map((event) => ({ event, score: 3, reasons: ['appointment'] }));
+  const heldCalendar = selectMorningStack({
+    ...input,
+    calendar,
+    calendarLeadKeys: new Map([
+      [event, key],
+      [copy, key],
+    ]),
+    alreadyLedCalendar: new Set([key]),
+  });
+  expect(heldCalendar.cards).toHaveLength(0);
+  expect(heldCalendar.activity).toStrictEqual([
+    { kind: 'morning-calendar', produced: 1, capacityHeld: 0, scoreHeld: 0, priorReceiptHeld: 1 },
+  ]);
+  expect(heldCalendar.publicationCandidates.size).toBe(0);
+  expect(
+    selectMorningStack({
+      ...input,
+      calendar: [],
+      calendarLeadKeys: new Map([
+        [event, key],
+        [copy, key],
+      ]),
+      alreadyLedCalendar: new Set([key]),
+    }).activity,
+  ).toStrictEqual([]);
+  expect(
+    selectMorningStack({
+      ...input,
+      calendar,
+      calendarLeadKeys: new Map([
+        [event, key],
+        [copy, key],
+      ]),
+      alreadyLedCalendar: new Set(['event-lead:old']),
+    }).activity,
+  ).toStrictEqual([{ kind: 'morning-calendar', produced: 1, capacityHeld: 0, scoreHeld: 0 }]);
+  const revised = { ...copy, location: 'New room' };
+  const current = selectMorningStack({
+    ...input,
+    calendar: [event, revised].map((event) => ({ event, score: 3, reasons: ['appointment'] })),
+    calendarLeadKeys: new Map([
+      [event, key],
+      [revised, `event-lead:v2:${'b'.repeat(64)}`],
+    ]),
+    alreadyLedCalendar: new Set([key]),
+  });
+  expect(current.cards).toHaveLength(1);
+  expect(current.activity).toStrictEqual([
+    { kind: 'morning-calendar', produced: 1, capacityHeld: 0, scoreHeld: 0 },
+  ]);
+});
+
 it('ranks shared household commitments ahead of work only with a complete Calendar read', () => {
   const now = new Date('2026-03-04T06:00:00Z');
   const event = (summary: string, start: string): BriefingCalendarEvent => ({
