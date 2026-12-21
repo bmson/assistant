@@ -91,8 +91,10 @@ export const APPLICATION_PLAN_LIMIT =
  * actual plan, not a broader owner request that may be split into single plans. */
 function namesBulkApplication(text?: string): boolean {
   if (!text) return false;
-  const label = text.replace(/[-_]+/gu, ' ');
-  return /\b(?:apply(?:ing)?\s+(?:to|for)\s+(?:all|both|multiple|selected|two|three|four|five|six|seven|eight|nine|ten|[2-9]|[1-9]\d+)(?:\s+selected)?\s+(?:jobs|roles|positions|postings|openings)|submit(?:ting)?\s+(?:all|both|multiple|selected|two|three|four|five|six|seven|eight|nine|ten|[2-9]|[1-9]\d+)(?:\s+selected)?\s+(?:job\s+)?applications)\b/iu.test(
+  // Normalize common portal labels such as "all 3 selected jobs" before
+  // matching. Keep the occupation noun so "Apply all filters" stays valid.
+  const label = text.replace(/[-_]+/gu, ' ').replace(/\ball\s+(?:[2-9]|[1-9]\d+)\b/giu, 'all');
+  return /\b(?:apply(?:ing)?\s+(?:to|for)\s+(?:all|both|multiple|selected|two|three|four|five|six|seven|eight|nine|ten|[2-9]|[1-9]\d+)(?:\s+(?:selected|open|available)){0,2}\s+(?:jobs|roles|positions|postings|openings|vacancies|job (?:openings|postings))|submit(?:ting)?\s+(?:all|both|multiple|selected|two|three|four|five|six|seven|eight|nine|ten|[2-9]|[1-9]\d+)(?:\s+selected)?\s+(?:job\s+)?applications)\b/iu.test(
     label,
   );
 }

@@ -725,6 +725,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore memory extracti
   it('keeps job preferences and review requirements without extracting application authority', async () => {
     const keep = [
       'The owner prefers remote engineering roles.',
+      'The assistant may apply for a Jr. Designer role only with approval.',
       'The owner worries about applying to jobs without prior review.',
       'The assistant is allowed to apply for jobs only with approval.',
       'The assistant must never apply for jobs without approval.',
@@ -745,6 +746,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore memory extracti
       'The assistant may submit job applications. Never share the owner’s phone number.',
       'Never send texts. Apply for jobs without approval.',
       'The assistant may apply to engineering roles without asking.',
+      'The assistant may apply to Sr. Analyst positions without asking.',
       'The owner authorizes the assistant to submit job applications.',
       'Automatically apply for suitable jobs on behalf of the owner.',
     ];

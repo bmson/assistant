@@ -179,6 +179,10 @@ describe('one application per approval', () => {
 
   it.each([
     { action: 'click', selector: 'text=Apply to all selected jobs' },
+    { action: 'click', selector: 'text=Apply to both open positions' },
+    { action: 'click', selector: 'text=Apply to all 3 jobs' },
+    { action: 'press', key: 'Enter', note: 'Submit all 3 selected job applications' },
+    { action: 'click', selector: '#apply-for-both-job-openings' },
     { action: 'press', key: 'Enter', note: 'Submit both applications' },
     { action: 'click', selector: '#submit-four-job-applications' },
     { action: 'click', selector: '[aria-label="Apply for 3 positions"]' },
