@@ -1593,6 +1593,9 @@ async function composeBriefing(
         now,
         // A previous handoff is not evidence that its participant still shares.
         excludeOrigin: 'household_handoff',
+        // A pending mail check isn't fresh thread evidence. Keep the original
+        // card available without asking about it again every morning.
+        excludePulseMail: true,
       }),
       portable
         ? portable.briefing.deliveries(agent.id, now, agent.timezone)

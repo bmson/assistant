@@ -41,6 +41,7 @@ import {
   isPulseKindDisabled,
   isPulseRatingKind,
   isPulseReviewNotificationCard,
+  knownDirectPulseSender,
   MOMENT_HORIZON_HOURS,
   type MomentFactors,
   momentHorizonEnd,
@@ -264,6 +265,8 @@ export interface PulseMoment {
   leadScore?: number;
   frameworkScore?: number;
   sourceConfidence?: number;
+  /** Informational mail is saved in Chat only, after urgent work has had its turn. */
+  quietMail?: boolean;
   /** Read-only compatibility aliases for pre-v2 event-lead keys. Never persisted. */
   legacyMomentKeys?: string[];
   eventLeadSource?: BriefingCalendarEvent;
@@ -334,6 +337,7 @@ export function selectPulseMoment(candidates: readonly PulseMoment[]): PulseMome
 
 function comparePulseMoments(a: PulseMoment, b: PulseMoment): number {
   return (
+    Number(!!a.quietMail) - Number(!!b.quietMail) ||
     (b.frameworkScore ?? 0) - (a.frameworkScore ?? 0) ||
     b.priority - a.priority ||
     (b.leadScore ?? b.urgency ?? 0) - (a.leadScore ?? a.urgency ?? 0) ||
@@ -1106,19 +1110,9 @@ function mergeCalendarDigestInterrupts(
 }
 
 /**
- * Mail the classifier marked as possibly actionable. A classifier verdict is
- * evidence for review, not proof that an obligation remains outstanding.
- *
- * The importance alert already fires once on arrival (`email-sync.ts`). This
- * second look happens hours later and asks the owner to recheck the current
- * source because neither triage-task completion nor an actionable score proves
- * whether an obligation remains outstanding.
- *
- * What it offers depends on who wrote. A person waiting on the owner gets the
- * offer of a reply draft, which is the thing the owner would actually do next;
- * a bill, a booking change or an account alert gets a short read of what it
- * needs. The old one-size "Review … and suggest next steps?" asked the owner to
- * commission a summary of mail they had already been alerted to.
+ * The provider check rules out a newer reply, but cannot establish work is
+ * still owed. Keep unconfirmed mail informational. Known personal senders
+ * can earn one heads-up without creating a task proposal.
  */
 export function mailMoment(
   row: {
@@ -1129,6 +1123,7 @@ export function mailMoment(
     category?: string;
     importance: number;
     obligationStatus?: string;
+    knownDirectSender?: boolean;
     securityIncidentId?: string | null;
     securityRevision?: number | null;
     securityDisposition?: string | null;
@@ -1200,6 +1195,25 @@ export function mailMoment(
           { label: 'Source', value: `${invoice.issuer} · ${subject}` },
           { label: 'Next step', value: 'Review the source email for payment details.' },
         ],
+      },
+    };
+  }
+  if (!securityIncident && row.obligationStatus !== 'open' && row.obligationStatus !== 'snoozed') {
+    return {
+      kind: 'mail-action',
+      key,
+      quietMail: !(fromPerson && row.knownDirectSender),
+      priority: 60 + row.importance,
+      sourceConfidence: 0.5,
+      urgency: Math.max(0, Math.min(1, row.importance / 5)),
+      text: `Email from ${from}: “${subject}”`,
+      card: {
+        kind: 'proactive-alert',
+        id: key,
+        category: 'email',
+        urgencyLabel: 'Email update',
+        title: subject,
+        summary: `From ${from}`,
       },
     };
   }
@@ -1575,7 +1589,13 @@ export function postgresPulseRepository(db: Db): PulseRepository {
           if (practiceChange && new Date(practiceChange.iso) <= input.now) continue;
           if (!practiceChange && !row.securityIncidentId && admittedBillEmailEvidence(row))
             continue;
-          if (candidates.add({ ...row, ...(practiceChange ? { practiceChange } : {}) }))
+          if (
+            candidates.add({
+              ...row,
+              ...(knownDirectPulseSender(row) ? { knownDirectSender: true } : {}),
+              ...(practiceChange ? { practiceChange } : {}),
+            })
+          )
             return candidates.rows;
         }
         if (rows.length < pageSize) return candidates.rows;
@@ -2360,8 +2380,9 @@ export async function runPulse(
     result.delivered = moment.kind;
     acknowledgedCalendarKeys.add(moment.key);
     await saveCalendarSnapshot(disabledKeys);
-    // A planning proposal belongs in the conversation without an interrupt.
-    if (moment.kind === 'thanksgiving-pack' || moment.kind === 'trip-pack') return result;
+    // Informational mail and planning proposals need no second interruption.
+    if (moment.quietMail || moment.kind === 'thanksgiving-pack' || moment.kind === 'trip-pack')
+      return result;
     const canSnoozeInvoice =
       moment.kind === 'bill-due' &&
       !config.RESTORE_REHEARSAL &&

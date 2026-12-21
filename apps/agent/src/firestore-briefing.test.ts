@@ -695,6 +695,48 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     expect(prompts[0]).toContain('Return the school form');
   });
 
+  it('leaves old Pulse mail checks on their original cards and keeps other proposals visible', async () => {
+    const pending = {
+      agentId,
+      status: 'pending',
+      origin: 'pulse',
+      proposedAction: 'Read the source',
+      conversationId: null,
+      snoozedUntil: null,
+      acceptedTaskId: null,
+      expiresAt: new Date(now + HOUR),
+      createdAt: hoursAgo(8),
+      updatedAt: hoursAgo(8),
+    };
+    for (let i = 0; i < 5; i++) {
+      await put('suggestions', {
+        ...pending,
+        id: randomUUID(),
+        sourceRef: `pulse:gmail:question-${i}`,
+        summary: 'Check whether this email still needs attention?',
+      });
+    }
+    await seedDay();
+    await put('suggestions', {
+      ...pending,
+      id: randomUUID(),
+      sourceRef: 'situation-change:plan',
+      summary: 'Review changes in the trip plan',
+      createdAt: hoursAgo(5),
+    });
+    await runJob();
+    expect(prompts[0]).toContain('Review changes in the trip plan');
+    expect(prompts[0]).toContain('Buy two tickets?');
+    expect(prompts[0]).not.toContain('still needs attention?');
+    expect(JSON.stringify(await notices())).not.toContain('still needs attention?');
+    const pendingChecks = await store
+      .collection('suggestions')
+      .where('origin', '==', 'pulse')
+      .get();
+    expect(pendingChecks.size).toBe(6);
+    expect(pendingChecks.docs.every((doc) => doc.get('status') === 'pending')).toBe(true);
+  });
+
   it('says nothing on a quiet day', async () => {
     expect(await runJob()).toBe('briefing: nothing to report');
     expect(await notices()).toEqual([]);

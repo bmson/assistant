@@ -282,8 +282,12 @@ globalThis.Date = new Proxy(RealDate, {
             admittedSourceId: `source-${id}`,
             hasExternalOrUnknown: false,
             billEvidence,
-            obligationStatus: 'unknown',
-            obligationVersion: 0,
+            // The held-push control needs an actual mail reminder. Invoice admission
+            // independently requires no owner decision.
+            obligationStatus: invoice ? 'unknown' : 'open',
+            obligationVersion: invoice ? 0 : 1,
+            obligationDecision: invoice ? null : 'confirm_open',
+            obligationDecisionAt: invoice ? null : at(-15),
             pipelineStage: 'complete',
             createdAt: at(-16),
             updatedAt: at(-16),

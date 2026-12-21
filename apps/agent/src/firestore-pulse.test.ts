@@ -5,6 +5,7 @@ import { createFirestoreExecutionPersistence } from '@assistant/firestore';
 import {
   calendarRecoveryCursor,
   type ExecutionPersistence,
+  notificationLeg,
   type PulseRepository,
   parseCalendarRecovery,
 } from '@assistant/persistence';
@@ -190,6 +191,44 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore pulse job', () 
     expect(await runJob()).toBe('pulse: quiet (min-gap)');
     expect(await notices()).toHaveLength(1);
   });
+
+  it.each([
+    ['known direct sender', {}, 1],
+    ['forwarded mail', { ingestMode: 'forwarded' }, 0],
+    ['unknown sender', { contentTrust: 'unknown' }, 0],
+    ['unverified sender', { authenticated: false }, 0],
+    ['automated mail', { admittedSourceKind: 'automated_source' }, 0],
+    ['quoted material', { hasExternalOrUnknown: true }, 0],
+    ['classifier-only appointment', { category: 'appointment' }, 0],
+  ] as const)(
+    'does not create a review question for %s',
+    async (_description, overrides, pushes) => {
+      await mail('source', 5, {
+        obligationStatus: 'unknown',
+        contentTrust: 'known',
+        ingestMode: 'direct',
+        admittedSourceKind: 'message',
+        admittedSourceId: randomUUID(),
+        messagePersisted: true,
+        hasExternalOrUnknown: false,
+        ...overrides,
+      });
+      const texts: string[] = [];
+      deps.notifyOwner = async ({ text }) => {
+        texts.push(text);
+        return notificationLeg('push', 'delivered');
+      };
+      expect(await runJob()).toBe(
+        `pulse: mail-action delivered${pushes ? ' + pinged' : ''}, 1 candidate(s)`,
+      );
+      const [notice] = await notices();
+      expect(notice?.text).toBe('Email from Landlord: “Lease question source”');
+      expect(notice?.parts).not.toContainEqual(expect.objectContaining({ type: 'suggestion' }));
+      expect((await store.collection('suggestions').get()).size).toBe(0);
+      expect(texts).toHaveLength(pushes);
+      if (pushes) expect(texts[0]).toBe(notice?.text);
+    },
+  );
 
   it('holds a thread with a later provider reply while unrelated commitments still surface', async () => {
     await mail('mail-old', 5);
