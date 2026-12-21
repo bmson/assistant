@@ -28,12 +28,37 @@ function proposalPart(value: string) {
   return value.length > 0 && value.trim() === value && !/[\r\n"]/.test(value);
 }
 
+// Match only the public occurrence labels emitted by bookingOccurrenceLabel.
+const bookingTitles = [
+  'Flight',
+  'Hotel check-in',
+  'Hotel check-out',
+  'Booking departure',
+  'Booking arrival',
+  'Booking',
+];
+
 // Only rephrase known saved proposal templates. A source-local clock is a wall
 // time, not an instant. Retain its zone, seconds, and calendar date as saved.
 export function briefingSuggestion(summary: string) {
   const event = /^Add or update “([^“”]+)” for ([^“”]+) on your calendar\?$/.exec(summary);
   if (event?.[1] && event[2] && proposalPart(event[1]) && proposalDate(event[2]))
     return { title: event[1], action: 'Add or update this event?', date: event[2], source: '' };
+  const cancellation =
+    /^Remove the cancelled ([a-z-]+(?: [a-z-]+)?) on (.+) from your calendar\?$/.exec(summary);
+  const booking =
+    cancellation ??
+    /^Add or update your ([a-z-]+(?: [a-z-]+)?) for (.+) on your calendar\?$/.exec(summary);
+  if (booking) {
+    const title = bookingTitles.find((label) => label.toLowerCase() === booking[1]);
+    if (!title || !booking[2] || !proposalDate(booking[2])) return;
+    return {
+      title: cancellation ? `Cancelled ${booking[1]}` : title,
+      action: cancellation ? 'Remove from your calendar?' : 'Add or update this event?',
+      date: booking[2],
+      source: '',
+    };
+  }
   const payment =
     /^“([^“”]+)”(?: from ([^“”]+))? is due ([^“”]+)\. Set a reminder two days before\?$/.exec(
       summary,

@@ -32,7 +32,37 @@ enum DailyBriefingLayout {
         let when: String
         let source: String
 
+        // Match the producer's US civil date, with its optional local time
+        // and literal zone. Parsing as an instant would shift some bookings.
+        private static func validDate(_ value: String) -> Bool {
+            guard !value.contains(where: \.isNewline),
+                  value.range(of: #"^[A-Z][a-z]{2} ([1-9]|[12][0-9]|3[01]), [1-9][0-9]{3}(( at |, )([1-9]|1[0-2]):[0-5][0-9][ \u00a0\u202f][AP]M (UTC|(A|C|E|M|P|AK|HA|N)[DS]T|HST|GMT([+-]([0-9]|1[0-3])(:(15|30|45))?|\+14)?))?$"#,
+                              options: .regularExpression) != nil else { return false }
+            let parts = value.split(whereSeparator: { $0 == " " || $0 == "," })
+            let months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(separator: " ")
+            guard parts.count >= 3, let month = months.firstIndex(of: parts[0]),
+                  let day = Int(parts[1]), let year = Int(parts[2]) else { return false }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+            return DateComponents(year: year, month: month + 1, day: day).isValidDate(in: calendar)
+        }
+
         init?(_ text: String) {
+            // Only bookingOccurrenceLabel's public categories use unquoted names.
+            let cancellation = text.hasPrefix("Remove the cancelled ")
+            let prefix = cancellation ? "Remove the cancelled " : "Add or update your "
+            let suffix = cancellation ? " from your calendar?" : " on your calendar?"
+            if text.hasPrefix(prefix), text.hasSuffix(suffix) {
+                let parts = text.dropFirst(prefix.count).dropLast(suffix.count)
+                    .components(separatedBy: cancellation ? " on " : " for ")
+                let labels = ["booking", "flight", "hotel check-in", "hotel check-out", "booking departure", "booking arrival"]
+                guard parts.count == 2, labels.contains(parts[0]), Self.validDate(parts[1]) else { return nil }
+                question = cancellation ? "Remove from your calendar?" : "Add or update this event?"
+                subject = cancellation ? "Cancelled " + parts[0] : parts[0].prefix(1).uppercased() + parts[0].dropFirst()
+                when = parts[1]
+                source = ""
+                return
+            }
             let add = "Add or update “"
             let onCalendar = " on your calendar?"
             let before = ". Set a reminder two days before?"
@@ -47,8 +77,7 @@ enum DailyBriefingLayout {
                 guard parts.count == 2,
                       parts[0].isEmpty || (!eventRequest && parts[0].hasPrefix(" from ")
                           && !parts[0].dropFirst(6).trimmingCharacters(in: .whitespaces).isEmpty),
-                      parts[1].range(of: #"^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{1,2}, [0-9]{4}(( at |, )[0-9]{1,2}:[0-9]{2}\s[AP]M [A-Za-z0-9:+-]+)?$"#,
-                                     options: .regularExpression) != nil else { return nil }
+                      Self.validDate(parts[1]) else { return nil }
                 question = eventRequest ? "Add or update this event?" : "Set a reminder two days before?"
                 subject = quoted[0]
                 when = eventRequest ? parts[1] : "Due " + parts[1]

@@ -348,6 +348,13 @@ it('uses one disclosure for the whole Chat message and keeps the original sugges
           summary: 'Workshop on 2026-12-31, from School — add or update your calendar?',
           proposedAction: 'Add workshop',
         },
+        {
+          type: 'suggestion',
+          suggestionId: 'suggestion-2',
+          status: 'pending',
+          summary: 'Remove the cancelled flight on Dec 31, 2026, 9:15 PM PST from your calendar?',
+          proposedAction: 'Remove flight',
+        },
       ],
     },
   ] as unknown as UIMessage[];
@@ -376,7 +383,14 @@ it('uses one disclosure for the whole Chat message and keeps the original sugges
   expect(container.textContent).toContain('Fourth');
   const lines = [...container.querySelectorAll('li p')].map((p) => p.textContent);
   expect(lines).toEqual(
-    expect.arrayContaining(['Workshop', 'Dec 31, 2026 · From School', 'Add or update this event?']),
+    expect.arrayContaining([
+      'Workshop',
+      'Dec 31, 2026 · From School',
+      'Add or update this event?',
+      'Cancelled flight',
+      'Dec 31, 2026, 9:15 PM PST',
+      'Remove from your calendar?',
+    ]),
   );
   await click('Start task');
   expect(saved).toHaveBeenCalledWith('suggestion-1', 'accepted');
@@ -737,4 +751,54 @@ it('accepts saved ICU clock separators and only valid dates for quoted proposals
       ...invalid,
     ]),
   );
+});
+
+it('splits exact booking proposals without guessing a source or shifting the saved date', async () => {
+  const titles = [
+    'Flight',
+    'Hotel check-in',
+    'Hotel check-out',
+    'Booking departure',
+    'Booking arrival',
+    'Booking',
+  ];
+  const day = 'Feb 29, 2028';
+  const timed = 'Dec 31, 2026 at 11:30 PM GMT+5:30';
+  const invalid = [
+    'Add or update your flight AC123 for Feb 29, 2028 on your calendar?',
+    'Remove the cancelled train on Feb 29, 2028 from your calendar?',
+    'Add or update your flight for Dec 31, 2026 for Jan 1, 2027 on your calendar?',
+    'Remove the cancelled hotel check-in on Feb 29, 2026 from your calendar?',
+    'Add or update your hotel check-out for Dec 31, 2026 at 2:00 PM UNKNOWN on your calendar?',
+    'Remove the cancelled flight on Dec 31, 2026, 13:30 PM PST from your calendar?',
+    'Remove the cancelled booking on Dec 31, 2026 from your calendar? Keep the return trip.',
+  ];
+  const proposals = titles.flatMap((title) => [
+    `Add or update your ${title.toLowerCase()} for ${day} on your calendar?`,
+    `Remove the cancelled ${title.toLowerCase()} on ${timed} from your calendar?`,
+  ]);
+  const card = {
+    ...daily,
+    sections: [
+      {
+        type: 'attention',
+        title: 'Needs you',
+        items: [...proposals, ...invalid].map((title) => ({ meta: 'Suggestion', title })),
+      },
+    ],
+  };
+  await act(async () => root.render(<ResponseCards cards={[card]} timeZone="Pacific/Auckland" />));
+  await click('Show full briefing');
+  const lines = [...container.querySelectorAll('li')].map((row) =>
+    [...row.querySelectorAll('span')].map((span) => span.textContent),
+  );
+  for (const title of titles) {
+    expect(lines).toContainEqual([title, day, 'Add or update this event?']);
+    expect(lines).toContainEqual([
+      `Cancelled ${title.toLowerCase()}`,
+      timed,
+      'Remove from your calendar?',
+    ]);
+  }
+  for (const summary of invalid) expect(lines).toContainEqual([summary]);
 });
