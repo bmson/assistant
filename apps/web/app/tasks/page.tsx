@@ -183,6 +183,7 @@ export default async function TasksPage({
   const weeklyVehicleCandidates = proactivePublications?.weeklyVehicleCandidates;
   const weeklyOnCallCandidates = proactivePublications?.weeklyOnCallCandidates;
   const weeklySchoolCandidates = proactivePublications?.weeklySchoolCandidates;
+  const calendarReconnectCandidates = proactivePublications?.calendarReconnectCandidates;
   const weeklyReconnectCandidates = proactivePublications?.weeklyReconnectCandidates;
   const pulsePhoneOutcomes = proactivePublications?.pulsePhoneOutcomes ?? null;
   const morningStackCandidates = morningCandidates?.filter((row) => 'capacityHeld' in row) ?? null;
@@ -629,6 +630,22 @@ export default async function TasksPage({
                 {weeklyVehicleCandidates.produced} eligible ·{' '}
                 {weeklyVehicleCandidates.produced - weeklyVehicleCandidates.capacityHeld} saved ·{' '}
                 {weeklyVehicleCandidates.capacityHeld} held (shared weekly limit)
+              </p>
+            </section>
+          ) : null}
+          {showFirestoreActivity && calendarReconnectCandidates ? (
+            <section
+              aria-labelledby="calendar-reconnect-candidates"
+              className="mt-4 border-t border-edge pt-4"
+            >
+              <h3 id="calendar-reconnect-candidates" className="font-semibold text-strong">
+                Calendar reconnect notices
+              </h3>
+              <p className="mt-1 text-sm text-strong">
+                {calendarReconnectCandidates.produced} connections checked ·{' '}
+                {calendarReconnectCandidates.saved} saved · {calendarReconnectCandidates.duplicate}{' '}
+                held (duplicate notice) · {calendarReconnectCandidates.changed} held (connection
+                changed)
               </p>
             </section>
           ) : null}

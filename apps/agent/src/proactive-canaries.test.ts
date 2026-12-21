@@ -32,6 +32,7 @@ import {
   FirestoreScheduleRepository,
   firestoreSavedCostCardClaims,
   firestoreSavedPulseDeliveryClaims,
+  readFirestoreCalendarReconnectCandidates,
 } from '@assistant/firestore';
 import {
   ASSISTANT_HEALTH_MONITOR_SCHEDULE,
@@ -242,7 +243,7 @@ async function firestore(): Promise<Fixture> {
         channelMessageId: row.get('channelMessageId') ?? null,
       }));
     },
-    async verifyCalendarReconnectDelivery({ id, taskId, channelMessageId }) {
+    async verifyCalendarReconnectDelivery(this: Fixture, { id, taskId, channelMessageId }) {
       const messageRef = store.doc('messages', id);
       const message = await messageRef.get();
       const createdAt = (message.get('createdAt') as { toDate(): Date }).toDate();
@@ -265,6 +266,24 @@ async function firestore(): Promise<Fixture> {
           hasSavedNotice: true,
         },
       ]);
+      const decisions = async (at = asOf) =>
+        readFirestoreCalendarReconnectCandidates(store, owner, at, await read(owner, at));
+      const published = { produced: 1, saved: 1, duplicate: 0, changed: 0 };
+      expect(message.get('calendarReconnectFence')).toBeUndefined();
+      expect(await decisions(createdAt)).toBeNull();
+      expect(await decisions()).toEqual(published);
+      expect(await decisions(new Date(+createdAt + day))).toEqual(published);
+      // The second scheduled check is a duplicate. Once the original ages out,
+      // no new saved notice can be claimed during the second window.
+      expect(await decisions(new Date(+createdAt + day + 1))).toEqual({
+        produced: 1,
+        saved: 0,
+        duplicate: 1,
+        changed: 0,
+      });
+      expect(
+        await readFirestoreCalendarReconnectCandidates(store, randomUUID(), asOf, []),
+      ).toBeNull();
       const costCards = () => firestoreSavedCostCardClaims(store)(owner, asOf);
       expect((await costCards()).calendarReconnect).toEqual(claims);
       const costs = proactivePublishingCostsView(claims, []);
@@ -295,6 +314,7 @@ async function firestore(): Promise<Fixture> {
       expect(await readKind(asOf)).toEqual(delivery);
       expect((await costCards()).calendarReconnect).toEqual(claims);
       await messageRef.update({ hiddenAt: createdAt });
+      expect(await decisions()).toBeNull();
       expect((await costCards()).calendarReconnect).toEqual([]);
       expect(await readKind(asOf)).toBeUndefined();
       await messageRef.set(data);
@@ -335,6 +355,7 @@ async function firestore(): Promise<Fixture> {
         { parentTaskId: randomUUID() },
       ]) {
         await taskRef.update(replacement);
+        expect(await decisions()).toBeNull();
         expect(await readKind(asOf)).toBeUndefined();
         await taskRef.set(originalTask);
       }
@@ -345,6 +366,81 @@ async function firestore(): Promise<Fixture> {
       await taskRef.set(originalTask);
       expect(await readKind(asOf)).toEqual(delivery);
       await store.doc('messages', copyId).delete();
+
+      for (const field of ['taskId', 'generation', 'outcome', 'key']) {
+        await taskRef.update({ [`calendarReconnectActivity.${field}`]: randomUUID() });
+        expect(await decisions()).toBeNull();
+        await taskRef.set(originalTask);
+      }
+      // Replaying an acknowledged write must not replace the original saved decision.
+      const leaseToken = randomUUID();
+      const append = (key: string, lease = leaseToken, check = taskId) =>
+        this.persistence.messages.append({
+          taskId: check,
+          conversationId: data.conversationId,
+          channelMessageId: key,
+          role: 'assistant',
+          origin: 'assistant',
+          text: data.text,
+          parts: data.parts,
+          calendarReconnectFence: { agentId: owner, leaseToken: lease },
+        });
+      await taskRef.update({
+        status: 'running',
+        leaseToken,
+        lockedUntil: new Date(Date.now() + 60_000),
+      });
+      await expect(append(channelMessageId, randomUUID())).rejects.toThrow(
+        'Invalid scheduled Calendar check',
+      );
+      expect(await append(channelMessageId)).toBeUndefined();
+      expect((await taskRef.get()).get('calendarReconnectActivity')).toEqual(
+        originalTask.calendarReconnectActivity,
+      );
+      await taskRef.set(originalTask);
+      // A different connection replaced the one checked immediately before publication.
+      const staleKey = `calendar-reconnect:${owner}:${randomUUID()}`;
+      const staleTask = randomUUID();
+      const staleRef = store.doc('tasks', staleTask);
+      const occurrence = `schedule:${originalTask.trigger.payload.scheduleId}:${new Date().toISOString()}`;
+      await staleRef.set({
+        ...originalTask,
+        id: staleTask,
+        status: 'running',
+        leaseToken,
+        lockedUntil: new Date(Date.now() + 60_000),
+        calendarReconnectActivity: null,
+        externalEventId: occurrence,
+        trigger: {
+          ...originalTask.trigger,
+          externalEventId: occurrence,
+          payload: { ...originalTask.trigger.payload, occurrenceId: occurrence },
+        },
+      });
+      expect(await append(staleKey, leaseToken, staleTask)).toBeUndefined();
+      await staleRef.update({ status: 'done' });
+      expect((await store.doc('messageChannelIds', staleKey).get()).exists).toBe(false);
+      expect(await this.notifications()).toHaveLength(1);
+      const raceAt = new Date(Date.now() + 1);
+      expect(await decisions(raceAt)).toEqual({ produced: 2, saved: 1, duplicate: 0, changed: 1 });
+      await staleRef.delete();
+      expect(await decisions(raceAt)).toEqual(published);
+
+      // A full page plus one cannot masquerade as a complete set of decisions.
+      const overflow = store.db.batch();
+      const clearOverflow = store.db.batch();
+      for (let i = 0; i < 500; i++) {
+        const other = store.doc('tasks', randomUUID());
+        overflow.set(other, {
+          agentId: 'another-owner',
+          calendarReconnectActivity: { recordedAt: createdAt },
+        });
+        clearOverflow.delete(other);
+      }
+      await overflow.commit();
+      expect(await decisions()).toBeNull();
+      await clearOverflow.commit();
+      expect(await decisions()).toEqual(published);
 
       // Copies reuse the pointer. Distinct connections must stay within the read budget.
       const copies = Array.from({ length: 167 }, () => randomUUID());

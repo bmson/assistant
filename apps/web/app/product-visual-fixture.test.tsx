@@ -1490,6 +1490,7 @@ it('shows verified grouped closure and weekly capacity holds in Activity', async
       'school-day-change': { produced: 5, capacityHeld: 2 },
       'break-coverage': null,
     },
+    calendarReconnectCandidates: { produced: 4, saved: 1, duplicate: 2, changed: 1 },
     weeklyReconnectCandidates: {
       produced: 4,
       saved: 3,
@@ -1532,6 +1533,9 @@ it('shows verified grouped closure and weekly capacity holds in Activity', async
   expect(html.replace(/<!-- -->/g, '')).toContain(
     '8 eligible · 5 saved · 3 held (shared weekly limit)',
   );
+  expect(html.replaceAll('<!-- -->', '')).toContain(
+    '4 connections checked · 1 saved · 2 held (duplicate notice) · 1 held (connection changed)',
+  );
   expect(html).toContain('Weekly Reconnect candidates');
   expect(html).toContain('Explicit feedback · 2 rated · 1 useful · 1 dismissed this week');
   expect(html).toContain('$0.00 in model costs for creating this saved batch.');
@@ -1559,6 +1563,7 @@ const unavailablePublications = {
   weeklyOnCallCandidates: null,
   weeklyVehicleCandidates: null,
   weeklySchoolCandidates: null,
+  calendarReconnectCandidates: null,
   weeklyReconnectCandidates: null,
   commitmentClosureCandidates: null,
   catchUpCandidates: null,
@@ -1607,6 +1612,7 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
   expect(html).not.toContain('Weekly on-call shifts');
   expect(html).not.toContain('Weekly vehicle maintenance');
   expect(html).not.toContain('Weekly Review school candidates');
+  expect(html).not.toContain('calendar-reconnect-candidates');
   expect(html).not.toContain('Weekly Reconnect candidates');
   expect(html).toContain('Pulse delivery counts are unavailable.');
   expect(html).not.toContain('Morning Briefing suggestion feedback');

@@ -1,5 +1,4 @@
 import {
-  ASSISTANT_HEALTH_MONITOR_SCHEDULE,
   type CommitmentClosureCostPublication,
   commitmentClosedKind,
   curiosityMessageId,
@@ -35,6 +34,7 @@ import {
   vehicleServiceKind,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
+import { isHealthOccurrence } from './calendar-reconnect-activity.js';
 import { distinctDueCommitmentClaims } from './ordinary-morning-commitments.js';
 import { privacyErasureGeneration } from './privacy-erasure.js';
 import {
@@ -200,40 +200,6 @@ type ReconnectCandidate = {
   channelMessageId: string;
   taskId: string;
 };
-
-function isHealthOccurrence(task: Records['tasks'], agentId: string, taskId: string) {
-  const trigger = task.trigger as {
-    source?: unknown;
-    externalEventId?: unknown;
-    agentId?: unknown;
-    payload?: Record<string, unknown>;
-  } | null;
-  const payload = trigger?.payload;
-  const occurrence = task.externalEventId;
-  const { name, taskTemplate } = ASSISTANT_HEALTH_MONITOR_SCHEDULE;
-  if (
-    task.id !== taskId ||
-    task.agentId !== agentId ||
-    task.type !== 'scheduled' ||
-    task.trust !== 'assistant' ||
-    task.parentTaskId ||
-    task.conversationId ||
-    trigger?.source !== 'schedule' ||
-    trigger.agentId !== agentId ||
-    payload?.schedule !== name ||
-    payload.job !== taskTemplate.job ||
-    typeof payload.scheduleId !== 'string' ||
-    !payload.scheduleId ||
-    payload.scheduleId.length > 128 ||
-    typeof occurrence !== 'string' ||
-    trigger.externalEventId !== occurrence ||
-    payload.occurrenceId !== occurrence
-  )
-    return false;
-  const prefix = `schedule:${payload.scheduleId}:`;
-  const due = new Date(occurrence.slice(prefix.length));
-  return Number.isFinite(+due) && occurrence === prefix + due.toISOString();
-}
 
 // The health job uses an idempotent Notifications append, without a Pulse moment.
 // Resolve each channel pointer once, even if the bounded scan also found copies.

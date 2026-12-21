@@ -36,6 +36,7 @@ import {
   firestorePulsePhoneHoldClaims,
   firestoreSavedPulseDeliveryClaims,
   firestoreScheduledSuggestionDismissals,
+  readFirestoreCalendarReconnectCandidates,
   readFirestoreEveningActivity,
   readFirestoreLeaveTripActivity,
   readFirestoreMonthlyRenewalActivity,
@@ -273,6 +274,12 @@ export async function getActivityProactivePublications(asOf: Date) {
       evidence.status === 'fulfilled' ? evidence.value.weeklyVehicleCandidates : null;
     const weeklySchoolCandidates =
       evidence.status === 'fulfilled' ? evidence.value.weeklySchoolCandidates : null;
+    const calendarReconnectCandidates =
+      claims.status === 'fulfilled'
+        ? await readFirestoreCalendarReconnectCandidates(store, id, asOf, claims.value).catch(
+            () => null,
+          )
+        : null;
     const weeklyReconnectCandidates = reconnect.status === 'fulfilled' ? reconnect.value : null;
     const commitmentClosureCandidates =
       evidence.status === 'fulfilled' ? evidence.value.commitmentClosureCandidates : null;
@@ -294,6 +301,7 @@ export async function getActivityProactivePublications(asOf: Date) {
         weeklyOnCallCandidates,
         weeklyVehicleCandidates,
         weeklySchoolCandidates,
+        calendarReconnectCandidates,
         weeklyReconnectCandidates,
         commitmentClosureCandidates,
         catchUpCandidates,
@@ -329,6 +337,7 @@ export async function getActivityProactivePublications(asOf: Date) {
       weeklyOnCallCandidates,
       weeklyVehicleCandidates,
       weeklySchoolCandidates,
+      calendarReconnectCandidates,
       weeklyReconnectCandidates,
       commitmentClosureCandidates,
       catchUpCandidates,
@@ -350,6 +359,7 @@ export async function getActivityProactivePublications(asOf: Date) {
       weeklyOnCallCandidates: null,
       weeklyVehicleCandidates: null,
       weeklySchoolCandidates: null,
+      calendarReconnectCandidates: null,
       weeklyReconnectCandidates: null,
       commitmentClosureCandidates: null,
       catchUpCandidates: null,

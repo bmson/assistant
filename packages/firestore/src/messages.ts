@@ -16,6 +16,7 @@ import {
   type SavedNoticeLookup,
   WeeklyCarePlanChanged,
 } from '@assistant/persistence';
+import { recordCalendarReconnectDecision } from './calendar-reconnect-activity.js';
 import { generatedMailCardSourceIsCurrent } from './generated-mail-card-dismissals.js';
 import { firestoreConfirmedCareCurrent } from './household-calendar-consent.js';
 import {
@@ -32,6 +33,7 @@ export function messageRecord(
   now: Date,
 ): Records['messages'] {
   const {
+    calendarReconnectFence: _calendarReconnectFence,
     notificationOutboxFence: _notificationOutboxFence,
     applicationConfirmationNoticeFence: _applicationConfirmationNoticeFence,
     weeklyCareFences: _weeklyCareFences,
@@ -164,6 +166,15 @@ export class FirestoreMessageRepository implements MessageRepository {
         if (existing.data()?.conversationId !== input.conversationId) {
           throw new Error('Channel message ID belongs to another conversation');
         }
+        if (input.calendarReconnectFence)
+          await recordCalendarReconnectDecision(
+            tx,
+            this.store,
+            input,
+            parent,
+            true,
+            this.store.now(),
+          );
         return undefined;
       }
       if (
@@ -344,6 +355,11 @@ export class FirestoreMessageRepository implements MessageRepository {
         )
           throw new EmailObserverEffectFenceRejectedError();
       }
+      if (
+        input.calendarReconnectFence &&
+        !(await recordCalendarReconnectDecision(tx, this.store, input, parent, false, now))
+      )
+        return undefined;
       tx.create(this.store.doc('messages', id), encodeRecord(row));
       if (dedupe) tx.create(dedupe, { messageId: id, conversationId: input.conversationId });
       tx.update(conversation, { updatedAt: now });
