@@ -233,6 +233,7 @@ export function firestoreBriefingPublicationEvidence(
         const weeklyCounts = new Map<string, WeeklyCandidateCounts | null>();
         const weekdayRenewalCounts = new Map<string, WeeklyCandidateCounts | null>();
         const vehicleCounts = new Map<string, WeeklyCandidateCounts | null>();
+        const conflictCounts = new Map<string, WeeklyCandidateCounts | null>();
         const onCallCounts = new Map<string, WeeklyCandidateCounts | null>();
         const schoolCounts: Record<
           WeeklySchoolCapacityKind,
@@ -273,8 +274,10 @@ export function firestoreBriefingPublicationEvidence(
                   typeof part.data.id === 'string' &&
                   part.data.id.startsWith(`weekly-review-v1:${agentId}:`),
               )
-            )
+            ) {
               vehicleCounts.set(message.id, null);
+              conflictCounts.set(message.id, null);
+            }
             if (!taskDoc?.exists) return null;
             const task = decodeRecord<Records['tasks']>(taskDoc.data());
             if (task.id !== message.taskId || task.agentId !== agentId) return null;
@@ -388,6 +391,34 @@ export function firestoreBriefingPublicationEvidence(
                     ? { produced: 1, capacityHeld: 0 }
                     : null,
                 );
+              }
+              // The saved decision proves the exact selection even if every
+              // conflict lost its slot. Never use the rendered wording as evidence.
+              const conflicts = weekly.conflictCandidates;
+              if (
+                weekly.kind === 'weekly-review' &&
+                task.status === 'done' &&
+                !task.parentTaskId &&
+                !task.conversationId &&
+                !task.archivedAt &&
+                !chat.get('archivedAt') &&
+                conflicts?.messageId === message.id &&
+                (await privacyAllowsRead()) &&
+                (await matchesSavedWeeklyDecision(
+                  tx,
+                  store,
+                  agentId,
+                  message,
+                  weekly.publicationKey,
+                  conflicts,
+                ).catch(() => false))
+              ) {
+                logisticsKeys.push(...conflicts.keys);
+                if (includeActivityEvidence)
+                  conflictCounts.set(message.id, {
+                    produced: conflicts.produced,
+                    capacityHeld: conflicts.capacityHeld,
+                  });
               }
               const duty = weekly.onCallCandidates;
               const school = weekly.schoolCandidates;
@@ -668,6 +699,10 @@ export function firestoreBriefingPublicationEvidence(
           weeklyBirthdayShippingCandidates: sumWeeklyCandidates(shippingCounts),
           weeklyHolidayShippingCandidates:
             holidayCounts.size === 1 ? sumWeeklyCandidates(holidayCounts) : null,
+          weeklyConflictCandidates:
+            activityAllowed && conflictCounts.size === 1
+              ? sumWeeklyCandidates(conflictCounts)
+              : null,
           weeklyOnCallCandidates: sumWeeklyCandidates(onCallCounts),
           weeklyVehicleCandidates:
             activityAllowed && vehicleCounts.size === 1 ? sumWeeklyCandidates(vehicleCounts) : null,

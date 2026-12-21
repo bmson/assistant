@@ -207,7 +207,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar](g4-household-consent.md) and [Mail](g4-household-mail.md) consent |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | Weekly audit and ranked miss stages. Authorized operating week remains open  |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Calendar reconnect feedback, publication cost and renewal holds.       |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Weekly calendar conflict deliveries, shared cost and capacity holds.   |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
 
 The A11 and B9 mail health reports count arrivals and extractions through the observation time. An eligible message older than six hours still counts as pending if its extraction finished later. A recent completion of an older arrival counts toward the 24-hour extraction total. Only eligible arrivals in that window can establish processing for the new mail. A completion at arrival time counts. A completion dated before a recent eligible arrival makes the 24-hour processing status unavailable. Noticing warns when processing evidence is unavailable and Google is enabled.
@@ -419,6 +419,8 @@ E8 keeps restored reply-unavailable detail private on the lock screen and expand
 H2 counts a failed shipment notice only when each recorded admission has a matching rollback in the same briefing task and local delivery window. Missing, contradictory or out-of-order evidence stays unresolved. A verified saved retry still establishes delivery.
 
 H2 counts a repeated renewal audit observation once. Equally recent conflicting revisions, orphan rollbacks and receipts from other attempts stay unresolved.
+
+Firestore Activity counts each distinct, eligible calendar overlap in the Weekly Review before the shared weekly limit. It checks the saved review decision and the original receipt for each selected conflict, including its position and displayed details. A full week of higher-priority items can leave every conflict held. Missing or conflicting evidence leaves the count unavailable. Costs links each saved conflict to the same review job. The briefing itself stays unchanged.
 
 H3 includes Weekly Review school changes and care gaps with saved, visible rows and source-bound delivery receipts. Hidden rows and copies cannot increase Activity counts.
 

@@ -182,6 +182,7 @@ export default async function TasksPage({
   const weeklyHolidayShippingCandidates = proactivePublications?.weeklyHolidayShippingCandidates;
   const weeklyVehicleCandidates = proactivePublications?.weeklyVehicleCandidates;
   const weeklyOnCallCandidates = proactivePublications?.weeklyOnCallCandidates;
+  const weeklyConflictCandidates = proactivePublications?.weeklyConflictCandidates;
   const weeklySchoolCandidates = proactivePublications?.weeklySchoolCandidates;
   const calendarReconnectCandidates = proactivePublications?.calendarReconnectCandidates;
   const weeklyReconnectCandidates = proactivePublications?.weeklyReconnectCandidates;
@@ -614,6 +615,27 @@ export default async function TasksPage({
               ) : (
                 <p className="mt-1 text-sm text-muted">
                   No verified on-call shift counts in the last 24 hours.
+                </p>
+              )}
+            </section>
+          ) : null}
+          {showFirestoreActivity ? (
+            <section
+              aria-labelledby="weekly-conflict-candidates"
+              className="mt-4 border-t border-edge pt-4"
+            >
+              <h3 id="weekly-conflict-candidates" className="font-semibold text-strong">
+                Weekly calendar conflicts
+              </h3>
+              {weeklyConflictCandidates ? (
+                <p className="mt-1 text-sm text-strong">
+                  {weeklyConflictCandidates.produced} eligible ·{' '}
+                  {weeklyConflictCandidates.produced - weeklyConflictCandidates.capacityHeld} saved
+                  · {weeklyConflictCandidates.capacityHeld} held (shared weekly limit)
+                </p>
+              ) : (
+                <p className="mt-1 text-sm text-muted">
+                  No verified weekly calendar conflict counts in the last 24 hours.
                 </p>
               )}
             </section>

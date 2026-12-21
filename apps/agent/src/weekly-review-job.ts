@@ -65,6 +65,7 @@ import {
   WEEKLY_REVIEW_SCHEDULE,
   weeklyBirthdayShippingReceipt,
   weeklyBirthdayShippingSectionLimit,
+  weeklyConflictReceipt,
   weeklyLogisticsRows,
   weeklyRenewalGrantKey,
   weeklyRenewalReceiptName,
@@ -145,6 +146,7 @@ type Finding = {
   coveredClosure?: true;
   rotaBound?: true;
   onCall?: true;
+  calendarConflict?: true;
   timeSensitiveCare?: true;
   careDeadline?: { kind: 'break-coverage' | 'school-day-change'; at: string };
 };
@@ -426,6 +428,7 @@ async function runWeeklyReview(
       (event) => event?.summary?.replace(/\s+/g, ' ').trim().slice(0, 100) || 'Untitled event',
     );
     calendarFindings.push({
+      calendarConflict: true,
       key: findingKey(['overlap', identities.sort(), conflict.overlapStart, conflict.overlapEnd]),
       title: titles.join(' overlaps '),
       detail: `${stamp(conflict.overlapStart)} – ${stamp(conflict.overlapEnd)}. Review both commitments.`,
@@ -787,6 +790,9 @@ async function runWeeklyReview(
             ];
           })
         : [];
+    // Count the same authorized, distinct findings that compete for a slot.
+    // A title containing “overlaps” does not establish the source of a row.
+    const conflictProduced = items.filter((row) => row.calendarConflict).length;
     const onCallProduced = items.filter(({ onCall }) => onCall).length;
     const eligibleSchool = fullReview && store ? schoolCandidatesFor(items) : [];
     const schoolProduced = (['school-day-change', schoolBreakCoverageKind] as const).map(
@@ -913,6 +919,7 @@ async function runWeeklyReview(
           ]
         : [],
     );
+    const conflictIndices = items.flatMap((row, index) => (row.calendarConflict ? [index] : []));
     const logistics =
       fullReview && store
         ? weeklyLogisticsRows(parts, task.id).filter(
@@ -923,6 +930,8 @@ async function runWeeklyReview(
       birthdays,
       birthdayShippingCandidatesProduced: eligibleShipping.length,
       onCallProduced,
+      conflictProduced,
+      conflictIndices,
       schoolCapacity,
       logistics,
       // The rota alone cannot authorize feedback about additional care details.
@@ -939,6 +948,15 @@ async function runWeeklyReview(
       vehicleCapacity: Math.max(0, weeklyReviewItemLimit - items.length - currentRenewals.length),
       decision: {
         week: scope,
+        ...(store &&
+          conflictProduced && {
+            conflictCounts: weeklyConflictReceipt(
+              task.id,
+              conflictProduced,
+              conflictIndices,
+              items,
+            ),
+          }),
         messageId:
           items.length || birthdays.length || currentRenewals.length || holidayItem
             ? randomUUID()
@@ -1253,6 +1271,13 @@ async function runWeeklyReview(
                                 produced: draft.birthdayShippingCandidatesProduced,
                               }
                             : undefined,
+                        conflictCandidates: draft.conflictProduced
+                          ? {
+                              messageId: next.messageId,
+                              produced: draft.conflictProduced,
+                              indices: draft.conflictIndices,
+                            }
+                          : undefined,
                         onCallCandidates:
                           fullReview && draft.onCallProduced > 0
                             ? {

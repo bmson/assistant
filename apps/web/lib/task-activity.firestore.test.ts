@@ -302,6 +302,7 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
         ...baseline,
         publications: [publication],
         weeklyVehicleCandidates: counts,
+        weeklyConflictCandidates: { produced: 3, capacityHeld: 3 },
       }),
     );
     const raw = vi
@@ -333,6 +334,7 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
         recordOnly: 0,
       });
       expect(atLimit.weeklyVehicleCandidates).toEqual(counts);
+      expect(atLimit.weeklyConflictCandidates).toEqual({ produced: 3, capacityHeld: 3 });
       // Activity also counts the review itself. Costs uses only its child in the card cohort.
       const extraParent = await activity.getActivityProactivePublications(asOf);
       expect(extraParent.deliveries).toBeNull();
@@ -343,6 +345,7 @@ describe.skipIf(!emulator)('web task Activity in Firestore mode with PostgreSQL 
         expect(result.deliveries, reason).toBeNull();
         expect(result.publishingCosts, reason).toBeNull();
         expect(result.weeklyVehicleCandidates, reason).toEqual(counts);
+        expect(result.weeklyConflictCandidates, reason).toEqual({ produced: 3, capacityHeld: 3 });
       }
       const { readFirestoreProactivePublicationEvidence: read } = await import(
         './proactive-publication-evidence.js'

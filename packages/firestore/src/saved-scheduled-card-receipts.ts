@@ -102,11 +102,32 @@ export async function savedEveningWeatherKeys(
   });
 }
 
-function matchesWeeklyDecision(value: unknown, week: string, messageId: string): boolean {
+type WeeklyConflictCounts = { produced: number; section: string; keys: readonly string[] };
+
+function matchesWeeklyDecision(
+  value: unknown,
+  week: string,
+  messageId: string,
+  conflicts?: WeeklyConflictCounts,
+): boolean {
   if (typeof value !== 'string') return false;
   try {
-    const decision = JSON.parse(value) as { week?: unknown; messageId?: unknown } | null;
-    return decision?.week === week && decision.messageId === messageId;
+    const decision = JSON.parse(value) as {
+      week?: unknown;
+      messageId?: unknown;
+      conflictCounts?: { produced?: unknown; section?: unknown; keys?: unknown };
+    } | null;
+    const keys = decision?.conflictCounts?.keys;
+    return (
+      decision?.week === week &&
+      decision.messageId === messageId &&
+      (!conflicts ||
+        (decision.conflictCounts?.produced === conflicts.produced &&
+          decision.conflictCounts.section === conflicts.section &&
+          Array.isArray(keys) &&
+          keys.length === conflicts.keys.length &&
+          conflicts.keys.every((key, index) => keys[index] === key)))
+    );
   } catch {
     return false;
   }
@@ -118,6 +139,7 @@ export async function matchesSavedWeeklyDecision(
   agentId: string,
   message: Records['messages'],
   publicationKey: string,
+  conflicts?: WeeklyConflictCounts,
 ) {
   const name = `weekly-review-v1:${agentId}`;
   const cursor = await tx.get(store.doc('maintenanceCursors', name));
@@ -126,7 +148,7 @@ export async function matchesSavedWeeklyDecision(
     decision?.name === name &&
     decision.updatedAt instanceof Date &&
     +decision.updatedAt === +message.createdAt &&
-    matchesWeeklyDecision(decision.cursor, publicationKey.slice(-10), message.id)
+    matchesWeeklyDecision(decision.cursor, publicationKey.slice(-10), message.id, conflicts)
   );
 }
 

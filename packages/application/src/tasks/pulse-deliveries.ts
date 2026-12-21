@@ -71,6 +71,7 @@ const labels = {
   'weekly-birthday-shipping': 'Birthday shipping leads',
   'weekly-holiday-shipping': 'Holiday shipping leads',
   'weekly-on-call': 'On-call duty',
+  'weekly-calendar-conflict': 'Weekly calendar conflicts',
   'weekly-renewal-lead': 'Three-day renewal briefings',
   'weekly-renewal-reminder': 'Three-day renewal reminders',
   'vehicle-service': 'Vehicle maintenance',
