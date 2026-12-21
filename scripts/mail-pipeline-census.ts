@@ -5,7 +5,13 @@ import {
   decodeRecord,
   type InstallationStore,
 } from '@assistant/firestore';
-import { PENDING_MAIL_ADMISSION_STAGES } from '@assistant/persistence';
+import {
+  CONFIRMED_MAIL_SCORE_OUTCOMES,
+  eligibleEmailExtraction,
+  emailIngestReadable,
+  ownerLocalDay,
+  PENDING_MAIL_ADMISSION_STAGES,
+} from '@assistant/persistence';
 import { FieldPath, type QueryDocumentSnapshot } from '@google-cloud/firestore';
 import { asc, eq } from 'drizzle-orm';
 
@@ -25,6 +31,10 @@ const FIELDS = [
   'scoreStatus',
   'createdAt',
   'extractedAt',
+  'mailbox',
+  'scoreOutcome',
+  'importance',
+  'category',
 ] as const;
 type CensusInput = Partial<Record<(typeof FIELDS)[number], unknown>>;
 type ScanOptions = { owner: string; limit: number; asOf: Date };
@@ -50,7 +60,105 @@ function ageBucket(value: unknown, asOf: Date): string {
   return '7dOrMore';
 }
 
-function accumulator(driver: 'postgres' | 'firestore', asOf: Date, limit: number) {
+// The owner's own Gmail can also use the forwarded pipeline. Only the
+// assistant address identifies forwarded arrivals at the assistant inbox.
+function forwardedSnapshot(asOf: Date, email: unknown, zone: unknown) {
+  const mailbox = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  if (!mailbox || typeof zone !== 'string' || !zone.trim()) return null;
+  let today: string;
+  try {
+    today = ownerLocalDay(zone, asOf);
+  } catch {
+    return null;
+  }
+  // Walk civil dates, not 24-hour intervals across DST boundaries.
+  const dates = Array.from({ length: 7 }, (_, offset) => {
+    const day = new Date(`${today}T00:00:00Z`);
+    day.setUTCDate(day.getUTCDate() - offset);
+    return day.toISOString().slice(0, 10);
+  });
+  const days = new Map(
+    dates.map((day) => [
+      day,
+      {
+        day,
+        received: 0,
+        readable: 0,
+        confirmedScores: 0,
+        unknownEligibility: 0,
+        eligible: 0,
+        extracted: 0,
+        pending: 0,
+        invalidExtraction: 0,
+      },
+    ]),
+  );
+  let unclassified = 0;
+  return {
+    visit(row: CensusInput) {
+      if (row.ingestMode === 'direct') return;
+      const address = typeof row.mailbox === 'string' ? row.mailbox.trim().toLowerCase() : '';
+      if (address && address !== mailbox) return;
+      const arrival = row.createdAt;
+      if (!(arrival instanceof Date) || !Number.isFinite(+arrival)) {
+        unclassified++;
+        return;
+      }
+      if (arrival > asOf) return;
+      const counts = days.get(ownerLocalDay(zone, arrival));
+      if (!counts) return;
+      if (!address || row.ingestMode !== 'forwarded') {
+        unclassified++;
+        return;
+      }
+      counts.received++;
+      if (row.pipelineStage != null && typeof row.pipelineStage !== 'string') return;
+      if (
+        !emailIngestReadable({
+          ingestMode: 'forwarded',
+          pipelineStage: row.pipelineStage ?? undefined,
+        })
+      )
+        return;
+      counts.readable++;
+      if (
+        row.scoreStatus === 'prepared' &&
+        CONFIRMED_MAIL_SCORE_OUTCOMES.some((value) => value === row.scoreOutcome)
+      )
+        counts.confirmedScores++;
+      const { category, importance, extractedAt } = row;
+      if (
+        typeof category !== 'string' ||
+        !category.trim() ||
+        typeof importance !== 'number' ||
+        !Number.isInteger(importance) ||
+        importance < 1 ||
+        importance > 5
+      ) {
+        counts.unknownEligibility++;
+        return;
+      }
+      if (!eligibleEmailExtraction({ category, importance })) return;
+      counts.eligible++;
+      if (extractedAt === null || (extractedAt instanceof Date && extractedAt > asOf))
+        counts.pending++;
+      else if (extractedAt instanceof Date && extractedAt >= arrival) counts.extracted++;
+      else counts.invalidExtraction++;
+    },
+    result() {
+      return { unclassified, days: Array.from(days.values()) };
+    },
+  };
+}
+
+function accumulator(
+  driver: 'postgres' | 'firestore',
+  asOf: Date,
+  limit: number,
+  email: unknown,
+  zone: unknown,
+) {
+  const forwarded = forwardedSnapshot(asOf, email, zone);
   const dimensions = {
     pipelineStage: tally(DIMENSIONS.pipelineStage),
     ingestMode: tally(DIMENSIONS.ingestMode),
@@ -68,6 +176,7 @@ function accumulator(driver: 'postgres' | 'firestore', asOf: Date, limit: number
         return;
       }
       scannedRows += 1;
+      forwarded?.visit(row);
       for (const key of Object.keys(DIMENSIONS) as Array<keyof typeof DIMENSIONS>) {
         const value = row[key];
         const known: readonly unknown[] = DIMENSIONS[key];
@@ -100,6 +209,7 @@ function accumulator(driver: 'postgres' | 'firestore', asOf: Date, limit: number
         },
         missingFieldsSupported: driver === 'firestore',
         dimensions,
+        forwardedArrivals: truncated ? null : (forwarded?.result() ?? null),
       };
     },
   };
@@ -124,7 +234,7 @@ export async function readPostgresMailCensus(db: Db, options: ScanOptions) {
   return db.transaction(
     async (tx) => {
       const [owner] = await tx
-        .select({ found: agents.id })
+        .select({ email: agents.email, timezone: agents.timezone })
         .from(agents)
         .where(eq(agents.id, options.owner));
       if (!owner) throw new Error('The specified census owner was not found.');
@@ -136,12 +246,22 @@ export async function readPostgresMailCensus(db: Db, options: ScanOptions) {
           scoreStatus: emailIngest.scoreStatus,
           createdAt: emailIngest.createdAt,
           extractedAt: emailIngest.extractedAt,
+          mailbox: emailIngest.mailbox,
+          scoreOutcome: emailIngest.scoreOutcome,
+          category: emailIngest.category,
+          importance: emailIngest.importance,
         })
         .from(emailIngest)
         .where(eq(emailIngest.agentId, options.owner))
         .orderBy(asc(emailIngest.id))
         .limit(options.limit + 1);
-      const census = accumulator('postgres', options.asOf, options.limit);
+      const census = accumulator(
+        'postgres',
+        options.asOf,
+        options.limit,
+        owner.email,
+        owner.timezone,
+      );
       for (const row of rows) census.visit(row);
       return census.result();
     },
@@ -156,7 +276,13 @@ export async function readFirestoreMailCensus(store: InstallationStore, options:
       const owner = await tx.get(store.doc('agents', options.owner));
       if (!owner.exists || owner.get('id') !== options.owner)
         throw new Error('The specified census owner was not found.');
-      const census = accumulator('firestore', options.asOf, options.limit);
+      const census = accumulator(
+        'firestore',
+        options.asOf,
+        options.limit,
+        owner.get('email'),
+        owner.get('timezone'),
+      );
       const query = store
         .collection('emailIngest')
         .where('agentId', '==', options.owner)
