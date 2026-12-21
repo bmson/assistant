@@ -477,7 +477,17 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       expect(new URL(String(historyCall?.[0])).searchParams.get('labelId')).toBe('INBOX');
     });
 
-    it.each(['pending', 'snoozed', 'accepted', 'confirmed', 'follow-up', 'imported', 'ambiguous'])(
+    const ownerReplyScenarios = [
+      'pending',
+      'snoozed',
+      'accepted',
+      'confirmed',
+      'follow-up',
+      'imported',
+      'ambiguous',
+      'twice',
+    ];
+    it.each(ownerReplyScenarios)(
       'rechecks an owner reply and retires only its untouched prompt (%s)',
       async (state) => {
         const assistant = deps();
@@ -544,6 +554,26 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
                   now: new Date(),
                 }),
               ).toBe(true);
+            }
+            if (replied && state === 'twice') {
+              const second = {
+                ...reply,
+                id: 'sent-again',
+                internalDate: String(now - 15_000),
+                payload: {
+                  ...reply.payload,
+                  headers: reply.payload.headers.map((header) =>
+                    header.name === 'Message-ID'
+                      ? { ...header, value: '<second@mail.test>' }
+                      : header,
+                  ),
+                  body: {
+                    data: Buffer.from('The second option also works.').toString('base64url'),
+                  },
+                },
+              };
+              // Gmail order is not a source of authority.
+              return { id: 'thread', messages: [second, original, reply] };
             }
             return {
               id: 'thread',

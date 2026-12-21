@@ -70,6 +70,12 @@ describe('owner mailbox sync', () => {
     'draft',
     'quoted',
     'reply-to',
+    'duplicate-sent-id',
+    'second-automatic',
+    'second-draft',
+    'second-other-parent',
+    'second-unanswered',
+    'second-quoted',
     'account-switched',
     'revoked',
     'no-access',
@@ -152,6 +158,57 @@ describe('owner mailbox sync', () => {
             },
           },
         };
+        if (scenario.startsWith('second-') || scenario === 'duplicate-sent-id') {
+          const next = {
+            ...reply,
+            id: 'm3',
+            internalDate: '3000',
+            labelIds: scenario === 'second-draft' ? ['DRAFT'] : ['SENT'],
+            payload: {
+              ...reply.payload,
+              headers: [
+                { name: 'From', value: OWNER },
+                { name: 'To', value: sender },
+                {
+                  name: 'Message-ID',
+                  value:
+                    scenario === 'duplicate-sent-id'
+                      ? '<two@example.test>'
+                      : '<three@example.test>',
+                },
+                {
+                  name: 'In-Reply-To',
+                  value:
+                    scenario === 'second-other-parent'
+                      ? '<other@example.test>'
+                      : binding.originalMessageId,
+                },
+                ...(scenario === 'second-automatic'
+                  ? [{ name: 'Auto-Submitted', value: 'auto-replied' }]
+                  : []),
+              ],
+              body: {
+                data: Buffer.from(
+                  scenario === 'second-quoted' ? '> Previously sent reply' : 'Afternoon works too.',
+                ).toString('base64url'),
+              },
+            },
+          };
+          const incoming = {
+            ...source,
+            id: next.id,
+            internalDate: next.internalDate,
+            payload: {
+              headers: source.payload.headers.map((header) =>
+                header.name === 'Message-ID' ? { ...header, value: '<new@example.test>' } : header,
+              ),
+            },
+          };
+          return {
+            id: 'thread',
+            messages: [source, reply, scenario === 'second-unanswered' ? incoming : next],
+          };
+        }
         if (scenario === 'revoked') ownerDeps.googleClient.configured = () => false;
         return {
           id: 'thread',
