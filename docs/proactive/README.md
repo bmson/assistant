@@ -242,6 +242,8 @@ H3 includes saved catch-up cards with a Review target in Firestore Activity push
 
 H3 counts a saved Firestore watchdog alert, catch-up or monthly renewal digest only when any explicit message ID on the receipt matches the publication. A conflicting ID leaves the occurrence in Activity as record-only. Receipts without that field still use the original publication lookup.
 
+H3 records Calendar reconnect decisions at the Firestore Notifications write. Activity counts each expired connection once over 24 hours. A saved notice takes precedence over a repeat check. Separate holds explain duplicate notices and connections that changed before the write. The counts require a verified scheduled task and agreement with visible Chat receipts. Older health checks without decision records cannot establish a hold.
+
 H3 counts one visible Calendar reconnect notice per affected connection in the last 24 hours. Firestore verifies the original message in the owner’s Notifications chat, its channel pointer and the scheduled health check that saved it. Copies and hidden messages do not count. Activity and Costs count the same saved Chat notice. Its publishing cost stays unknown. If the Calendar notice read exceeds its limit, Costs flags that gap and keeps the other available groups. Local vehicle cards also support usefulness votes and dismissal.
 
 H3 separates prior receipts from changes in eligibility at publication. Each previously reported occurrence counts once across repeated checks of due commitments, shipments, bills, school deadlines, gift ideas, thank-yous, advance shipping, conflicts and Calendar changes.

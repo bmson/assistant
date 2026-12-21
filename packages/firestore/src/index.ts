@@ -11,6 +11,7 @@ export { firestoreBillNotice } from './bill-notice.js';
 export { FirestoreBriefingRepository } from './briefing.js';
 export { readFirestoreBriefingHealth, readFirestoreSavedBriefing } from './briefing-watchdog.js';
 export { FirestoreBudgetCapsRepository } from './budget-caps.js';
+export { readFirestoreCalendarReconnectCandidates } from './calendar-reconnect-activity.js';
 export { FirestoreCallSessionRepository } from './call-sessions.js';
 export { createFirestoreCardFormAdmissionRepository } from './card-form-admission.js';
 export { createFirestoreCardRefreshRepository } from './card-refresh.js';
