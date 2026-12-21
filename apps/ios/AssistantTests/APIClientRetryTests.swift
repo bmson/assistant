@@ -6377,15 +6377,23 @@ extension APIClientRetryTests {
         let model = try await notificationModel()
         let path = "/api/mobile/v1/chat/status"
         let taskID = "33333333-3333-4333-8333-333333333333"
+        let progressPoll = expectation(description: "First status request reached the progress fixture")
         StubURLProtocol.prime([], paths: [
             "/api/mobile/v1/chat": [.taskStream(body: Data("data: [DONE]\n\n".utf8), taskId: taskID)],
-            path: [.success(status: 200, body: try replyProgressFixture()),
-                   .held(status: 200, body: try replyFinalFixture(taskID: taskID))],
+            "\(path)?taskId=\(taskID)": [
+                .held(status: 200, body: try replyProgressFixture(), didHold: progressPoll),
+                .held(status: 200, body: try replyFinalFixture(taskID: taskID)),
+            ],
         ])
         defer { StubURLProtocol.retireHeldResponse(path: path, testCaseID: testCaseID) }
         model.send("Show fixture progress")
-        let sawProgress = try await waitForReplyPollFixture { !model.toolActivity.isEmpty }
-        XCTAssertTrue(sawProgress)
+        // Wait for admission and initial transport before testing progress propagation.
+        await fulfillment(of: [progressPoll], timeout: 10)
+        try requireReplyPollFixtureStage(StubURLProtocol.isHoldingResponse(path: path), "Missing first status poll")
+        XCTAssertTrue(model.toolActivity.isEmpty)
+        StubURLProtocol.releaseHeldResponse(path: path)
+        let sawProgress = try await waitForReplyPollFixture { model.toolActivity.first?.toolName == "fixture.read" }
+        try requireReplyPollFixtureStage(sawProgress, "The first poll must publish the fixture activity")
         // Anchor to accepted activity, not send/receipt startup. The previous
         // 1500ms gap cannot have a held follow inside this 1000ms window.
         let heldBeforeQuietGap = try await waitForReplyPollFixture(seconds: 1) {
