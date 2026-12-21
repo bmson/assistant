@@ -931,6 +931,172 @@ for (const driver of ['postgres', 'firestore'] as const) {
         });
       }, 60000);
 
+      it('binds weekly calendar conflict feedback to the selected row and current Calendar grant', async () => {
+        vi.stubEnv('OWNER_EMAIL', ownerEmail);
+        await withFixture(driver, '2026-11-21T20:00:00Z', async (f) => {
+          const store = f.store;
+          if (!store) throw new Error('Missing test store');
+          f.source.conflictPairs = 3;
+          await f.prepareSchedules();
+          const task = await f.admit(firstSunday);
+          expect(await f.execute(task.id)).toMatchObject({ outcome: 'done' });
+          const { messages, cursor } = await f.readback(task.id);
+          const [saved] = messages;
+          if (!saved) throw new Error('Missing Weekly Review');
+          const message = store.doc('messages', saved.id);
+          type Row = {
+            title: string;
+            detail: string;
+            weeklyConflictRatingId?: string;
+            weeklyOnCallRatingId?: string;
+            weeklySchoolRatingId?: string;
+          };
+          const parts = (await message.get()).get('parts') as {
+            type: string;
+            data?: { kind?: string; sections?: { title: string; items: Row[] }[] };
+          }[];
+          const logistics = (value: typeof parts) =>
+            value
+              .find((part) => part.type === 'data-card' && part.data?.kind === 'briefing')
+              ?.data?.sections?.find((section) => section.title === 'Week-ahead logistics')?.items;
+          const items = logistics(parts);
+          if (!items) throw new Error('Missing logistics rows');
+          const conflicts = items.filter(({ title }) => title.includes(' overlaps '));
+          const shift = items.find(({ title }) => title === 'Secondary on-call duty');
+          const school = items.find(({ title }) => title.includes('School closed'));
+          expect(conflicts).toHaveLength(3);
+          expect(conflicts.map((row) => row.weeklyConflictRatingId)).toEqual(
+            cursor.conflictCounts.keys,
+          );
+          for (const row of items) {
+            if (!conflicts.includes(row)) expect(row.weeklyConflictRatingId).toBeUndefined();
+          }
+          const [first, second] = conflicts;
+          if (
+            !first?.weeklyConflictRatingId ||
+            !second?.weeklyConflictRatingId ||
+            !shift?.weeklyOnCallRatingId ||
+            !school?.weeklySchoolRatingId
+          )
+            throw new Error('Missing mixed Weekly Review feedback markers');
+
+          const chat = new FirestoreApplicationChatPersistence(store, f.ownerId);
+          const rating = new FirestorePulseCardRatingRepository(store);
+          const target = {
+            conversationId: saved.conversationId,
+            messageId: saved.id,
+            cardId: first.weeklyConflictRatingId,
+          };
+          const sibling = { ...target, cardId: second.weeklyConflictRatingId };
+          const label = 'Weekly calendar conflicts';
+          const activity = async () => {
+            const rows = await pulseCardRatingsView(
+              firestorePulseCardRatings(store),
+              f.ownerId,
+              new Date(+f.clock() + 1),
+            );
+            if (!rows) throw new Error('Missing Activity feedback');
+            return rows;
+          };
+          const unrelated = (rows: Awaited<ReturnType<typeof activity>>) =>
+            rows.filter((row) => row.label !== label);
+          const before = unrelated(await activity());
+          const useful = {
+            verdict: 'useful',
+            operationId: randomUUID(),
+            expectedRevision: 0,
+          } as const;
+          const vote = await pulseCardRating(chat, rating, target, useful);
+          expect(vote).toMatchObject({ receipt: { verdict: 'useful', revision: 1 } });
+          expect(await pulseCardRating(chat, rating, target, useful)).toEqual(vote);
+          const operationId = randomUUID();
+          const dismissal = await dismissPulseCard(chat, rating, sibling, operationId);
+          expect(dismissal).toMatchObject({ operationId });
+          expect(await dismissPulseCard(chat, rating, sibling, operationId)).toEqual(dismissal);
+          const reopened = new FirestorePulseCardRatingRepository(store);
+          expect(await pulseCardRating(chat, reopened, target)).toEqual(vote);
+          expect(await pulseCardRating(chat, reopened, sibling)).toMatchObject({
+            receipt: { verdict: null, revision: 0 },
+            dismissal,
+          });
+          const expected = { label, eligible: 3, rated: 1, useful: 1, dismissed: 1 };
+          const after = await activity();
+          expect(after).toContainEqual(expected);
+          expect(unrelated(after)).toEqual(before);
+
+          const binding = store.doc('pulseCardRatings', saved.id);
+          const original = (await binding.get()).get('cards');
+          const expectUnavailable = async () => {
+            expect(await pulseCardRating(chat, rating, target)).toBeNull();
+            expect(
+              await pulseCardRating(chat, rating, target, {
+                verdict: 'not_useful',
+                expectedRevision: 1,
+                operationId: randomUUID(),
+              }),
+            ).toBeNull();
+            expect(await dismissPulseCard(chat, rating, target, randomUUID())).toBeNull();
+            // No other kind may inherit the useful vote from the altered row.
+            expect((await activity()).filter((row) => row.useful > 0)).toEqual([]);
+            expect((await binding.get()).get('cards')).toEqual(original);
+          };
+          for (const [source, patch] of [
+            [first, { detail: 'Different time' }],
+            [first, { weeklyOnCallRatingId: shift.weeklyOnCallRatingId }],
+            [first, { weeklySchoolRatingId: school.weeklySchoolRatingId }],
+            [second, { weeklyConflictRatingId: first.weeklyConflictRatingId }],
+          ] as const) {
+            const copy = structuredClone(parts);
+            const row = logistics(copy)?.[items.indexOf(source)];
+            if (!row) throw new Error('Missing saved conflict');
+            Object.assign(row, patch);
+            await message.update({ parts: copy });
+            try {
+              await expectUnavailable();
+            } finally {
+              await message.update({ parts });
+            }
+          }
+          const conversation = store.doc('conversations', saved.conversationId);
+          await conversation.update({ archivedAt: f.clock() });
+          try {
+            await expectUnavailable();
+          } finally {
+            await conversation.update({ archivedAt: null });
+          }
+          const copiedId = randomUUID();
+          const copiedMessage = store.doc('messages', copiedId);
+          const copiedBinding = store.doc('pulseCardRatings', copiedId);
+          const forwarded = structuredClone(parts).map((part) => {
+            if (part.type !== 'data-weekly-review-publication') return part;
+            const source = part.data as unknown as { conflictCandidates: { messageId: string } };
+            source.conflictCandidates.messageId = copiedId;
+            return part;
+          });
+          await copiedMessage.create({
+            ...(await message.get()).data(),
+            id: copiedId,
+            parts: forwarded,
+          });
+          await copiedBinding.create({ ...(await binding.get()).data(), messageId: copiedId });
+          try {
+            expect(
+              await pulseCardRating(chat, rating, { ...target, messageId: copiedId }),
+            ).toBeNull();
+            expect(await activity()).toContainEqual(expected);
+          } finally {
+            await copiedBinding.delete();
+            await copiedMessage.delete();
+          }
+          expect(await activity()).toContainEqual(expected);
+          await f.clearRota();
+          await expectUnavailable();
+          await f.reselectRota();
+          await expectUnavailable();
+          expect(f.pushCalls()).toBe(0);
+        });
+      }, 60000);
+
       it.each([
         { produced: 3, selected: 3, shifts: 1, care: 2 },
         { produced: 4, selected: 2, shifts: 0, care: 5 },

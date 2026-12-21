@@ -2762,6 +2762,83 @@ final class APIModelsTests: XCTestCase {
                        [nil, nil, nil, nil, nil])
     }
 
+    func testWeeklyConflictRatingsRequireOneExactLogisticsRow() throws {
+        let conflict = "weekly-calendar-conflict:" + String(repeating: "a", count: 64)
+        let school = "school-closure:" + String(repeating: "b", count: 64)
+        let onCall = "weekly-on-call:" + String(repeating: "c", count: 64)
+        let fields: [String: JSONValue] = [
+            "title": .string("Two commitments"), "detail": .string("Monday at 10 AM"),
+            "weeklyConflictRatingId": .string(conflict),
+        ]
+        let valid = JSONValue.object(fields)
+        let duty = JSONValue.object(["title": .string("Duty"), "detail": .string("Wednesday"),
+                                     "weeklyOnCallRatingId": .string(onCall)])
+        let closure = JSONValue.object(["title": .string("Break"), "weeklySchoolRatingId": .string(school)])
+        let legacy = JSONValue.object(["title": .string("One overlaps two"), "detail": .string("Monday")])
+        func section(_ rows: [JSONValue], title: String = "Week-ahead logistics", kind: String = "attention") -> JSONValue {
+            .object(["type": .string(kind), "title": .string(title), "items": .array(rows)])
+        }
+        func ids(_ sections: [JSONValue], overriding: [String: JSONValue] = [:]) throws -> [String] {
+            let data: [String: JSONValue] = [
+                "id": .string("weekly-review-v1:00000000-0000-4000-8000-000000000001:2026-12-21"),
+                "review": .string("weekly"), "sections": .array(sections), "lead": .string("Review")
+            ]
+            let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: data.merging(overriding) { _, new in new }))
+            return card.sections.flatMap { section -> [String] in
+                guard case let .list(_, _, items, _, _, _, _, _) = section else { return [] }
+                return items.compactMap(\.weeklyReviewRatingID)
+            }
+        }
+        XCTAssertEqual(try ids([section([duty, valid, legacy, closure])]), [onCall, conflict, school])
+        XCTAssertEqual(try ids([section([valid, duty, valid, closure])]), [onCall, school])
+        XCTAssertEqual(try ids([section([valid]), section([valid], title: "Elsewhere")]), [])
+        XCTAssertEqual(try ids([section([valid]), section([legacy])]), [])
+        XCTAssertEqual(try ids([section([valid], kind: "upcoming")]), [])
+        XCTAssertEqual(try ids([section([valid], title: "Other logistics")]), [])
+        XCTAssertEqual(try ids([section([valid, .null])]), [])
+        XCTAssertEqual(try ids([section([valid] + Array(repeating: legacy, count: 7))]), [])
+        XCTAssertEqual(try ids([section([valid])], overriding: ["id": .string("legacy-weekly")]), [])
+        XCTAssertEqual(try ids([section([valid])], overriding: ["review": .string("morning")]), [])
+        XCTAssertEqual(try ids([section([valid])], overriding: ["presentation": .string("calendar-agenda")]), [])
+        let invalid: [[String: JSONValue]] = [
+            ["weeklySchoolRatingId": .string(school)], ["weeklyOnCallRatingId": .string(onCall)],
+            ["weeklyRenewalRatingId": .string("renewal")], ["source": .object(["kind": .string("calendar")])],
+            ["title": .string("  ")], ["detail": .string(" \n ")], ["detail": .null],
+            ["weeklyConflictRatingId": .number(1)], ["weeklyConflictRatingId": .string(onCall)],
+            ["weeklyConflictRatingId": .string(conflict + "\n")], ["weeklyConflictRatingId": .string(conflict + "a")],
+            ["weeklyConflictRatingId": .string("weekly-calendar-conflict:" + String(repeating: "F", count: 64))]
+        ]
+        for override in invalid {
+            let row = JSONValue.object(fields.merging(override) { _, new in new })
+            XCTAssertEqual(try ids([section([row])]), [], "\(override)")
+        }
+    }
+
+    func testWeeklyConflictDismissalFiltersOnlyTheMatchingHighlight() throws {
+        let conflict = "weekly-calendar-conflict:" + String(repeating: "a", count: 64)
+        let other = "weekly-calendar-conflict:" + String(repeating: "b", count: 64)
+        let rows: [JSONValue] = [conflict, other].enumerated().map { index, key in
+            .object(["title": .string("Practice overlaps meeting"), "detail": .string("Day \(index + 1)"),
+                     "weeklyConflictRatingId": .string(key)])
+        }
+        let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
+            "id": .string("weekly-review-v1:00000000-0000-4000-8000-000000000001:2026-12-21"),
+            "review": .string("weekly"), "sections": .array([.object([
+                "type": .string("attention"), "title": .string("Week-ahead logistics"), "items": .array(rows)
+            ])])
+        ]))
+        let cards = [MessageResponseCard.briefing(card)]
+        let original = try XCTUnwrap(BriefingHighlights(cards: cards))
+        XCTAssertEqual(original.rows.map(\.context), ["Day 1", "Day 2"])
+        XCTAssertEqual(original.rows.map(\.label), ["Schedule conflict", "Schedule conflict"])
+        let filtered = try XCTUnwrap(BriefingHighlights(cards: cards, dismissed: [conflict]))
+        XCTAssertEqual(filtered.rows.map(\.context), ["Day 2"])
+        let quiet = try XCTUnwrap(BriefingHighlights(cards: cards, dismissed: [conflict, other]))
+        XCTAssertTrue(quiet.rows.isEmpty)
+        guard case let .list(_, _, items, _, _, _, _, _) = card.sections.first else { return XCTFail("Missing details") }
+        XCTAssertEqual(items.map(\.weeklyReviewRatingID), [conflict, other])
+    }
+
     func testExactServerCalendarAgendaFixtureAndLegacyBriefingContract() throws {
         let fixture = #"""
         [{"kind":"briefing","id":"calendar-agenda-0d260f9f2b24cdc75ebdcdd3","presentation":"calendar-agenda","title":"Agenda","date":"Friday, Oct 23, 2026 · PDT","timeZone":"America/Los_Angeles","lead":"13 events from Work.","sections":[{"type":"agenda","title":"Friday, Oct 23, 2026 · PDT","complete":true,"items":[{"id":"calendar-work:event-0","day":"All day","time":"All day · through Saturday, Oct 24, 2026","title":"Project review 1","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-0"}]},{"id":"calendar-work:event-1","day":"Timed","time":"8:25 AM – 9:25 AM","title":"A long project planning title with details that must wrap cleanly on narrow screens","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-1"}]},{"id":"calendar-work:event-2","day":"Timed","time":"8:50 AM – 9:50 AM","title":"Project review 3","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-2"}]},{"id":"calendar-work:event-3","day":"Timed","time":"9:15 AM – 10:15 AM","title":"Project review 4","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-3"}]},{"id":"calendar-work:event-4","day":"Timed","time":"9:40 AM – 10:40 AM","title":"Project review 5","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-4"}]},{"id":"calendar-work:event-5","day":"Timed","time":"10:05 AM – 11:05 AM","title":"Project review 6","note":"Needs response","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-5"}]},{"id":"calendar-work:event-6","day":"Timed","time":"10:30 AM – 11:30 AM","title":"Project review 7","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-6"}]},{"id":"calendar-work:event-7","day":"Timed","time":"10:55 AM – 11:55 AM","title":"Project review 8","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-7"}]},{"id":"calendar-work:event-8","day":"Timed","time":"11:20 AM – 12:20 PM","title":"Project review 9","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-8"}]},{"id":"calendar-work:event-9","day":"Timed","time":"11:45 AM – 12:45 PM","title":"Project review 10","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-9"}]},{"id":"calendar-work:event-10","day":"Timed","time":"12:10 PM – 1:10 PM","title":"Project review 11","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-10"}]},{"id":"calendar-work:event-11","day":"Timed","time":"12:35 PM – 1:35 PM","title":"Project review 12","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-11"}]},{"id":"calendar-work:event-12","day":"Timed","time":"1:00 PM – 2:00 PM","title":"Project review 13","calendars":["Work"],"calendarLinks":[{"label":"Open event","url":"https://calendar.google.com/calendar/event?eid=event-12"}]}]},{"type":"attention","title":"21 possible overlaps","items":[{"title":"21 possible overlaps","detail":"Calendar overlap does not confirm attendance."}],"overlaps":[{"title":"Possible overlap: 8:50 AM – 9:25 AM","detail":"A long project planning title with details that must wrap cleanly on narrow screens · Project review 3. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 9:15 AM – 9:25 AM","detail":"A long project planning title with details that must wrap cleanly on narrow screens · Project review 4. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 9:15 AM – 9:50 AM","detail":"Project review 3 · Project review 4. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 9:40 AM – 9:50 AM","detail":"Project review 3 · Project review 5. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 9:40 AM – 10:15 AM","detail":"Project review 4 · Project review 5. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 10:05 AM – 10:15 AM","detail":"Project review 4 · Project review 6. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 10:05 AM – 10:40 AM","detail":"Project review 5 · Project review 6. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 10:30 AM – 10:40 AM","detail":"Project review 5 · Project review 7. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 10:30 AM – 11:05 AM","detail":"Project review 6 · Project review 7. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 10:55 AM – 11:05 AM","detail":"Project review 6 · Project review 8. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 10:55 AM – 11:30 AM","detail":"Project review 7 · Project review 8. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 11:20 AM – 11:30 AM","detail":"Project review 7 · Project review 9. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 11:20 AM – 11:55 AM","detail":"Project review 8 · Project review 9. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 11:45 AM – 11:55 AM","detail":"Project review 8 · Project review 10. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 11:45 AM – 12:20 PM","detail":"Project review 9 · Project review 10. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 12:10 PM – 12:20 PM","detail":"Project review 9 · Project review 11. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 12:10 PM – 12:45 PM","detail":"Project review 10 · Project review 11. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 12:35 PM – 12:45 PM","detail":"Project review 10 · Project review 12. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 12:35 PM – 1:10 PM","detail":"Project review 11 · Project review 12. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 1:00 PM – 1:10 PM","detail":"Project review 11 · Project review 13. Calendar overlap does not confirm attendance."},{"title":"Possible overlap: 1:00 PM – 1:35 PM","detail":"Project review 12 · Project review 13. Calendar overlap does not confirm attendance."}]}],"complete":true,"accompaniesProse":false}]

@@ -335,6 +335,7 @@ export const scheduledRatingKinds: ReadonlySet<string> = new Set([
   'weekly-birthday-shipping',
   'weekly-holiday-shipping',
   'weekly-on-call',
+  'weekly-calendar-conflict',
 ]);
 
 const scheduledRatingSources = [

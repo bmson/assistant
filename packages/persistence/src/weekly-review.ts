@@ -499,6 +499,7 @@ export function savedWeeklyReviewEvidence(
       (keys.length > 0 && sectionSize === weeklyReviewItemLimit - 1))
       ? {
           messageId: conflicts.messageId as string,
+          indices: indices as number[],
           ...weeklyConflictReceipt(task.id, conflicts.produced, indices, logistics[0].items),
           capacityHeld: conflicts.produced - indices.length,
         }

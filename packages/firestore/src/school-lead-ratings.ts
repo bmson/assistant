@@ -45,6 +45,7 @@ type SchoolRow = {
   detail?: unknown;
   weeklySchoolRatingId?: unknown;
   weeklyOnCallRatingId?: unknown;
+  weeklyConflictRatingId?: unknown;
   source?: unknown;
 };
 type SchoolPart = {

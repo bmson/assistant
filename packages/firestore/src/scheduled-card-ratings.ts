@@ -63,6 +63,10 @@ import {
   savedWeeklyBirthdayShippingRatingRows,
 } from './weekly-birthday-shipping-ratings.js';
 import {
+  liveWeeklyConflictRatingKeys,
+  weeklyConflictRatingRows,
+} from './weekly-conflict-ratings.js';
+import {
   liveWeeklyHolidayShippingRatingKeys,
   savedWeeklyHolidayShippingRatingRows,
 } from './weekly-holiday-shipping-ratings.js';
@@ -89,6 +93,7 @@ type ScheduledRating = PulseCardRatingState & {
   weeklyRenewalSource?: WeeklyRenewalRatingSource;
   weeklyBirthdayShippingRevision?: string;
   weeklyOnCallProof?: string;
+  weeklyConflictProof?: string;
   weeklyVehicleProof?: string;
   weeklyHolidayShippingProof?: string;
   eveningWeatherProof?: EveningWeatherRatingProof;
@@ -329,6 +334,7 @@ export async function readScheduledCardRatings(
       ? savedEveningWeatherRatingRows(message, agentId, task)
       : [];
   const vehicles = weeklyVehicleRatingRows(binding);
+  const weeklyConflicts = weeklyConflictRatingRows(binding);
   const selected = [
     ...primary,
     ...ordinary.map(({ cardId }) => ({ cardId, kind: 'commitment-due', ordinary: true as const })),
@@ -340,6 +346,7 @@ export async function readScheduledCardRatings(
     ...(weeklyOnCall?.rows ?? []).map((entry) => ({ ...entry, weeklyOnCall: true as const })),
     ...(weeklyHoliday?.rows ?? []).map((entry) => ({ ...entry, weeklyHoliday: true as const })),
     ...vehicles,
+    ...weeklyConflicts,
     ...weather.map(({ cardId }) => ({
       cardId,
       kind: 'weather-impact',
@@ -347,6 +354,11 @@ export async function readScheduledCardRatings(
     })),
   ];
   if (binding.cards.length !== selected.length || !selected.length) return [];
+  const liveConflicts =
+    weeklyConflicts.length &&
+    (!requestedCardId || weeklyConflicts.some((row) => row.cardId === requestedCardId))
+      ? await liveWeeklyConflictRatingKeys(tx, store, binding, message, task).catch(() => null)
+      : null;
   const liveVehicles =
     vehicles.length && (!requestedCardId || vehicles.some((row) => row.cardId === requestedCardId))
       ? await liveWeeklyVehicleRatingKeys(tx, store, binding, message, task, requestedCardId).catch(
@@ -560,6 +572,7 @@ export async function readScheduledCardRatings(
       ('weeklyShipping' in entry && !liveWeeklyShipping?.has(cardId)) ||
       ('weeklyOnCall' in entry && !liveWeeklyOnCall?.has(cardId)) ||
       ('weeklyVehicle' in entry && !liveVehicles?.has(cardId)) ||
+      ('weeklyConflict' in entry && !liveConflicts?.has(cardId)) ||
       ('weeklyHoliday' in entry && !liveWeeklyHoliday?.has(cardId)) ||
       (binding.source === 'school-care-lead' && !liveSchoolLeads?.has(cardId)) ||
       (kind === 'change-digest' && !liveChanges.has(cardId)) ||

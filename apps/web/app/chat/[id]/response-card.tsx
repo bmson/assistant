@@ -71,7 +71,7 @@ import {
 } from 'lucide-react';
 import Image from 'next/image';
 import type { ReactNode } from 'react';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { z } from 'zod';
 import { ConfirmCalendarEncounter } from '@/app/people/reconnect-encounter';
 import {
@@ -850,6 +850,10 @@ function briefingHighlights(
   const warnings = new Set<string>();
   const careWarnings = new Set<string>();
   const weekly = card.review === 'weekly';
+  const weeklyRatings =
+    weekly && dismissed.size
+      ? briefingWeeklyLogisticsRatings(card, recs(card.sections))
+      : undefined;
   const lead = str(card.lead);
   // Weekly leads are explicit source limitations. Daily leads can repeat
   // the whole agenda, so the structured coverage records are authoritative.
@@ -919,13 +923,15 @@ function briefingHighlights(
       const target =
         section.type === 'news'
           ? card.newsDigestRatingId
-          : (rec(item.commitmentAction)?.cardId ??
-            item.publishedMomentKey ??
-            item.weeklySchoolRatingId ??
-            item.weeklyOnCallRatingId ??
-            item.weeklyRenewalRatingId ??
-            item.weeklyBirthdayShippingRatingId ??
-            item.weeklyHolidayShippingRatingId);
+          : item.weeklyConflictRatingId != null
+            ? weeklyRatings?.get(item)
+            : (rec(item.commitmentAction)?.cardId ??
+              item.publishedMomentKey ??
+              item.weeklySchoolRatingId ??
+              item.weeklyOnCallRatingId ??
+              item.weeklyRenewalRatingId ??
+              item.weeklyBirthdayShippingRatingId ??
+              item.weeklyHolidayShippingRatingId);
       const { title, detail, meta, question } = briefingRowText(section, item);
       if (
         heading === 'Calendar coverage' ||
@@ -1135,6 +1141,9 @@ function BriefingList({
   morningSourceRatingIds?: ReadonlySet<string>;
   eveningWeatherRatingIds?: ReadonlyMap<string, string>;
 }) {
+  // Only a single, expandable briefing supplies this context. An ambiguous
+  // bundle must not offer a conflict vote on a copied or unrelated row.
+  const inBriefing = useContext(BriefingDismissal) !== null;
   return (
     <div>
       <BriefingHeading>
@@ -1162,8 +1171,12 @@ function BriefingList({
             const weatherRatingId = weatherOccurrence
               ? eveningWeatherRatingIds?.get(weatherOccurrence)
               : undefined;
-            const ratingId =
-              cardId && commitmentRatingIds?.has(cardId)
+            const conflict = item.weeklyConflictRatingId != null;
+            const ratingId = conflict
+              ? inBriefing
+                ? logisticsRating
+                : undefined
+              : cardId && commitmentRatingIds?.has(cardId)
                 ? cardId
                 : rowRating && renewalRatingIds?.has(rowRating)
                   ? rowRating
@@ -1204,6 +1217,8 @@ function BriefingList({
                         messageId={messageId}
                         cardId={ratingId}
                         reasoned
+                        compact={conflict}
+                        question={conflict ? 'Was this calendar conflict useful?' : undefined}
                       />
                     ) : null}
                   </div>
@@ -1581,7 +1596,8 @@ function weeklyHolidayShippingRating(sections: Raw[]) {
     row.weeklyBirthdayShippingRatingId != null ||
     row.weeklyRenewalRatingId != null ||
     row.weeklySchoolRatingId != null ||
-    row.weeklyOnCallRatingId != null
+    row.weeklyOnCallRatingId != null ||
+    row.weeklyConflictRatingId != null
   )
     return;
   const marked = sections.flatMap(({ items }) =>
@@ -1611,11 +1627,12 @@ function briefingWeeklyLogisticsRatings(data: Raw, sections: Raw[]) {
   )
     return ratings;
   const rows = recs(section.items);
-  // School and on-call share this section with ordinary Calendar findings.
+  // Several kinds of feedback share this section with unmarked findings.
   // A duplicate marker invalidates its own family without hiding unrelated feedback.
   for (const [field, pattern] of [
     ['weeklySchoolRatingId', /^(school-closure|break-coverage):[a-f0-9]{64}$/],
     ['weeklyOnCallRatingId', /^weekly-on-call:[a-f0-9]{64}$/],
+    ['weeklyConflictRatingId', /^weekly-calendar-conflict:[a-f0-9]{64}$/],
   ] as const) {
     const marked = sections.flatMap(({ items }) => recs(items).filter((row) => row[field] != null));
     const ids = marked.map((row) => row[field]);
@@ -1628,6 +1645,16 @@ function briefingWeeklyLogisticsRatings(data: Raw, sections: Raw[]) {
     )
       continue;
     for (const row of marked) {
+      // Conflict rows contain only the saved title, detail and publisher's
+      // marker. Avoid rating either family on a mixed or source-bearing row.
+      if (
+        row.weeklyConflictRatingId != null &&
+        (field !== 'weeklyConflictRatingId' ||
+          !str(row.title) ||
+          !str(row.detail) ||
+          Object.keys(row).some((key) => key !== 'title' && key !== 'detail' && key !== field))
+      )
+        continue;
       if (row.weeklySchoolRatingId != null && row.weeklyOnCallRatingId != null) continue;
       if (
         field === 'weeklyOnCallRatingId' &&
