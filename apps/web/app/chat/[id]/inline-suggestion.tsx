@@ -6,6 +6,7 @@ import { useRef, useState, useTransition } from 'react';
 import { decideSuggestionInline, snoozeSuggestionInline } from '@/app/suggestions/actions';
 import { focusRing } from '@/lib/ui';
 import { ActionButton } from '@/lib/ui-client';
+import { briefingSuggestion } from './briefing-suggestion';
 import { DecisionActions, DecisionCard, DecisionReceipt, DecisionReceipts } from './decision-card';
 import {
   SuggestionContextContent,
@@ -49,6 +50,7 @@ export interface InlineSuggestionPart {
  * approval trains the owner to skim both.
  */
 interface SuggestionCardProps {
+  briefing?: boolean;
   parts: InlineSuggestionPart[];
   timeZone?: string;
   conversationId?: string;
@@ -68,8 +70,23 @@ export function SuggestionCard(props: SuggestionCardProps) {
   return <SuggestionCardBody key={key} {...props} />;
 }
 
+function SuggestionSummary({ text, briefing }: { text: string; briefing: boolean }) {
+  const proposal = briefing && briefingSuggestion(text);
+  if (!proposal) return <p className="break-words [overflow-wrap:anywhere]">{text}</p>;
+  return (
+    <div className="space-y-0.5 [overflow-wrap:anywhere]">
+      <p className="font-medium text-strong">{proposal.title}</p>
+      <p className="text-xs text-muted">
+        {[proposal.date, proposal.source].filter(Boolean).join(' · ')}
+      </p>
+      <p>{proposal.action}</p>
+    </div>
+  );
+}
+
 function SuggestionCardBody({
   parts,
+  briefing = false,
   timeZone,
   conversationId,
   messageId,
@@ -250,7 +267,7 @@ function SuggestionCardBody({
               {context ? (
                 <SuggestionContextContent context={context} timeZone={timeZone} />
               ) : (
-                <p className="break-words [overflow-wrap:anywhere]">{part.summary}</p>
+                <SuggestionSummary text={part.summary} briefing={briefing} />
               )}
               <DecisionActions>
                 <ActionButton

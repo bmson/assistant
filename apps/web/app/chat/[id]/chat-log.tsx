@@ -65,7 +65,6 @@ import { DismissiblePulseCard, PulseCardRating } from './pulse-card-rating';
 import { ReplyContextFooter } from './reply-context-footer';
 import {
   briefingBundle,
-  briefingSuggestion,
   cardsReplaceProse,
   ResponseCards,
   rendersAllCards,
@@ -262,11 +261,8 @@ const ChatMessageRow = memo(function ChatMessageRow({
   const bundle = renderCards && briefingBundle(cards);
   const suggestions = (
     <SuggestionCard
-      parts={
-        bundle
-          ? suggestionParts.map((part) => ({ ...part, summary: briefingSuggestion(part.summary) }))
-          : suggestionParts
-      }
+      parts={suggestionParts}
+      briefing={Boolean(bundle)}
       timeZone={agentTimezone}
       conversationId={conversationId}
       messageId={message.role === 'assistant' ? message.id : undefined}

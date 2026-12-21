@@ -84,6 +84,7 @@ import {
 } from '@/lib/saved-card-time';
 import { chip, focusRing, microLabelClass } from '@/lib/ui';
 import { BillNoticeSnooze } from './bill-notice-snooze';
+import { briefingSuggestion } from './briefing-suggestion';
 import {
   CalendarHouseholdComparison,
   CalendarHouseholdEventDetails,
@@ -765,40 +766,19 @@ export function briefingBundle(cards: Raw[]) {
     return card;
 }
 
-// Only rephrase known saved proposal templates. A source-local clock is a wall
-// time, not an instant. Retain its zone, seconds, and calendar date as saved.
-export function briefingSuggestion(summary: string) {
-  const reminder = /^(.+) due (.+), from (.+) — want a reminder beforehand\?$/.exec(summary);
-  const match =
-    reminder ?? /^(.+) on (.+), from (.+) — add or update your calendar\?$/.exec(summary);
-  if (!match) return summary;
-  const [, what, when, from] = match;
-  if (!when) return summary;
-  const date = when.replace(
-    /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2}(?::\d{2})?))?(?= |$)/,
-    (saved, day, clock) => {
-      const value = new Date(`${day}T00:00:00Z`);
-      if (!Number.isFinite(+value) || value.toISOString().slice(0, 10) !== day) return saved;
-      const formatted = value.toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-        timeZone: 'UTC',
-      });
-      return clock ? `${formatted} at ${clock.replace(/^(\d\d:\d\d):00$/, '$1')}` : formatted;
-    },
-  );
-  return reminder
-    ? `Set an advance reminder for ${what}? Due ${date} · From ${from}`
-    : `Add or update ${what} on your calendar? ${date} · From ${from}`;
-}
-
 function briefingRowText(section: Raw, item: Raw) {
   const title = str(item.title);
   const detail = str(item.detail);
   const meta = str(item.meta);
   if (section.type === 'attention' && section.title === 'Needs you' && meta === 'Suggestion') {
-    return { title: briefingSuggestion(title), detail, meta: '' };
+    const proposal = briefingSuggestion(title);
+    if (!proposal) return { title, detail, meta: '' };
+    return {
+      title: proposal.title,
+      detail: [proposal.date, proposal.source, detail].filter(Boolean).join(' · '),
+      question: proposal.action,
+      meta: '',
+    };
   }
   if (isBriefingCommitmentSection(section)) {
     const stale =
@@ -906,7 +886,7 @@ function briefingHighlights(
             item.weeklyBirthdayShippingRatingId ??
             item.weeklyHolidayShippingRatingId);
       if (dismissed.has(str(target))) continue;
-      const { title, detail, meta } = briefingRowText(section, item);
+      const { title, detail, meta, question } = briefingRowText(section, item);
       if (
         heading === 'Calendar coverage' ||
         title === 'Outdoor calendar coverage is incomplete' ||
@@ -915,8 +895,19 @@ function briefingHighlights(
         warnings.add(title);
         continue;
       }
-      if (heading === 'Week-ahead logistics' && detail.includes('Care coverage is unverified.'))
-        warnings.add('Care coverage is unverified.');
+      if (
+        heading === 'Week-ahead logistics' &&
+        !lead.includes('Some care coverage could not be verified.')
+      ) {
+        if (detail.includes('Care after pickup is unverified.'))
+          warnings.add('Care after pickup is unverified.');
+        if (
+          detail.includes('Care coverage is unverified.') ||
+          title.includes('Care coverage needs confirmation') ||
+          detail.includes('Care coverage needs confirmation')
+        )
+          warnings.add('Care coverage is unverified.');
+      }
       const suggestion = item.meta === 'Suggestion';
       const commitment = isBriefingCommitmentSection(section);
       const urgent =
@@ -926,7 +917,7 @@ function briefingHighlights(
         (heading === 'Week-ahead logistics' &&
           /\boverlaps\b|\bCare coverage needed\b/.test(title)) ||
         (heading === 'Needs you' && !suggestion) ||
-        item.meta === 'Past recorded due date';
+        (commitment && /^(?:Was due|Due) today\b/i.test(detail));
       const action = Boolean(
         item.invitationEmailReply || item.invitationProviderRsvp || item.commitmentAction,
       );
@@ -938,11 +929,13 @@ function briefingHighlights(
         /^(Today|Due|Overdue)\b/i.test(meta);
       const attention =
         urgent ||
+        (commitment && item.meta === 'Past recorded due date') ||
         deadline ||
         action ||
         (section.type === 'attention' && !suggestion && !commitment);
       let priority = backgroundPriority;
       if (urgent) priority = 0;
+      else if (commitment && item.meta === 'Past recorded due date') priority = 3;
       else if (action || deadline) priority = 1;
       // Priority 2 is reserved for the first agenda entry.
       else if (attention) priority = 3;
@@ -952,7 +945,7 @@ function briefingHighlights(
       rows.push({
         title: title || heading,
         // A story's match explanation belongs beside its saved source and feedback.
-        detail: section.type === 'news' ? '' : [meta, detail].filter(Boolean).join(' · '),
+        detail: section.type === 'news' ? '' : [question, meta, detail].filter(Boolean).join(' · '),
         priority,
         attention,
       });
@@ -1109,7 +1102,7 @@ function BriefingList({
         {recs(section.items)
           .filter(validBriefingItem)
           .map((item, index) => {
-            const { title, detail, meta } = briefingRowText(section, item);
+            const { title, detail, meta, question } = briefingRowText(section, item);
             const cardId = isBriefingCommitmentSection(section)
               ? str(rec(item.commitmentAction)?.cardId)
               : undefined;
@@ -1147,6 +1140,9 @@ function BriefingList({
                       <span className="block text-xs text-muted [overflow-wrap:anywhere]">
                         {detail}
                       </span>
+                    ) : null}
+                    {question ? (
+                      <span className="block text-sm text-strong">{question}</span>
                     ) : null}
                     {sourceMessageLink(item.source, sourceMailLabel(rec(item.source)?.label))}
                     {briefingInvitationAction(item, conversationId, messageId)}
