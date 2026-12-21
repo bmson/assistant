@@ -3221,6 +3221,77 @@ final class APIModelsTests: XCTestCase {
         XCTAssertEqual(result.rows.map(\.title), ["School closed", "Mail the gift"])
     }
 
+    func testDailyGlanceKeepsTimePlaceAndADeadlineAheadOfObservances() throws {
+        let data = Data(#"""
+        {"id":"briefing-demo","date":"Sunday, Dec 20","lead":"Briefing: 3 events worth a look.",
+         "sections":[
+          {"type":"agenda","title":"Schedule","complete":false,"items":[
+            {"day":"Today","time":"All day","title":"Winter festival"},
+            {"day":"Today","time":"All day","title":"Museum day"},
+            {"day":"Today","time":"9 AM","title":"Rehearsal","location":"Studio 4"},
+            {"day":"Today","time":"3 PM","title":"Pickup"}]},
+          {"type":"weather","temperature":"14°C","condition":"Cloudy","rain":"40% chance of rain"},
+          {"type":"attention","title":"Commitments to follow through","items":[
+            {"title":"Return form","detail":"Due today at 4 PM","meta":"Open commitment"}]},
+          {"type":"mail","title":"Mail worth reading","items":[{"title":"Library","detail":"New books"}]},
+          {"type":"attention","title":"Needs you","items":[{"title":"Read a book","meta":"Suggestion"}]}]}
+        """#.utf8)
+        let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: JSONDecoder().decode([String:JSONValue].self, from: data)))
+        let summary = try XCTUnwrap(BriefingHighlights(cards: [.briefing(card)]))
+        XCTAssertEqual(summary.rows.map(\.title), ["Return form", "Rehearsal", "Pickup"])
+        XCTAssertEqual(summary.rows.first { $0.title == "Rehearsal" }?.caption, "Today · 9 AM · Studio 4")
+        XCTAssertEqual(summary.weather, "14°C · Cloudy · 40% chance of rain")
+        XCTAssertEqual(summary.coverage, ["Some calendars could not be read."])
+        XCTAssertEqual(summary.allDay, "All day · Winter festival +1")
+        XCTAssertEqual(summary.moreContext, "1 email · 1 suggestion")
+        XCTAssertTrue(summary.takeaway.isEmpty)
+        guard case let .agenda(_, _, _, events) = card.sections.first else { return XCTFail("Missing schedule") }
+        XCTAssertEqual(events.count, 4)
+    }
+
+    func testDailyGlanceDoesNotClaimAvailabilityFromAPartialCalendar() throws {
+        let data = Data(#"""
+        {"id":"briefing-demo","lead":"Your briefing is ready.",
+         "sections":[{"type":"agenda","title":"Schedule","complete":false,"items":[
+            {"day":"Today","time":"All day","title":"Winter festival"}]}]}
+        """#.utf8)
+        let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: JSONDecoder().decode([String:JSONValue].self, from: data)))
+        let summary = try XCTUnwrap(BriefingHighlights(cards: [.briefing(card)]))
+        XCTAssertTrue(summary.rows.isEmpty)
+        XCTAssertEqual(summary.takeaway, "No timed events listed in this briefing.")
+        XCTAssertEqual(summary.coverage, ["Some calendars could not be read."])
+        XCTAssertEqual(summary.allDay, "All day · Winter festival")
+    }
+
+    func testDailyGlanceShowsUsefulSavedContextOnAnAllDaySchedule() throws {
+        let data = Data(#"""
+        {"id":"briefing-demo","lead":"The venue changed overnight.",
+         "sections":[
+          {"type":"agenda","title":"Schedule","complete":false,"items":[
+            {"day":"Today","time":"All day","title":"Winter festival"}]},
+          {"type":"upcoming","title":"Coming up","items":[
+            {"title":"Workshop","meta":"Dec 22, 2026","detail":"From Studio"}]}]}
+        """#.utf8)
+        let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: JSONDecoder().decode([String:JSONValue].self, from: data)))
+        let summary = try XCTUnwrap(BriefingHighlights(cards: [.briefing(card)]))
+        XCTAssertEqual(summary.takeaway, "The venue changed overnight.")
+        XCTAssertEqual(summary.rows.map(\.title), ["Workshop"])
+        XCTAssertEqual(summary.allDay, "All day · Winter festival")
+        XCTAssertEqual(BriefingHighlights(cards: [.briefing(card)], dismissed: ["saved"])?.takeaway, "")
+    }
+
+    func testSnoozedMailKeepsDistinctInstructionsAndShowsTheSubjectOnlyOnce() {
+        var part = RichMessageFixture.suggestion
+        part.status = "snoozed"
+        part.summary = "Check whether “Weekly progress report” still needs attention?"
+        XCTAssertNil(part.receiptSummary)
+        part.summary = "The attachment has a new deadline."
+        XCTAssertEqual(part.receiptSummary, part.summary)
+        part.summary = "Check whether “Weekly progress report” still needs attention?"
+        part.status = "accepted"
+        XCTAssertEqual(part.receiptSummary, part.summary)
+    }
+
     func testBriefingKeepsOneRoutineAppointmentAndOneCopyOfTheDeadline() throws {
         let events: [JSONValue] = ["Studio", "Practice", "Class"].map {
             .object(["title": .string($0), "day": .string("Today"), "time": .string("10 AM")])

@@ -185,7 +185,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8 / G2    | Sleep holds cover repeated clock times. Phone observation remains open.      |
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (birthday pack and trip reschedule)                                |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | in review (shared invoice and owner-promise admission)                       |
-| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Scannable deadlines and booking suggestions. [Wake](g2-derived-health.md)    |
+| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Timed plans ahead of all-day entries. [Wake](g2-derived-health.md)           |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
 | E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday highlights put urgent changes first and limit routine rows.           |
 | E4  | Card actions                                                           | 3     | M    | —          | Checks visible card titles and enabled actions in web and iOS fixtures.      |

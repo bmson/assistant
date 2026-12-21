@@ -847,7 +847,13 @@ function careWarning(title: string, detail: string) {
 }
 
 const backgroundPriority = 8;
-type GlanceRow = { title: string; detail: string; priority: number; attention: boolean };
+type GlanceRow = {
+  title: string;
+  detail: string;
+  priority: number;
+  attention: boolean;
+  source?: 'mail' | 'suggestion' | 'time';
+};
 
 function briefingHighlights(
   card: Raw,
@@ -856,6 +862,9 @@ function briefingHighlights(
   dismissed: ReadonlySet<string>,
 ) {
   const rows: GlanceRow[] = [];
+  const allDayItems = new Set<string>();
+  const timedSlots = new Set<string>();
+  const timedEvents = new Set<string>();
   const warnings = new Set<string>();
   const careWarnings = new Set<string>();
   const weekly = card.review === 'weekly';
@@ -868,7 +877,7 @@ function briefingHighlights(
   // the whole agenda, so the structured coverage records are authoritative.
   if (weekly && lead) warnings.add(lead);
   let weather = '';
-  if (!weekly && /^(?:Leave by|Leave at|Depart by|Head out by)\b/i.test(lead)) {
+  if (!weekly && !dismissed.size && /^(?:Leave by|Leave at|Depart by|Head out by)\b/i.test(lead)) {
     const instruction = lead.split(/\. (?=[A-Z])|\r?\n/, 1)[0] || lead;
     rows.push({ title: instruction, detail: '', priority: 1, attention: true });
   }
@@ -915,25 +924,41 @@ function briefingHighlights(
         warnings.add(
           `${omitted} additional ${omitted === 1 ? 'event is' : 'events are'} not shown.`,
         );
-      for (const [i, item] of recs(section.items).entries()) {
+      for (const item of recs(section.items)) {
         const conflict = item.flag === 'conflict';
         const note = str(item.note) || (conflict ? 'Schedule conflict' : '');
-        const detail = [note, str(item.day), agendaClock(item, timeZone, str(card.timeZone))]
-          .filter(Boolean)
-          .join(' · ');
+        const flagged = Boolean(note || str(item.flag));
+        const clock = agendaClock(item, timeZone, str(card.timeZone));
+        const day = str(item.day);
+        const title = str(item.title);
+        if (!flagged && (day === 'All day' || /^all day(?: ·|$)/i.test(clock))) {
+          allDayItems.add(
+            [day === 'Today' || day === 'All day' ? '' : day, title].filter(Boolean).join(' · '),
+          );
+          continue;
+        }
+        const slot = [day, clock].filter(Boolean).join(' · ');
+        if (!flagged) {
+          timedEvents.add(JSON.stringify([slot, title]));
+          if (timedSlots.has(slot)) continue;
+          timedSlots.add(slot);
+        }
+        const location = str(item.location);
         rows.push({
-          title: str(item.title),
-          detail,
-          priority: conflict ? 0 : note || str(item.flag) ? 1 : i === 0 ? 2 : 6,
-          attention: Boolean(note || str(item.flag)),
+          title,
+          detail: [note, slot, location === title ? '' : location].filter(Boolean).join(' · '),
+          priority: conflict ? 0 : flagged ? 1 : timedSlots.size === 1 ? 2 : 6,
+          attention: flagged,
+          source: flagged ? undefined : 'time',
         });
       }
       continue;
     }
     if (section.type === 'weather') {
       weather =
-        [str(section.temperature), str(section.condition)].filter(Boolean).join(' · ') ||
-        str(section.range);
+        [str(section.temperature), str(section.condition), str(section.rain)]
+          .filter(Boolean)
+          .join(' · ') || str(section.range);
       continue;
     }
     for (const item of recs(section.items)) {
@@ -1005,14 +1030,17 @@ function briefingHighlights(
       if (urgent) priority = 0;
       else if (commitment && item.meta === 'Past recorded due date') priority = 3;
       else if (action || deadline) priority = 1;
-      // Priority 2 is reserved for the first agenda entry.
+      // Priority 2 is reserved for the first timed appointment.
       else if (attention) priority = 3;
       else if (routineLogistics || (weekly && section.type === 'upcoming')) priority = 4;
+      else if (!weekly && section.type === 'upcoming' && (detail || meta)) priority = 4;
+      else if (!weekly && suggestion && question) priority = 5;
       else if (commitment) priority = backgroundPriority + 1;
       else if (suggestion) priority = backgroundPriority + 2;
       const context = weekly && heading === 'Week-ahead logistics' ? weeklyContext(detail) : detail;
       rows.push({
         title: title || heading,
+        source: suggestion ? 'suggestion' : section.type === 'mail' ? 'mail' : undefined,
         // A story's match explanation belongs beside its saved source and feedback.
         detail:
           section.type === 'news' ? '' : [meta, context, question].filter(Boolean).join(' · '),
@@ -1021,7 +1049,7 @@ function briefingHighlights(
       });
     }
   }
-  if (!weekly && !rows.length && !warnings.size && !dismissed.size && lead)
+  if (!weekly && !rows.length && !allDayItems.size && !warnings.size && !dismissed.size && lead)
     rows.push({ title: lead, detail: '', priority: 8, attention: false });
   // A repeated line is neither another highlight nor another urgent task.
   // Keep every original row and action in the full briefing.
@@ -1034,10 +1062,57 @@ function briefingHighlights(
       seen.add(key);
       return true;
     });
-  // Keep the first appointment alongside actions. Leave the rest of the
-  // routine schedule in the full briefing, even if there is room.
+  // Actions and the first appointment lead. Reserve space for one
+  // upcoming item before showing the next distinct slot.
   const primary = ranked.filter((row) => row.attention || row.priority === 2);
-  const highlights = primary.length ? primary.slice(0, 3) : ranked.slice(0, 1);
+  const highlights = primary.slice(0, 3);
+  if (!weekly) {
+    const upcoming = ranked.find(
+      (row) =>
+        !row.attention &&
+        [4, 5].includes(row.priority) &&
+        (row.source !== 'suggestion' || !highlights.length),
+    );
+    if (highlights.length < 3 && upcoming) highlights.push(upcoming);
+    const second = ranked.find((row) => row.priority === 6);
+    if (highlights.length < 3 && second) highlights.push(second);
+  }
+  if (!highlights.length && ranked[0]) highlights.push(ranked[0]);
+  const hidden = ranked.filter((row) => !highlights.includes(row));
+  const moreContext = weekly
+    ? ''
+    : (['time', 'mail', 'suggestion'] as const)
+        .flatMap((source) => {
+          const count =
+            source === 'time'
+              ? timedEvents.size - highlights.filter((row) => row.source === 'time').length
+              : hidden.filter((row) => row.source === source).length;
+          const label =
+            source === 'time' ? 'more event' : source === 'mail' ? 'email' : 'suggestion';
+          return count ? [`${count} ${label}${count === 1 ? '' : 's'}`] : [];
+        })
+        .join(' · ');
+  const [firstDay] = allDayItems;
+  const allDay = firstDay
+    ? `All day · ${firstDay}${allDayItems.size > 1 ? ` +${allDayItems.size - 1}` : ''}`
+    : '';
+  const takeaway =
+    lead &&
+    !weekly &&
+    !dismissed.size &&
+    highlights.length < 3 &&
+    lead.length <= 120 &&
+    !/[\r\n]/.test(lead) &&
+    !lead.startsWith('Briefing:') &&
+    lead !== 'Your briefing is ready.' &&
+    lead !== 'Here’s your personal news.' &&
+    ![...rows.map((row) => row.title), ...allDayItems].some((title) =>
+      lead.toLowerCase().includes(title.toLowerCase()),
+    )
+      ? lead
+      : !weekly && !highlights.length && allDay
+        ? 'No timed events listed in this briefing.'
+        : '';
   if (
     careWarnings.size &&
     !(weekly && lead.includes('Some care coverage could not be verified.'))
@@ -1048,6 +1123,9 @@ function briefingHighlights(
   }
   return {
     highlights,
+    allDay,
+    takeaway,
+    moreContext,
     weather,
     more: primary.slice(3).filter((row) => row.attention).length,
     warnings: [...warnings].join(' '),
@@ -1074,7 +1152,7 @@ function BriefingGlance({
     [],
   );
   const id = useId();
-  const { highlights, more, warnings, weather } = briefingHighlights(
+  const { highlights, more, warnings, weather, allDay, takeaway, moreContext } = briefingHighlights(
     card,
     alerts,
     timeZone,
@@ -1095,6 +1173,7 @@ function BriefingGlance({
                 .filter(Boolean)
                 .join(' · ')}
             </p>
+            {takeaway && <p className="mt-2 text-strong">{takeaway}</p>}
             {highlights.length > 0 && (
               <div className="mt-2 divide-y divide-edge/60">
                 {highlights.map(({ title, detail, priority }, index) => (
@@ -1113,6 +1192,8 @@ function BriefingGlance({
                 ))}
               </div>
             )}
+            {allDay && <p className="mt-2 text-sm text-muted [overflow-wrap:anywhere]">{allDay}</p>}
+            {moreContext && <p className="mt-1 text-xs text-muted">{moreContext}</p>}
             {warnings && (
               <p className="mt-1 text-xs text-amber-800 dark:text-amber-300">{warnings}</p>
             )}
