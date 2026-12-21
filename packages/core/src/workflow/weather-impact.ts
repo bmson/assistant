@@ -8,6 +8,7 @@ import {
   isBuiltInTomorrowCheck,
   type OwnerNoticeRepository,
   type ScheduleRepository,
+  type StandaloneWeatherRetry,
   TOMORROW_CHECK_SCHEDULE,
   WEATHER_IMPACT_EVENING_SCHEDULE,
 } from '@assistant/persistence';
@@ -334,14 +335,22 @@ export async function runWeatherImpactEvening(
   const prepare = await prepareEveningWeather(deps, task, 'd5', handOffDefault);
   if (typeof prepare === 'string') return prepare;
   const skipped = new Set<string>();
+  let standaloneRetry: StandaloneWeatherRetry | null | undefined;
   while (true) {
     const input = await prepare(skipped);
     if (!input) return 'Weather impact: no current evening rain estimate to publish';
-    const result = await deps.notices.postWithDecisionFence(input);
+    const result = await deps.notices.postWithDecisionFence(
+      standaloneRetry !== undefined
+        ? { ...input, eveningWeather: { ...input.eveningWeather, standaloneRetry } }
+        : input,
+    );
     if (result.status === 'posted' && result.messageId)
       return 'Weather impact: evening heads-up saved';
     if (result.status !== 'stale' || !result.inactiveWeatherOccurrences?.length)
       throw new Error('Weather impact heads-up could not be verified');
+    // A duplicate can force another projection without witnessing a source change.
+    if (result.standaloneWeatherRetry !== undefined)
+      standaloneRetry = result.standaloneWeatherRetry;
     for (const occurrence of result.inactiveWeatherOccurrences) skipped.add(occurrence);
     if (input.eveningWeather.occurrences.every((occurrence) => skipped.has(occurrence))) {
       if (result.standaloneWeatherHold) recordHold?.(result.standaloneWeatherHold);

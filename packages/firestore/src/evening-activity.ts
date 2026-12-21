@@ -24,6 +24,7 @@ function verifiedQuietWeather(
   timeZone: unknown,
 ) {
   const [count] = activity.counts;
+  const prior = activity.priorWeatherHolds ?? 0;
   const scheduleId = (task.trigger as { payload?: { scheduleId?: unknown } } | null)?.payload
     ?.scheduleId;
   if (
@@ -32,7 +33,9 @@ function verifiedQuietWeather(
     !scheduleId ||
     activity.counts.length !== 1 ||
     count?.kind !== 'weather-impact' ||
-    count.sourceChangedHeld !== Math.min(count.produced, EVENING_OPTIONAL_FINDINGS_LIMIT) ||
+    prior >= count.produced ||
+    count.sourceChangedHeld - prior !==
+      Math.min(count.produced - prior, EVENING_OPTIONAL_FINDINGS_LIMIT) ||
     count.sourceChangedHeld + count.sectionLimitHeld !== count.produced
   )
     return false;
@@ -67,14 +70,16 @@ async function verifiedStandaloneWeather(
   if (
     activity.counts.length !== 1 ||
     count?.kind !== 'weather-impact' ||
-    count.sourceChangedHeld !== 0 ||
+    count.sourceChangedHeld !== (activity.priorWeatherHolds ?? 0) ||
+    count.sourceChangedHeld >= count.produced ||
     activity.targetDay !== standaloneWeatherDay(message, task, agentId) ||
     +activity.recordedAt !== +message.createdAt
   )
     return false;
 
-  const saved = Math.min(EVENING_OPTIONAL_FINDINGS_LIMIT, count.produced);
-  if (count.produced - count.sectionLimitHeld !== saved) return false;
+  const remaining = count.produced - count.sourceChangedHeld;
+  const saved = Math.min(EVENING_OPTIONAL_FINDINGS_LIMIT, remaining);
+  if (remaining - count.sectionLimitHeld !== saved) return false;
   const rows = savedEveningWeatherRatingRows(message, agentId, task, true);
   if (rows.length !== saved) return false;
 
@@ -157,6 +162,7 @@ export async function readFirestoreEveningActivity(
           continue;
         }
         const activity = parsed.data;
+        if (combined && activity.priorWeatherHolds !== undefined) continue;
 
         if (
           activity.privacyGeneration !== privacyGeneration ||

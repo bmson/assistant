@@ -1528,6 +1528,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
             'oversized overflow priority capacity',
             'standalone forecast expired at append',
             'standalone venue withdrawn at append',
+            'standalone partial venue withdrawal',
+            'standalone partial refill priority capacity',
+            'standalone partial then final expiry priority capacity',
+            'standalone partial copied receipt',
+            'standalone partial unverified overflow',
+            'standalone partial expiry',
+            'standalone partial then earlier claim',
+            'standalone partial then final expiry',
           ] as const)
         : []),
       'combined priority capacity',
@@ -1545,8 +1553,10 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const morningAppend = scenario === 'ranked venue withdrawn at append';
       const olderReceipt = scenario === 'older D5 receipt after a custom time';
       const eveningChange = scenario.startsWith('evening ');
-      const weatherFeedback = scenario.endsWith('weather feedback');
+      const mixed = scenario.startsWith('standalone partial');
       const crowded = scenario.endsWith('priority capacity');
+      const finalExpiry = scenario.startsWith('standalone partial then final expiry');
+      const weatherFeedback = scenario.endsWith('weather feedback') || (mixed && !crowded);
       const largeOverflow = scenario === 'large overflow priority capacity';
       const standaloneQuiet = scenario.startsWith('standalone ') && scenario.endsWith('at append');
       const priorClaim = scenario === 'already claimed eighth priority capacity' || largeOverflow;
@@ -2095,6 +2105,86 @@ for (const driver of ['postgres', 'firestore'] as const) {
           : undefined;
         const publicationsBeforeEvening = vi.mocked(postOwnerNoticeWithDecisionFence).mock.results
           .length;
+        let withdrawnOccurrence: string | undefined;
+        if (mixed && state.store) {
+          const firestore = state.store;
+          const writer = vi.mocked(postOwnerNoticeWithDecisionFence);
+          const save = writer.getMockImplementation();
+          if (!save) throw new Error('Missing weather writer');
+          writer.mockImplementationOnce(async (store, input) => {
+            const weather = input.eveningWeather;
+            if (weather?.evidence.length !== (crowded ? 7 : 2))
+              throw new Error('Unexpected initial selection');
+            const withdrawn = weather.evidence.find((row) => row.venueId === venueIdentity?.id);
+            if (!withdrawn) throw new Error('Missing first venue');
+            withdrawnOccurrence = withdrawn.occurrence;
+            const remove = scenario === 'standalone partial venue withdrawal';
+            if (remove) await removeVenue();
+            const result = await save(
+              store,
+              remove
+                ? input
+                : {
+                    ...input,
+                    eveningWeather: {
+                      ...weather,
+                      ...(scenario === 'standalone partial unverified overflow'
+                        ? { standaloneOverflow: [withdrawn.occurrence] }
+                        : {}),
+                      evidence: weather.evidence.map((row) =>
+                        row === withdrawn ? { ...row, forecastExpiresAt: +evening - 1 } : row,
+                      ),
+                    },
+                  },
+            );
+            expect(result).toMatchObject({
+              status: 'stale',
+              inactiveWeatherOccurrences: [withdrawn.occurrence],
+            });
+            if (scenario === 'standalone partial copied receipt') {
+              if (result.status !== 'stale' || !result.standaloneWeatherRetry)
+                throw new Error('Expected a retry receipt');
+              return { ...result, standaloneWeatherRetry: { ...result.standaloneWeatherRetry } };
+            }
+            if (scenario === 'standalone partial then earlier claim') {
+              const momentKey = `weather-impact:evening:2026-11-20:${withdrawn.occurrence}`;
+              const ref = firestore.doc(
+                'proactiveMoments',
+                proactiveMomentDocumentId(agentId, momentKey),
+              );
+              await ref.create(
+                encodeRecord({
+                  id: ref.id,
+                  agentId,
+                  kind: 'weather-impact',
+                  momentKey,
+                  summary: 'Evening weather impact',
+                  messageId: `briefing:${randomUUID()}`,
+                  pinged: false,
+                  deliveredAt: evening,
+                }),
+              );
+            }
+            return result;
+          });
+          if (finalExpiry) {
+            writer.mockImplementationOnce(async (store, input) => {
+              const weather = input.eveningWeather;
+              if (weather?.evidence.length !== (crowded ? 7 : 1))
+                throw new Error('Unexpected remaining selection');
+              return save(store, {
+                ...input,
+                eveningWeather: {
+                  ...weather,
+                  evidence: weather.evidence.map((row) => ({
+                    ...row,
+                    forecastExpiresAt: +evening - 1,
+                  })),
+                },
+              });
+            });
+          }
+        }
         if (eveningAppend || standaloneQuiet) {
           const writer = vi.mocked(postOwnerNoticeWithDecisionFence);
           const save = writer.getMockImplementation();
@@ -2187,6 +2277,79 @@ for (const driver of ['postgres', 'firestore'] as const) {
         ]);
         expect(eveningRun, eveningRun.detail).toMatchObject({ outcome: 'done' });
         const eveningSaved = await state.readFresh(eveningTask, combinedKey);
+        if (mixed && state.store) {
+          const store = state.store;
+          const claimed = scenario === 'standalone partial then earlier claim';
+          const produced = crowded ? 8 : claimed ? 1 : 2;
+          const changed = finalExpiry ? produced : claimed ? 0 : 1;
+          const counts = {
+            kind: 'weather-impact',
+            produced,
+            sourceChangedHeld: changed,
+            sectionLimitHeld: 0,
+          };
+          const task = store.doc('tasks', eveningTask);
+          const raw = (await task.get()).get('eveningActivity');
+          const expected = {
+            version: 1,
+            recordedAt: evening,
+            targetDay: '2026-11-20',
+            outcome: finalExpiry ? 'held-only' : 'saved',
+            ...(changed ? { priorWeatherHolds: 1 } : {}),
+            privacyGeneration: null,
+            counts: [counts],
+          };
+          const read = () => readFirestoreEveningActivity(store, agentId, new Date(+evening + 1));
+          if (
+            scenario === 'standalone partial copied receipt' ||
+            scenario === 'standalone partial unverified overflow'
+          ) {
+            expect(eveningSaved?.text).toContain('Outdoor meeting at dry grounds');
+            expect(raw).toBeUndefined();
+            expect(await read()).toEqual([]);
+            return;
+          }
+          expect(decodeRecord(raw)).toEqual(expected);
+          expect(await read()).toEqual([expected]);
+          expect(await executeTask(synthetic, eveningTask)).toMatchObject({
+            outcome: 'not_claimable',
+          });
+          expect(await read()).toEqual([expected]);
+          if (finalExpiry) {
+            expect(eveningSaved).toBeUndefined();
+            return;
+          }
+          if (!eveningSaved?.text || !withdrawnOccurrence)
+            throw new Error('Missing remaining saved alert');
+          if (crowded) {
+            // The eighth alert fills the vacated slot. It cannot also be a capacity hold.
+            for (const event of capacityEvents)
+              expect(eveningSaved.text.includes(event.summary)).toBe(
+                capacityOccurrence(event) !== withdrawnOccurrence,
+              );
+          } else {
+            expect(eveningSaved.text).toContain('Outdoor meeting at dry grounds');
+            expect(eveningSaved.text).not.toContain(qualifyingTitle);
+          }
+          expect(JSON.stringify(eveningSaved.parts)).not.toContain(withdrawnOccurrence);
+          const message = store.doc('messages', eveningSaved.messageId);
+          if (changed) {
+            const { priorWeatherHolds: _prior, ...withoutRetry } = expected;
+            await task.update({ eveningActivity: encodeRecord(withoutRetry) });
+            expect(await read()).toEqual([]);
+            await task.update({ eveningActivity: raw });
+          }
+          await message.update({ hiddenAt: evening });
+          expect(await read()).toEqual([]);
+          await message.update({ hiddenAt: null });
+          await task.update({
+            'eveningActivity.counts': [{ ...counts, produced: counts.produced + 1 }],
+          });
+          expect(await read()).toEqual([]);
+          await task.update({ eveningActivity: raw });
+          expect(await read()).toEqual([expected]);
+          return;
+        }
         if (standaloneQuiet && state.store) {
           const store = state.store;
           expect(eveningSaved).toBeUndefined();
