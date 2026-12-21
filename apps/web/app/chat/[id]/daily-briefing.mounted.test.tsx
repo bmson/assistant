@@ -91,6 +91,7 @@ it('shows conflicts, uncertain times and the first appointment before the full s
   };
   await act(async () => root.render(<ResponseCards cards={[card]} timeZone="UTC" />));
   expect(preview()).toContain('Daily briefing');
+  expect(preview()).toContain('12°C · Cloudy');
   expect(count()).toBe(3);
   expect(rows()).toMatch(/Pickup.*Schedule conflict.*Train.*Time uncertain.*Check-in/);
   expect(rows()).not.toMatch(/Class|Lunch/);
@@ -177,7 +178,6 @@ it('preserves the exact story targets and section dismissal when news is folded'
     ...daily,
     newsDigestRatingId: 'news-1',
     sections: [
-      mail,
       {
         type: 'news',
         title: 'Personal news',
@@ -186,9 +186,11 @@ it('preserves the exact story targets and section dismissal when news is folded'
           { title: 'Arts news', detail: 'Gallery' },
         ],
       },
+      mail,
     ],
   };
   await act(async () => root.render(<ResponseCards {...target} cards={[card]} timeZone="UTC" />));
+  expect(count()).toBe(1);
   expect(rows()).toContain('Local news');
   expect(rows()).not.toContain('Parks');
   expect(container.textContent?.match(/Parks/g)).toHaveLength(1);
@@ -304,10 +306,12 @@ it('refreshes saved wording without shifting a wall time, dropping uncertainty, 
   };
   await act(async () => root.render(<ResponseCards cards={[card]} timeZone="Pacific/Auckland" />));
   expect(rows()).toContain('Was due yesterday');
+  expect(count()).toBe(1);
+  expect(rows()).not.toMatch(/Utility invoice|Phone call|A booking may have changed/);
+  await click('Show full briefing');
   expect(rows()).toContain(
     'Set an advance reminder for Utility invoice? Due Dec 31, 2026 at 14:30 America/Los_Angeles · From City Power',
   );
-  await click('Show full briefing');
   expect(rows()).toContain('A booking may have changed');
   expect(rows()).toContain('Last updated Dec 28, 2026');
   expect(rows()).toContain('No update for at least 2 days. Still needed?');
@@ -410,4 +414,110 @@ it('leaves saved dismissals out of the highlights without losing the Show card c
   await click('Show full briefing');
   await click('Show card');
   expect(container.textContent).toContain(alert.title);
+});
+
+it.each(['daily', 'weekly'])(
+  'keeps a quiet %s message to one fallback, with all optional questions in the full view',
+  async (kind) => {
+    const card = {
+      ...daily,
+      review: kind === 'weekly' ? 'weekly' : undefined,
+      sections: [
+        {
+          type: 'attention',
+          title: 'Needs you',
+          items: ['Try sketching', 'Review book list', 'Plan a walk'].map((title) => ({
+            title,
+            meta: 'Suggestion',
+          })),
+        },
+      ],
+    };
+    await act(async () => root.render(<ResponseCards cards={[card]} timeZone="UTC" />));
+    expect(count()).toBe(1);
+    expect(rows()).toBe('Try sketching');
+    expect(preview()).not.toContain('need attention');
+    await click('Show full briefing');
+    expect(rows()).toMatch(/Try sketching.*Review book list.*Plan a walk/);
+  },
+);
+
+it.each(['Leave by', 'Leave at', 'Depart by', 'Head out by'])(
+  'keeps a %s instruction without padding the preview with routine information',
+  async (phrase) => {
+    const instruction = `${phrase} 8:15 AM for rehearsal`;
+    const card = {
+      ...daily,
+      lead: `${instruction}. You also have new mail.`,
+      sections: [
+        {
+          type: 'agenda',
+          title: 'Schedule',
+          complete: false,
+          items: [{ title: 'Rehearsal', time: '9 AM', day: 'Today' }],
+        },
+        {
+          type: 'news',
+          title: 'Personal news',
+          items: [{ title: 'Park update', detail: 'Saved interest' }],
+        },
+        {
+          type: 'attention',
+          title: 'Needs you',
+          items: [{ title: 'Try sketching', meta: 'Suggestion' }],
+        },
+        {
+          type: 'attention',
+          title: 'Commitments to follow through',
+          items: [
+            { title: 'Order books', meta: 'Open commitment', detail: 'Last updated Dec 28, 2026' },
+          ],
+        },
+        mail,
+      ],
+    };
+    await act(async () => root.render(<ResponseCards cards={[card]} timeZone="UTC" />));
+    expect(count()).toBe(2);
+    expect(rows()).toContain(instruction);
+    expect(rows()).toContain('Rehearsal');
+    expect(preview()).toContain('Some calendars could not be read.');
+    expect(preview()).not.toMatch(/new mail|Try sketching|Order books|Bookshop|Park update/);
+    await click('Show full briefing');
+    expect(container.textContent).toContain(card.lead);
+    expect(rows()).toMatch(/Park update.*Try sketching.*Order books.*Bookshop/);
+  },
+);
+
+it('counts repeated urgent alerts only once, including beyond the preview', async () => {
+  const alerts = ['A', 'B', 'A', 'C', 'D', 'D'].map((name, index) => ({
+    kind: 'proactive-alert',
+    category: 'security',
+    id: `alert-${index}`,
+    title: `Check ${name}`,
+    urgencyLabel: 'Today',
+    summary: 'Review notice',
+  }));
+  const card = {
+    ...daily,
+    review: 'weekly',
+    lead: 'Some calendars could not be checked.',
+    sections: [mail],
+  };
+  const service = {
+    kind: 'status',
+    id: `vehicle-service:${'b'.repeat(64)}`,
+    title: 'Maintenance due',
+    detail: 'Check service date',
+  };
+  await act(async () =>
+    root.render(<ResponseCards cards={[card, ...alerts, service]} timeZone="UTC" />),
+  );
+  expect(count()).toBe(3);
+  expect(rows()).toMatch(/Check A.*Check B.*Check C/);
+  expect(preview()).toContain(card.lead);
+  expect(preview()).toContain('1 more item needs attention');
+  await click('Show full briefing');
+  expect(container.textContent?.match(/Check A/g)).toHaveLength(2);
+  expect(container.textContent?.match(/Check D/g)).toHaveLength(2);
+  expect(container.textContent).toContain('Maintenance due');
 });
