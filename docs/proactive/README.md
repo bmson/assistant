@@ -378,7 +378,7 @@ With household preview enabled, Settings can compare tomorrow’s busy times on 
 
 H2 keeps a school form unresolved when equally recent source observations disagree on the revision or source message. Identical copies count once. A newer unambiguous observation can resolve the conflict.
 
-H2 checks each scheduled observation against the enrolled cadence before attributing a missed signal. Incomplete, duplicate or off-schedule evidence remains unresolved.
+H2 checks each scheduled observation against the enrolled cadence before attributing a missed signal. Incomplete, duplicate or off-schedule evidence remains unresolved. When Calendar records a post-save check, it must confirm the exact notice before the event starts to establish on-time delivery. Older Calendar records without that check still use the verified notice timestamp.
 
 A10 verifies that a saved Morning briefing has one matching message for its task. Recovery stops for review if an older copy and a canonical copy both exist.
 

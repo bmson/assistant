@@ -297,19 +297,34 @@ async function noticeTiming(
     ({ deliveredAt }) => deliveredAt.getTime() < fact.startsAt,
   );
   if (beforeDeadline.length) {
-    if (family !== 'commitment') return 'delivered';
-    // Pulse stamps the card at the decision time. Require confirmation of the
-    // durable write before the deadline too, since a slot can finish late.
-    return beforeDeadline.some(({ momentId, messageId, deliveredAt }) =>
-      ticks.some(
-        ({ delivery, commitmentPreference }) =>
-          delivery?.momentId === momentId &&
-          delivery.messageId === messageId &&
-          commitmentPreference &&
-          commitmentPreference.observedThrough >= deliveredAt.getTime() &&
-          commitmentPreference.observedThrough < fact.startsAt,
-      ),
-    )
+    // Pulse stamps the card at decision time. The post-save observation bounds
+    // the write, so a readback at or after the deadline cannot prove timeliness.
+    return beforeDeadline.some(({ momentId, messageId, deliveredAt }) => {
+      const matches = ticks.filter(
+        ({ delivery }) =>
+          delivery?.key === fact.key &&
+          delivery.revision === fact.revision &&
+          delivery.momentId === momentId &&
+          delivery.messageId === messageId,
+      );
+      // Legacy calendar ticks predate post-save observations. Only fall back
+      // to the ledger when no matching tick supplies the newer evidence.
+      if (
+        !family &&
+        matches.length &&
+        matches.every((tick) => tick.eventLeadPreference === undefined)
+      )
+        return true;
+      return matches.some((tick) => {
+        const preference = tickPreference(tick, family);
+        return (
+          preference &&
+          preference.observedThrough >= deliveredAt.getTime() &&
+          preference.observedThrough >= tick.at &&
+          preference.observedThrough < fact.startsAt
+        );
+      });
+    })
       ? 'delivered'
       : 'unresolved';
   }

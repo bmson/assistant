@@ -20,13 +20,13 @@ const fact: WeeklyAuditFact = {
   eligible: true,
   momentDigests: [weeklyAuditHash(momentKey)],
 };
-const calendar: WeeklySignalEvidence = {
+const calendar = {
   kind: 'calendar',
   at: start - 60 * 60_000,
   thru: start + 20 * 60_000,
   complete: true,
   facts: [fact],
-};
+} satisfies WeeklySignalEvidence;
 type Pulse = Extract<WeeklySignalEvidence, { kind: 'pulse' }>;
 const ticks = [40, 20].map((minutes): Pulse => {
   const slot = start - minutes * 60_000;
@@ -42,7 +42,7 @@ const ticks = [40, 20].map((minutes): Pulse => {
   };
 });
 
-async function reduce(evidence: Pulse[], deliveryAt?: number) {
+async function reduce(evidence: Pulse[], deliveryAt?: number, family?: 'commitment') {
   const store: WeeklySignalAuditRepository = {
     authority: async () => null,
     file: async () => false,
@@ -60,6 +60,7 @@ async function reduce(evidence: Pulse[], deliveryAt?: number) {
           ],
   };
   const report: WeeklyAuditReport = {
+    ...(family ? { family } : {}),
     scheduleId: '',
     grantRevision: '',
     scopeKey: 'fixture',
@@ -80,7 +81,7 @@ async function reduce(evidence: Pulse[], deliveryAt?: number) {
     'synthetic-owner',
     auditWindow,
     report,
-    [calendar, ...evidence],
+    [family ? { ...calendar, kind: 'commitments' } : calendar, ...evidence],
     20,
   );
   return report;
@@ -147,5 +148,61 @@ it('gives a verified on-time notice precedence over uncertain preference evidenc
     delivered: 0,
     misses: 0,
     unresolved: 1,
+  });
+});
+
+it('bounds calendar delivery by the readback of that exact saved notice', async () => {
+  const [first] = ticks as [Pulse, Pulse];
+  const delivery = {
+    key: fact.key,
+    revision: fact.revision,
+    momentId: 'moment',
+    messageId: 'message',
+  };
+  const confirm = (observedThrough: number): Pulse => ({
+    ...first,
+    delivery,
+    eventLeadPreference: { state: 'unknown', observedThrough, disabled: [] },
+  });
+  for (const at of [first.at, start - 1]) {
+    expect(await reduce([confirm(at)], first.at)).toMatchObject({ delivered: 1, unresolved: 0 });
+  }
+  for (const at of [first.at - 1, start, start + 1]) {
+    expect(await reduce([confirm(at)], first.at)).toMatchObject({
+      delivered: 0,
+      misses: 0,
+      quiet: 0,
+      unresolved: 1,
+    });
+  }
+
+  const late = confirm(start);
+  for (const unrelated of [
+    { revision: 'previous' },
+    { key: 'other-event' },
+    { messageId: 'other-message' },
+    { momentId: 'other-moment' },
+  ]) {
+    const timely = { ...confirm(first.at), delivery: { ...delivery, ...unrelated } };
+    expect(await reduce([late, timely], first.at)).toMatchObject({ delivered: 0, unresolved: 1 });
+  }
+  const legacy = { ...late, eventLeadPreference: undefined };
+  expect(await reduce([legacy, late], first.at)).toMatchObject({ delivered: 0, unresolved: 1 });
+});
+
+it('still requires a timely commitment readback even when a calendar observation exists', async () => {
+  const [first] = ticks as [Pulse, Pulse];
+  const tick: Pulse = {
+    ...first,
+    delivery: { key: fact.key, revision: fact.revision, momentId: 'moment', messageId: 'message' },
+  };
+  expect(await reduce([tick], first.at, 'commitment')).toMatchObject({
+    delivered: 0,
+    unresolved: 1,
+  });
+  const confirmed = { ...tick, commitmentPreference: first.eventLeadPreference };
+  expect(await reduce([confirmed], first.at, 'commitment')).toMatchObject({
+    delivered: 1,
+    unresolved: 0,
   });
 });
