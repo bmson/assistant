@@ -185,13 +185,79 @@ it.each([newsMessage, { ...newsMessage, id: 'db-news-message', channelMessageId:
   },
 );
 
+const calendarEnvelope = (morningStackCount: number) => ({
+  type: 'data-card',
+  data: { ...newsEnvelope([]).data, morningStackCount },
+});
+const calendarCard = (digit: string) => ({
+  type: 'data-card',
+  data: {
+    kind: 'proactive-alert',
+    id: `morning-calendar:${digit.repeat(64)}`,
+    category: 'calendar',
+    title: 'Library visit',
+  },
+});
+
+it.each([newsMessage, { ...newsMessage, id: 'db-message', channelMessageId: newsMessage.id }])(
+  'credits only unique ranked Calendar cards in the saved Morning publication for $id',
+  async (message) => {
+    const first = calendarCard('a');
+    const second = calendarCard('b');
+    const envelope = calendarEnvelope(1);
+    const check = async (parts: unknown[], expected: string[]) => {
+      const publication = briefingCostPublication(
+        { ...message, parts: [{ type: 'text', text: 'Today' }, ...parts] },
+        newsTask,
+        newsTask.agentId,
+      );
+      if (!publication) throw new Error('Missing Morning publication');
+      const saved = { ...publication, events: [], attempts: [], verifiedMorningKeys: [] };
+      const claims = savedScheduledPublicationClaims([saved]);
+      expect(
+        claims.filter(({ kind }) => kind === 'morning-calendar').map(({ momentKey }) => momentKey),
+      ).toEqual(expected);
+      const activity = await savedPulseDeliveriesView(
+        async () => claims,
+        newsTask.agentId,
+        newsTask.createdAt,
+      );
+      expect(activity.delivered).toBe(1 + expected.length);
+      expect(proactivePublishingCostsView([], [saved]).byKind).toEqual(
+        expected.length
+          ? [
+              {
+                label: 'Morning calendar cards',
+                saved: expected.length,
+                shared: expected.length,
+                unknown: 0,
+              },
+            ]
+          : [],
+      );
+    };
+    await check([calendarEnvelope(2), first, second], [first.data.id, second.data.id]);
+    await check([envelope, first, second], [first.data.id]);
+    await check([calendarEnvelope(2), first, second, first], [second.data.id]);
+    await check([calendarEnvelope(2), first, first], []);
+    await check([calendarEnvelope(2), first], []);
+    await check([calendarEnvelope(0), first], []);
+    await check([newsEnvelope([]), first], []);
+    await check([envelope, first, envelope], []);
+    for (const patch of [
+      { category: 'commitment' },
+      { title: '  ' },
+      { id: 'morning-calendar:other' },
+    ]) {
+      await check([envelope, { ...first, data: { ...first.data, ...patch } }], []);
+    }
+  },
+);
+
 it('requires a unique Morning envelope before crediting a shared model-free job', () => {
-  const plain = newsEnvelope([]);
+  const plain = calendarEnvelope(1);
   const free = { ...plain, data: { ...plain.data, modelDispatch: briefingModelNotDispatched } };
-  const calendar = {
-    type: 'data-card',
-    data: { kind: 'proactive-alert', id: 'morning-calendar:day' },
-  };
+  const calendar = calendarCard('a');
   const report = (envelopes: unknown[], metered = false) => {
     const saved = briefingCostPublication(
       { ...newsMessage, parts: [...envelopes, calendar] },
@@ -223,7 +289,7 @@ it('requires a unique Morning envelope before crediting a shared model-free job'
   ]) {
     expect(report(parts)).toMatchObject({
       briefing: { saved: 1, known: 0, unknown: 1, provenZero: 0 },
-      byKind: [{ label: 'Morning calendar cards', saved: 1 }],
+      byKind: [],
       sharedWithoutDispatch: [],
       publishingJobsByKind: [],
     });
@@ -903,7 +969,7 @@ it('counts each complete publishing job once per covered kind and each saved mom
   const free = bill('c');
   const incomplete = bill('d');
   const recordOnly = { ...bill('e'), hasSavedNotice: false };
-  const calendar = 'morning-calendar:fixture';
+  const calendar = `morning-calendar:${'f'.repeat(64)}`;
   const provider = {
     id: 'reported',
     reservationId: null,

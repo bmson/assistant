@@ -11,7 +11,7 @@ it('requires verified Morning proposal keys even when a saved alert claims the s
   const messageId = briefingMessageKey(taskId);
   const kinds = [...morningSuggestionKinds, ...Object.keys(scheduledSuggestionKinds)];
   const keys = kinds.map((kind) => `${kind}:${randomUUID()}`);
-  const calendar = 'morning-calendar:fixture';
+  const calendar = `morning-calendar:${'a'.repeat(64)}`;
   const publication = briefingCostPublication(
     {
       id: messageId,
@@ -23,9 +23,23 @@ it('requires verified Morning proposal keys even when a saved alert claims the s
       parts: [
         {
           type: 'data-card',
-          data: { kind: 'briefing', id: `briefing-${taskId}`, timeZone: 'UTC' },
+          data: {
+            kind: 'briefing',
+            id: `briefing-${taskId}`,
+            timeZone: 'UTC',
+            morningStackCount: 1,
+          },
         },
-        ...[...keys, calendar].map((id) => ({
+        {
+          type: 'data-card',
+          data: {
+            kind: 'proactive-alert',
+            id: calendar,
+            category: 'calendar',
+            title: 'Studio visit',
+          },
+        },
+        ...keys.map((id) => ({
           type: 'data-card',
           data: { kind: 'proactive-alert', id },
         })),
