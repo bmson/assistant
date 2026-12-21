@@ -20,6 +20,7 @@ import {
   isLeaveTripOccurrence,
   isPulseKindDisabled,
   isPulseRatingCard,
+  knownDirectPulseSender,
   type LeaveTripActivityEntry,
   leaveByNoModelDispatchWitness,
   leaveTripAdmissionCurrent,
@@ -538,6 +539,7 @@ export class FirestorePulseRepository implements PulseRepository {
           category: row.category,
           importance: row.importance,
           obligationStatus: row.obligationStatus ?? 'unknown',
+          ...(knownDirectPulseSender(row) ? { knownDirectSender: true } : {}),
           ...(practiceChange ? { practiceChange } : {}),
           ...security,
         });

@@ -218,6 +218,8 @@ Morning can surface a short-notice RSVP three days before its deadline, even wit
 
 When Morning verifies two accepted Calendar commitments overlap, it can save an advance card up to 14 days out and a separate card on the day. Both ask the owner to review the invitations. The agenda still covers 36 hours. Private entries stay labeled Busy.
 
+Pulse checks the latest email thread before surfacing a message. Routine mail can appear quietly in Chat without a Review email or Later question. An important direct request from a known contact can still trigger one alert. The morning briefing leaves earlier Pulse mail questions on the original card.
+
 When ranked Pulse saves a card, Activity shows why the other ranked candidates waited. A Calendar move uses the closer known upcoming time from its previous and replacement slots when ranking competing updates.
 
 Activity shows candidate counts for scheduled Morning Stack briefings separately from Pulse. It records which kinds were considered, which hit the briefing limit and which fell below the ranking threshold. Saved briefings retain these counts for retries.

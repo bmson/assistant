@@ -105,12 +105,37 @@ export interface PulseMail {
   category: string;
   importance: number;
   obligationStatus?: string;
+  /** Verified direct message from a known contact, without quoted or untrusted content. */
+  knownDirectSender?: boolean;
   practiceChange?: PracticeChangeMailFact;
   billInvoice?: Extract<BillEmailEvidence, { kind: 'invoice' }>;
   securityIncidentId?: string | null;
   securityRevision?: number | null;
   securityDisposition?: string | null;
   securityDecisionRevision?: number | null;
+}
+
+export function knownDirectPulseSender(
+  row: Pick<
+    Records['emailIngest'],
+    | 'authenticated'
+    | 'ingestMode'
+    | 'contentTrust'
+    | 'admittedSourceKind'
+    | 'admittedSourceId'
+    | 'messagePersisted'
+    | 'hasExternalOrUnknown'
+  >,
+) {
+  return (
+    row.ingestMode === 'direct' &&
+    row.authenticated === true &&
+    row.contentTrust === 'known' &&
+    row.hasExternalOrUnknown === false &&
+    row.admittedSourceKind === 'message' &&
+    !!row.admittedSourceId &&
+    row.messagePersisted === true
+  );
 }
 
 /**

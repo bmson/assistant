@@ -2521,6 +2521,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           fromEmail: 'sender@example.test',
           fromName: null,
           subject: 'Synthetic mail requiring review',
+          obligationStatus: 'open',
           category: 'personal',
           importance: 4,
         },

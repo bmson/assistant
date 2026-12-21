@@ -428,7 +428,7 @@ export async function snoozeSuggestion(
 export async function listOpenSuggestions(
   store: Db | SuggestionRepository,
   agentId: string,
-  opts: { now?: Date; limit?: number; excludeOrigin?: string } = {},
+  opts: { now?: Date; limit?: number; excludeOrigin?: string; excludePulseMail?: boolean } = {},
 ): Promise<Array<SuggestionRow | SuggestionRecord>> {
   const now = opts.now ?? new Date();
   const rows = isSuggestionRepository(store)
@@ -449,6 +449,10 @@ export async function listOpenSuggestions(
   // crowd out current work. The query already excludes records beyond their TTL.
   return rows
     .filter((row) => row.origin !== opts.excludeOrigin && suggestionExpiresAt(row) > now)
+    .filter(
+      (row) =>
+        !(opts.excludePulseMail && row.origin === 'pulse' && row.sourceRef.startsWith('pulse:')),
+    )
     .slice(0, opts.limit ?? MAX_PENDING);
 }
 

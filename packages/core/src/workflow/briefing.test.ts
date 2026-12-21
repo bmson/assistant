@@ -2155,6 +2155,19 @@ describe('runBriefing — richer inputs', () => {
       summary: `${MARKER} the watched sender wrote in`,
     });
 
+    // Legacy Pulse questions must not occupy the five carryover slots.
+    await db.insert(suggestions).values(
+      Array.from({ length: 5 }, (_, index) => ({
+        agentId,
+        conversationId,
+        origin: 'pulse',
+        sourceRef: `pulse:gmail:${MARKER}-old-question-${index}`,
+        summary: `${MARKER} stale mail check`,
+        proposedAction: 'Check this thread',
+        createdAt: new Date(Date.now() - 3600e3),
+        expiresAt: new Date(Date.now() + 86400e3),
+      })),
+    );
     const [suggestion] = await db
       .insert(suggestions)
       .values({
@@ -2178,6 +2191,7 @@ describe('runBriefing — richer inputs', () => {
     expect(prompt).toContain(`${MARKER} learn Icelandic`);
     expect(prompt).toContain(`${MARKER} the watched sender wrote in`);
     expect(prompt).toContain(`${MARKER} an earlier proposal`);
+    expect(prompt).not.toContain(`${MARKER} stale mail check`);
   });
 
   it('briefs without a calendar section when no reader is wired', async (ctx) => {

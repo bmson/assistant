@@ -185,8 +185,31 @@ describe('mailMoment', () => {
     importance: 5,
   };
 
-  it('qualifies a classifier result as review, not a verified open obligation', () => {
-    const moment = mailMoment(mail);
+  it('keeps a classifier score informational without asking the owner to check it', () => {
+    for (const category of ['personal', 'commitment', 'appointment', 'security']) {
+      const moment = mailMoment({ ...mail, category, obligationStatus: 'unknown' });
+      expect(moment.quietMail).toBe(true);
+      expect(moment.suggestion).toBeUndefined();
+      expect(moment.text).toBe('Email from Account security: “We noticed a new login”');
+      expect(moment.card).toMatchObject({
+        urgencyLabel: 'Email update',
+        title: mail.subject,
+        summary: 'From Account security',
+      });
+    }
+  });
+
+  it('keeps confirmed or snoozed mail ahead of higher-scored informational mail', () => {
+    const info = mailMoment({ ...mail, importance: 5 });
+    for (const obligationStatus of ['open', 'snoozed']) {
+      const requested = mailMoment({ ...mail, obligationStatus, importance: 4 });
+      expect(selectPulseMoment([info, requested])).toBe(requested);
+      expect(requested.suggestion).toBeDefined();
+    }
+  });
+
+  it('preserves the review action for a bound security incident', () => {
+    const moment = mailMoment({ ...mail, securityIncidentId: 'incident', securityRevision: 1 });
     expect(moment.card).toMatchObject({
       urgencyLabel: 'Review email',
       title: mail.subject,
@@ -212,6 +235,7 @@ describe('mailMoment', () => {
   it('offers a reply draft when a person is waiting on the owner', () => {
     const moment = mailMoment({
       ...mail,
+      obligationStatus: 'open',
       fromName: 'Sam Recruiter',
       subject: 'Re: Interview availability',
       category: 'personal',
@@ -229,16 +253,27 @@ describe('mailMoment', () => {
 
   it('keeps unbounded or multiline source fields out of card layout without losing the source identity', () => {
     const subject = 'Long subject '.repeat(30);
-    const moment = mailMoment({ ...mail, fromName: 'Account\n security', subject });
+    const moment = mailMoment({
+      ...mail,
+      obligationStatus: 'open',
+      fromName: 'Account\n security',
+      subject,
+    });
     expect(String(moment.card.title).length).toBeLessThanOrEqual(200);
     expect(moment.card.title).toMatch(/…$/);
     expect(moment.card.details).toEqual([{ label: 'From', value: 'Account security' }]);
     expect(moment.suggestion?.summary).not.toContain('\n');
     expect(moment.suggestion?.proposedAction).toContain(subject.trim());
-    const oversized = mailMoment({ ...mail, subject: 'long '.repeat(2_000) });
+    const oversized = mailMoment({
+      ...mail,
+      obligationStatus: 'open',
+      subject: 'long '.repeat(2_000),
+    });
     expect(oversized.suggestion?.proposedAction.length).toBeLessThan(2_000);
     expect(oversized.suggestion?.proposedAction).toContain('Do not send messages');
-    expect(mailMoment({ ...mail, subject: '  ', fromName: ' ' }).card).toMatchObject({
+    expect(
+      mailMoment({ ...mail, obligationStatus: 'open', subject: '  ', fromName: ' ' }).card,
+    ).toMatchObject({
       title: '(no subject)',
       details: [{ label: 'From', value: mail.fromEmail }],
     });
@@ -302,7 +337,7 @@ describe('runPulse', () => {
       : null;
   };
 
-  async function addActionableMail(id: string) {
+  async function addActionableMail(id: string, obligationStatus = 'unknown') {
     await db.insert(emailIngest).values({
       agentId,
       conversationId,
@@ -318,6 +353,7 @@ describe('runPulse', () => {
       importance: 5,
       actionable: true,
       reason: 'asks you to confirm by Friday',
+      obligationStatus,
       // Old enough that the arrival alert is no longer the latest word on it.
       createdAt: new Date(NOW.getTime() - 4 * 3600_000),
     });
@@ -406,9 +442,40 @@ describe('runPulse', () => {
     expect(result.heldBy).toBe('stale-source');
   });
 
-  it('surfaces actionable mail with a suggestion and pings once', async (ctx) => {
+  it('saves ordinary mail once without a push or an open task suggestion', async (ctx) => {
     if (!dbUp) return ctx.skip();
-    await addActionableMail('mail-1');
+    await addActionableMail('mail-quiet');
+    let calls = 0;
+    const result = await runPulse(
+      {
+        db,
+        emailThreadReader,
+        notifyOwner: async () => {
+          calls++;
+          return notificationLeg('push', 'delivered');
+        },
+      },
+      { now: NOW },
+    );
+    expect(result).toMatchObject({ delivered: 'mail-action', pinged: false, suggested: false });
+    expect(calls).toBe(0);
+    const rows = await db
+      .select()
+      .from(messages)
+      .where(like(messages.text, `%${MARKER}%your appointment%`));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.parts).not.toContainEqual(expect.objectContaining({ type: 'suggestion' }));
+    expect(
+      await db
+        .select()
+        .from(suggestions)
+        .where(eq(suggestions.sourceRef, `pulse:gmail:${MARKER}-mail-quiet`)),
+    ).toHaveLength(0);
+  });
+
+  it('surfaces confirmed open mail with a suggestion and pings once', async (ctx) => {
+    if (!dbUp) return ctx.skip();
+    await addActionableMail('mail-1', 'open');
     const pings: Array<{ agentId: string; conversationId: string; messageId: string }> = [];
     const result = await runPulse(
       {
@@ -527,7 +594,7 @@ describe('runPulse', () => {
 
   it('delivers the notice even when the phone leg fails', async (ctx) => {
     if (!dbUp) return ctx.skip();
-    await addActionableMail('mail-4');
+    await addActionableMail('mail-4', 'open');
     const result = await runPulse(
       {
         db,
