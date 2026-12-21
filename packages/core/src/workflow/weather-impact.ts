@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   defaultWeatherSchedule,
+  type EveningActivityOutcome,
   type EveningWeatherEvidence,
   type ExecutionContextRepository,
   enabledWeatherSchedule,
@@ -326,6 +327,7 @@ export async function runWeatherImpactEvening(
   deps: EveningWeatherDependencies,
   task: WeatherTask,
   handOffDefault = false,
+  recordHold?: (activity: EveningActivityOutcome) => void,
 ): Promise<string> {
   const saved = await deps.notices.readBriefingPublication(task.agentId, task.id);
   if (saved) return 'Weather impact: evening heads-up already saved';
@@ -341,7 +343,9 @@ export async function runWeatherImpactEvening(
     if (result.status !== 'stale' || !result.inactiveWeatherOccurrences?.length)
       throw new Error('Weather impact heads-up could not be verified');
     for (const occurrence of result.inactiveWeatherOccurrences) skipped.add(occurrence);
-    if (input.eveningWeather.occurrences.every((occurrence) => skipped.has(occurrence)))
+    if (input.eveningWeather.occurrences.every((occurrence) => skipped.has(occurrence))) {
+      if (result.standaloneWeatherHold) recordHold?.(result.standaloneWeatherHold);
       return 'Weather impact: evening publication already saved or no longer eligible';
+    }
   }
 }

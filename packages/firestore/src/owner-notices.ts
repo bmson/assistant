@@ -92,7 +92,13 @@ import {
   validateMorningCalendarFindings,
   validateMorningCalendarLeadKeys,
 } from '@assistant/persistence';
-import { type DocumentSnapshot, Timestamp, type Transaction } from '@google-cloud/firestore';
+import {
+  type DocumentReference,
+  type DocumentSnapshot,
+  FieldPath,
+  Timestamp,
+  type Transaction,
+} from '@google-cloud/firestore';
 import { readFirestoreBirthdayGift } from './birthday-gift-idea.js';
 import { readFirestoreDeliveryText } from './briefing.js';
 import { readFirestoreSavedBriefing } from './briefing-watchdog.js';
@@ -122,6 +128,7 @@ import {
 import { ownerSchoolAuditFact } from './owner-school-audit-source.js';
 import {
   assertPrivacyErasureGenerationInTransaction,
+  privacyErasureGeneration,
   privacyErasureIsActive,
   readPrivacyErasureFence,
 } from './privacy-erasure.js';
@@ -169,6 +176,45 @@ import {
   prepareWeeklyVehicleRatings,
   type WeeklyVehicleRatingPublication,
 } from './weekly-vehicle-ratings.js';
+
+// For large overflow cohorts, avoid reading
+// every missing document. Query deterministic keys in up to 16 groups of 30.
+// Cap the total results at the same 96 reads. A saturated group cannot prove
+// how many candidates were new, so suppress its entire observation.
+const WEATHER_KEY_BATCH = 30;
+const WEATHER_QUERY_LIMIT = 16;
+async function unclaimedWeatherOverflow(
+  tx: Transaction,
+  store: InstallationStore,
+  refs: DocumentReference[],
+): Promise<number | undefined> {
+  const groups = Math.ceil(refs.length / WEATHER_KEY_BATCH);
+  if (groups > WEATHER_QUERY_LIMIT) return undefined;
+  const limit = Math.floor(EVENING_WEATHER_RECEIPT_TASK_LIMIT / groups);
+  const results = await Promise.allSettled(
+    Array.from({ length: groups }, (_, i) =>
+      tx.get(
+        store
+          .collection('proactiveMoments')
+          .where(
+            FieldPath.documentId(),
+            'in',
+            refs.slice(i * WEATHER_KEY_BATCH, (i + 1) * WEATHER_KEY_BATCH),
+          )
+          .select()
+          .limit(limit),
+      ),
+    ),
+  );
+  let unclaimed = refs.length;
+  for (const [index, result] of results.entries()) {
+    const groupSize = Math.min(WEATHER_KEY_BATCH, refs.length - index * WEATHER_KEY_BATCH);
+    if (result.status !== 'fulfilled' || (groupSize > limit && result.value.size === limit))
+      return undefined;
+    unclaimed -= result.value.size;
+  }
+  return unclaimed;
+}
 
 type Conversation = Records['conversations'];
 
@@ -1236,7 +1282,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         const overflow = standaloneWeatherTask && weather.standaloneOverflow;
         const checkedOverflow =
           overflow &&
-          overflow.length <= EVENING_WEATHER_RECEIPT_TASK_LIMIT &&
+          overflow.length <= WEATHER_KEY_BATCH * WEATHER_QUERY_LIMIT + priorOccurrences.size &&
           new Set(overflow).size === overflow.length &&
           overflow.every((id) => /^[a-f0-9]{64}$/.test(id) && !weather.occurrences.includes(id))
             ? overflow.filter((id) => !priorOccurrences.has(id))
@@ -1247,17 +1293,20 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
             proactiveMomentDocumentId(this.agentId, eveningWeatherMomentKey(weather.tomorrow, id)),
           ),
         );
-        const [weatherSchedule, lookAhead, existing] = await Promise.all([
+        const queryOverflow = overflowRefs.length > EVENING_WEATHER_RECEIPT_TASK_LIMIT;
+        const [weatherSchedule, lookAhead, existing, unclaimed] = await Promise.all([
           tx.get(this.store.doc('schedules', weather.weatherScheduleId)),
           weather.scheduleId === weather.weatherScheduleId
             ? null
             : tx.get(this.store.doc('schedules', weather.scheduleId)),
-          tx.getAll(...weatherClaims.map(({ ref }) => ref), ...overflowRefs),
+          tx.getAll(...weatherClaims.map(({ ref }) => ref), ...(queryOverflow ? [] : overflowRefs)),
+          queryOverflow ? unclaimedWeatherOverflow(tx, this.store, overflowRefs) : undefined,
         ]);
-        if (checkedOverflow)
-          standaloneWeatherProduced =
-            weatherClaims.length +
-            existing.slice(weatherClaims.length).filter((doc) => !doc.exists).length;
+        const overflowCount = queryOverflow
+          ? unclaimed
+          : existing.slice(weatherClaims.length).filter((doc) => !doc.exists).length;
+        if (checkedOverflow && overflowCount !== undefined)
+          standaloneWeatherProduced = weatherClaims.length + overflowCount;
         const inactiveWeatherOccurrences =
           priorTasks.size <= EVENING_WEATHER_RECEIPT_TASK_LIMIT &&
           eveningWeatherScheduleIsCurrent(
@@ -1905,8 +1954,40 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         inactiveInvitationReminderKeys.size ||
         inactiveGiftThankYou ||
         inactiveWeatherOccurrences.length
-      )
+      ) {
+        // Only this final selection has an exact count and a witnessed source
+        // change for every selected occurrence. Earlier duplicate/schedule
+        // rejections and missing weather data cannot establish a hold.
+        const standaloneWeatherHold =
+          weather &&
+          standaloneWeatherTask &&
+          !standaloneWeatherTask.parentTaskId &&
+          !standaloneWeatherTask.conversationId &&
+          !standaloneWeatherTask.archivedAt &&
+          standaloneWeatherProduced !== undefined &&
+          weatherClaims.length > 0 &&
+          weatherClaims.length ===
+            Math.min(EVENING_OPTIONAL_FINDINGS_LIMIT, standaloneWeatherProduced) &&
+          inactiveWeatherOccurrences.length === weatherClaims.length &&
+          new Set(weather.occurrences).size === weatherClaims.length &&
+          weather.evidence.length === weatherClaims.length &&
+          weather.occurrences.every((key) => weather.evidence.some((e) => e.occurrence === key))
+            ? {
+                outcome: 'held-only' as const,
+                targetDay: weather.tomorrow,
+                privacyGeneration: privacyErasureGeneration(erasure, this.agentId),
+                counts: [
+                  {
+                    kind: 'weather-impact' as const,
+                    produced: standaloneWeatherProduced,
+                    sectionLimitHeld: standaloneWeatherProduced - weatherClaims.length,
+                    sourceChangedHeld: weatherClaims.length,
+                  },
+                ],
+              }
+            : undefined;
         return {
+          ...(standaloneWeatherHold ? { standaloneWeatherHold } : {}),
           ...(inactiveBirthdayReminderKeys.length
             ? { inactiveBirthdayReminderKeys: [...new Set(inactiveBirthdayReminderKeys)] }
             : {}),
@@ -1945,6 +2026,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           inactiveSchoolDeadlineIds: inactiveSchool,
           inactiveSecurityIncidents,
         };
+      }
       if (newsLeaseExpiry && !(newsLeaseExpiry > this.store.now()))
         return {
           status: 'stale',
@@ -2194,7 +2276,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           recordedAt: publicationNow,
           targetDay: weather.tomorrow,
           outcome: 'saved',
-          privacyGeneration: currentGeneration,
+          privacyGeneration: privacyErasureGeneration(erasure, this.agentId),
           counts: [
             {
               kind: 'weather-impact',

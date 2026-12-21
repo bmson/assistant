@@ -4,9 +4,12 @@ import {
   type EveningActivityEvidence,
   eveningActivityEvidence,
   hasEveningCommitmentCheck,
+  nextCivilDay,
+  ownerLocalDay,
   pulseDeliveryReadLimit,
   pulseDeliveryWindowStart,
   type Records,
+  sameEveningWeatherTask,
   WEATHER_IMPACT_EVENING_SCHEDULE,
 } from '@assistant/persistence';
 import type { Transaction } from '@google-cloud/firestore';
@@ -14,6 +17,43 @@ import { savedEveningWeatherRatingRows } from './evening-weather-card-ratings.js
 import { privacyErasureGeneration } from './privacy-erasure.js';
 import { savedEveningWeatherKeys, standaloneWeatherDay } from './saved-scheduled-card-receipts.js';
 import { decodeRecord, documentKey, type InstallationStore } from './store.js';
+
+function verifiedQuietWeather(
+  task: Records['tasks'],
+  activity: EveningActivityEvidence,
+  timeZone: unknown,
+) {
+  const [count] = activity.counts;
+  const scheduleId = (task.trigger as { payload?: { scheduleId?: unknown } } | null)?.payload
+    ?.scheduleId;
+  if (
+    typeof timeZone !== 'string' ||
+    typeof scheduleId !== 'string' ||
+    !scheduleId ||
+    activity.counts.length !== 1 ||
+    count?.kind !== 'weather-impact' ||
+    count.sourceChangedHeld !== Math.min(count.produced, EVENING_OPTIONAL_FINDINGS_LIMIT) ||
+    count.sourceChangedHeld + count.sectionLimitHeld !== count.produced
+  )
+    return false;
+  try {
+    return (
+      nextCivilDay(ownerLocalDay(timeZone, activity.recordedAt)) === activity.targetDay &&
+      sameEveningWeatherTask(
+        task,
+        task.agentId,
+        {
+          weatherScheduleId: scheduleId,
+          timeZone,
+          tomorrow: activity.targetDay,
+        },
+        activity.recordedAt,
+      )
+    );
+  } catch {
+    return false;
+  }
+}
 
 async function verifiedStandaloneWeather(
   tx: Transaction,
@@ -90,6 +130,7 @@ export async function readFirestoreEveningActivity(
         string,
         Array<{ task: Records['tasks']; activity: EveningActivityEvidence; combined: boolean }>
       >();
+      let ownerZone: unknown;
       for (const doc of snapshot.docs) {
         const task = decodeRecord<Records['tasks'] & { eveningActivity?: unknown }>(doc.data());
         if (
@@ -116,13 +157,20 @@ export async function readFirestoreEveningActivity(
           continue;
         }
         const activity = parsed.data;
-        if (!combined && activity.outcome !== 'saved') continue;
+
         if (
           activity.privacyGeneration !== privacyGeneration ||
           activity.recordedAt < start ||
           activity.recordedAt >= asOf
         )
           continue;
+        if (!combined && activity.outcome === 'held-only') {
+          if (ownerZone === undefined) {
+            const owner = await tx.get(store.doc('agents', agentId));
+            ownerZone = owner.get('id') === agentId ? (owner.get('timezone') ?? null) : null;
+          }
+          if (!verifiedQuietWeather(task, activity, ownerZone)) continue;
+        }
         const key = combined
           ? `evening-look-ahead:combined:${agentId}:${activity.targetDay}`
           : briefingMessageKey(task.id);

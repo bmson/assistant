@@ -319,6 +319,8 @@ export type OwnerNoticeDecisionFenceResult =
         schoolDeadlineIds?: string[];
         weatherOccurrences?: string[];
       };
+      /** Only returned for a fully observed, all-source-changed standalone weather selection. */
+      standaloneWeatherHold?: import('./evening-activity.js').EveningActivityOutcome;
       inactiveWeatherOccurrences?: string[];
       inactiveGroundedBill?: true;
       inactiveSchoolChildIds?: string[];
