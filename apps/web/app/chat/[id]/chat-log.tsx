@@ -483,16 +483,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
       {renderCards ? (
         <ResponseCards
           cards={cards}
-          briefingSuggestions={
-            bundle
-              ? {
-                  content: suggestions,
-                  pending: suggestionParts.filter(
-                    (part) => !part.status || part.status === 'pending',
-                  ).length,
-                }
-              : undefined
-          }
+          briefingSuggestions={bundle ? suggestions : null}
           messageId={message.id}
           timeZone={agentTimezone}
           conversationId={conversationId}

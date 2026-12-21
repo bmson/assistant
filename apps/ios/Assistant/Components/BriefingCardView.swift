@@ -169,7 +169,10 @@ enum DailyBriefingLayout {
 /// siblings of the briefing card. Summarize the envelope, never its actions.
 struct BriefingHighlights {
     typealias Card = MessageResponseCard.BriefingCard
+    enum Topic { case mail, personal, suggestion, other }
+
     struct Highlight {
+        let topic: Topic
         let priority: Int
         let deadlineOrder: Int
         let icon: String
@@ -194,11 +197,9 @@ struct BriefingHighlights {
     let date: String
     let rows: [Highlight]
     let coverage: [String]
-    let remainingImportant: Int
     let weather: String
     let allDay: String
     let takeaway: String
-    let moreContext: String
 
     static func rangeLabel(_ raw: String) -> String {
         let days = raw.components(separatedBy: " to ")
@@ -235,9 +236,6 @@ struct BriefingHighlights {
         var conditions = ""
         var allDayItems: [String] = []
         var timedSlots = Set<String>()
-        var timedEvents = Set<[String]>()
-        var mailCount = 0
-        var suggestionCount = 0
         var hidDismissed = false
         var uncertainCare = false
         func isDismissed(_ id: String?) -> Bool {
@@ -258,10 +256,17 @@ struct BriefingHighlights {
                 || detail.contains("Care coverage is unverified.") || detail.contains("Care after pickup is unverified.")
         }
         func add(_ priority: Int, _ icon: String, _ label: String, _ title: String, _ context: String = "",
-                 deadlineOrder: Int = 0) {
+                 deadlineOrder: Int = 0, topic: Topic = .other) {
             guard !title.isEmpty else { return }
-            options.append(.init(priority: priority, deadlineOrder: deadlineOrder, icon: icon, label: label, title: title,
+            options.append(.init(topic: topic, priority: priority, deadlineOrder: deadlineOrder, icon: icon, label: label, title: title,
                                  context: context == title || context == label ? "" : context))
+        }
+        func addMail(subject raw: String, sender: String) {
+            let subject = raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            let clean = subject.replacingOccurrences(of: #"(?i)^(?:(?:re|fwd?):\s*)+"#,
+                with: "", options: .regularExpression)
+            let headline = clean.isEmpty ? subject : clean
+            add(7, "envelope", "Email", headline.isEmpty ? sender : headline, sender, topic: .mail)
         }
         for sibling in cards.dropFirst() {
             if card.isWeeklyReview, case let .status(id, title, detail, _, _, _, _) = sibling,
@@ -269,12 +274,18 @@ struct BriefingHighlights {
                 if !isDismissed(id) { add(5, "car", "Maintenance", title, detail) }
                 continue
             }
-            guard case let .proactiveAlert(id, category, urgency, title, summary, _, _, _, _) = sibling else {
+            guard case let .proactiveAlert(id, category, urgency, title, summary, _, _, _, details) = sibling else {
                 // Keep unfamiliar combinations on the normal, fully visible path.
                 return nil
             }
             if category == "school", needsCareConfirmation(title, summary) { uncertainCare = true }
             if isDismissed(id) { continue }
+            if !card.isWeeklyReview, category == "email", ["Email update", "Review email"].contains(urgency) {
+                let from = details.first { $0.label == "From" }?.value
+                    ?? (summary.hasPrefix("From ") ? String(summary.dropFirst(5)) : "")
+                addMail(subject: title, sender: from)
+                continue
+            }
             let critical = category == "security" || urgency == "Check coverage"
             let detail = DailyBriefingLayout.detail(summary)
             let commitment = category == "commitment"
@@ -286,7 +297,7 @@ struct BriefingHighlights {
             let label = deadline && ["Today", "Upcoming"].contains(urgency)
                 ? (detail.hasPrefix("Was due ") ? "Past due date" : "Commitment") : urgency
             add(critical ? 0 : upcoming ? 5 : 2, icon, label.isEmpty ? "For you" : label, title, detail,
-                deadlineOrder: tomorrow ? 1 : 0)
+                deadlineOrder: tomorrow ? 1 : 0, topic: commitment ? .personal : .other)
         }
         if card.isWeeklyReview && !card.lead.isEmpty { warnings.append(card.lead) }
         for section in card.sections {
@@ -296,7 +307,8 @@ struct BriefingHighlights {
                 conditions = [temperature, condition, rain ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
             case let .agenda(_, complete, omitted, items):
                 if !complete { warnings.append("Some calendars could not be read.") }
-                if let omitted, omitted > 0 { warnings.append("\(omitted) more \(omitted == 1 ? "event" : "events") omitted.") }
+                else if (omitted ?? 0) > 0 { warnings.append("Calendar coverage is partial.") }
+
                 for item in items {
                     let conflict = item.flag == "conflict"
                     let flagged = !item.flag.isEmpty || !item.note.isEmpty
@@ -314,7 +326,6 @@ struct BriefingHighlights {
                     if flagged {
                         add(1, "exclamationmark.triangle", conflict ? "Conflict · \(when)" : when, item.title, detail)
                     } else {
-                        timedEvents.insert([when, item.title])
                         guard timedSlots.insert(when).inserted else { continue }
                         // Leave space for a deadline or a useful heads-up before a second appointment.
                         add(timedSlots.count == 1 ? 3 : 6, "calendar", when, item.title, detail)
@@ -336,8 +347,7 @@ struct BriefingHighlights {
                     if title.hasPrefix("Security") || title.contains("overlap") || title.contains("conflict") {
                         add(0, "exclamationmark.triangle", title, text, detail)
                     } else if item.meta == "Suggestion" {
-                        suggestionCount += 1
-                        add(proposal == nil ? 10 : 5, "lightbulb", proposal?.question ?? "Suggestion", text, proposal?.when ?? detail)
+                        add(proposal == nil ? 10 : 5, "lightbulb", proposal?.question ?? "Suggestion", text, proposal?.when ?? detail, topic: .suggestion)
                     } else if title == "Commitments to follow through" {
                         let old = DailyBriefingLayout.isStale(item)
                         let overdue = item.meta == "Past recorded due date" || detail.hasPrefix("Was due ")
@@ -345,7 +355,7 @@ struct BriefingHighlights {
                         let tomorrow = detail.hasPrefix("Due tomorrow")
                         add(old ? 9 : overdue || today || tomorrow ? 2 : 5, "checkmark.circle",
                             overdue ? "Past due date" : "Commitment", text, detail,
-                            deadlineOrder: today ? 0 : tomorrow ? 1 : overdue ? 2 : 0)
+                            deadlineOrder: today ? 0 : tomorrow ? 1 : overdue ? 2 : 0, topic: .personal)
                     } else if title == "Needs you" || item.invitationRsvpSignalId != nil {
                         add(1, "hand.raised", item.invitationRsvpSignalId != nil ? "RSVP" : "Needs you", text, detail)
                     } else if card.isWeeklyReview {
@@ -367,9 +377,19 @@ struct BriefingHighlights {
                     } else if kind == "upcoming" && (!item.meta.isEmpty || !detail.isEmpty) {
                         add(4, "calendar.badge.clock", title, text,
                             [item.meta, detail].filter { !$0.isEmpty }.joined(separator: " · "))
+                    } else if kind == "mail" {
+                        // The saved mail list is already curated and ordered. The sender
+                        // is the row title and the subject is the unmodified detail.
+                        addMail(subject: item.detail, sender: text)
+                    } else if kind == "watches" {
+                        add(7, "eye", "", text, detail, topic: .personal)
+                    } else if kind == "goals" {
+                        let action = detail.components(separatedBy: " — next: ").last ?? detail
+                        add(7, "target", "Goal", text, action.isEmpty ? detail : action, topic: .personal)
+                    } else if kind == "news" {
+                        add(8, "newspaper", "News", text, topic: .personal)
                     } else {
-                        if kind == "mail" { mailCount += 1 }
-                        add(8, kind == "mail" ? "envelope" : "bookmark", title, text,
+                        add(8, "bookmark", title, text,
                             [item.meta, detail].filter { !$0.isEmpty }.joined(separator: " · "))
                     }
                 }
@@ -379,16 +399,17 @@ struct BriefingHighlights {
         // is dismissed or falls outside the three selected highlights.
         let warning = "Some care coverage could not be verified."
         if uncertainCare, !warnings.contains(where: { $0.contains(warning) }) { warnings.append(warning) }
-        // The lead is often a census or repeats a ranked card. Keep concrete
-        // time-sensitive guidance, and always retain the original in Details.
-        if !card.isWeeklyReview, !card.lead.isEmpty, !hidDismissed, dismissed.isEmpty,
-           (options.isEmpty && allDayItems.isEmpty) || card.lead.range(of: #"^(Leave by|Leave at|Depart by|Head out by)\b"#,
-                                               options: [.regularExpression, .caseInsensitive]) != nil {
-            let instruction = card.lead.range(of: #"\. (?=[A-Z])"#, options: .regularExpression)
-                .map { String(card.lead[..<$0.lowerBound]) } ?? card.lead
+        let lead = card.lead.trimmingCharacters(in: .whitespacesAndNewlines)
+        let usefulLead = !lead.isEmpty && !lead.hasPrefix("Briefing:")
+            && lead != "Your briefing is ready." && lead != "Here’s your personal news."
+        // A saved departure instruction can lead even a crowded day.
+        if !card.isWeeklyReview, usefulLead, !hidDismissed, dismissed.isEmpty,
+           lead.range(of: #"^(Leave by|Leave at|Depart by|Head out by)\b"#,
+                      options: [.regularExpression, .caseInsensitive]) != nil {
+            let instruction = lead.range(of: #"\. (?=[A-Z])"#, options: .regularExpression)
+                .map { String(lead[..<$0.lowerBound]) } ?? lead
             add(1, "clock", "Today", instruction)
         }
-        guard hidDismissed || !options.isEmpty || !allDayItems.isEmpty || !conditions.isEmpty || !warnings.isEmpty else { return nil }
         // A stable sort retains the server's order within each priority.
         var seen = Set<[String]>()
         let ranked = options.sorted {
@@ -398,44 +419,35 @@ struct BriefingHighlights {
         }
         var selected = Array(ranked.filter { $0.priority <= 2 || (!card.isWeeklyReview && $0.priority == 3) }.prefix(3))
         if !card.isWeeklyReview {
-            // At most one upcoming item and two timed slots. No routine
-            // mail, news or stale records to fill a busy day.
-            if selected.count < 3, let next = ranked.first(where: {
-                (4...5).contains($0.priority) && ($0.icon != "lightbulb" || selected.isEmpty)
-            }) {
+            // Keep room for one curated email and one personal update before
+            // adding routine appointments. A fourth slot is reserved for these.
+            func include(_ limit: Int, matching: (Highlight) -> Bool) {
+                guard selected.count < limit,
+                      let next = ranked.first(where: { row in
+                          matching(row) && !selected.contains { $0.title.localizedCaseInsensitiveCompare(row.title) == .orderedSame }
+                      }) else { return }
                 selected.append(next)
             }
-            if selected.count < 3, let next = ranked.first(where: { $0.priority == 6 }) {
-                selected.append(next)
+            include(4) { $0.topic == .mail }
+            if !selected.contains(where: { $0.topic == .personal }) {
+                include(4) { $0.priority < 9 && $0.topic == .personal }
             }
+            let limit = selected.contains { $0.topic == .mail || $0.topic == .personal } ? 4 : 3
+            let quiet = selected.isEmpty
+            include(limit) {
+                (4...5).contains($0.priority) && $0.topic != .personal && ($0.topic != .suggestion || quiet)
+            }
+            include(limit) { $0.priority == 6 }
         }
         if selected.isEmpty, let first = ranked.first { selected.append(first) }
         rows = selected
-        allDay = allDayItems.first.map { first in
-            "All day · " + first + (allDayItems.count > 1 ? " +\(allDayItems.count - 1)" : "")
-        } ?? ""
-        let lead = card.lead.trimmingCharacters(in: .whitespacesAndNewlines)
-        let uniqueLead = !lead.isEmpty && lead.count <= 120 && !lead.contains(where: \.isNewline)
-            && !lead.hasPrefix("Briefing:") && lead != "Your briefing is ready."
-            && lead != "Here’s your personal news."
+        allDay = allDayItems.first.map { "All day · " + $0 } ?? ""
+        let uniqueLead = usefulLead && lead.count <= 120 && !lead.contains(where: \.isNewline)
             && !options.contains { lead.localizedCaseInsensitiveContains($0.title) }
             && !allDayItems.contains { lead.localizedCaseInsensitiveContains($0) }
         // Never use the original prose to reintroduce a dismissed card.
-        if !card.isWeeklyReview && !hidDismissed && dismissed.isEmpty && uniqueLead && selected.count < 3 {
-            takeaway = lead
-        } else {
-            takeaway = !card.isWeeklyReview && selected.isEmpty && !allDayItems.isEmpty
-                ? "No timed events listed in this briefing." : ""
-        }
-        let hiddenMail = mailCount - selected.filter { $0.icon == "envelope" }.count
-        let hiddenSuggestions = suggestionCount - selected.filter { $0.icon == "lightbulb" }.count
-        let hiddenTimes = timedEvents.count - selected.filter { $0.priority == 3 || $0.priority == 6 }.count
-        var details: [String] = []
-        if hiddenTimes > 0 { details.append("\(hiddenTimes) more \(hiddenTimes == 1 ? "event" : "events")") }
-        if hiddenMail > 0 { details.append("\(hiddenMail) \(hiddenMail == 1 ? "email" : "emails")") }
-        if hiddenSuggestions > 0 { details.append("\(hiddenSuggestions) \(hiddenSuggestions == 1 ? "suggestion" : "suggestions")") }
-        moreContext = card.isWeeklyReview ? "" : details.joined(separator: " · ")
-        remainingImportant = ranked.dropFirst(3).filter { $0.priority <= 2 }.count
+        takeaway = !card.isWeeklyReview && !hidDismissed && dismissed.isEmpty && uniqueLead
+            && selected.count < 3 ? lead : ""
         coverage = warnings
         weekly = card.isWeeklyReview
         date = weekly ? Self.rangeLabel(card.date) : card.date
@@ -445,7 +457,14 @@ struct BriefingHighlights {
 
 struct BriefingOverview: View {
     let highlights: BriefingHighlights
-    @Binding var expanded: Bool
+    let open: () -> Void
+
+    private static func calendarWarning(_ warning: String) -> Bool {
+        let message = warning.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return ["Some calendars could not be read", "Some calendars could not be checked",
+                "Calendar coverage is partial"].contains(message)
+    }
+
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
     private var accent: Color { AssistantTheme.accent(for: scheme) }
@@ -453,66 +472,58 @@ struct BriefingOverview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if !expanded {
+            Button(action: open) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label(highlights.weekly ? "Week ahead" : "Daily briefing",
-                          systemImage: highlights.weekly ? "calendar" : "sun.max.fill")
-                        .font(.headline).foregroundStyle(accent).accessibilityAddTraits(.isHeader)
-                    let subtitle = [highlights.date, highlights.weather].filter { !$0.isEmpty }.joined(separator: typeSize.isAccessibilitySize ? "\n" : "   ·   ")
-                    if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(muted) }
-                }
-                if !highlights.takeaway.isEmpty {
-                    Text(highlights.takeaway).font(.body).fixedSize(horizontal: false, vertical: true)
-                }
-                ForEach(Array(highlights.coverage.enumerated()), id: \.offset) { _, warning in
-                    Label(warning, systemImage: "exclamationmark.triangle").font(.subheadline)
-                }
-                ForEach(Array(highlights.rows.enumerated()), id: \.offset) { index, row in
-                    HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: row.icon).foregroundStyle(accent)
-                            .frame(width: 20).padding(.top, 2).accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(row.title)
-                                .font(index == 0 ? .title3.weight(.semibold) : .body.weight(.medium))
-                                .lineLimit(typeSize.isAccessibilitySize || row.priority <= 1 ? nil : 2)
-                            if !row.caption.isEmpty {
-                                Text(row.caption).font(.subheadline).foregroundStyle(muted)
-                                    .lineLimit(typeSize.isAccessibilitySize || row.priority <= 1 ? nil : 2)
-                            }
+                    HStack(spacing: 8) {
+                        Label(highlights.weekly ? "Week ahead" : "Daily briefing",
+                              systemImage: highlights.weekly ? "calendar" : "sun.max.fill")
+                            .font(.headline).foregroundStyle(accent)
+                        if let warning = highlights.coverage.first(where: Self.calendarWarning) {
+                            Image(systemName: "exclamationmark.triangle")
+                                .font(.caption).foregroundStyle(muted).accessibilityLabel(warning)
                         }
                     }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityElement(children: .combine)
+                    let subtitle = [highlights.date, highlights.weather].filter { !$0.isEmpty }
+                        .joined(separator: typeSize.isAccessibilitySize ? "\n" : "   ·   ")
+                    if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(muted) }
                 }
-                if !highlights.allDay.isEmpty {
-                    Text(highlights.allDay).font(.subheadline).foregroundStyle(muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if !highlights.moreContext.isEmpty {
-                    Text(highlights.moreContext).font(.footnote).foregroundStyle(muted)
-                }
-                if highlights.remainingImportant > 0 {
-                    Text("\(highlights.remainingImportant) more to review").font(.subheadline.weight(.medium))
-                }
-                AssistantDivider()
-            }
-            Button {
-                withTransaction(TranscriptDisclosure.transaction()) { expanded.toggle() }
-            } label: {
-                HStack {
-                    Text(expanded ? "Back to highlights" : highlights.weekly ? "Show full week" : "Show full briefing")
-                    Spacer()
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
-                }
-                .font(.subheadline.weight(.semibold)).foregroundStyle(accent)
-                .frame(minHeight: 44).contentShape(Rectangle())
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityIdentifier("assistant.briefing.expand")
-            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("assistant.briefing.details")
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityHint("Opens the saved briefing and its actions")
+            if !highlights.takeaway.isEmpty {
+                Text(highlights.takeaway).font(.body).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(Array(highlights.coverage.filter { !Self.calendarWarning($0) }.enumerated()), id: \.offset) { _, warning in
+                Label(warning, systemImage: "exclamationmark.triangle").font(.subheadline)
+            }
+            ForEach(Array(highlights.rows.enumerated()), id: \.offset) { index, row in
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: row.icon).foregroundStyle(accent)
+                        .frame(width: 20).padding(.top, 2).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(row.title)
+                            .font(index == 0 ? .title3.weight(.semibold) : .body.weight(.medium))
+                            .lineLimit(typeSize.isAccessibilitySize || row.priority <= 1 ? nil : 2)
+                        if !row.caption.isEmpty {
+                            Text(row.caption).font(.subheadline).foregroundStyle(muted)
+                                .lineLimit(typeSize.isAccessibilitySize || row.priority <= 1 ? nil : 2)
+                        }
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+            }
+            if !highlights.allDay.isEmpty {
+                Text(highlights.allDay).font(.subheadline).foregroundStyle(muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .foregroundStyle(AssistantTheme.ink(for: scheme))
-        .padding(.horizontal, 20).padding(.top, expanded ? 0 : 18).padding(.bottom, expanded ? 0 : 6)
+        .padding(.horizontal, 20).padding(.vertical, 18)
         .assistantCard(in: scheme, padded: false)
     }
 }
@@ -627,8 +638,7 @@ struct BriefingCardView: View {
         }
     }
 
-    // The message-level overview handles the fold. Opening it reveals the
-    // original content and every saved action in one step.
+    // The briefing heading opens the original content and every saved action.
     private var dailyBody: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(card.isWeeklyReview ? "Week ahead" : "Daily briefing")

@@ -3080,7 +3080,7 @@ final class APIModelsTests: XCTestCase {
         XCTAssertEqual(items[2].detail, gap)
     }
 
-    func testBriefingHighlightsKeepCoverageAndCountAdditionalImportantItems() throws {
+    func testBriefingHighlightsKeepCoverageAndPrioritizeImportantItems() throws {
         let names = ["Trip", "Studio", "Practice", "Early pickup", "Field day"]
         let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
             "id": .string("weekly-review-v1:00000000-0000-4000-8000-000000000001:2026-12-21"),
@@ -3103,7 +3103,6 @@ final class APIModelsTests: XCTestCase {
         }
         let busy = try XCTUnwrap(BriefingHighlights(cards: [.briefing(card)] + alerts))
         XCTAssertEqual(busy.rows.map(\.title), ["Notice 1", "Notice 2", "Notice 3"])
-        XCTAssertEqual(busy.remainingImportant, 3)
     }
 
     func testBriefingHighlightsKeepCareUncertaintyEvenWhenCrowdedOrDismissed() throws {
@@ -3122,11 +3121,9 @@ final class APIModelsTests: XCTestCase {
         let cards: [MessageResponseCard] = [.briefing(card)] + alerts
         let full = try XCTUnwrap(BriefingHighlights(cards: cards))
         XCTAssertEqual(full.rows.map(\.title), ["Alert 1", "Alert 2", "Alert 3"])
-        XCTAssertEqual(full.remainingImportant, 1)
         XCTAssertEqual(full.coverage, ["Some care coverage could not be verified."])
         let hidden = try XCTUnwrap(BriefingHighlights(cards: cards, dismissed: [school, "2"]))
         XCTAssertEqual(hidden.rows.map(\.title), ["Alert 1", "Alert 3"])
-        XCTAssertEqual(hidden.remainingImportant, 0)
         XCTAssertEqual(hidden.coverage, full.coverage)
         XCTAssertEqual(BriefingHighlights(cards: [.briefing(card)])?.rows.first?.title, "School closed")
         let daily = try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
@@ -3150,7 +3147,6 @@ final class APIModelsTests: XCTestCase {
         ]))
         let result = try XCTUnwrap(BriefingHighlights(cards: [.briefing(card)]))
         XCTAssertEqual(result.rows.map(\.title), [deadlines[4], deadlines[5], deadlines[3]])
-        XCTAssertEqual(result.remainingImportant, 3)
         let urgent = MessageResponseCard.proactiveAlert(id: "1", category: "security", urgency: "Today",
             title: "Alert", summary: "", startsAt: "", dueAt: "", timeZone: nil, details: [])
         XCTAssertEqual(BriefingHighlights(cards: [.briefing(card), urgent])?.rows.first?.title, "Alert")
@@ -3238,15 +3234,69 @@ final class APIModelsTests: XCTestCase {
         """#.utf8)
         let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: JSONDecoder().decode([String:JSONValue].self, from: data)))
         let summary = try XCTUnwrap(BriefingHighlights(cards: [.briefing(card)]))
-        XCTAssertEqual(summary.rows.map(\.title), ["Return form", "Rehearsal", "Pickup"])
+        XCTAssertEqual(summary.rows.map(\.title), ["Return form", "Rehearsal", "New books", "Pickup"])
         XCTAssertEqual(summary.rows.first { $0.title == "Rehearsal" }?.caption, "Today · 9 AM · Studio 4")
         XCTAssertEqual(summary.weather, "14°C · Cloudy · 40% chance of rain")
         XCTAssertEqual(summary.coverage, ["Some calendars could not be read."])
-        XCTAssertEqual(summary.allDay, "All day · Winter festival +1")
-        XCTAssertEqual(summary.moreContext, "1 email · 1 suggestion")
+        XCTAssertEqual(summary.allDay, "All day · Winter festival")
+        XCTAssertEqual(summary.rows[2].caption, "Email · Library")
         XCTAssertTrue(summary.takeaway.isEmpty)
         guard case let .agenda(_, _, _, events) = card.sections.first else { return XCTFail("Missing schedule") }
         XCTAssertEqual(events.count, 4)
+    }
+
+    func testDailyBriefingBalancesMailAndPersonalUpdatesWithoutRepeatingTheInbox() throws {
+        let data = Data(#"""
+        {"id":"briefing-demo","lead":"Briefing: 2 emails.",
+         "sections":[
+          {"type":"agenda","title":"Schedule","complete":true,"items":[
+            {"time":"All day","title":"Festival"},{"time":"10 AM","title":"Studio"},
+            {"time":"2 PM","title":"Pickup"},{"time":"3 PM","title":"Rehearsal"}]},
+          {"type":"mail","title":"Mail worth reading (2 of 8)","items":[
+            {"title":"Library","detail":"Re: Fwd: Your hold is ready"},
+            {"title":"School","detail":"Winter break"}]},
+          {"type":"watches","title":"Watches that fired","items":[
+            {"title":"Ceramics class","detail":"Registration is open"}]}]}
+        """#.utf8)
+        let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: JSONDecoder().decode([String:JSONValue].self, from: data)))
+        let result = try XCTUnwrap(BriefingHighlights(cards: [.briefing(card)]))
+        XCTAssertEqual(result.rows.map(\.title), ["Studio", "Your hold is ready", "Ceramics class", "Pickup"])
+        XCTAssertEqual(result.rows.map(\.caption), ["10 AM", "Email · Library", "Registration is open", "2 PM"])
+        XCTAssertTrue(result.takeaway.isEmpty)
+        guard case let .list(_, _, items, _, _, _, _, _) = card.sections[1] else { return XCTFail("Missing saved mail") }
+        XCTAssertEqual(items.map(\.detail), ["Re: Fwd: Your hold is ready", "Winter break"])
+    }
+
+    func testQuietBriefingShowsSavedGoalAndKeepsMailSenderWithoutAUsableSubject() throws {
+        let data = Data(#"""
+        {"id":"briefing-demo","lead":"Your briefing is ready.",
+         "sections":[
+          {"type":"mail","title":"Mail worth reading","items":[{"title":"School"}]},
+          {"type":"goals","title":"Goals that moved","items":[
+            {"title":"Half marathon","detail":"active — next: Pick a training plan"}]}]}
+        """#.utf8)
+        let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: JSONDecoder().decode([String:JSONValue].self, from: data)))
+        let result = try XCTUnwrap(BriefingHighlights(cards: [.briefing(card)]))
+        XCTAssertEqual(result.rows.map(\.title), ["School", "Half marathon"])
+        XCTAssertEqual(result.rows.map(\.caption), ["Email", "Goal · Pick a training plan"])
+        XCTAssertTrue(result.takeaway.isEmpty)
+    }
+
+    func testDailyBriefingUsesOneEmailAndHonorsDismissalOfTheSavedAlert() throws {
+        let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
+            "id": .string("briefing-demo"), "lead": .string("Briefing: 2 emails."),
+            "sections": .array([.object(["type": .string("mail"), "title": .string("Mail worth reading"),
+                "items": .array([.object(["title": .string("School"), "detail": .string("Term dates")])])])])
+        ]))
+        let alert = MessageResponseCard.proactiveAlert(id: "saved-mail", category: "email", urgency: "Email update",
+            title: "Re: Library hours", summary: "From Library", startsAt: "", dueAt: "", timeZone: nil, details: [])
+        let cards: [MessageResponseCard] = [.briefing(card), alert]
+        let result = try XCTUnwrap(BriefingHighlights(cards: cards))
+        XCTAssertEqual(result.rows.map(\.title), ["Library hours"])
+        XCTAssertEqual(result.rows.first?.caption, "Email · Library")
+        let after = try XCTUnwrap(BriefingHighlights(cards: cards, dismissed: ["saved-mail"]))
+        XCTAssertEqual(after.rows.map(\.title), ["Term dates"])
+        XCTAssertTrue(after.takeaway.isEmpty)
     }
 
     func testDailyGlanceDoesNotClaimAvailabilityFromAPartialCalendar() throws {
@@ -3258,7 +3308,7 @@ final class APIModelsTests: XCTestCase {
         let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: JSONDecoder().decode([String:JSONValue].self, from: data)))
         let summary = try XCTUnwrap(BriefingHighlights(cards: [.briefing(card)]))
         XCTAssertTrue(summary.rows.isEmpty)
-        XCTAssertEqual(summary.takeaway, "No timed events listed in this briefing.")
+        XCTAssertTrue(summary.takeaway.isEmpty)
         XCTAssertEqual(summary.coverage, ["Some calendars could not be read."])
         XCTAssertEqual(summary.allDay, "All day · Winter festival")
     }
@@ -3309,7 +3359,6 @@ final class APIModelsTests: XCTestCase {
         let result = try XCTUnwrap(BriefingHighlights(cards: [.briefing(card), alert]))
         XCTAssertEqual(result.rows.map(\.title), ["Return form", "Studio"])
         XCTAssertEqual(result.rows.first?.caption, "Due tomorrow at 2 PM")
-        XCTAssertEqual(result.remainingImportant, 0)
         XCTAssertEqual(DailyBriefingLayout.detail("Still open in your records; due yesterday.", pastDue: true),
                        "Was due yesterday.")
         guard case let .agenda(_, _, _, saved) = card.sections.first else { return XCTFail("Missing agenda") }
@@ -3337,7 +3386,6 @@ final class APIModelsTests: XCTestCase {
         ]))
         let result = try XCTUnwrap(BriefingHighlights(cards: [.briefing(card)]))
         XCTAssertEqual(result.rows.map(\.title), ["One"])
-        XCTAssertEqual(result.remainingImportant, 0)
     }
 
     func testBriefingLegacyLanguageKeepsTimingAndSource() throws {

@@ -534,15 +534,14 @@ final class MobileControlsUITests: XCTestCase {
     // availability reads only when the owner opens the complete message.
     private func openBriefing(_ surface: XCUIElement, app: XCUIApplication) throws {
         try checkBudget()
-        let toggle = surface.buttons["assistant.briefing.expand"]
-        try require(toggle.waitForExistence(timeout: 6) && toggle.label == "Show full briefing",
-                    "Expected a collapsed daily briefing", app)
-        try revealTogether([toggle], surface: surface, app: app, fullyVisible: false)
-        toggle.tap()
-        let expanded = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "label == %@", "Back to highlights"), object: toggle)
-        try require(XCTWaiter.wait(for: [expanded], timeout: 6) == .completed,
-                    "The saved briefing did not expand", app)
+        let heading = surface.buttons["assistant.briefing.details"]
+        try require(heading.waitForExistence(timeout: 6) && heading.label.contains("Daily briefing"),
+                    "Expected a daily briefing heading", app)
+        try require(!surface.buttons["Show full briefing"].exists, "Unexpected disclosure", app)
+        try revealTogether([heading], surface: surface, app: app, fullyVisible: false)
+        heading.tap()
+        try require(surface.buttons["assistant.briefing.back"].waitForExistence(timeout: 6),
+                    "The saved briefing did not open", app)
     }
 
     func testOrdinaryMorningCommitmentSnoozesAndClosesTheSameSavedRow() throws {
