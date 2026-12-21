@@ -149,6 +149,7 @@ struct MessageBubble: View {
     @State private var recallControlNotice: String?
     @State private var showsRecallDetails = false
     @State private var showsFullBriefing = false
+    @State private var mailOptionsID: String?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -176,11 +177,27 @@ struct MessageBubble: View {
         // for the life of a row: a menu appearing mid-stream would rebuild the
         // bubble underneath the reply it is still writing.
         Group {
-            if hide != nil {
+            if hide != nil || message.hasOptionalMailReview {
                 card(responseCards: responseCards, hasUnavailableCard: resolution.hasUnavailableCard).contextMenu { cardMenu(copyLabel: "Copy message") }
             } else {
                 card(responseCards: responseCards, hasUnavailableCard: resolution.hasUnavailableCard)
             }
+        }
+        .sheet(isPresented: Binding(
+            get: { mailOptionsID != nil && message.hasOptionalMailReview && mailOptionsID == message.suggestionParts.first?.suggestionId },
+            set: { if !$0 { mailOptionsID = nil } }
+        )) {
+            NavigationStack {
+                ScrollView { suggestionCard.padding() }
+                    .navigationTitle("Email options")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Close") { mailOptionsID = nil }
+                        }
+                    }
+            }
+            .presentationDetents([.medium, .large])
         }
         .onScrollVisibilityChange(threshold: 0.5) { visible in
             // Once delivery is acknowledged, scrolling this row has no more
@@ -353,7 +370,18 @@ struct MessageBubble: View {
                 ? BriefingHighlights(cards: responseCards, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone,
                                      dismissed: model?.dismissedBriefingCardIDs(for: message) ?? []) : nil
             if let highlights {
-                BriefingOverview(highlights: highlights, expanded: $showsFullBriefing)
+                if showsFullBriefing {
+                    Button {
+                        showsFullBriefing = false
+                    } label: {
+                        Label(highlights.weekly ? "Week ahead" : "Daily briefing", systemImage: "chevron.backward")
+                            .font(.headline).frame(minHeight: 44)
+                    }
+                    .accessibilityLabel("Back to briefing")
+                    .accessibilityIdentifier("assistant.briefing.back")
+                } else {
+                    BriefingOverview(highlights: highlights) { showsFullBriefing = true }
+                }
             }
             if highlights == nil || showsFullBriefing {
                 let quietMail = message.hasOptionalMailReview
@@ -381,14 +409,6 @@ struct MessageBubble: View {
                 }
 
                 if highlights != nil, !message.suggestionParts.isEmpty { suggestionCard }
-
-                if quietMail {
-                    CardDisclosure(collapsedLabel: "Email options", expandedLabel: "Hide email options", standalone: true) {
-                        suggestionCard
-                    }
-                    .id(message.suggestionParts.first?.suggestionId)
-                }
-
             }
 
             if message.role == .assistant, message.isOffCourse, !isStreaming {
@@ -529,6 +549,11 @@ struct MessageBubble: View {
     /// the innermost one is the only one a long press there will reach.
     @ViewBuilder
     private func cardMenu(copyLabel: String, copying text: String? = nil) -> some View {
+        if message.hasOptionalMailReview, let id = message.suggestionParts.first?.suggestionId {
+            Button { mailOptionsID = id } label: {
+                Label("Email options", systemImage: "envelope")
+            }
+        }
         let copyable = text ?? message.text
         if !copyable.isEmpty {
             Button {
@@ -1281,7 +1306,7 @@ extension MessagePart {
 
 extension ChatMessage {
     // Older mail rows pair one optional task proposal with a separate saved
-    // alert. Collapse only the proposal. The alert and its own decision state
+    // alert. Keep only the proposal in the menu. The alert and its decision state
     // stay visible, including when the thread was handled elsewhere.
     var hasOptionalMailReview: Bool {
         guard role == .assistant, isDurableLogRow, suggestionParts.count == 1,

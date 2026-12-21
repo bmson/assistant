@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { dismissPulseCardAction, pulseCardRatingAction } from '../pulse-rating-actions';
+import { openBriefing } from './briefing-dialog.fixture';
 import { ResponseCards } from './response-card';
 
 vi.mock('../pulse-rating-actions', () => ({
@@ -84,7 +85,7 @@ async function click(label: string) {
   const control = [...container.querySelectorAll<HTMLElement>('button, summary')].find(
     (button) =>
       button.textContent === label &&
-      !button.closest('[hidden], details:not([open]) > :not(summary)'),
+      !button.closest('[hidden], dialog:not([open]), details:not([open]) > :not(summary)'),
   );
   if (!control) throw new Error(`Missing visible ${label}`);
   await act(async () => control.click());
@@ -122,13 +123,13 @@ it('withholds conflict controls for unmarked, mixed, copied and ambiguous rows',
   rate.mockClear();
   await mount('unverified', sections);
   expect(rate.mock.calls).toEqual([[target]]);
-  await click('Show full briefing');
+  await openBriefing(container);
   expect(row().textContent).toContain(conflict.title);
   expect(row().querySelector('summary, button')).toBeNull();
   expect(dismiss).not.toHaveBeenCalled();
 });
 
-it('offers feedback only inside expanded details and respects the saved dismissal in highlights', async () => {
+it('offers feedback only in the details dialog and respects the saved dismissal in highlights', async () => {
   const empty = { conflict: false, receipt: { revision: 0, verdict: null } };
   let saved: NonNullable<Awaited<ReturnType<typeof pulseCardRatingAction>>> = empty;
   rate.mockImplementation(async (input, choice) => {
@@ -158,9 +159,11 @@ it('offers feedback only inside expanded details and respects the saved dismissa
   expect(preview()?.textContent).toContain(conflict.title);
   expect(preview()?.textContent).not.toMatch(/Feedback|useful|Dismiss/i);
   expect(
-    container.querySelectorAll('button:not([hidden] *), summary:not([hidden] *)'),
+    container.querySelectorAll(
+      'button:not([hidden] *, dialog:not([open]) *), summary:not([hidden] *, dialog:not([open]) *)',
+    ),
   ).toHaveLength(1);
-  await click('Show full briefing');
+  await openBriefing(container);
   expect(row().querySelector('details')?.open).toBe(false);
   expect(row(1).querySelector('details')).toBeNull();
   expect(row(2).querySelector('details')).toBeNull();
@@ -189,13 +192,13 @@ it('offers feedback only inside expanded details and respects the saved dismissa
   });
   await click('Dismiss card');
   expect(dismiss).toHaveBeenCalledWith(target, expect.any(String));
-  await click('Show highlights');
+  await click('Close');
   expect(preview()?.textContent).not.toContain(conflict.title);
   expect(preview()?.textContent).toContain(duty.title);
   expect(preview()?.textContent).toContain(neighbor.title);
   await mount('reopened', sections);
   expect(preview()?.textContent).not.toContain(conflict.title);
-  await click('Show full briefing');
+  await openBriefing(container);
   expect(row().textContent).toContain('Card dismissed in Chat');
   await click('Show card');
   await click('Feedback');

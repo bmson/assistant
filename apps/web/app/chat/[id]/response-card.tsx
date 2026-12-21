@@ -29,7 +29,6 @@ import {
   CalendarDays,
   Car,
   CheckCircle2,
-  ChevronDown,
   CircleHelp,
   Clock,
   Cloud,
@@ -71,7 +70,7 @@ import {
 } from 'lucide-react';
 import Image from 'next/image';
 import type { ReactNode } from 'react';
-import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import { ConfirmCalendarEncounter } from '@/app/people/reconnect-encounter';
 import {
@@ -83,6 +82,7 @@ import {
   savedCardTemporalLabel,
 } from '@/lib/saved-card-time';
 import { chip, focusRing, microLabelClass } from '@/lib/ui';
+import { NativeModalDialog } from '@/lib/ui-client';
 import { BillNoticeSnooze } from './bill-notice-snooze';
 import { briefingSuggestion } from './briefing-suggestion';
 import {
@@ -852,8 +852,13 @@ type GlanceRow = {
   detail: string;
   priority: number;
   attention: boolean;
-  source?: 'mail' | 'suggestion' | 'time';
+  source?: 'mail' | 'personal' | 'suggestion';
 };
+
+function mailSubject(subject: string) {
+  const line = subject.trim().replace(/\s+/g, ' ');
+  return line.replace(/^(?:(?:re|fwd?):\s*)+/i, '') || line;
+}
 
 function briefingHighlights(
   card: Raw,
@@ -864,7 +869,7 @@ function briefingHighlights(
   const rows: GlanceRow[] = [];
   const allDayItems = new Set<string>();
   const timedSlots = new Set<string>();
-  const timedEvents = new Set<string>();
+  const calendarWarnings = new Set<string>();
   const warnings = new Set<string>();
   const careWarnings = new Set<string>();
   const weekly = card.review === 'weekly';
@@ -872,10 +877,14 @@ function briefingHighlights(
     weekly && dismissed.size
       ? briefingWeeklyLogisticsRatings(card, recs(card.sections))
       : undefined;
-  const lead = str(card.lead);
+  const lead = str(card.lead).trim();
   // Weekly leads are explicit source limitations. Daily leads can repeat
   // the whole agenda, so the structured coverage records are authoritative.
-  if (weekly && lead) warnings.add(lead);
+  const coverage = (text: string) => {
+    if (/^Some calendars could not be (?:read|checked)\.?$/.test(text)) calendarWarnings.add(text);
+    else warnings.add(text);
+  };
+  if (weekly && lead) coverage(lead);
   let weather = '';
   if (!weekly && !dismissed.size && /^(?:Leave by|Leave at|Depart by|Head out by)\b/i.test(lead)) {
     const instruction = lead.split(/\. (?=[A-Z])|\r?\n/, 1)[0] || lead;
@@ -904,6 +913,23 @@ function briefingHighlights(
       !(commitment && /^(?:Was due|Due) (?:today|tomorrow)\b/.test(summary));
     const title = str(alert.title);
     const urgency = str(alert.urgencyLabel);
+    if (
+      !weekly &&
+      alert.category === 'email' &&
+      ['Email update', 'Review email'].includes(urgency)
+    ) {
+      const sender =
+        str(recs(alert.details).find((row) => row.label === 'From')?.value) ||
+        (summary.startsWith('From ') ? summary.slice(5) : '');
+      rows.push({
+        title: mailSubject(title),
+        detail: sender ? `Email · ${sender}` : 'Email',
+        priority: backgroundPriority,
+        attention: false,
+        source: 'mail',
+      });
+      continue;
+    }
     const detail =
       commitment && /^(Was due|Due) /.test(summary) && ['Today', 'Upcoming'].includes(urgency)
         ? summary
@@ -913,17 +939,15 @@ function briefingHighlights(
       detail,
       priority: critical ? 0 : upcoming ? 4 : 1,
       attention: critical || !upcoming,
+      source: commitment ? 'personal' : undefined,
     });
   }
   for (const section of recs(card.sections).filter(validBriefingSection)) {
     const heading = str(section.title);
     if (section.type === 'agenda') {
-      if (section.complete === false) warnings.add('Some calendars could not be read.');
-      const omitted = section.omittedCount;
-      if (typeof omitted === 'number' && Number.isSafeInteger(omitted) && omitted > 0)
-        warnings.add(
-          `${omitted} additional ${omitted === 1 ? 'event is' : 'events are'} not shown.`,
-        );
+      if (section.complete === false) calendarWarnings.add('Some calendars could not be read.');
+      if (typeof section.omittedCount === 'number' && section.omittedCount > 0)
+        calendarWarnings.add('Calendar coverage is partial.');
       for (const item of recs(section.items)) {
         const conflict = item.flag === 'conflict';
         const note = str(item.note) || (conflict ? 'Schedule conflict' : '');
@@ -939,7 +963,6 @@ function briefingHighlights(
         }
         const slot = [day, clock].filter(Boolean).join(' · ');
         if (!flagged) {
-          timedEvents.add(JSON.stringify([slot, title]));
           if (timedSlots.has(slot)) continue;
           timedSlots.add(slot);
         }
@@ -949,7 +972,6 @@ function briefingHighlights(
           detail: [note, slot, location === title ? '' : location].filter(Boolean).join(' · '),
           priority: conflict ? 0 : flagged ? 1 : timedSlots.size === 1 ? 2 : 6,
           attention: flagged,
-          source: flagged ? undefined : 'time',
         });
       }
       continue;
@@ -975,12 +997,12 @@ function briefingHighlights(
               item.weeklyBirthdayShippingRatingId ??
               item.weeklyHolidayShippingRatingId);
       const { title, detail, meta, question } = briefingRowText(section, item);
-      if (
-        heading === 'Calendar coverage' ||
-        title === 'Outdoor calendar coverage is incomplete' ||
-        /^\d+ more overlaps not shown$/.test(title)
-      ) {
-        warnings.add(title);
+      if (/^\d+ more overlaps not shown$/.test(title)) {
+        calendarWarnings.add('Calendar coverage is partial.');
+        continue;
+      }
+      if (heading === 'Calendar coverage' || title === 'Outdoor calendar coverage is incomplete') {
+        coverage(title);
         continue;
       }
       // Coverage is a limitation of the review even when the owner hides the
@@ -992,6 +1014,17 @@ function briefingHighlights(
       if (dismissed.has(str(target))) continue;
       const suggestion = item.meta === 'Suggestion';
       const commitment = isBriefingCommitmentSection(section);
+      if (!weekly && section.type === 'mail') {
+        const subject = mailSubject(detail);
+        rows.push({
+          title: subject || title,
+          detail: subject && title && title !== subject ? `Email · ${title}` : 'Email',
+          priority: backgroundPriority,
+          attention: false,
+          source: 'mail',
+        });
+        continue;
+      }
       const urgent =
         heading === 'Security notices requiring review' ||
         heading === 'Accepted commitments overlap' ||
@@ -1035,22 +1068,36 @@ function briefingHighlights(
       else if (routineLogistics || (weekly && section.type === 'upcoming')) priority = 4;
       else if (!weekly && section.type === 'upcoming' && (detail || meta)) priority = 4;
       else if (!weekly && suggestion && question) priority = 5;
-      else if (commitment) priority = backgroundPriority + 1;
+      else if (!weekly && (section.type === 'goals' || section.type === 'watches')) priority = 7;
+      else if (commitment)
+        priority = detail.startsWith('No update for at least ') ? backgroundPriority + 1 : 5;
       else if (suggestion) priority = backgroundPriority + 2;
-      const context = weekly && heading === 'Week-ahead logistics' ? weeklyContext(detail) : detail;
+      const personal =
+        (commitment && !detail.startsWith('No update for at least ')) ||
+        section.type === 'watches' ||
+        section.type === 'goals' ||
+        section.type === 'news';
+      const context =
+        weekly && heading === 'Week-ahead logistics'
+          ? weeklyContext(detail)
+          : section.type === 'goals' && !weekly
+            ? detail.replace(/^.*? — next: (?=\S)/, '')
+            : detail;
       rows.push({
         title: title || heading,
-        source: suggestion ? 'suggestion' : section.type === 'mail' ? 'mail' : undefined,
+        source: suggestion ? 'suggestion' : personal ? 'personal' : undefined,
         // A story's match explanation belongs beside its saved source and feedback.
         detail:
-          section.type === 'news' ? '' : [meta, context, question].filter(Boolean).join(' · '),
+          section.type === 'news'
+            ? 'News'
+            : [section.type === 'goals' ? 'Goal' : meta, context, question]
+                .filter(Boolean)
+                .join(' · '),
         priority,
         attention,
       });
     }
   }
-  if (!weekly && !rows.length && !allDayItems.size && !warnings.size && !dismissed.size && lead)
-    rows.push({ title: lead, detail: '', priority: 8, attention: false });
   // A repeated line is neither another highlight nor another urgent task.
   // Keep every original row and action in the full briefing.
   const seen = new Set<string>();
@@ -1062,40 +1109,35 @@ function briefingHighlights(
       seen.add(key);
       return true;
     });
-  // Actions and the first appointment lead. Reserve space for one
-  // upcoming item before showing the next distinct slot.
-  const primary = ranked.filter((row) => row.attention || row.priority === 2);
-  const highlights = primary.slice(0, 3);
+  // Keep the most urgent rows. A fourth spot is only for days with
+  // personal context, never just another appointment or older task.
+  const highlights = ranked.filter((row) => row.attention || row.priority === 2).slice(0, 3);
   if (!weekly) {
+    const distinct = (row: GlanceRow) =>
+      !highlights.some((existing) => existing.title.toLowerCase() === row.title.toLowerCase());
+    for (const source of ['mail', 'personal'] as const) {
+      if (highlights.length >= 4 || highlights.some((row) => row.source === source)) continue;
+      const next = ranked.find((row) => row.source === source && distinct(row));
+      if (next) highlights.push(next);
+    }
+    const limit = highlights.some((row) => row.source === 'mail' || row.source === 'personal')
+      ? 4
+      : 3;
     const upcoming = ranked.find(
       (row) =>
         !row.attention &&
         [4, 5].includes(row.priority) &&
-        (row.source !== 'suggestion' || !highlights.length),
+        row.source !== 'personal' &&
+        (row.source !== 'suggestion' || !highlights.length) &&
+        distinct(row),
     );
-    if (highlights.length < 3 && upcoming) highlights.push(upcoming);
-    const second = ranked.find((row) => row.priority === 6);
-    if (highlights.length < 3 && second) highlights.push(second);
+    if (highlights.length < limit && upcoming) highlights.push(upcoming);
+    const second = ranked.find((row) => row.priority === 6 && distinct(row));
+    if (highlights.length < limit && second) highlights.push(second);
   }
   if (!highlights.length && ranked[0]) highlights.push(ranked[0]);
-  const hidden = ranked.filter((row) => !highlights.includes(row));
-  const moreContext = weekly
-    ? ''
-    : (['time', 'mail', 'suggestion'] as const)
-        .flatMap((source) => {
-          const count =
-            source === 'time'
-              ? timedEvents.size - highlights.filter((row) => row.source === 'time').length
-              : hidden.filter((row) => row.source === source).length;
-          const label =
-            source === 'time' ? 'more event' : source === 'mail' ? 'email' : 'suggestion';
-          return count ? [`${count} ${label}${count === 1 ? '' : 's'}`] : [];
-        })
-        .join(' · ');
   const [firstDay] = allDayItems;
-  const allDay = firstDay
-    ? `All day · ${firstDay}${allDayItems.size > 1 ? ` +${allDayItems.size - 1}` : ''}`
-    : '';
+  const allDay = firstDay ? `All day · ${firstDay}` : '';
   const takeaway =
     lead &&
     !weekly &&
@@ -1110,9 +1152,7 @@ function briefingHighlights(
       lead.toLowerCase().includes(title.toLowerCase()),
     )
       ? lead
-      : !weekly && !highlights.length && allDay
-        ? 'No timed events listed in this briefing.'
-        : '';
+      : '';
   if (
     careWarnings.size &&
     !(weekly && lead.includes('Some care coverage could not be verified.'))
@@ -1125,9 +1165,8 @@ function briefingHighlights(
     highlights,
     allDay,
     takeaway,
-    moreContext,
+    calendarWarning: [...calendarWarnings].join(' '),
     weather,
-    more: primary.slice(3).filter((row) => row.attention).length,
     warnings: [...warnings].join(' '),
   };
 }
@@ -1137,94 +1176,105 @@ function BriefingGlance({
   alerts,
   children,
   timeZone,
-  pending,
 }: {
   card: Raw;
   alerts: Raw[];
   children: ReactNode;
   timeZone: string;
-  pending: number;
 }) {
-  const [open, setOpen] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const onDismiss = useCallback(
     (id: string) => setDismissed((prior) => (prior.has(id) ? prior : new Set([...prior, id]))),
     [],
   );
-  const id = useId();
-  const { highlights, more, warnings, weather, allDay, takeaway, moreContext } = briefingHighlights(
+  const { highlights, warnings, weather, allDay, takeaway, calendarWarning } = briefingHighlights(
     card,
     alerts,
     timeZone,
     dismissed,
   );
+  const weekly = card.review === 'weekly';
+  const heading = weekly ? 'Weekly review' : 'Daily briefing';
+  const date = weekly ? weeklyRangeLabel(str(card.date)) : str(card.date);
   return (
     <div className="min-w-0">
-      <div className="paper rounded-[var(--radius-card)] border border-edge/70 bg-raised px-4 sm:px-5">
-        {!open && (
-          <div data-briefing-preview="true" className="pt-3 text-sm">
-            <p className="flex items-center gap-2 font-medium text-strong">
-              <Sun aria-hidden="true" className="size-4 shrink-0 text-accent" />
-              {[
-                card.review === 'weekly' ? 'Weekly review' : 'Daily briefing',
-                card.review === 'weekly' ? weeklyRangeLabel(str(card.date)) : str(card.date),
-                weather,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </p>
-            {takeaway && <p className="mt-2 text-strong">{takeaway}</p>}
-            {highlights.length > 0 && (
-              <div className="mt-2 divide-y divide-edge/60">
-                {highlights.map(({ title, detail, priority }, index) => (
+      <div
+        data-briefing-preview="true"
+        className="paper rounded-[var(--radius-card)] border border-edge/70 bg-raised px-4 pt-1.5 pb-3 text-sm sm:px-5"
+      >
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            onClick={() => dialog.current?.showModal()}
+            className={`flex min-h-11 items-center gap-2 rounded-sm text-left font-medium text-strong hover:text-accent ${focusRing}`}
+          >
+            <Sun aria-hidden="true" className="size-4 shrink-0 text-accent" />
+            {[heading, date].filter(Boolean).join(' · ')}
+            <span className="sr-only"> details</span>
+          </button>
+          {calendarWarning && (
+            <span title={calendarWarning} className="text-amber-800 dark:text-amber-300">
+              <AlertTriangle aria-hidden="true" className="size-4" />
+              <span className="sr-only">{calendarWarning}</span>
+            </span>
+          )}
+        </div>
+        {weather && <p className="mb-2 text-xs text-muted">{weather}</p>}
+        {takeaway && <p className="mb-2 text-strong">{takeaway}</p>}
+        {highlights.length > 0 && (
+          <div className="divide-y divide-edge/60">
+            {highlights.map(({ title, detail, priority, source }, index) => (
+              <div
+                data-briefing-highlight="true"
+                key={JSON.stringify([title, detail])}
+                className="flex items-start gap-2 py-2 [overflow-wrap:anywhere]"
+              >
+                {source === 'mail' && (
+                  <Mail aria-hidden="true" className="mt-1 size-4 shrink-0 text-accent" />
+                )}
+                <div className="min-w-0">
                   <p
-                    data-briefing-highlight="true"
-                    key={JSON.stringify([title, detail])}
-                    className="py-1.5 [overflow-wrap:anywhere]"
+                    className={`${priority > 1 ? 'line-clamp-2' : ''} ${index === 0 ? 'text-base font-semibold' : 'font-medium'} ${priority === 0 ? 'text-amber-800 dark:text-amber-300' : 'text-strong'}`}
                   >
-                    <span
-                      className={`line-clamp-2 ${index === 0 ? 'text-base font-semibold' : 'font-medium'} ${priority === 0 ? 'text-amber-800 dark:text-amber-300' : 'text-strong'}`}
-                    >
-                      {title}
-                    </span>
-                    {detail && <span className="line-clamp-2 text-xs text-muted">{detail}</span>}
+                    {title}
                   </p>
-                ))}
+                  {detail && (
+                    <p
+                      className={`mt-0.5 text-xs text-muted ${priority > 1 ? 'line-clamp-2' : ''}`}
+                    >
+                      {detail}
+                    </p>
+                  )}
+                </div>
               </div>
-            )}
-            {allDay && <p className="mt-2 text-sm text-muted [overflow-wrap:anywhere]">{allDay}</p>}
-            {moreContext && <p className="mt-1 text-xs text-muted">{moreContext}</p>}
-            {warnings && (
-              <p className="mt-1 text-xs text-amber-800 dark:text-amber-300">{warnings}</p>
-            )}
-            {(more > 0 || pending > 0) && (
-              <p className="mt-1 text-xs font-medium text-strong">
-                {[
-                  more ? `${more} more ${more === 1 ? 'item needs' : 'items need'} attention` : '',
-                  pending ? 'Includes suggested next steps' : '',
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </p>
-            )}
+            ))}
           </div>
         )}
-        <button
-          type="button"
-          aria-controls={id}
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-          className={`flex min-h-11 w-full items-center justify-between gap-2 rounded-sm text-sm font-medium text-accent ${focusRing}`}
-        >
-          {open ? 'Show highlights' : 'Show full briefing'}
-          <ChevronDown aria-hidden="true" className={`size-4 ${open ? 'rotate-180' : ''}`} />
-        </button>
+        {allDay && <p className="mt-1 text-sm text-muted [overflow-wrap:anywhere]">{allDay}</p>}
+        {warnings && <p className="mt-1 text-xs text-amber-800 dark:text-amber-300">{warnings}</p>}
       </div>
-      <div id={id} hidden={!open}>
+      {/* Keep receipt state mounted across visits, including in-flight decisions. */}
+      <NativeModalDialog
+        ref={dialog}
+        aria-label={`${heading} details`}
+        className="m-auto max-h-[92dvh] w-full max-w-2xl overflow-y-auto overscroll-contain rounded-2xl border-0 bg-raised px-4 pb-4 text-strong shadow-[var(--shadow-overlay)] backdrop:bg-strong/25 sm:px-6"
+      >
+        <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-raised py-1">
+          <h2 className="font-medium">{heading}</h2>
+          <button
+            type="button"
+            onClick={() => dialog.current?.close()}
+            className={`min-h-11 rounded-sm px-2 text-sm font-medium text-accent ${focusRing}`}
+          >
+            Close
+          </button>
+        </div>
         <BriefingDismissal.Provider value={onDismiss}>
-          <div className="mt-2 flex min-w-0 flex-col gap-2">{children}</div>
+          <div className="flex min-w-0 flex-col gap-2">{children}</div>
         </BriefingDismissal.Provider>
-      </div>
+      </NativeModalDialog>
     </div>
   );
 }
@@ -1252,7 +1302,7 @@ function BriefingList({
   morningSourceRatingIds?: ReadonlySet<string>;
   eveningWeatherRatingIds?: ReadonlyMap<string, string>;
 }) {
-  // Only a single, expandable briefing supplies this context. An ambiguous
+  // Only a single briefing in the details dialog supplies this context. An ambiguous
   // bundle must not offer a conflict vote on a copied or unrelated row.
   const inBriefing = useContext(BriefingDismissal) !== null;
   return (
@@ -5071,7 +5121,7 @@ export function ResponseCards({
   onRefresh,
 }: {
   cards: Raw[];
-  briefingSuggestions?: { content: ReactNode; pending: number };
+  briefingSuggestions?: ReactNode;
   timeZone: string;
   conversationId?: string;
   messageId?: string;
@@ -5148,10 +5198,9 @@ export function ResponseCards({
         card={briefing}
         timeZone={timeZone}
         alerts={displayCards.slice(1)}
-        pending={briefingSuggestions?.pending ?? 0}
       >
         {displayCards.map(draw)}
-        {briefingSuggestions?.content}
+        {briefingSuggestions}
       </BriefingGlance>
     );
   const preview = displayCards.slice(0, PREVIEW_LIMIT);
