@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { dismissPulseCardAction, pulseCardRatingAction } from '../pulse-rating-actions';
 import { type InlineSuggestionPart, SuggestionCard } from './inline-suggestion';
-import { ResponseCards, responseCardPayloads } from './response-card';
+import { cardsReplaceProse, ResponseCards, responseCardPayloads } from './response-card';
 import { standaloneResponseCards } from './suggestion-context';
 
 vi.mock('../pulse-rating-actions', () => ({
@@ -339,14 +339,17 @@ it.skipIf(!directory).each(['postgres', 'firestore'])(
   },
 );
 
-it('shows feedback only on an enabled catch-up card and reopens its saved rating', async () => {
+it.each([
+  ['sweep-recovery:1794988800000', 'Scheduled checks resumed', 'Catch-up'],
+  ['watchdog-outage:1794988800000', 'Scheduled checks', 'Service alert'],
+])('reopens saved feedback for %s', async (cardId, title, urgencyLabel) => {
   const messageId = '00000000-0000-4000-8000-000000000002';
-  const cardId = 'sweep-recovery:1794988800000';
   const rate = vi.mocked(pulseCardRatingAction);
   rate.mockClear();
   let saved = false;
   let dismissal: { operationId: string; dismissedAt: Date } | undefined;
   const dismiss = vi.mocked(dismissPulseCardAction);
+  dismiss.mockClear();
   dismiss.mockImplementation(async (target, operationId) => {
     expect(target).toEqual({ conversationId, messageId, cardId });
     dismissal = { operationId, dismissedAt: new Date() };
@@ -371,14 +374,15 @@ it('shows feedback only on an enabled catch-up card and reopens its saved rating
         data: {
           kind: 'proactive-alert',
           category: 'activity',
-          title: 'Scheduled checks resumed',
-          urgencyLabel: 'Catch-up',
+          title,
+          urgencyLabel,
           accompaniesProse: true,
           id: cardId,
           ...(enabled ? { pulseRatingAvailable: true } : {}),
         },
       },
     ]);
+    expect(cardsReplaceProse(cards)).toBe(false);
     await act(async () =>
       root.render(
         <ResponseCards
@@ -393,12 +397,12 @@ it('shows feedback only on an enabled catch-up card and reopens its saved rating
   try {
     await render(false);
     expect(rate).not.toHaveBeenCalled();
-    expect(element.textContent).toContain('Scheduled checks resumed');
+    expect(element.textContent).toContain(title);
     await render(true);
     const button = [...element.querySelectorAll('button')].find(
       (item) => item.textContent === 'Useful',
     );
-    if (!button) throw new Error('Missing catch-up feedback control');
+    if (!button) throw new Error('Missing feedback control');
     await act(async () => button.click());
     expect(rate).toHaveBeenLastCalledWith(
       { conversationId, messageId, cardId },
@@ -417,12 +421,12 @@ it('shows feedback only on an enabled catch-up card and reopens its saved rating
     expect(dismiss).not.toHaveBeenCalled();
     await click('Dismiss card');
     expect(element.textContent).toContain('Card dismissed in Chat');
-    expect(element.textContent).not.toContain('Scheduled checks resumed');
+    expect(element.textContent).not.toContain(title);
     await act(async () => root.render(null));
     await render(true);
     expect(element.textContent).toContain('Card dismissed in Chat');
     await click('Show card');
-    expect(element.textContent).toContain('Scheduled checks resumed');
+    expect(element.textContent).toContain(title);
     expect(element.querySelector('button[aria-pressed="true"]')?.textContent).toBe('Useful');
     await click('Hide card');
     expect(dismiss).toHaveBeenCalledOnce();

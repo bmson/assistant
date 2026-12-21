@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { getChatConversationView, pulseCardRating } from '@assistant/application/chat';
+import {
+  dismissPulseCard,
+  getChatConversationView,
+  pulseCardRating,
+} from '@assistant/application/chat';
 import { pulseCardRatingsView } from '@assistant/application/proactive-health';
 import { proactivePublishingCostsView } from '@assistant/application/tasks';
 import {
@@ -33,15 +37,19 @@ import {
   calendarRecoveryFact,
   calendarRecoveryHash,
   catchUpCandidateWitness,
+  isPulseRatingCard,
   isRecoveryPublicationKind,
   type NotificationOutboxRepository,
   type NudgePolicyRepository,
   notificationDeliveryKey,
   type PulseCardRatingRepository,
   type PulseRepository,
+  pulseNoticeMessageId,
   type ReadPulseCardRatings,
   type RecoveryCostPublication,
   sendNotificationOutboxLeg,
+  WATCHDOG_OUTAGE_TEXT,
+  watchdogFeedbackCard,
 } from '@assistant/persistence';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
@@ -726,11 +734,163 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
   90_000,
 );
 
+it('rejects malformed, duplicated and unoffered watchdog feedback', () => {
+  const key = 'watchdog-outage:123';
+  const card = watchdogFeedbackCard(key, 'sweep');
+  const eligible = (parts: unknown[], id = key) => isPulseRatingCard(parts, id, 'watchdog-outage');
+  expect(eligible([card])).toBe(true);
+  expect(eligible([card, card])).toBe(false);
+  expect(eligible([{ type: 'text', text: WATCHDOG_OUTAGE_TEXT.sweep }])).toBe(false);
+  for (const override of [
+    { pulseRatingAvailable: false },
+    { accompaniesProse: false },
+    { title: 'Other alert' },
+  ])
+    expect(eligible([{ ...card, data: { ...card.data, ...override } }])).toBe(false);
+  for (const id of ['sweep-recovery:123', 'watchdog-outage:bad-key'])
+    expect(eligible([watchdogFeedbackCard(id, 'sweep')], id)).toBe(false);
+});
+
 for (const [driver, fixture] of [
   ['PostgreSQL', postgres],
   ['Firestore', firestore],
 ] as const) {
   describe(driver, () => {
+    it.skipIf(driver === 'Firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+      'binds outage feedback to one visible incident without changing push, cost or legacy alerts',
+      async () => {
+        const f = await fixture();
+        try {
+          const { id: agentId } = await f.chat.resolveAgent();
+          const sweep = { reason: 'sweep', key: `watchdog-outage:${elapsed.fromMs}` } as const;
+          const briefing = {
+            reason: 'briefing',
+            key: `watchdog-outage:briefing:${randomUUID()}`,
+          } as const;
+          const notify = vi.fn<Alert>();
+          for (const episode of [sweep, briefing]) {
+            expect(await f.alert(episode, notify)).toBe('persisted');
+            expect(notify).toHaveBeenLastCalledWith({
+              text: WATCHDOG_OUTAGE_TEXT[episode.reason],
+              conversationId: null,
+              urgency: 'interrupt',
+              purpose: 'watchdog-outage',
+              deliveryKey: episode.key,
+            });
+          }
+          const text = WATCHDOG_OUTAGE_TEXT.sweep;
+          const legacyKey = 'watchdog-outage:1';
+          const legacy = await f.admit({
+            agentId,
+            now: between,
+            observationFence: null,
+            pacing: { gapSince: between, windowSince: between, dailyCap: 0 },
+            moment: { kind: 'watchdog-outage', key: legacyKey, summary: text },
+            notice: { text, extraParts: [] },
+          });
+          if (legacy.status !== 'persisted') throw new Error('Missing prior text-only alert');
+          const { conversationId } = legacy;
+          const target = (cardId: string) => ({
+            cardId,
+            conversationId,
+            messageId: pulseNoticeMessageId(agentId, cardId),
+          });
+          const card = target(sweep.key);
+          const other = target(briefing.key);
+          const read = () => getChatConversationView(f.chat, conversationId, {});
+          const view = await read();
+          for (const episode of [sweep, briefing]) {
+            const saved = view?.messages.find((row) => row.id === target(episode.key).messageId);
+            expect(saved?.parts).toContainEqual({
+              type: 'text',
+              text: WATCHDOG_OUTAGE_TEXT[episode.reason],
+            });
+            expect(saved?.parts).toContainEqual(watchdogFeedbackCard(episode.key, episode.reason));
+          }
+          const report = async (asOf = end) =>
+            (await pulseCardRatingsView(f.readRatings, agentId, asOf))?.find(
+              (row) => row.label === 'Watchdog outage',
+            );
+          expect(await report()).toMatchObject({ eligible: 2, rated: 0, useful: 0 });
+          const choice = {
+            verdict: 'useful',
+            operationId: randomUUID(),
+            expectedRevision: 0,
+          } as const;
+          const op = randomUUID();
+          const vote = () => pulseCardRating(f.chat, f.ratings(), card, choice);
+          const dismiss = () => dismissPulseCard(f.chat, f.ratings(), card, op);
+          vi.useFakeTimers({ toFake: ['Date'] });
+          vi.setSystemTime(new Date(+between + 500));
+          for (const invalid of [
+            target(legacyKey),
+            { ...card, messageId: other.messageId },
+            { ...card, conversationId: randomUUID() },
+          ]) {
+            expect(await pulseCardRating(f.chat, f.ratings(), invalid, choice)).toBeNull();
+            expect(await dismissPulseCard(f.chat, f.ratings(), invalid, op)).toBeNull();
+          }
+          const saved = await vote();
+          expect(saved?.receipt).toEqual({ verdict: 'useful', revision: 1 });
+          expect(await vote()).toEqual(saved);
+          expect(
+            await pulseCardRating(f.chat, f.ratings(), other, {
+              ...choice,
+              verdict: 'not_useful',
+              operationId: randomUUID(),
+            }),
+          ).toMatchObject({ receipt: { verdict: 'not_useful', revision: 1 } });
+          expect((await report())?.dismissed).toBeUndefined();
+          const receipt = await dismiss();
+          if (driver === 'Firestore') {
+            expect(receipt?.operationId).toBe(op);
+            expect(await dismiss()).toEqual(receipt);
+            expect((await pulseCardRating(f.chat, f.ratings(), card))?.dismissal).toEqual(receipt);
+          } else expect(receipt).toBeNull();
+          vi.useRealTimers();
+          expect(await report(new Date(+between + 250))).toMatchObject({
+            eligible: 2,
+            rated: 0,
+            useful: 0,
+          });
+          expect(await report()).toMatchObject({
+            eligible: 2,
+            rated: 2,
+            useful: 1,
+            ...(driver === 'Firestore' && { dismissed: 1 }),
+          });
+          expect(
+            (await read())?.messages.find((row) => row.id === card.messageId)?.parts,
+          ).toContainEqual({ type: 'text', text });
+          expect(await f.chat.setMessageHidden(agentId, conversationId, card.messageId, true)).toBe(
+            true,
+          );
+          expect(await vote()).toBeNull();
+          expect(await dismiss()).toBeNull();
+          expect(await report()).toMatchObject({ eligible: 1, rated: 1, useful: 0 });
+          expect(
+            await f.chat.setMessageHidden(agentId, conversationId, card.messageId, false),
+          ).toBe(true);
+          expect((await pulseCardRating(f.chat, f.ratings(), card))?.receipt).toEqual(
+            saved?.receipt,
+          );
+          expect(await f.alert(sweep, notify)).toBe('already-said');
+          expect(notify).toHaveBeenCalledTimes(3);
+          expect((await f.saved()).messages).toHaveLength(3);
+          expect(
+            (await f.recoveryCosts(agentId, end)).filter((row) => row.noModelDispatch),
+          ).toHaveLength(2);
+          await f.removeCostWitness(card.messageId, 'data-card');
+          expect(await vote()).toBeNull();
+          expect(await dismiss()).toBeNull();
+          expect(await report()).toMatchObject({ eligible: 1, rated: 1, useful: 0 });
+        } finally {
+          vi.useRealTimers();
+          await f.close();
+        }
+      },
+      90000,
+    );
     it.skipIf(driver === 'Firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
       'recovers only confirmed withheld calendar changes and deduplicates matching mail',
       async () => {

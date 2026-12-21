@@ -31,6 +31,7 @@ import {
   recoveryNoModelDispatchWitness,
   scoreEligibleMoment,
   WATCHDOG_OUTAGE_TEXT,
+  watchdogFeedbackCard,
 } from '@assistant/persistence';
 import { publicCardText } from '@assistant/persistence/card-privacy';
 import { and, desc, eq, gt, inArray, lte } from 'drizzle-orm';
@@ -531,7 +532,13 @@ export async function publishSweepOutage(
     observationFence,
     pacing: { gapSince: now, windowSince: now, dailyCap: 0 },
     moment: { kind: 'watchdog-outage', key, summary: text },
-    notice: { text, extraParts: [recoveryNoModelDispatchWitness('watchdog-outage', key)] },
+    notice: {
+      text,
+      extraParts: [
+        watchdogFeedbackCard(key, reason),
+        recoveryNoModelDispatchWitness('watchdog-outage', key),
+      ],
+    },
   });
   if (result.status === 'persisted' || result.status === 'already-said') {
     // Persisted notices can outlive a crash before the first push attempt.
