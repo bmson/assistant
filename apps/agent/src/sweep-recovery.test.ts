@@ -47,6 +47,7 @@ import {
   pulseNoticeMessageId,
   type ReadPulseCardRatings,
   type RecoveryCostPublication,
+  type RecoveryMailSource,
   sendNotificationOutboxLeg,
   WATCHDOG_OUTAGE_TEXT,
   watchdogFeedbackCard,
@@ -103,7 +104,7 @@ interface Fixture {
     notify?: OwnerNotifier['notifyOwner'],
   ): ReturnType<typeof publishPostgresSweepRecovery>;
   acknowledge(recovery: SweepRecovery): Promise<void>;
-  seed(): Promise<void>;
+  seed(): Promise<RecoveryMailSource[]>;
   admit: PulseRepository['admitNotice'];
   recoveryCosts(owner: string, asOf: Date): Promise<RecoveryCostPublication[]>;
   removeCostWitness(messageId: string, type?: string): Promise<void>;
@@ -143,7 +144,26 @@ function records(agentId: string) {
   const mail = [
     { channelMessageId: 'gmail:cancel', subject: 'Saturday booking', importance: 1 },
     { channelMessageId: 'gmail:move', subject: 'Tuesday booking', importance: 1 },
-    { channelMessageId: 'gmail:reported', subject: 'Important notice', importance: 5 },
+    {
+      channelMessageId: 'gmail:handled',
+      providerThreadId: 'thread-follow-up',
+      subject: 'Previously answered',
+      importance: 5,
+      obligationStatus: 'superseded',
+      providerReceivedAt: new Date(+between - 1),
+    },
+    {
+      channelMessageId: 'gmail:resolved',
+      subject: 'Already handled',
+      importance: 5,
+      obligationStatus: 'resolved',
+    },
+    {
+      channelMessageId: 'gmail:reported',
+      providerThreadId: 'thread-follow-up',
+      subject: 'Important notice',
+      importance: 5,
+    },
     { channelMessageId: 'gmail:secret', subject: 'Door code ABC123', importance: 5 },
     {
       channelMessageId: 'gmail:token',
@@ -369,6 +389,7 @@ async function postgres(): Promise<Fixture> {
       const { mail, bookings } = records(agentId);
       await db.insert(emailIngest).values(mail);
       await db.insert(emailBookingOccurrences).values(bookings);
+      return mail;
     },
     async seedCalendar(complete, atCapacity) {
       const { snapshots, observations, delivered, mail, bookings } = calendarRecords(
@@ -440,6 +461,7 @@ async function firestore(): Promise<Fixture> {
       for (const row of mail) batch.create(store.doc('emailIngest', row.id), row);
       for (const row of bookings) batch.create(store.doc('emailBookingOccurrences', row.id), row);
       await batch.commit();
+      return mail;
     },
     async seedCalendar(complete, atCapacity) {
       const { snapshots, observations, delivered, mail, bookings } = calendarRecords(
@@ -889,7 +911,7 @@ for (const [driver, fixture] of [
           await f.close();
         }
       },
-      90000,
+      90_000,
     );
     it.skipIf(driver === 'Firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
       'recovers only confirmed withheld calendar changes and deduplicates matching mail',
@@ -995,7 +1017,9 @@ for (const [driver, fixture] of [
           const owner = await f.chat.resolveAgent();
           const mailKey = 'mail-action:gmail:reported';
           raced.mockImplementationOnce(async function (this: FirestorePulseRepository, draft) {
-            expect(draft.recoveryMailKeys).toContain(mailKey);
+            expect(draft.recoveryMailSources).toContainEqual(
+              expect.objectContaining({ channelMessageId: 'gmail:reported' }),
+            );
             expect(
               await admit.call(this, {
                 agentId: owner.id,
@@ -1033,6 +1057,51 @@ for (const [driver, fixture] of [
       90_000,
     );
     it.skipIf(driver !== 'Firestore' || !process.env.FIRESTORE_EMULATOR_HOST)(
+      'rebuilds a draft after a verified owner reply without retiring unrelated mail',
+      async () => {
+        const f = await fixture();
+        const admit = FirestorePulseRepository.prototype.admitNotice;
+        const raced = vi.spyOn(FirestorePulseRepository.prototype, 'admitNotice');
+        try {
+          await f.seed();
+          const owner = await f.chat.resolveAgent();
+          raced.mockImplementationOnce(async function (this: FirestorePulseRepository, draft) {
+            const selected = draft.recoveryMailSources?.find(
+              (row) => row.channelMessageId === 'gmail:reported',
+            );
+            if (!selected) throw new Error('Expected an ordinary email in the draft');
+            expect(draft.notice.text).toContain('Important notice');
+            await this.store
+              .doc('emailIngest', selected.id)
+              .update({ obligationStatus: 'superseded', obligationVersion: 1 });
+            const rejected = await admit.call(this, draft);
+            expect(rejected.status).toBe('stale-source');
+            return rejected;
+          });
+          const notify = vi.fn<OwnerNotifier['notifyOwner']>();
+          expect(await f.publish(elapsed, notify)).toMatchObject({ status: 'persisted' });
+          expect(raced).toHaveBeenCalledTimes(2);
+          const saved = await f.saved();
+          expect(saved.messages).toHaveLength(1);
+          expect(saved.messages[0]).not.toContain('Important notice');
+          expect(saved.messages[0]).toContain('Important mail · Hotel changed');
+          expect(saved.messages[0]).toContain('Booking cancellation · Saturday booking');
+          const [receipt] = await f.recoveryCosts(owner.id, new Date(+end + 1));
+          expect(receipt?.catchUpCounts).toMatchObject({
+            candidates: 5,
+            saved: 5,
+            alreadyReported: 0,
+          });
+          expect(await f.publish(elapsed, notify)).toEqual({ status: 'already-said' });
+          expect(notify).toHaveBeenCalledOnce();
+        } finally {
+          raced.mockRestore();
+          await f.close();
+        }
+      },
+      90_000,
+    );
+    it.skipIf(driver !== 'Firestore' || !process.env.FIRESTORE_EMULATOR_HOST)(
       'keeps quiet recovery without candidate counts',
       async () => {
         const f = await fixture();
@@ -1053,8 +1122,13 @@ for (const [driver, fixture] of [
       async () => {
         const f = await fixture();
         try {
-          await f.seed();
+          const rows = await f.seed();
           const { id: agentId } = await f.chat.resolveAgent();
+          const source = (channelMessageId: string) => {
+            const row = rows.find((item) => item.channelMessageId === channelMessageId);
+            if (!row) throw new Error('Missing fixture source');
+            return { id: row.id, channelMessageId };
+          };
           const mailKey = 'mail-action:gmail:reported';
           const stale = {
             agentId,
@@ -1066,9 +1140,20 @@ for (const [driver, fixture] of [
               key: `sweep-recovery:${elapsed.fromMs}`,
               summary: 'Catch-up',
             },
-            recoveryMailKeys: [mailKey],
+            recoveryMailSources: [source('gmail:reported')],
             notice: { text: 'Important notice', extraParts: [] },
           };
+          for (const invalid of [
+            source('gmail:handled'),
+            source('gmail:resolved'),
+            { ...source('gmail:reported'), channelMessageId: 'gmail:other' },
+            { ...source('gmail:reported'), id: randomUUID() },
+          ]) {
+            expect(await f.admit({ ...stale, recoveryMailSources: [invalid] })).toEqual({
+              status: 'stale-source',
+            });
+          }
+          expect((await f.saved()).messages).toHaveLength(0);
           const notified = vi.fn<OwnerNotifier['notifyOwner']>();
           const original = await f.admit({
             agentId,

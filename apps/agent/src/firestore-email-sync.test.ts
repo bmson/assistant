@@ -477,7 +477,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
       expect(new URL(String(historyCall?.[0])).searchParams.get('labelId')).toBe('INBOX');
     });
 
-    it.each(['pending', 'snoozed', 'accepted', 'confirmed', 'follow-up'])(
+    it.each(['pending', 'snoozed', 'accepted', 'confirmed', 'follow-up', 'imported', 'ambiguous'])(
       'rechecks an owner reply and retires only its untouched prompt (%s)',
       async (state) => {
         const assistant = deps();
@@ -577,11 +577,21 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         });
         expect(threadReads).toBe(1);
         const sourceRef = 'pulse:gmail:source';
-        const id = suggestionIdFor(agentId, sourceRef);
+        const id = state === 'imported' ? randomUUID() : suggestionIdFor(agentId, sourceRef);
         const proposal = store.doc('suggestions', id);
         const acceptedTaskId = state === 'accepted' ? randomUUID() : null;
         const status = state === 'accepted' || state === 'snoozed' ? state : 'pending';
         await proposal.set({ id, agentId, sourceRef, origin: 'pulse', status, acceptedTaskId });
+        const siblingId = randomUUID();
+        const sibling = store.doc('suggestions', siblingId);
+        await sibling.set({
+          id: siblingId,
+          agentId,
+          origin: 'pulse',
+          sourceRef: state === 'ambiguous' ? sourceRef : 'pulse:gmail:source-follow-up',
+          status: 'pending',
+          acceptedTaskId: null,
+        });
         const tasks = (await store.collection('tasks').get()).size;
         const calls = scored.length;
         replied = true;
@@ -591,9 +601,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         await sync();
         const protectedState = state === 'confirmed' || state === 'follow-up';
         expect((await proposal.get()).data()).toMatchObject({
-          status: protectedState || acceptedTaskId ? status : 'superseded',
+          status: protectedState || acceptedTaskId || state === 'ambiguous' ? status : 'superseded',
           acceptedTaskId,
         });
+        expect((await sibling.get()).get('status')).toBe('pending');
         expect((await row?.ref.get())?.data()).toMatchObject({
           obligationStatus:
             state === 'confirmed' ? 'open' : state === 'follow-up' ? 'unknown' : 'superseded',

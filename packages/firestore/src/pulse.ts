@@ -17,6 +17,7 @@ import {
   currentPulseCalendarConflict,
   emailBookingOccurrenceId,
   emailIngestReadable,
+  handledRecoveryMail,
   isLeaveTripOccurrence,
   isPulseKindDisabled,
   isPulseRatingCard,
@@ -718,15 +719,34 @@ export class FirestorePulseRepository implements PulseRepository {
         )
           return { status: 'stale-source' };
       }
-      if (input.recoveryMailKeys?.length) {
+      if (input.recoveryMailSources?.length) {
+        const sources = input.recoveryMailSources;
+        const keys = sources.map(({ channelMessageId }) => `mail-action:${channelMessageId}`);
         const alreadyReported = await tx.get(
           this.store
             .collection('proactiveMoments')
             .where('agentId', '==', input.agentId)
-            .where('momentKey', 'in', input.recoveryMailKeys)
+            .where('momentKey', 'in', keys)
             .limit(1),
         );
         if (!alreadyReported.empty) return { status: 'stale-source' };
+        const rows = await tx.getAll(
+          ...sources.map(({ id }) => this.store.doc('emailIngest', id)),
+          { fieldMask: ['agentId', 'id', 'channelMessageId', 'obligationStatus'] },
+        );
+        if (
+          sources.some(({ id, channelMessageId }, index) => {
+            const row = rows[index];
+            return (
+              !row?.exists ||
+              row.get('agentId') !== input.agentId ||
+              row.get('id') !== id ||
+              row.get('channelMessageId') !== channelMessageId ||
+              handledRecoveryMail(row.get('obligationStatus'))
+            );
+          })
+        )
+          return { status: 'stale-source' };
       }
       if (input.commitmentDeadline) {
         const expected = input.commitmentDeadline;

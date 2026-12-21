@@ -424,6 +424,13 @@ export function renewalDigestLedgerKeys(summary: unknown): string[] | null {
   }
 }
 
+export type RecoveryMailSource = Pick<Records['emailIngest'], 'id' | 'channelMessageId'>;
+
+/** Only durable handling of this exact email clears its ordinary catch-up mention. */
+export function handledRecoveryMail(status: unknown): boolean {
+  return status === 'resolved' || status === 'superseded';
+}
+
 /** Source observation and its inert proposal; no external effect is authorized here. */
 export interface PulseNoticeInput {
   agentId: string;
@@ -454,8 +461,8 @@ export interface PulseNoticeInput {
   /** Ordinary managed awareness requires its saved enabled schedule and its exact queued task. */
   awarenessScheduleId?: string;
   bookingSource?: PulseBookingSourceFence;
-  /** Exact ordinary mail keys included in a catch-up draft. Recheck before saving. */
-  recoveryMailKeys?: readonly string[];
+  /** Ordinary mail in this draft. Recheck the selected rows and Pulse receipts before saving. */
+  recoveryMailSources?: readonly RecoveryMailSource[];
 }
 
 export type PulseNoticeOutcome =
@@ -508,11 +515,15 @@ export function validatePulseNotice(input: PulseNoticeInput): void {
     throw new Error('Invalid Pulse Calendar conflict occurrence');
 
   if (
-    input.recoveryMailKeys &&
+    input.recoveryMailSources &&
     (input.moment.kind !== 'sweep-recovery' ||
-      input.recoveryMailKeys.length > 6 ||
-      input.recoveryMailKeys.some(
-        (key) => !key.startsWith('mail-action:') || key === 'mail-action:',
+      input.recoveryMailSources.length > 6 ||
+      input.recoveryMailSources.some(
+        ({ id, channelMessageId }) =>
+          typeof id !== 'string' ||
+          !id ||
+          typeof channelMessageId !== 'string' ||
+          !channelMessageId,
       ))
   )
     throw new Error('Invalid catch-up mail deduplication scope');

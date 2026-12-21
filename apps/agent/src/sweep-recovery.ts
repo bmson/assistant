@@ -25,9 +25,11 @@ import {
   catchUpDigestLimit,
   catchUpNoAdditionalMail,
   emailIngestReadable,
+  handledRecoveryMail,
   type PulseRepository,
   parseCalendarRecovery,
   type Records,
+  type RecoveryMailSource,
   recoveryNoModelDispatchWitness,
   scoreEligibleMoment,
   WATCHDOG_OUTAGE_TEXT,
@@ -126,7 +128,7 @@ function composeSweepRecovery(
     });
   type Candidate = { key: string; score: number; line: string } & (
     | { source: 'calendar' }
-    | { source: 'mail'; thread: string; receipt?: string }
+    | { source: 'mail'; thread: string; ordinary?: RecoveryMailSource }
   );
   const counts: CatchUpCandidateCounts = {
     candidates: 0,
@@ -146,6 +148,8 @@ function composeSweepRecovery(
     }));
   for (const row of eligibleMail(mail, recovery)) {
     const booking = changed.get(row.channelMessageId);
+    const ordinary = !booking && !row.securityIncidentId;
+    if (ordinary && handledRecoveryMail(row.obligationStatus)) continue;
     const importance = Number(row.importance);
     const receipt = `mail-action:${row.channelMessageId}`;
     const facts = booking ? [...new Set(bookingFacts(booking))] : [];
@@ -171,7 +175,7 @@ function composeSweepRecovery(
       counts.calendarOverlap++;
       continue;
     }
-    if (!booking && !row.securityIncidentId && reportedMailKeys.has(receipt)) {
+    if (ordinary && reportedMailKeys.has(receipt)) {
       counts.alreadyReported++;
       continue;
     }
@@ -186,7 +190,7 @@ function composeSweepRecovery(
       source: 'mail',
       key: row.channelMessageId,
       thread: row.providerThreadId ?? row.channelMessageId,
-      ...(!booking && !row.securityIncidentId ? { receipt } : {}),
+      ...(ordinary ? { ordinary: { id: row.id, channelMessageId: row.channelMessageId } } : {}),
       // An authenticated booking confirms a change. Mail importance alone is
       // weaker evidence of impact, even when the sender is authenticated.
       score: booking
@@ -197,7 +201,7 @@ function composeSweepRecovery(
   }
 
   const seenThreads = new Set<string>();
-  const recoveryMailKeys: string[] = [];
+  const recoveryMailSources: RecoveryMailSource[] = [];
   const calendarLines: string[] = [];
   const lines: string[] = [];
   candidates.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key));
@@ -219,7 +223,7 @@ function composeSweepRecovery(
       calendarLines.push(candidate.line);
     } else {
       lines.push(candidate.line);
-      if (candidate.receipt) recoveryMailKeys.push(candidate.receipt);
+      if (candidate.ordinary) recoveryMailSources.push(candidate.ordinary);
     }
   }
   const text = [
@@ -240,7 +244,7 @@ function composeSweepRecovery(
       : []),
     ...(lines.length ? lines : calendarLines.length ? [] : [catchUpNoAdditionalMail]),
   ].join('\n');
-  return { text, recoveryMailKeys, counts };
+  return { text, recoveryMailSources, counts };
 }
 
 async function readCalendarRecovery(
@@ -297,18 +301,23 @@ async function publishRecovery(
   recordCounts = false,
 ) {
   const observationFence = await admission.observationFence(agentId);
-  const { mail, bookings, calendar } = await load(observationFence);
   const key = `sweep-recovery:${recovery.fromMs}`;
-  const candidateKeys = [
-    ...new Set(
-      eligibleMail(mail, recovery)
-        .filter((row) => Number(row.importance) >= MIN_IMPORTANCE && !row.securityIncidentId)
-        .map((row) => `mail-action:${row.channelMessageId}`),
-    ),
-  ];
   const attempt = async () => {
+    const { mail, bookings, calendar } = await load(observationFence);
+    const candidateKeys = [
+      ...new Set(
+        eligibleMail(mail, recovery)
+          .filter(
+            (row) =>
+              Number(row.importance) >= MIN_IMPORTANCE &&
+              !row.securityIncidentId &&
+              !handledRecoveryMail(row.obligationStatus),
+          )
+          .map((row) => `mail-action:${row.channelMessageId}`),
+      ),
+    ];
     const previous = new Set(candidateKeys.length ? await reportedMail(candidateKeys) : []);
-    const { text, recoveryMailKeys, counts } = composeSweepRecovery(
+    const { text, recoveryMailSources, counts } = composeSweepRecovery(
       recovery,
       mail,
       bookings,
@@ -321,7 +330,7 @@ async function publishRecovery(
       observationFence,
       pacing: { gapSince: now, windowSince: now, dailyCap: 0 },
       moment: { kind: 'sweep-recovery', key, summary: 'Scheduled checks resumed' },
-      recoveryMailKeys,
+      recoveryMailSources,
       notice: {
         text,
         extraParts: [
@@ -347,7 +356,7 @@ async function publishRecovery(
     });
   };
   const first = await attempt();
-  // A concurrent Pulse may publish between the report read and catch-up admission.
+  // A reply or a concurrent Pulse can land before admission. Reread once under the same privacy fence.
   const result = first.status === 'stale-source' ? await attempt() : first;
   if (result.status === 'persisted') {
     await notify?.({
