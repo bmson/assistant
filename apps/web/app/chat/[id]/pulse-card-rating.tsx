@@ -20,6 +20,9 @@ import {
 import { dismissPulseCardAction, pulseCardRatingAction } from '../pulse-rating-actions';
 import { reasonLabels } from './pulse-mail-actions';
 
+// Let a compact briefing omit items dismissed through their original controls.
+export const BriefingDismissal = createContext<((cardId: string) => void) | null>(null);
+
 const CardDismissal = createContext<((explicit: boolean) => void) | null>(null);
 
 /** Keep the saved source and its actions available on demand, including after a reload. */
@@ -56,7 +59,15 @@ export function PulseCardRating({
   reasoned,
   question = 'Was this card useful?',
 }: Omit<PulseCardRatingTarget, 'agentId'> & { reasoned: boolean; question?: string }) {
-  const collapse = useContext(CardDismissal);
+  const dismissCard = useContext(CardDismissal);
+  const report = useContext(BriefingDismissal);
+  const collapse = useCallback(
+    (explicit: boolean) => {
+      dismissCard?.(explicit);
+      report?.(cardId);
+    },
+    [dismissCard, report, cardId],
+  );
   const [dismissed, setDismissed] = useState(false);
   const dismissId = useRef<string | undefined>(undefined);
   const [receipt, setReceipt] = useState<PulseCardRatingReceipt>();
@@ -75,7 +86,7 @@ export function PulseCardRating({
         if (active && result) {
           if (result.dismissal) {
             setDismissed(true);
-            collapse?.(false);
+            collapse(false);
           }
           setReceipt(result.receipt);
           setFeedback(result.feedback);
@@ -91,7 +102,7 @@ export function PulseCardRating({
   }, [conversationId, messageId, cardId, collapse]);
 
   async function dismiss() {
-    if (!collapse || !receipt || inFlight.current) return;
+    if (!dismissCard || !receipt || inFlight.current) return;
     if (dismissed) return collapse(true);
     const target = { conversationId, messageId, cardId };
     const operationId = dismissId.current ?? crypto.randomUUID();
@@ -198,7 +209,7 @@ export function PulseCardRating({
           ))}
         </fieldset>
       ) : null}
-      {receipt && collapse && !editing ? (
+      {receipt && dismissCard && !editing ? (
         <button
           type="button"
           disabled={pending}

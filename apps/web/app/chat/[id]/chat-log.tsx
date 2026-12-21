@@ -64,6 +64,8 @@ import { OffCourseCard } from './off-course-card';
 import { DismissiblePulseCard, PulseCardRating } from './pulse-card-rating';
 import { ReplyContextFooter } from './reply-context-footer';
 import {
+  briefingBundle,
+  briefingSuggestion,
   cardsReplaceProse,
   ResponseCards,
   rendersAllCards,
@@ -257,6 +259,20 @@ const ChatMessageRow = memo(function ChatMessageRow({
   };
   const renderCards =
     cards.length > 0 && rendersSomeCards(cards, cardContext) && noticeKind === null;
+  const bundle = renderCards && briefingBundle(cards);
+  const suggestions = (
+    <SuggestionCard
+      parts={
+        bundle
+          ? suggestionParts.map((part) => ({ ...part, summary: briefingSuggestion(part.summary) }))
+          : suggestionParts
+      }
+      timeZone={agentTimezone}
+      conversationId={conversationId}
+      messageId={message.role === 'assistant' ? message.id : undefined}
+      channelMessageId={typeof channelMessageId === 'string' ? channelMessageId : undefined}
+    />
+  );
   const richAnswer =
     allCards.length > 0 && rendersAllCards(allCards, cardContext) && noticeKind === null;
   const hasText =
@@ -441,17 +457,21 @@ const ChatMessageRow = memo(function ChatMessageRow({
       {notificationMode && emailCardTarget ? (
         <SavedCardRating key={JSON.stringify(emailCardTarget)} {...emailCardTarget} />
       ) : null}
-      <SuggestionCard
-        parts={suggestionParts}
-        timeZone={agentTimezone}
-        conversationId={conversationId}
-        messageId={message.role === 'assistant' ? message.id : undefined}
-        channelMessageId={typeof channelMessageId === 'string' ? channelMessageId : undefined}
-      />
+      {!bundle ? suggestions : null}
       {approvalSummary ? <ApprovalSummaryCard summary={approvalSummary} /> : null}
       {renderCards ? (
         <ResponseCards
           cards={cards}
+          briefingSuggestions={
+            bundle
+              ? {
+                  content: suggestions,
+                  pending: suggestionParts.filter(
+                    (part) => !part.status || part.status === 'pending',
+                  ).length,
+                }
+              : undefined
+          }
           messageId={message.id}
           timeZone={agentTimezone}
           conversationId={conversationId}

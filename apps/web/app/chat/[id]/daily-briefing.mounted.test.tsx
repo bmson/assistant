@@ -1,11 +1,22 @@
 // @vitest-environment jsdom
+import type { UIMessage } from 'ai';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { decideSuggestionInline } from '@/app/suggestions/actions';
 import { newsStoryFeedbackAction } from '../news-feedback-actions';
 import { dismissPulseCardAction, pulseCardRatingAction } from '../pulse-rating-actions';
+import { ChatLog } from './chat-log';
 import { ResponseCards } from './response-card';
 
+vi.mock('@/app/cards/actions', () => ({ refreshSavedCardInline: vi.fn() }));
+vi.mock('@/app/tasks/actions', () => ({ cancelTask: vi.fn(), raiseTaskBudgetAndRetry: vi.fn() }));
+vi.mock('@/app/suggestions/actions', () => ({
+  decideSuggestionInline: vi.fn(),
+  snoozeSuggestionInline: vi.fn(),
+}));
+vi.mock('@/app/approvals/actions', () => ({ resolveApprovalInline: vi.fn() }));
+vi.mock('../actions', () => ({ recordRecallFeedbackAction: vi.fn() }));
 vi.mock('../pulse-rating-actions', () => ({
   pulseCardRatingAction: vi.fn(),
   dismissPulseCardAction: vi.fn(),
@@ -35,20 +46,23 @@ const mail = {
 };
 const daily = { kind: 'briefing', id: 'briefing-demo', date: '2030-04-25' };
 const rows = () =>
-  [...container.querySelectorAll('li')]
-    .filter((row) => !row.closest('details:not([open])'))
+  [...container.querySelectorAll('li, [data-briefing-highlight]')]
+    .filter((row) => !row.closest('[hidden], details:not([open])'))
     .map((row) => row.textContent)
     .join(' ');
 function control(name: string) {
-  const button = [...container.querySelectorAll<HTMLElement>('summary, button')].find((el) =>
-    el.textContent?.startsWith(name),
+  const button = [...container.querySelectorAll<HTMLElement>('summary, button')].find(
+    (el) => !el.closest('[hidden]') && el.textContent?.startsWith(name),
   );
   if (!button) throw new Error(`Missing ${name}`);
   return button;
 }
 const click = (name: string) => act(async () => control(name).click());
 
-it('shows the first two appointments plus all saved warnings and expands in original order', async () => {
+const preview = () => container.querySelector('[data-briefing-preview]')?.textContent;
+const count = () => container.querySelectorAll('[data-briefing-highlight]').length;
+
+it('shows conflicts, uncertain times and the first appointment before the full saved schedule', async () => {
   const card = {
     ...daily,
     lead: 'A long morning.\nLeave early.',
@@ -76,26 +90,25 @@ it('shows the first two appointments plus all saved warnings and expands in orig
     ],
   };
   await act(async () => root.render(<ResponseCards cards={[card]} timeZone="UTC" />));
-  expect(container.textContent).toContain('Daily briefing');
-  expect(rows()).toMatch(/Check-in.*Class.*Pickup.*Schedule conflict.*Train.*Time uncertain/);
-  expect(rows()).not.toContain('Lunch');
-  expect(container.textContent).toContain('2 additional events are not shown');
-  expect(container.textContent).toContain('Some calendars could not be read');
-  expect(control('Schedule').getAttribute('aria-expanded')).toBe('false');
-  expect(control('Schedule').textContent).toContain('5 events');
-  await click('Schedule');
-  expect(control('Schedule').getAttribute('aria-expanded')).toBe('true');
+  expect(preview()).toContain('Daily briefing');
+  expect(count()).toBe(3);
+  expect(rows()).toMatch(/Pickup.*Schedule conflict.*Train.*Time uncertain.*Check-in/);
+  expect(rows()).not.toMatch(/Class|Lunch/);
+  expect(preview()).toContain('2 additional events are not shown');
+  expect(preview()).toContain('Some calendars could not be read');
+  expect(preview()).not.toContain('A long morning');
+  const button = control('Show full briefing');
+  const panel = document.getElementById(button.getAttribute('aria-controls') ?? '');
+  expect(button.getAttribute('aria-expanded')).toBe('false');
+  expect(panel?.hidden).toBe(true);
+  await click('Show full briefing');
+  expect(panel?.hidden).toBe(false);
+  expect(button.getAttribute('aria-expanded')).toBe('true');
   expect(rows()).toMatch(/Check-in.*Class.*Lunch.*Pickup.*Train/);
-  await click('Schedule');
+  expect(panel?.textContent).toContain('Rain at noon');
+  expect(panel?.textContent).toContain('Leave early.');
+  await click('Show highlights');
   expect(rows()).not.toContain('Lunch');
-  expect(container.querySelector('.line-clamp-3')).toBeTruthy();
-  await click('A long morning');
-  expect(container.querySelector('.line-clamp-3')).toBeNull();
-  const weather = control('12°C').closest('details');
-  expect(weather?.open).toBe(false);
-  await click('12°C');
-  expect(weather?.open).toBe(true);
-  expect(weather?.textContent).toContain('Rain at noon · Park');
 });
 
 it('separates optional items from approvals, actions, dates and urgent work', async () => {
@@ -138,21 +151,15 @@ it('separates optional items from approvals, actions, dates and urgent work', as
     ],
   };
   await act(async () => root.render(<ResponseCards cards={[card]} timeZone="UTC" />));
-  expect(rows()).toMatch(/Approve invoice.*Due Friday.*Confirm report.*Birthday.*Appointment/);
+  expect(count()).toBe(3);
+  expect(rows()).toMatch(/Approve invoice.*Confirm report.*Appointment/);
   expect(rows()).not.toMatch(/Try sketching|Follow up|Trip|Drawing|Price change|Bookshop/);
-  expect(control('Mail worth reading').textContent).toBe(mail.title);
-  for (const label of [
-    'Suggestions',
-    'Open commitments',
-    'Coming up',
-    'Goals that moved',
-    'Watches',
-  ]) {
-    expect(control(label).textContent).toContain('1');
-    await click(label);
-  }
-  await click('Mail worth reading');
-  expect(rows()).toMatch(/Try sketching.*Follow up.*Trip.*Drawing.*Price change.*Bookshop.*Museum/);
+  await click('Show full briefing');
+  expect(rows()).toMatch(
+    /Try sketching.*Follow up.*Birthday.*Trip.*Drawing.*Price change.*Bookshop.*Museum/,
+  );
+  expect(rows()).not.toMatch(/Suggestion|Open commitment|Still open in your records/);
+  expect(rows()).toContain('No update for at least 7 days. Still needed?');
 });
 
 it('preserves the exact story targets and section dismissal when news is folded', async () => {
@@ -182,13 +189,13 @@ it('preserves the exact story targets and section dismissal when news is folded'
     ],
   };
   await act(async () => root.render(<ResponseCards {...target} cards={[card]} timeZone="UTC" />));
-  expect(rows()).not.toContain('Local news');
-  await click('Personal news');
+  expect(rows()).toContain('Local news');
+  await click('Show full briefing');
   expect(rows()).toMatch(/Local news.*Arts news/);
   expect(container.querySelector('a[href="https://example.test/story"]')).toBeTruthy();
   expect(newsStoryFeedbackAction).toHaveBeenCalledWith({ ...target, index: 1 });
-  await click('Personal news');
-  await click('Personal news');
+  await click('Show highlights');
+  await click('Show full briefing');
   expect(newsStoryFeedbackAction).toHaveBeenCalledTimes(2);
   await click('Dismiss card');
   expect(dismissPulseCardAction).toHaveBeenCalledWith(
@@ -196,11 +203,13 @@ it('preserves the exact story targets and section dismissal when news is folded'
     expect.any(String),
   );
   expect(container.textContent).toContain('Card dismissed in Chat');
-  expect(control('Mail worth reading')).toBeTruthy();
+  await click('Show highlights');
+  expect(rows()).not.toContain('Local news');
+  expect(rows()).toContain('Bookshop');
 });
 
 it.each([
-  { ...daily, review: 'weekly', sections: [mail] },
+  { ...daily, id: 'weekly-renewal:example', review: 'weekly', sections: [mail] },
   { ...daily, id: 'historical', sections: [mail] },
   {
     ...daily,
@@ -215,6 +224,188 @@ it.each([
 ])('leaves dedicated and legacy briefings expanded (%#)', async (card) => {
   await act(async () => root.render(<ResponseCards cards={[card]} timeZone="UTC" />));
   expect(container.textContent).not.toContain('Daily briefing');
-  expect(container.querySelector('summary.disclosure')).toBeNull();
+  expect(preview()).toBeUndefined();
   expect(rows()).toMatch(/Bookshop|Outdoor practice/);
+});
+
+it('keeps Sunday coverage limits and flags additional actions without listing every section', async () => {
+  const card = {
+    ...daily,
+    id: 'weekly-review-v1:00000000-0000-4000-8000-000000000001:2030-04-29',
+    review: 'weekly',
+    lead: 'Some care coverage could not be verified.',
+    sections: [
+      {
+        type: 'attention',
+        title: 'Week-ahead logistics',
+        items: [
+          { title: 'Early pickup', detail: 'Tuesday at 12 PM.' },
+          { title: 'School closed', detail: 'Friday. Care coverage is unverified.' },
+          { title: 'Class overlaps practice', detail: 'Monday, 3 PM – 4 PM.' },
+          { title: 'Care coverage needed', detail: 'Thursday.' },
+        ],
+      },
+      {
+        type: 'upcoming',
+        title: 'Renewing in three days',
+        items: [{ title: 'Annual pass', detail: 'Wednesday.' }],
+      },
+    ],
+  };
+  await act(async () => root.render(<ResponseCards cards={[card]} timeZone="UTC" />));
+  expect(count()).toBe(3);
+  expect(preview()).toContain('Weekly review');
+  expect(preview()).toContain(card.lead);
+  expect(preview()).toContain('2 more items need attention');
+  expect(rows()).toMatch(/Class overlaps practice.*Care coverage needed.*Annual pass/);
+  await click('Show full briefing');
+  expect(rows()).toMatch(
+    /Early pickup.*School closed.*Class overlaps practice.*Care coverage needed.*Annual pass/,
+  );
+});
+
+it('refreshes saved wording without shifting a wall time, dropping uncertainty, or repeating metadata', async () => {
+  const card = {
+    ...daily,
+    sections: [
+      {
+        type: 'attention',
+        title: 'Needs you',
+        items: [
+          {
+            title:
+              'Utility invoice due 2026-12-31T14:30:00 America/Los_Angeles, from City Power — want a reminder beforehand?',
+            meta: 'Suggestion',
+          },
+          { title: 'A booking may have changed', meta: 'Suggestion' },
+        ],
+      },
+      {
+        type: 'attention',
+        title: 'Commitments to follow through',
+        items: [
+          {
+            title: 'Send draft',
+            detail: 'Still open in your records; due yesterday.',
+            meta: 'Past recorded due date',
+          },
+          { title: 'Phone call', detail: 'Last updated Dec 28, 2026', meta: 'Open commitment' },
+          {
+            title: 'Message',
+            detail:
+              'Still open in your records; no update for at least 2 days. Check whether this still needs follow-through.',
+            meta: 'Open commitment',
+          },
+        ],
+      },
+    ],
+  };
+  await act(async () => root.render(<ResponseCards cards={[card]} timeZone="Pacific/Auckland" />));
+  expect(rows()).toContain('Was due yesterday');
+  expect(rows()).toContain(
+    'Set an advance reminder for Utility invoice? Due Dec 31, 2026 at 14:30 America/Los_Angeles · From City Power',
+  );
+  await click('Show full briefing');
+  expect(rows()).toContain('A booking may have changed');
+  expect(rows()).toContain('Last updated Dec 28, 2026');
+  expect(rows()).toContain('No update for at least 2 days. Still needed?');
+  expect(rows()).not.toMatch(
+    /Suggestion|Open commitment|Past recorded due date|Still open in your records/,
+  );
+});
+
+it('uses one disclosure for the whole Chat message and keeps the original suggestion target', async () => {
+  const saved = vi.mocked(decideSuggestionInline);
+  saved.mockResolvedValue({ ok: true });
+  const log = [
+    {
+      id: 'assistant-1',
+      role: 'assistant',
+      parts: [
+        { type: 'text', text: 'Synonymous prose from the digest.' },
+        { type: 'data-card', data: { ...daily, sections: [mail] } },
+        ...['First', 'Second', 'Third', 'Fourth'].map((title, index) => ({
+          type: 'data-card',
+          data: {
+            kind: 'proactive-alert',
+            id: `alert-${index}`,
+            category: 'email',
+            title,
+            summary: 'Check the original notice.',
+            urgencyLabel: 'Today',
+          },
+        })),
+        {
+          type: 'suggestion',
+          suggestionId: 'suggestion-1',
+          status: 'pending',
+          summary: 'Workshop on 2026-12-31, from School — add or update your calendar?',
+          proposedAction: 'Add workshop',
+        },
+      ],
+    },
+  ] as unknown as UIMessage[];
+  await act(async () =>
+    root.render(
+      <ChatLog
+        log={log}
+        notificationMode={true}
+        busy={false}
+        streaming={false}
+        agentTimezone="UTC"
+        renderedNow={new Date('2026-09-22T12:01:00Z')}
+        initialMessageIds={new Set(['assistant-1'])}
+        onSend={() => {}}
+        onRunForReal={() => {}}
+      />,
+    ),
+  );
+  expect(count()).toBe(3);
+  expect(preview()).toContain('1 more item needs attention');
+  expect(preview()).toContain('Includes suggested next steps');
+  expect(container.textContent).not.toContain('Synonymous prose');
+  expect(container.querySelectorAll('[data-response-card]:not([hidden] *)')).toHaveLength(0);
+  expect(container.querySelectorAll('button:not([hidden] *)')).toHaveLength(1);
+  await click('Show full briefing');
+  expect(container.textContent).toContain('Fourth');
+  expect(container.textContent).toContain(
+    'Add or update Workshop on your calendar? Dec 31, 2026 · From School',
+  );
+  await click('Start task');
+  expect(saved).toHaveBeenCalledWith('suggestion-1', 'accepted');
+  await click('Show highlights');
+  await click('Show full briefing');
+  expect(saved).toHaveBeenCalledTimes(1);
+});
+
+it('leaves saved dismissals out of the highlights without losing the Show card control', async () => {
+  vi.mocked(pulseCardRatingAction).mockResolvedValue({
+    receipt: { revision: 0, verdict: null },
+    conflict: false,
+    dismissal: { operationId: 'already-dismissed', dismissedAt: new Date() },
+  });
+  const alert = {
+    kind: 'proactive-alert',
+    id: 'alert-1',
+    title: 'Suppressed headline',
+    category: 'email',
+    summary: 'Check the original notice.',
+    urgencyLabel: 'Today',
+    pulseRatingAvailable: true,
+  };
+  await act(async () =>
+    root.render(
+      <ResponseCards
+        conversationId="chat"
+        messageId="message"
+        cards={[{ ...daily, sections: [mail] }, alert]}
+        timeZone="UTC"
+      />,
+    ),
+  );
+  expect(preview()).not.toContain(alert.title);
+  expect(preview()).toContain('Bookshop');
+  await click('Show full briefing');
+  await click('Show card');
+  expect(container.textContent).toContain(alert.title);
 });
