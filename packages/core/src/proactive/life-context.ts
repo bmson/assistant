@@ -31,12 +31,13 @@ export function briefingLifeContext(
     row: NonNullable<BriefingInputs['commitments']>[number],
   ) => BriefingListItem['commitmentAction'],
 ): { occasions: BriefingListItem[]; commitments: BriefingListItem[] } {
-  const today = new Intl.DateTimeFormat('en-CA', {
+  const localDay = new Intl.DateTimeFormat('en-CA', {
     timeZone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).format(now);
+  });
+  const today = localDay.format(now);
   const civilNow = new Date(`${today}T12:00:00Z`);
   const occasions = selectUpcomingOccasions(
     (input.occasions ?? [])
@@ -65,6 +66,7 @@ export function briefingLifeContext(
     }));
 
   const lastUpdate = new Intl.DateTimeFormat('en-US', { timeZone, dateStyle: 'medium' });
+  const tomorrow = new Date(+civilNow + DAY).toISOString().slice(0, 10);
   const seenCommitments = new Set<string>();
   const staleDays = (kind: string) => (kind === 'promise' || kind === 'waiting_on' ? 2 : 7);
   const commitments = (input.commitments ?? [])
@@ -74,12 +76,23 @@ export function briefingLifeContext(
         ? row.dueAt.getTime() <= now.getTime() + 7 * DAY
         : row.updatedAt.getTime() <= now.getTime() - staleDays(row.kind) * DAY,
     )
+    // Give today and tomorrow space before applying the five-row limit.
+    // Within the backlog the most recently missed date is the most relevant.
+    .map((row) => {
+      if (!row.dueAt) return { row, priority: 3, order: 0 };
+      const day = localDay.format(row.dueAt);
+      if (day === today || day === tomorrow) return { row, priority: 0, order: +row.dueAt };
+      if (day < today) return { row, priority: 1, order: -row.dueAt };
+      return { row, priority: 2, order: +row.dueAt };
+    })
     .sort(
       (a, b) =>
-        (a.dueAt?.getTime() ?? Infinity) - (b.dueAt?.getTime() ?? Infinity) ||
-        a.updatedAt.getTime() - b.updatedAt.getTime() ||
-        a.id.localeCompare(b.id),
+        a.priority - b.priority ||
+        a.order - b.order ||
+        +a.row.updatedAt - +b.row.updatedAt ||
+        a.row.id.localeCompare(b.row.id),
     )
+    .map(({ row }) => row)
     .filter((row) => {
       const key = `${row.kind}|${collapseWhitespace(row.title).toLowerCase()}|${row.dueAt?.toISOString() ?? ''}`;
       if (seenCommitments.has(key)) return false;
