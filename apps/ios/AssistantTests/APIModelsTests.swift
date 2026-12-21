@@ -2905,6 +2905,45 @@ final class APIModelsTests: XCTestCase {
         XCTAssertEqual(householdOnly.householdCalendarLink?.absoluteString, agendaLink)
     }
 
+    func testDailyBriefingKeepsActionsVisibleAndFoldsOnlyBackgroundRows() throws {
+        typealias Item = MessageResponseCard.BriefingCard.ListItem
+        let suggestion = Item(title: "Check a thread", detail: "", meta: "Suggestion")
+        let approval = Item(title: "Approve the change", detail: "", meta: "A123")
+        let mixed = DailyBriefingLayout.split(kind: "attention", title: "Needs you", items: [suggestion, approval])
+        XCTAssertEqual(mixed.visible, [approval])
+        XCTAssertEqual(mixed.hidden, [suggestion])
+        XCTAssertEqual(mixed.label?.count, 1)
+        let old = Item(title: "Find a gift", detail: "Still open in your records; no update for at least 7 days.", meta: "Open commitment")
+        let due = Item(title: "Send the sketch", detail: "Still open in your records; due today.", meta: "Open commitment")
+        var actionable = old
+        actionable.commitmentActionID = "saved"
+        let promises = DailyBriefingLayout.split(kind: "attention", title: "Commitments to follow through",
+                                                items: [old, due, actionable])
+        XCTAssertEqual(promises.visible, [due, actionable])
+        XCTAssertEqual(promises.hidden, [old])
+        let security = DailyBriefingLayout.split(kind: "attention", title: "Security notices requiring review", items: [suggestion])
+        XCTAssertEqual(security.visible, [suggestion])
+        XCTAssertNil(security.label)
+        let mail = DailyBriefingLayout.split(kind: "mail", title: "Mail worth reading (1 of 9)", items: [old])
+        XCTAssertEqual(mail.hidden, [old])
+        XCTAssertNil(mail.label?.count)
+    }
+
+    func testDailyBriefingPreviewRetainsLateConflictsAndUncertainty() throws {
+        let rows: [JSONValue] = ["First", "Second", "Other", "Conflict", "Unknown"].map { name in
+            .object(["title": .string(name), "flag": .string(name == "Conflict" ? "conflict" : ""),
+                     "note": .string(name == "Unknown" ? "Event time unconfirmed" : "")])
+        }
+        let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
+            "id": .string("briefing-demo"), "sections": .array([.object([
+                "type": .string("agenda"), "items": .array(rows)
+            ])])
+        ]))
+        guard case let .agenda(_, _, _, items) = card.sections.first else { return XCTFail("Missing agenda") }
+        XCTAssertEqual(DailyBriefingLayout.preview(items).map(\.title), ["First", "Second", "Conflict", "Unknown"])
+        XCTAssertEqual(items.count, 5)
+    }
+
     func testBriefingAgendaFormatsInstantsInCardTimeZoneAndPreservesLegacyLabels() throws {
         let json = #"""
         {

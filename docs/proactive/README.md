@@ -382,6 +382,8 @@ D7 supports a local field check with `pnpm exec tsx packages/application/scripts
 
 Household driving excludes private appointments when showing choices and when rechecking an approved plan. A saved destination does not override a later privacy change.
 
+E1 on iPhone shows the daily summary and two schedule entries at a glance. Schedule warnings, deadlines, approvals and saved commitment actions stay visible. Tap a section to open the full agenda, weather details, older commitments, suggestions, mail or news. Dedicated Agenda and Weekly review keep their own layouts.
+
 E1 lets the first iPhone foreground event at or after 04:00 in the owner's time zone reach the wake scheduler even if a previous open occurred within 30 minutes before 04:00. Rapid opens in the same window remain throttled. Only the server can claim the enabled daily briefing, and its normal scheduled fallback remains unchanged.
 
 D4 tests the travel conflict at the inclusive morning cutoff with a separate recorded foreground open. The scheduled fallback stays at its configured time. An earlier foreground event must actually occur to claim that delivery.
