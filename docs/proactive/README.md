@@ -390,6 +390,8 @@ On iPhone, older unconfirmed mail alerts keep the source visible and put the opt
 
 E1 on iPhone shows the daily summary and two schedule entries at a glance. Schedule warnings, deadlines, approvals and saved commitment actions stay visible. Tap a section to open the full agenda, weather details, older commitments, suggestions, mail or news. At accessibility text sizes the disclosure rows reserve more room for labels and counts. Dedicated Agenda and Weekly review keep their own layouts.
 
+On the web, the daily briefing shows two schedule entries plus warnings. Select Schedule to see every saved entry, or open the weather, suggestions, older undated commitments, mail, news, goals, watches and Coming up sections for details. Approvals, dates for people, due commitments and action controls stay visible. Folding a section preserves its feedback and does not dismiss it.
+
 E1 lets the first iPhone foreground event at or after 04:00 in the owner's time zone reach the wake scheduler even if a previous open occurred within 30 minutes before 04:00. Rapid opens in the same window remain throttled. Only the server can claim the enabled daily briefing, and its normal scheduled fallback remains unchanged.
 
 D4 tests the travel conflict at the inclusive morning cutoff with a separate recorded foreground open. The scheduled fallback stays at its configured time. An earlier foreground event must actually occur to claim that delivery.
