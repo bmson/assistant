@@ -612,3 +612,129 @@ it('keeps unverified care visible when it is below the weekly cutoff', async () 
   expect(rows()).not.toContain('Early pickup');
   expect(preview()).toContain('Care after pickup is unverified.');
 });
+
+it.each([
+  ['2026-12-21 to 2026-12-27', 'Dec 21–27, 2026'],
+  ['2026-11-30 to 2026-12-06', 'Nov 30–Dec 6, 2026'],
+  ['2026-12-28 to 2027-01-03', 'Dec 28, 2026–Jan 3, 2027'],
+  ['2028-02-29 to 2028-03-06', 'Feb 29–Mar 6, 2028'],
+  ['2026-02-29 to 2026-03-07', '2026-02-29 to 2026-03-07'],
+  ['2026-03-01 to 2026-02-28', '2026-03-01 to 2026-02-28'],
+  ['2026-04-25 to 2026-04-31', '2026-04-25 to 2026-04-31'],
+  ['Later this week', 'Later this week'],
+])('keeps the review range %s on its original civil dates', async (date, label) => {
+  const card = { ...daily, review: 'weekly', date, sections: [mail] };
+  await act(async () => root.render(<ResponseCards cards={[card]} timeZone="Pacific/Honolulu" />));
+  expect(preview()).toContain(`Weekly review · ${label}`);
+  await click('Show full briefing');
+  expect(container.textContent).toContain(date);
+});
+
+it('keeps one care warning after dismissing a weekly row and across a saved dismissal', async () => {
+  const schoolId = `school-closure:${'a'.repeat(64)}`;
+  const rating = vi.mocked(pulseCardRatingAction);
+  const initial = { receipt: { revision: 0, verdict: null }, conflict: false };
+  rating.mockResolvedValue(initial);
+  vi.mocked(dismissPulseCardAction).mockImplementation(async (_, operationId) => ({
+    operationId,
+    dismissedAt: new Date(),
+  }));
+  const warning = 'Care after pickup is unverified.';
+  const row = {
+    title: 'Early pickup',
+    detail: `Thursday. ${warning}`,
+    weeklySchoolRatingId: schoolId,
+  };
+  const card = {
+    ...daily,
+    id: 'weekly-review-v1:00000000-0000-4000-8000-000000000001:2030-04-29',
+    review: 'weekly',
+    sections: [{ type: 'attention', title: 'Week-ahead logistics', items: [row] }],
+  };
+  const mount = (key: string, lead = '') =>
+    act(async () =>
+      root.render(
+        <ResponseCards
+          key={key}
+          cards={[{ ...card, lead }]}
+          timeZone="UTC"
+          conversationId="chat"
+          messageId="review"
+        />,
+      ),
+    );
+  await mount('initial');
+  expect(rows()).toContain('Early pickup');
+  expect(preview()?.split(warning)).toHaveLength(2);
+  await click('Show full briefing');
+  expect(rows()).toContain(row.detail);
+  await click('Dismiss card');
+  expect(dismissPulseCardAction).toHaveBeenCalledWith(
+    { conversationId: 'chat', messageId: 'review', cardId: schoolId },
+    expect.any(String),
+  );
+  await click('Show highlights');
+  expect(preview()).not.toContain('Early pickup');
+  expect(preview()?.split(warning)).toHaveLength(2);
+  rating.mockResolvedValue({
+    ...initial,
+    dismissal: { operationId: 'dismissed', dismissedAt: new Date() },
+  });
+  await mount('reopen');
+  expect(preview()).not.toContain('Early pickup');
+  expect(preview()?.split(warning)).toHaveLength(2);
+  const limitation = 'Some care coverage could not be verified.';
+  await mount('lead', `Some calendars could not be checked. ${limitation}`);
+  expect(preview()?.split(limitation)).toHaveLength(2);
+  expect(preview()).not.toContain(warning);
+  await click('Show full briefing');
+  await click('Show card');
+  expect(rows()).toContain(row.detail);
+});
+
+it('accepts saved ICU clock separators and only valid dates for quoted proposals', async () => {
+  const invalid = [
+    'Add or update “Party” for later on your calendar?',
+    'Add or update “Leap day” for Feb 29, 2026 on your calendar?',
+    'Add or update “Meeting” for Apr 31, 2026 at 1:20 PM PDT on your calendar?',
+    'Add or update “Meeting” for Oct 28, 2026 at 13:20 PM PDT on your calendar?',
+    'Add or update “Details” for Dec 20, 2026 at 1:60 PM PST on your calendar?',
+    'Add or update “Course” for Dec 23, 2026 at 2:00 PM on your calendar?',
+    'Add or update “Lesson” for Dec 23, 2026 at 2:00 PM UNKNOWN on your calendar?',
+    'Add or update “Tour” for Dec 23, 2026 at 2:00 PM GMT+99 on your calendar?',
+    '“Books” from A is due B is due Dec 23, 2026. Set a reminder two days before?',
+    '“Room” from Club is due soon. Set a reminder two days before?',
+    '“Trip” from  is due Feb 29, 2028. Set a reminder two days before?',
+    '“Payment “one”” is due Feb 29, 2028. Set a reminder two days before?',
+  ];
+  const titles = [
+    'Add or update “Dance class” for Dec 21, 2026, 1:38 AM PST on your calendar?',
+    '“Booking” is due Feb 29, 2028. Set a reminder two days before?',
+    '“Invoice” from Studio is due Feb 29, 2028 at 4:00 PM GMT+5:30. Set a reminder two days before?',
+    ...invalid,
+  ];
+  const card = {
+    ...daily,
+    sections: [
+      {
+        type: 'attention',
+        title: 'Needs you',
+        items: titles.map((title) => ({ meta: 'Suggestion', title })),
+      },
+    ],
+  };
+  await act(async () => root.render(<ResponseCards cards={[card]} timeZone="Pacific/Auckland" />));
+  await click('Show full briefing');
+  const lines = [...container.querySelectorAll('li span')].map((span) => span.textContent);
+  expect(lines).toEqual(
+    expect.arrayContaining([
+      'Dance class',
+      'Dec 21, 2026, 1:38 AM PST',
+      'Booking',
+      'Due Feb 29, 2028',
+      'Invoice',
+      'Due Feb 29, 2028 at 4:00 PM GMT+5:30 · From Studio',
+      ...invalid,
+    ]),
+  );
+});

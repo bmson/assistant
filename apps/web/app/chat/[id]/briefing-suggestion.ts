@@ -1,14 +1,50 @@
+// The current producer writes an en-US civil date, optionally followed by a
+// local clock and short zone. ICU versions use either " at " or ", " before
+// the clock. Validate the shape without interpreting or converting its zone.
+function proposalDate(value: string) {
+  const match =
+    /^([A-Z][a-z]{2}) ([1-9]|[12]\d|3[01]), ([1-9]\d{3})(?:(?: at |, )(?:[1-9]|1[0-2]):[0-5]\d[ \u00a0\u202f][AP]M ([A-Za-z0-9:+-]+))?$/.exec(
+      value,
+    );
+  if (!match) return false;
+  const [, month, day, year, zone] = match;
+  if (
+    zone &&
+    !/^(?:UTC|(?:A|C|E|M|P|AK|HA|N)[DS]T|HST|GMT(?:[+-](?:[0-9]|1[0-3])(?::(?:15|30|45))?|\+14)?)$/.test(
+      zone,
+    )
+  )
+    return false;
+  const monthIndex = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'
+    .split(' ')
+    .indexOf(month ?? '');
+  return (
+    monthIndex >= 0 &&
+    new Date(Date.UTC(Number(year), monthIndex, Number(day))).getUTCDate() === Number(day)
+  );
+}
+
+function proposalPart(value: string) {
+  return value.length > 0 && value.trim() === value && !/[\r\n"]/.test(value);
+}
+
 // Only rephrase known saved proposal templates. A source-local clock is a wall
 // time, not an instant. Retain its zone, seconds, and calendar date as saved.
 export function briefingSuggestion(summary: string) {
   const event = /^Add or update “([^“”]+)” for ([^“”]+) on your calendar\?$/.exec(summary);
-  if (event?.[1] && event[2])
+  if (event?.[1] && event[2] && proposalPart(event[1]) && proposalDate(event[2]))
     return { title: event[1], action: 'Add or update this event?', date: event[2], source: '' };
   const payment =
     /^“([^“”]+)”(?: from ([^“”]+))? is due ([^“”]+)\. Set a reminder two days before\?$/.exec(
       summary,
     );
-  if (payment?.[1] && payment[3] && !payment[2]?.includes(' is due '))
+  if (
+    payment?.[1] &&
+    payment[3] &&
+    proposalPart(payment[1]) &&
+    proposalDate(payment[3]) &&
+    (payment[2] === undefined || (proposalPart(payment[2]) && !payment[2].includes(' is due ')))
+  )
     return {
       title: payment[1],
       action: 'Set a reminder two days before?',

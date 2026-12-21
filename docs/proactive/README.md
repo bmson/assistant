@@ -139,7 +139,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | --- | ---------------------------------------------------------------------- | ----- | ---- | ---------- | ---------------------------------------------------------------------------- |
 | A1  | Reconcile cost holds; holds scoped to their period                     | 0     | L    | —          | Firestore rechecks reservation identity and age before stale cleanup.        |
 | A2  | Wake parked work when caps change; honest parked notice                | 0     | M    | —          | done (saving the cap resumed the same eligible task)                         |
-| A3  | Outage watchdog and "while I was away" digest                          | 0     | M    | H4         | Outage push retries check the active incident before delivery.               |
+| A3  | Outage watchdog and "while I was away" digest                          | 0     | M    | H4         | Catch-up rechecks handled mail. Outage push retries verify the incident.    |
 | A4  | Stop mirroring secondary-chat replies into the primary chat            | 0     | M    | —          | in review (private push and Firestore Notifications)                         |
 | A5  | Checklist dedupe ignores trailing punctuation                          | 0     | S    | —          | in review                                                                    |
 | A6  | Guard against promises without a tool call                             | 2     | M    | —          | done (action replies checked against saved results)                          |
@@ -165,7 +165,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | Mail health flags unconfirmed scores. Daily owner checks remain open         |
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | anniversary reader bridge and operator admission in review                   |
 | C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | Checks sign-in claims for affirmative evidence before Security intake.       |
-| C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | in progress (appointment and bounded sent-reply closure)                     |
+| C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | Verified replies close matching current and imported mail prompts.          |
 | C4  | People cleanup                                                         | 1     | M    | —          | Only a unique owner contact can identify self or anchor an anniversary.      |
 | C5  | Rebuild occasions                                                      | 1     | M    | C4         | Rejects impossible source dates and preserves yearless leap birthdays.       |
 | C6  | Household model and who-an-event-is-for                                | 2     | L    | B2         | Selected household school sources and attribution in Settings                |
@@ -185,9 +185,9 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | D12 | Sleep-aware delivery                                                   | 4     | M    | B8 / G2    | Sleep holds cover repeated clock times. Phone observation remains open.      |
 | D13 | Proposed situation packs                                               | 5     | M    | C7         | in review (birthday pack and trip reschedule)                                |
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | in review (shared invoice and owner-promise admission)                       |
-| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Ranked Calendar changes and conflicts. [Wake](g2-derived-health.md)          |
+| E1  | Morning stack on wake                                                  | 3     | M    | D1         | Daily highlights prioritize nearby deadlines. [Wake](g2-derived-health.md)  |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
-| E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday logistics, monthly digest; weekly renewal lead in review              |
+| E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday highlights and expandable week. Renewal catch-up records holds.      |
 | E4  | Card actions                                                           | 3     | M    | —          | Checks visible card titles and enabled actions in web and iOS fixtures.      |
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | iPhone quiet hours and daily alert limit, with routine Pulse kinds in review |
 | E6  | Internal notices out of the owner's chats                              | 3     | S    | A4         | in progress (Activity diagnostics and Calendar owner notices)                |
@@ -207,7 +207,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | G4  | Household consent and visibility                                       | 5     | S    | B2         | [Calendar](g4-household-consent.md) and [Mail](g4-household-mail.md) consent |
 | H1  | Golden-signal benchmark harness                                        | 3     | L    | —          | 28 scenarios measured on both disposable stores                              |
 | H2  | Weekly missed-signal audit                                             | 5     | M    | H1         | Weekly audit and ranked miss stages. Authorized operating week remains open  |
-| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Activity verifies saved Calendar reconnect notices on Firestore.       |
+| H3  | Proactive telemetry                                                    | 5     | M    | —          | 20% · Reconnect cost, outage feedback and renewal holds verified locally.   |
 | H4  | Daily canary                                                           | 0     | S    | —          | in review (25% alert and overall iPhone health status)                       |
 
 The A11 and B9 mail health reports count arrivals and extractions through the observation time. An eligible message older than six hours still counts as pending if its extraction finished later. A recent completion of an older arrival counts toward the 24-hour extraction total. Only eligible arrivals in that window can establish processing for the new mail. A completion at arrival time counts. A completion dated before a recent eligible arrival makes the 24-hour processing status unavailable. Noticing warns when processing evidence is unavailable and Google is enabled.
@@ -392,9 +392,13 @@ Household driving excludes private appointments when showing choices and when re
 
 On iPhone, older unconfirmed mail alerts keep the source visible and put the optional review or draft task under Email options. This leaves confirmed requests, security checks, receipts and deadlines visible. Opening the options does not accept or dismiss a task.
 
-E1 on iPhone shows up to three highlights for the entire daily briefing or Sunday review, including adjacent alerts. A quiet day shows at most one background item. Coverage warnings and a count of additional priorities stay visible. Show full briefing or Show full week opens every saved row, suggestion, source and action. Older suggestions separate the subject, date and sender. Dedicated calendar agendas retain their layout.
+Catch-up skips ordinary mail that is already resolved or superseded. Before saving, it rechecks the selected messages and their delivery history. If a reply arrived during composition, the assistant can rebuild the digest once. A verified owner reply can also retire one matching pending or snoozed mail suggestion imported under a different ID. Ambiguous matches and accepted tasks stay unchanged. Opening an email alone does not establish a reply.
 
-On the web, the daily briefing and Sunday weekly review show up to three highlights across the message. Conflicts, actions, deadlines and the next appointment come before background updates. Coverage warnings and a count of additional items needing attention stay visible. Show full briefing opens all saved sections, alert cards and suggested tasks with their original actions and feedback. Older commitment and suggestion wording is shortened for display only. News highlights show the headline. The full story list explains each match once, alongside its source and feedback.
+The daily briefing and Sunday review show up to three highlights across the entire message on iPhone and web. A quiet day shows at most one background item. A departure instruction stays ahead of routine updates. The briefing picks commitments due today or tomorrow in the owner’s time zone before older records can fill the five available places. A past date describes the saved deadline and leaves completion status open.
+
+Expand the briefing to see the full saved list, news sources, actions and feedback. Recognized suggestion formats separate the subject, date, sender when available and proposed action. The original task and reminder lead time stay unchanged. Coverage warnings stay visible when the associated row is outside the preview. Dedicated calendar agendas keep their existing layout.
+
+On iPhone, once the existing feedback request confirms a dismissal, the matching highlight stays hidden for that saved revision in the current session. A fresh launch may still show it until the app reads the saved feedback. Opening the transcript does not fetch feedback separately for every historical highlight.
 
 E1 lets the first iPhone foreground event at or after 04:00 in the owner's time zone reach the wake scheduler even if a previous open occurred within 30 minutes before 04:00. On a returning iPhone, the app reports an authenticated foreground open without waiting for the dashboard. First-time setup still waits for the notification permission decision. Rapid opens in the same window remain throttled, and a failed report waits for another open. Only the server can claim the enabled daily briefing, and its normal scheduled fallback remains unchanged.
 
