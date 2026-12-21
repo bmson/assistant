@@ -187,7 +187,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | D14 | Grounded dream anticipations become moments                            | 5     | S    | D1         | in review (shared invoice and owner-promise admission)                       |
 | E1  | Morning stack on wake                                                  | 3     | M    | D1         | Scannable deadlines and booking suggestions. [Wake](g2-derived-health.md)    |
 | E2  | Evening look-ahead as a code job                                       | 3     | M    | D1         | Default 19:30 cutover and verified next-day findings in review               |
-| E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday highlights and expandable week. Renewal catch-up records holds.       |
+| E3  | Weekly review and monthly renewals                                     | 5     | S    | E1         | Sunday highlights group times by day and prioritize early pickups.           |
 | E4  | Card actions                                                           | 3     | M    | —          | Checks visible card titles and enabled actions in web and iOS fixtures.      |
 | E5  | Proactive settings and Noticing health card on iOS                     | 3     | M    | H4         | iPhone quiet hours and daily alert limit, with routine Pulse kinds in review |
 | E6  | Internal notices out of the owner's chats                              | 3     | S    | A4         | in progress (Activity diagnostics and Calendar owner notices)                |
@@ -397,6 +397,8 @@ On iPhone, older unconfirmed mail alerts keep the source visible and put the opt
 Catch-up skips ordinary mail that is already resolved or superseded. Before saving, it rechecks the selected messages and their delivery history. If a reply arrived during composition, the assistant can rebuild the digest once. A verified owner reply can also retire one matching pending or snoozed mail suggestion imported under a different ID. Ambiguous matches and accepted tasks stay unchanged. Opening an email alone does not establish a reply.
 
 The daily briefing and Sunday review show up to three highlights across the entire message on iPhone and web. A quiet day shows at most one background item. A departure instruction stays ahead of routine updates. The briefing picks commitments due today or tomorrow in the owner’s time zone before older records can fill the five available places. A past date describes the saved deadline and leaves completion status open.
+
+Sunday highlights show the date once for same-day conflicts and care gaps. Overnight intervals keep both dates. Early pickups and week-long early dismissals take priority over routine updates. The full review retains the original times and instructions.
 
 Expand the briefing to see the full saved list, news sources, actions and feedback. Recognized suggestion formats separate the subject, date, sender when available and proposed action. Booking suggestions show the saved local date and time on a separate line. A cancelled booking asks whether to remove the event from the calendar. The original task and reminder lead time stay unchanged. Coverage warnings stay visible when the associated row is outside the preview. Dedicated calendar agendas keep their existing layout.
 

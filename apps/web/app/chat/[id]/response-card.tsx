@@ -826,6 +826,15 @@ function weeklyRangeLabel(value: string) {
     .replace(/\s*–\s*/g, '–');
 }
 
+// Keep the saved wall times. Only collapse identical dates in a scheduler
+// conflict or care gap. Overnight intervals still show both calendar days.
+function weeklyContext(detail: string) {
+  return detail.replace(
+    /^([A-Z][a-z]{2}, [A-Z][a-z]{2} [0-9]{1,2}), ([0-9]{1,2}:[0-9]{2} [AP]M) – \1, ([0-9]{1,2}:[0-9]{2} [AP]M)\. (?:Review both commitments|Confirm who can cover this time)\.$/u,
+    '$1 · $2–$3',
+  );
+}
+
 function careWarning(title: string, detail: string) {
   if (
     title.endsWith('Care coverage needs confirmation') ||
@@ -955,7 +964,9 @@ function briefingHighlights(
         heading === 'Accepted commitments overlap' ||
         heading === 'Possible calendar overlaps' ||
         (heading === 'Week-ahead logistics' &&
-          /\boverlaps\b|\bCare coverage needed\b/.test(title)) ||
+          (/\boverlaps\b|\bCare coverage needed\b/.test(title) ||
+            title.endsWith('Early pickup') ||
+            title.startsWith('Early dismissal all week, pickups at '))) ||
         (heading === 'Needs you' && !suggestion) ||
         (commitment && /^(?:Was due|Due) today\b/i.test(detail));
       const action = Boolean(
@@ -982,10 +993,12 @@ function briefingHighlights(
       else if (weekly && section.type === 'upcoming') priority = 4;
       else if (commitment) priority = backgroundPriority + 1;
       else if (suggestion) priority = backgroundPriority + 2;
+      const context = weekly && heading === 'Week-ahead logistics' ? weeklyContext(detail) : detail;
       rows.push({
         title: title || heading,
         // A story's match explanation belongs beside its saved source and feedback.
-        detail: section.type === 'news' ? '' : [question, meta, detail].filter(Boolean).join(' · '),
+        detail:
+          section.type === 'news' ? '' : [question, meta, context].filter(Boolean).join(' · '),
         priority,
         attention,
       });
