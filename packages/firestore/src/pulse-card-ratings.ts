@@ -25,16 +25,60 @@ import {
   suggestionUuid,
   validDismissalOperation,
 } from '@assistant/persistence';
+import type { Transaction } from '@google-cloud/firestore';
+import type { CalendarReconnectRating } from './calendar-reconnect-activity.js';
 import {
   type CommitmentClosureRating,
   matchesCommitmentClosureRating,
 } from './commitment-closure-rating.js';
-import { type CuriosityRating, matchesCuriosityRating } from './curiosity-rating.js';
+import {
+  type CuriosityRating,
+  matchesCuriosityRating,
+  validNoticeVote,
+} from './curiosity-rating.js';
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
+import {
+  calendarReconnectCandidate,
+  verifiedCalendarReconnectPublications,
+} from './pulse-deliveries.js';
 import { readScheduledCardRatings, type ScheduledCardRatings } from './scheduled-card-ratings.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
 
 type DirectRating = PulseCardRating & { dismissal?: PulseCardDismissal };
+
+type NoticeRating = CuriosityRating | CalendarReconnectRating;
+
+async function matchesNoticeRating(
+  tx: Transaction,
+  store: InstallationStore,
+  agentId: string,
+  rating: NoticeRating,
+  message: Records['messages'],
+) {
+  if (rating.source === curiosityPublicationKind)
+    return matchesCuriosityRating(tx, store, agentId, rating, message);
+
+  const candidate = calendarReconnectCandidate(agentId, message);
+  if (
+    !candidate ||
+    rating.agentId !== agentId ||
+    rating.messageId !== message.id ||
+    !suggestionUuid.test(message.id) ||
+    rating.cardId !== `calendar-reconnect:${message.id}` ||
+    rating.conversationId !== candidate.conversationId ||
+    rating.taskId !== candidate.taskId ||
+    !(rating.deliveredAt instanceof Date) ||
+    !(message.createdAt instanceof Date) ||
+    +rating.deliveredAt !== +message.createdAt ||
+    !validNoticeVote(rating)
+  )
+    return false;
+
+  const [publication] = await verifiedCalendarReconnectPublications(tx, store, agentId, [
+    candidate,
+  ]);
+  return !!publication && publication.publicationKey === rating.publicationKey;
+}
 
 function dismissalEvidence(
   row: { cardId: string; dismissal?: PulseCardDismissal },
@@ -151,7 +195,7 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
             );
           return previous ? { ...result, dismissal: previous } : result;
         }
-        const rating = decodeRecord<DirectRating | CommitmentClosureRating | CuriosityRating>(
+        const rating = decodeRecord<DirectRating | CommitmentClosureRating | NoticeRating>(
           delivery.data(),
         );
         if (
@@ -161,13 +205,15 @@ export class FirestorePulseCardRatingRepository implements PulseCardRatingReposi
         )
           return null;
         const savedMessage = decodeRecord<Records['messages']>(message.data());
-        // An asked question is a ledger-only suggestion. Its bookkeeping
-        // status must never stand in for the owner's vote or dismissal.
-        if ('source' in rating && rating.source === curiosityPublicationKind) {
+        // These notices are outside the ranking system and have their own publication records.
+        if (
+          'source' in rating &&
+          (rating.source === curiosityPublicationKind || rating.source === 'calendar-reconnect')
+        ) {
           if (
             choice?.reason ||
             conversation.get('channel') !== 'chat' ||
-            !(await matchesCuriosityRating(tx, this.store, agentId, rating, savedMessage))
+            !(await matchesNoticeRating(tx, this.store, agentId, rating, savedMessage))
           )
             return null;
           const { result, update } = planPulseCardRating(rating, choice, this.store.now());
@@ -280,9 +326,12 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
         });
         const notices = source
           ? []
-          : snapshot.docs.flatMap<CommitmentClosureRating | CuriosityRating>((doc) => {
-              if (doc.get('source') === curiosityPublicationKind) {
-                const rating = decodeRecord<CuriosityRating>(doc.data());
+          : snapshot.docs.flatMap<CommitmentClosureRating | NoticeRating>((doc) => {
+              if (
+                doc.get('source') === curiosityPublicationKind ||
+                doc.get('source') === 'calendar-reconnect'
+              ) {
+                const rating = decodeRecord<NoticeRating>(doc.data());
                 return typeof rating.messageId === 'string' &&
                   suggestionUuid.test(rating.messageId) &&
                   doc.id === documentKey(rating.messageId)
@@ -302,6 +351,7 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             source === 'morning-stack' ||
             isScheduledCardRatingSource(doc.get('source')) ||
             doc.get('source') === commitmentClosedKind ||
+            doc.get('source') === 'calendar-reconnect' ||
             doc.get('source') === curiosityPublicationKind
           )
             return [];
@@ -391,9 +441,9 @@ export function firestorePulseCardRatings(store: InstallationStore): ReadPulseCa
             );
             if (
               !message ||
-              !(rating.source === curiosityPublicationKind
-                ? await matchesCuriosityRating(tx, store, agentId, rating, message)
-                : await matchesCommitmentClosureRating(tx, store, agentId, rating, message))
+              !(rating.source === commitmentClosedKind
+                ? await matchesCommitmentClosureRating(tx, store, agentId, rating, message)
+                : await matchesNoticeRating(tx, store, agentId, rating, message))
             )
               return [];
             return [

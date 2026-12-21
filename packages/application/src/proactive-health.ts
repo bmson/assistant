@@ -289,6 +289,7 @@ export async function pulseCardRatingsView(
           ...scheduledRatingKinds,
           commitmentClosedKind,
           curiosityPublicationKind,
+          'calendar-reconnect',
         ]),
       ].map((kind) => [kind, { eligible: 0, rated: 0, useful: 0 }]),
     );

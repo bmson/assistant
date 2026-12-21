@@ -51,11 +51,12 @@ function mount(
   role = 'assistant',
   chat = conversationId,
   id = messageId,
+  channelMessageId?: string,
 ) {
   return act(async () =>
     root.render(
       <ChatLog
-        log={[{ id, role, parts }] as unknown as UIMessage[]}
+        log={[{ id, role, parts, metadata: { channelMessageId } }] as unknown as UIMessage[]}
         conversationId={chat}
         busy={false}
         streaming={false}
@@ -165,4 +166,43 @@ it('leaves ordinary, ambiguous and mismatched messages alone', async () => {
   );
   expect(rate).not.toHaveBeenCalled();
   expect(container.textContent).toContain(question.text);
+});
+
+it('keeps Calendar reconnect feedback optional and the instruction visible after dismissal', async () => {
+  const notice = {
+    type: 'text',
+    text: 'Google Calendar access expired. Reconnect in Google Calendar settings.',
+  };
+  const channel = `calendar-reconnect:${conversationId}:${taskId}`;
+  const reconnect = { conversationId, messageId, cardId: `calendar-reconnect:${messageId}` };
+  await mount([notice], true);
+  await mount([notice], true, 'user', conversationId, messageId, channel);
+  await mount([notice], false, 'assistant', conversationId, messageId, channel);
+  expect(rate).not.toHaveBeenCalled();
+  rate.mockResolvedValueOnce(null);
+  await mount([notice], true, 'assistant', conversationId, taskId, channel);
+  expect(container.querySelector('summary')).toBeNull();
+  rate.mockResolvedValue({ receipt: { revision: 0, verdict: null }, conflict: false });
+  await mount([notice], true, 'assistant', conversationId, messageId, channel);
+  expect(rate).toHaveBeenLastCalledWith(reconnect);
+  const feedback = button('Useful').closest('details');
+  expect(feedback?.open).toBe(false);
+  expect(feedback?.querySelector('summary')?.textContent).toBe('Feedback');
+  expect(feedback?.textContent).not.toContain(notice.text);
+  expect(container.textContent).toContain(notice.text);
+  await act(async () => feedback?.querySelector('summary')?.click());
+  expect(feedback?.open).toBe(true);
+  rate.mockResolvedValue({ receipt: { revision: 1, verdict: 'useful' }, conflict: false });
+  await act(async () => button('Useful').click());
+  expect(rate).toHaveBeenLastCalledWith(
+    reconnect,
+    expect.objectContaining({ verdict: 'useful', expectedRevision: 0 }),
+  );
+  dismiss.mockImplementation(async (_, operationId) => ({ operationId, dismissedAt: new Date() }));
+  await act(async () => button('Dismiss card').click());
+  expect(dismiss).toHaveBeenCalledWith(reconnect, expect.any(String));
+  expect(container.textContent).toContain('Reconnect in Google Calendar settings.');
+  await act(async () => button('Show card').click());
+  expect(button('Useful').getAttribute('aria-pressed')).toBe('true');
+  expect(container.textContent).toContain(notice.text);
 });
