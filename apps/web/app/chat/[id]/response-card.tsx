@@ -801,6 +801,42 @@ function briefingRowText(section: Raw, item: Raw) {
   return { title, detail, meta };
 }
 
+function weeklyRangeLabel(value: string) {
+  const range = /^(\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2})$/.exec(value);
+  if (!range?.[1] || !range[2] || range[1] > range[2]) return value;
+  // A weekly range contains civil dates, not instants in the viewer's zone.
+  // Round-trip both bounds because Date normalizes invalid dates such as Feb 30.
+  const start = new Date(`${range[1]}T00:00:00Z`);
+  const end = new Date(`${range[2]}T00:00:00Z`);
+  if (
+    !Number.isFinite(+start) ||
+    !Number.isFinite(+end) ||
+    start.getUTCFullYear() === 0 ||
+    start.toISOString().slice(0, 10) !== range[1] ||
+    end.toISOString().slice(0, 10) !== range[2]
+  )
+    return value;
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  })
+    .formatRange(start, end)
+    .replace(/\s*–\s*/g, '–');
+}
+
+function careWarning(title: string, detail: string) {
+  if (
+    title.endsWith('Care coverage needs confirmation') ||
+    detail.includes('Care coverage needs confirmation') ||
+    detail.includes('Care coverage is unverified.')
+  )
+    return 'Care coverage is unverified.';
+  if (detail.includes('Care after pickup is unverified.'))
+    return 'Care after pickup is unverified.';
+}
+
 const backgroundPriority = 8;
 type GlanceRow = { title: string; detail: string; priority: number; attention: boolean };
 
@@ -812,6 +848,7 @@ function briefingHighlights(
 ) {
   const rows: GlanceRow[] = [];
   const warnings = new Set<string>();
+  const careWarnings = new Set<string>();
   const weekly = card.review === 'weekly';
   const lead = str(card.lead);
   // Weekly leads are explicit source limitations. Daily leads can repeat
@@ -823,6 +860,10 @@ function briefingHighlights(
     rows.push({ title: instruction, detail: '', priority: 1, attention: true });
   }
   for (const alert of alerts) {
+    if (alert.category === 'school') {
+      const warning = careWarning(str(alert.title), str(alert.summary));
+      if (warning) careWarnings.add(warning);
+    }
     if (dismissed.has(str(alert.id))) continue;
     if (alert.kind === 'status') {
       rows.push({
@@ -885,7 +926,6 @@ function briefingHighlights(
             item.weeklyRenewalRatingId ??
             item.weeklyBirthdayShippingRatingId ??
             item.weeklyHolidayShippingRatingId);
-      if (dismissed.has(str(target))) continue;
       const { title, detail, meta, question } = briefingRowText(section, item);
       if (
         heading === 'Calendar coverage' ||
@@ -895,19 +935,13 @@ function briefingHighlights(
         warnings.add(title);
         continue;
       }
-      if (
-        heading === 'Week-ahead logistics' &&
-        !lead.includes('Some care coverage could not be verified.')
-      ) {
-        if (detail.includes('Care after pickup is unverified.'))
-          warnings.add('Care after pickup is unverified.');
-        if (
-          detail.includes('Care coverage is unverified.') ||
-          title.includes('Care coverage needs confirmation') ||
-          detail.includes('Care coverage needs confirmation')
-        )
-          warnings.add('Care coverage is unverified.');
+      // Coverage is a limitation of the review even when the owner hides the
+      // individual card or the source row falls below the highlight cutoff.
+      if (['Week-ahead logistics', 'School care', 'School pickup'].includes(heading)) {
+        const warning = careWarning(title, detail);
+        if (warning) careWarnings.add(warning);
       }
+      if (dismissed.has(str(target))) continue;
       const suggestion = item.meta === 'Suggestion';
       const commitment = isBriefingCommitmentSection(section);
       const urgent =
@@ -968,6 +1002,14 @@ function briefingHighlights(
   // Never fill spare places beside an appointment with mail, news or backlog.
   const primary = ranked.filter((row) => row.priority < backgroundPriority);
   const highlights = primary.length ? primary.slice(0, 3) : ranked.slice(0, 1);
+  if (
+    careWarnings.size &&
+    !(weekly && lead.includes('Some care coverage could not be verified.'))
+  ) {
+    const warning =
+      careWarnings.size > 1 ? 'Some care coverage could not be verified.' : [...careWarnings][0];
+    if (warning && !highlights.some((row) => row.detail.includes(warning))) warnings.add(warning);
+  }
   return {
     highlights,
     weather,
@@ -1011,7 +1053,7 @@ function BriefingGlance({
               <Sun aria-hidden="true" className="size-4 shrink-0 text-accent" />
               {[
                 card.review === 'weekly' ? 'Weekly review' : 'Daily briefing',
-                str(card.date),
+                card.review === 'weekly' ? weeklyRangeLabel(str(card.date)) : str(card.date),
                 weather,
               ]
                 .filter(Boolean)
