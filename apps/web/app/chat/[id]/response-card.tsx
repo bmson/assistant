@@ -29,6 +29,7 @@ import {
   CalendarDays,
   Car,
   CheckCircle2,
+  ChevronDown,
   CircleHelp,
   Clock,
   Cloud,
@@ -70,7 +71,7 @@ import {
 } from 'lucide-react';
 import Image from 'next/image';
 import type { ReactNode } from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { z } from 'zod';
 import { ConfirmCalendarEncounter } from '@/app/people/reconnect-encounter';
 import {
@@ -601,6 +602,93 @@ function agendaClock(item: Raw, timeZone: string, cardTimeZone: string): string 
 
 type AgendaClockZones = { timeZone: string; cardTimeZone: string };
 
+function DailyBriefingDetails({
+  label,
+  count,
+  children,
+}: {
+  label: ReactNode;
+  count?: number;
+  children: ReactNode;
+}) {
+  return (
+    <details>
+      <summary
+        className={`disclosure flex min-h-11 cursor-pointer items-center gap-2 rounded-sm text-sm font-medium text-strong hover:text-accent ${focusRing}`}
+      >
+        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{label}</span>
+        {count != null ? <span className="text-xs tabular-nums text-muted">{count}</span> : null}
+      </summary>
+      <div className="pb-3">{children}</div>
+    </details>
+  );
+}
+
+function DailyBriefingLead({ lead }: { lead: string }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <button
+      type="button"
+      aria-expanded={expanded}
+      onClick={() => setExpanded(!expanded)}
+      className={`flex w-full min-h-11 items-start gap-2 rounded-sm text-left text-sm font-medium text-strong ${focusRing}`}
+    >
+      <span
+        className={`min-w-0 flex-1 whitespace-pre-line [overflow-wrap:anywhere] ${expanded ? '' : 'line-clamp-3'}`}
+      >
+        {lead}
+      </span>
+      <ChevronDown
+        className={`mt-0.5 size-4 shrink-0 text-accent ${expanded ? 'rotate-180' : ''}`}
+        aria-hidden="true"
+      />
+    </button>
+  );
+}
+
+function DailyBriefingAgenda({
+  section,
+  timeZone,
+  cardTimeZone,
+}: { section: Raw } & AgendaClockZones) {
+  const [expanded, setExpanded] = useState(false);
+  const agendaId = useId();
+  const all = recs(section.items)
+    .filter((item) => validAgendaItem(item, true))
+    .map((item) =>
+      item.flag === 'conflict' && !str(item.note) ? { ...item, note: 'Schedule conflict' } : item,
+    );
+  const preview = all.filter((item, index) => index < 2 || str(item.flag) || str(item.note));
+  return (
+    <div className="flex flex-col gap-2">
+      {preview.length < all.length ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={agendaId}
+          onClick={() => setExpanded(!expanded)}
+          className={`flex min-h-11 items-center gap-2 rounded-sm text-sm font-medium text-strong hover:text-accent ${focusRing}`}
+        >
+          <CalendarDays className="size-4 text-accent" aria-hidden="true" />
+          Schedule
+          <span className="ml-auto text-xs tabular-nums text-muted">{all.length} events</span>
+          <ChevronDown
+            className={`size-4 text-muted ${expanded ? 'rotate-180' : ''}`}
+            aria-hidden="true"
+          />
+        </button>
+      ) : null}
+      <div id={agendaId} className="flex flex-col gap-3.5">
+        <BriefingAgenda
+          section={{ ...section, items: expanded ? all : preview }}
+          timeZone={timeZone}
+          cardTimeZone={cardTimeZone}
+        />
+      </div>
+    </div>
+  );
+}
+
 function BriefingAgenda({ section, timeZone, cardTimeZone }: { section: Raw } & AgendaClockZones) {
   const items = recs(section.items).filter((item) => validAgendaItem(item, true));
   const days = [...new Set(items.map((item) => str(item.day)))];
@@ -670,9 +758,24 @@ function BriefingAgenda({ section, timeZone, cardTimeZone }: { section: Raw } & 
   );
 }
 
-function BriefingWeather({ section }: { section: Raw }) {
+function BriefingWeather({ section, daily }: { section: Raw; daily?: boolean }) {
   const Icon = weatherIcon(section.symbol);
   const extra = [str(section.range), str(section.rain)].filter(Boolean).join(' · ');
+  const headline = [str(section.temperature), str(section.condition)].filter(Boolean).join(' · ');
+  const detail = [extra, str(section.location)].filter(Boolean).join(' · ');
+  if (daily && headline && detail)
+    return (
+      <DailyBriefingDetails
+        label={
+          <span className="flex items-center gap-2">
+            <Icon className="size-4 shrink-0 text-accent" aria-hidden="true" />
+            {headline}
+          </span>
+        }
+      >
+        <p className="text-sm text-muted">{detail}</p>
+      </DailyBriefingDetails>
+    );
   return (
     <div>
       <BriefingHeading>{str(section.title) || 'Weather'}</BriefingHeading>
@@ -734,19 +837,51 @@ function briefingSourceKey(section: Raw, item: Raw) {
     return /^delivery-today:gmail:[^\s/]{1,180}$/.test(key) ? key : undefined;
 }
 
-function BriefingList({
-  section,
-  conversationId,
-  messageId,
-  timeZone,
-  commitmentRatingIds,
-  renewalRatingIds,
-  weeklyLogisticsRatings,
-  weeklyBirthdayShippingRatingIds,
-  morningSourceRatingIds,
-  eveningWeatherRatingIds,
-}: {
+// A single legacy section can mix optional rows with approvals and due work.
+// Keep the original objects so rating and action bindings survive grouping.
+function dailyBriefingGroup(section: Raw, items: Raw[]) {
+  const title = str(section.title);
+  let label = title;
+  let optional: (row: Raw) => boolean;
+  if (section.type === 'attention' && title === 'Needs you') {
+    label = 'Suggestions';
+    optional = (row) => row.meta === 'Suggestion';
+  } else if (isBriefingCommitmentSection(section)) {
+    label = 'Open commitments';
+    optional = (row) =>
+      row.meta === 'Open commitment' &&
+      str(row.detail).startsWith('Still open in your records; no update for at least ');
+  } else if (
+    section.type === 'mail' ||
+    section.type === 'goals' ||
+    section.type === 'watches' ||
+    (section.type === 'upcoming' && title === 'Coming up')
+  ) {
+    optional = () => true;
+  } else return null;
+  const visible: Raw[] = [];
+  const hidden: Raw[] = [];
+  for (const item of items) {
+    const protectedRow =
+      item.commitmentAction ||
+      item.invitationEmailReply ||
+      item.invitationProviderRsvp ||
+      item.publishedMomentKey ||
+      item.source ||
+      str(item.flag) ||
+      str(item.note) ||
+      /^(today|tomorrow|due|overdue)\b/i.test(str(item.meta));
+    if (!protectedRow && optional(item)) hidden.push(item);
+    else visible.push(item);
+  }
+  if (!hidden.length) return null;
+  const count = section.type === 'mail' && title.includes(' of ') ? undefined : hidden.length;
+  return { label, count, visible, hidden };
+}
+
+type BriefingListProps = {
   section: Raw;
+  hideTitle?: boolean;
   conversationId?: string;
   messageId?: string;
   timeZone: string;
@@ -756,10 +891,40 @@ function BriefingList({
   weeklyBirthdayShippingRatingIds?: ReadonlySet<string>;
   morningSourceRatingIds?: ReadonlySet<string>;
   eveningWeatherRatingIds?: ReadonlyMap<string, string>;
-}) {
+};
+
+function DailyBriefingList(props: BriefingListProps) {
+  const { section } = props;
+  const group = dailyBriefingGroup(section, recs(section.items).filter(validBriefingItem));
+  if (!group) return <BriefingList {...props} />;
+  return (
+    <>
+      {group.visible.length ? (
+        <BriefingList {...props} section={{ ...section, items: group.visible }} />
+      ) : null}
+      <DailyBriefingDetails label={group.label} count={group.count}>
+        <BriefingList {...props} section={{ ...section, items: group.hidden }} hideTitle />
+      </DailyBriefingDetails>
+    </>
+  );
+}
+
+function BriefingList({
+  section,
+  hideTitle,
+  conversationId,
+  messageId,
+  timeZone,
+  commitmentRatingIds,
+  renewalRatingIds,
+  weeklyLogisticsRatings,
+  weeklyBirthdayShippingRatingIds,
+  morningSourceRatingIds,
+  eveningWeatherRatingIds,
+}: BriefingListProps) {
   return (
     <div>
-      <BriefingHeading>{str(section.title)}</BriefingHeading>
+      {!hideTitle ? <BriefingHeading>{str(section.title)}</BriefingHeading> : null}
       <ul className="flex flex-col gap-1.5">
         {recs(section.items)
           .filter(validBriefingItem)
@@ -849,18 +1014,19 @@ function newsArticleHref(value: unknown): string | undefined {
 
 function BriefingNews({
   section,
+  daily,
   conversationId,
   messageId,
   ratingId,
 }: {
   section: Raw;
+  daily?: boolean;
   conversationId?: string;
   messageId?: string;
   ratingId?: string;
 }) {
-  return (
-    <div>
-      <BriefingHeading>{str(section.title)}</BriefingHeading>
+  const body = (
+    <>
       <ul className="flex flex-col gap-2 text-sm">
         {recs(section.items)
           .slice(0, 5)
@@ -900,6 +1066,16 @@ function BriefingNews({
           question="Was this Personal news section useful?"
         />
       ) : null}
+    </>
+  );
+  return daily ? (
+    <DailyBriefingDetails label={str(section.title)} count={recs(section.items).length}>
+      {body}
+    </DailyBriefingDetails>
+  ) : (
+    <div>
+      <BriefingHeading>{str(section.title)}</BriefingHeading>
+      {body}
     </div>
   );
 }
@@ -1369,29 +1545,48 @@ function BriefingCard({
       ? str(data.newsDigestRatingId)
       : undefined;
   const schoolLeadId = str(data.id);
+  // The dedicated D5 weather card shares the daily task ID prefix.
+  const daily =
+    data.review !== 'weekly' &&
+    schoolLeadId.startsWith('briefing-') &&
+    !(sections.length === 1 && sections[0]?.title === 'Weather impact tomorrow');
+  const lead = str(data.lead);
+  const Agenda = daily ? DailyBriefingAgenda : BriefingAgenda;
+  const ListSection = daily ? DailyBriefingList : BriefingList;
   return (
     <DismissiblePulseCard key={JSON.stringify([conversationId, messageId, schoolLeadId])}>
       <CardShell
         icon={Sun}
-        label={[data.review === 'weekly' ? 'Weekly review' : 'Briefing', str(data.date)]
+        label={[
+          data.review === 'weekly' ? 'Weekly review' : daily ? 'Daily briefing' : 'Briefing',
+          str(data.date),
+        ]
           .filter(Boolean)
           .join(' · ')}
       >
-        {str(data.lead) ? (
-          <p className="text-sm font-medium text-strong text-pretty">{str(data.lead)}</p>
+        {daily && (lead.length > 130 || lead.includes('\n')) ? (
+          <DailyBriefingLead lead={lead} />
+        ) : lead ? (
+          <p className="text-sm font-medium text-strong text-pretty">{lead}</p>
         ) : null}
         <HouseholdCalendarLink
           value={data.householdCalendarLink}
           use="briefing"
           timeZone={timeZone}
         />
-        <div className="mt-3 flex flex-col gap-3.5 border-t border-edge/60 pt-3">
+        <div
+          className={
+            daily
+              ? 'mt-3 divide-y divide-edge/60 border-t border-edge/60 [&>div]:py-2'
+              : 'mt-3 flex flex-col gap-3.5 border-t border-edge/60 pt-3'
+          }
+        >
           {sections.map((section, index) => {
             const key = `${str(section.type)}-${index}`;
             switch (str(section.type)) {
               case 'agenda':
                 return (
-                  <BriefingAgenda
+                  <Agenda
                     key={key}
                     section={section}
                     timeZone={timeZone}
@@ -1405,6 +1600,7 @@ function BriefingCard({
                   >
                     <BriefingNews
                       section={section}
+                      daily={daily}
                       conversationId={conversationId}
                       messageId={messageId}
                       ratingId={newsRatingId}
@@ -1412,10 +1608,10 @@ function BriefingCard({
                   </DismissiblePulseCard>
                 );
               case 'weather':
-                return <BriefingWeather key={key} section={section} />;
+                return <BriefingWeather key={key} section={section} daily={daily} />;
               default:
                 return (
-                  <BriefingList
+                  <ListSection
                     key={key}
                     section={section}
                     conversationId={conversationId}
