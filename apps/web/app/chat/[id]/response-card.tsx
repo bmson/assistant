@@ -925,7 +925,8 @@ function briefingHighlights(
       else if (commitment || suggestion) priority = 5;
       rows.push({
         title: title || heading,
-        detail: [meta, detail].filter(Boolean).join(' · '),
+        // A story's match explanation belongs beside its saved source and feedback.
+        detail: section.type === 'news' ? '' : [meta, detail].filter(Boolean).join(' · '),
         priority,
         attention,
       });
