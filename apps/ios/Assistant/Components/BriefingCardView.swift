@@ -196,6 +196,9 @@ struct BriefingHighlights {
     let coverage: [String]
     let remainingImportant: Int
     let weather: String
+    let allDay: String
+    let takeaway: String
+    let moreContext: String
 
     static func rangeLabel(_ raw: String) -> String {
         let days = raw.components(separatedBy: " to ")
@@ -230,6 +233,11 @@ struct BriefingHighlights {
         var options: [Highlight] = []
         var warnings: [String] = []
         var conditions = ""
+        var allDayItems: [String] = []
+        var timedSlots = Set<String>()
+        var timedEvents = Set<[String]>()
+        var mailCount = 0
+        var suggestionCount = 0
         var hidDismissed = false
         var uncertainCare = false
         func isDismissed(_ id: String?) -> Bool {
@@ -283,18 +291,34 @@ struct BriefingHighlights {
         if card.isWeeklyReview && !card.lead.isEmpty { warnings.append(card.lead) }
         for section in card.sections {
             switch section {
-            case let .weather(_, _, temperature, condition, _, _):
-                conditions = [temperature, condition].filter { !$0.isEmpty }.joined(separator: " · ")
+            case let .weather(_, _, temperature, condition, _, detail):
+                let rain = detail.components(separatedBy: " · ").first { $0.hasSuffix("% chance of rain") }
+                conditions = [temperature, condition, rain ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
             case let .agenda(_, complete, omitted, items):
                 if !complete { warnings.append("Some calendars could not be read.") }
                 if let omitted, omitted > 0 { warnings.append("\(omitted) more \(omitted == 1 ? "event" : "events") omitted.") }
-                for (index, item) in items.enumerated() {
+                for item in items {
                     let conflict = item.flag == "conflict"
                     let flagged = !item.flag.isEmpty || !item.note.isEmpty
                     let time = card.agendaTimeLabel(for: item, ownerTimeZoneID: ownerTimeZoneID)
                     let when = [item.day, time].filter { !$0.isEmpty }.joined(separator: " · ")
-                    add(flagged ? 1 : index == 0 ? 3 : 7, flagged ? "exclamationmark.triangle" : "calendar",
-                        conflict ? "Conflict · \(when)" : when, item.title, item.note)
+                    // An observance should not consume the appointment slot. Keep
+                    // flagged days in the urgent lane, including care and conflicts.
+                    if !flagged && (BriefingAgendaLayout.isAllDay(time) || item.day == "All day") {
+                        let day = item.day == "Today" || item.day == "All day" ? "" : item.day
+                        let text = [day, item.title].filter { !$0.isEmpty }.joined(separator: " · ")
+                        if !allDayItems.contains(text) { allDayItems.append(text) }
+                        continue
+                    }
+                    let detail = [item.note, item.location].filter { !$0.isEmpty && $0 != item.title }.joined(separator: " · ")
+                    if flagged {
+                        add(1, "exclamationmark.triangle", conflict ? "Conflict · \(when)" : when, item.title, detail)
+                    } else {
+                        timedEvents.insert([when, item.title])
+                        guard timedSlots.insert(when).inserted else { continue }
+                        // Leave space for a deadline or a useful heads-up before a second appointment.
+                        add(timedSlots.count == 1 ? 3 : 6, "calendar", when, item.title, detail)
+                    }
                 }
             case let .list(kind, title, items, _, _, _, _, _):
                 for item in items {
@@ -312,7 +336,8 @@ struct BriefingHighlights {
                     if title.hasPrefix("Security") || title.contains("overlap") || title.contains("conflict") {
                         add(0, "exclamationmark.triangle", title, text, detail)
                     } else if item.meta == "Suggestion" {
-                        add(10, "lightbulb", proposal?.question ?? "Suggestion", text, proposal?.when ?? detail)
+                        suggestionCount += 1
+                        add(proposal == nil ? 10 : 5, "lightbulb", proposal?.question ?? "Suggestion", text, proposal?.when ?? detail)
                     } else if title == "Commitments to follow through" {
                         let old = DailyBriefingLayout.isStale(item)
                         let overdue = item.meta == "Past recorded due date" || detail.hasPrefix("Was due ")
@@ -339,7 +364,11 @@ struct BriefingHighlights {
                         }
                     } else if kind == "attention" {
                         add(2, "bell", title, text, detail)
+                    } else if kind == "upcoming" && (!item.meta.isEmpty || !detail.isEmpty) {
+                        add(4, "calendar.badge.clock", title, text,
+                            [item.meta, detail].filter { !$0.isEmpty }.joined(separator: " · "))
                     } else {
+                        if kind == "mail" { mailCount += 1 }
                         add(8, kind == "mail" ? "envelope" : "bookmark", title, text,
                             [item.meta, detail].filter { !$0.isEmpty }.joined(separator: " · "))
                     }
@@ -352,14 +381,14 @@ struct BriefingHighlights {
         if uncertainCare, !warnings.contains(where: { $0.contains(warning) }) { warnings.append(warning) }
         // The lead is often a census or repeats a ranked card. Keep concrete
         // time-sensitive guidance, and always retain the original in Details.
-        if !card.isWeeklyReview, !card.lead.isEmpty,
-           (options.isEmpty && !hidDismissed) || card.lead.range(of: #"^(Leave by|Leave at|Depart by|Head out by)\b"#,
+        if !card.isWeeklyReview, !card.lead.isEmpty, !hidDismissed, dismissed.isEmpty,
+           (options.isEmpty && allDayItems.isEmpty) || card.lead.range(of: #"^(Leave by|Leave at|Depart by|Head out by)\b"#,
                                                options: [.regularExpression, .caseInsensitive]) != nil {
             let instruction = card.lead.range(of: #"\. (?=[A-Z])"#, options: .regularExpression)
                 .map { String(card.lead[..<$0.lowerBound]) } ?? card.lead
             add(1, "clock", "Today", instruction)
         }
-        guard hidDismissed || !options.isEmpty || !conditions.isEmpty || !warnings.isEmpty else { return nil }
+        guard hidDismissed || !options.isEmpty || !allDayItems.isEmpty || !conditions.isEmpty || !warnings.isEmpty else { return nil }
         // A stable sort retains the server's order within each priority.
         var seen = Set<[String]>()
         let ranked = options.sorted {
@@ -367,10 +396,45 @@ struct BriefingHighlights {
         }.filter {
             seen.insert([$0.label, $0.title, $0.context]).inserted
         }
-        // Keep the first appointment alongside actions. A routine schedule
-        // or a quiet week needs just one preview, even when there is room.
-        let primary = ranked.filter { $0.priority <= 2 || (!card.isWeeklyReview && $0.priority == 3) }
-        rows = primary.isEmpty ? Array(ranked.prefix(1)) : Array(primary.prefix(3))
+        var selected = Array(ranked.filter { $0.priority <= 2 || (!card.isWeeklyReview && $0.priority == 3) }.prefix(3))
+        if !card.isWeeklyReview {
+            // At most one upcoming item and two timed slots. No routine
+            // mail, news or stale records to fill a busy day.
+            if selected.count < 3, let next = ranked.first(where: {
+                (4...5).contains($0.priority) && ($0.icon != "lightbulb" || selected.isEmpty)
+            }) {
+                selected.append(next)
+            }
+            if selected.count < 3, let next = ranked.first(where: { $0.priority == 6 }) {
+                selected.append(next)
+            }
+        }
+        if selected.isEmpty, let first = ranked.first { selected.append(first) }
+        rows = selected
+        allDay = allDayItems.first.map { first in
+            "All day · " + first + (allDayItems.count > 1 ? " +\(allDayItems.count - 1)" : "")
+        } ?? ""
+        let lead = card.lead.trimmingCharacters(in: .whitespacesAndNewlines)
+        let uniqueLead = !lead.isEmpty && lead.count <= 120 && !lead.contains(where: \.isNewline)
+            && !lead.hasPrefix("Briefing:") && lead != "Your briefing is ready."
+            && lead != "Here’s your personal news."
+            && !options.contains { lead.localizedCaseInsensitiveContains($0.title) }
+            && !allDayItems.contains { lead.localizedCaseInsensitiveContains($0) }
+        // Never use the original prose to reintroduce a dismissed card.
+        if !card.isWeeklyReview && !hidDismissed && dismissed.isEmpty && uniqueLead && selected.count < 3 {
+            takeaway = lead
+        } else {
+            takeaway = !card.isWeeklyReview && selected.isEmpty && !allDayItems.isEmpty
+                ? "No timed events listed in this briefing." : ""
+        }
+        let hiddenMail = mailCount - selected.filter { $0.icon == "envelope" }.count
+        let hiddenSuggestions = suggestionCount - selected.filter { $0.icon == "lightbulb" }.count
+        let hiddenTimes = timedEvents.count - selected.filter { $0.priority == 3 || $0.priority == 6 }.count
+        var details: [String] = []
+        if hiddenTimes > 0 { details.append("\(hiddenTimes) more \(hiddenTimes == 1 ? "event" : "events")") }
+        if hiddenMail > 0 { details.append("\(hiddenMail) \(hiddenMail == 1 ? "email" : "emails")") }
+        if hiddenSuggestions > 0 { details.append("\(hiddenSuggestions) \(hiddenSuggestions == 1 ? "suggestion" : "suggestions")") }
+        moreContext = card.isWeeklyReview ? "" : details.joined(separator: " · ")
         remainingImportant = ranked.dropFirst(3).filter { $0.priority <= 2 }.count
         coverage = warnings
         weekly = card.isWeeklyReview
@@ -397,6 +461,9 @@ struct BriefingOverview: View {
                     let subtitle = [highlights.date, highlights.weather].filter { !$0.isEmpty }.joined(separator: typeSize.isAccessibilitySize ? "\n" : "   ·   ")
                     if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(muted) }
                 }
+                if !highlights.takeaway.isEmpty {
+                    Text(highlights.takeaway).font(.body).fixedSize(horizontal: false, vertical: true)
+                }
                 ForEach(Array(highlights.coverage.enumerated()), id: \.offset) { _, warning in
                     Label(warning, systemImage: "exclamationmark.triangle").font(.subheadline)
                 }
@@ -416,6 +483,13 @@ struct BriefingOverview: View {
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityElement(children: .combine)
+                }
+                if !highlights.allDay.isEmpty {
+                    Text(highlights.allDay).font(.subheadline).foregroundStyle(muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !highlights.moreContext.isEmpty {
+                    Text(highlights.moreContext).font(.footnote).foregroundStyle(muted)
                 }
                 if highlights.remainingImportant > 0 {
                     Text("\(highlights.remainingImportant) more to review").font(.subheadline.weight(.medium))

@@ -1265,6 +1265,14 @@ extension MessagePart {
         return label.isEmpty ? "Start task" : label
     }
 
+    var receiptSummary: String? {
+        guard let summary, summary != suggestionTitle else { return nil }
+        if suggestionStatus == .snoozed,
+           case .proactiveAlert(_, "email", _, _, _, _, _, _, _)? = suggestionContext,
+           summary == "Check whether “\(suggestionTitle)” still needs attention?" { return nil }
+        return summary
+    }
+
     var suggestionTitle: String {
         if case let .proactiveAlert(_, _, _, title, _, _, _, _, _)? = suggestionContext { return title }
         return summary ?? "Suggestion"
@@ -5741,15 +5749,17 @@ struct SuggestionCard: View {
             Text(AssistantMarkdown.inlineAttributed(part.suggestionTitle))
                 .assistantTextStyle(.body)
                 .fixedSize(horizontal: false, vertical: true)
-            if let summary = part.summary, summary != part.suggestionTitle {
+            if let summary = part.receiptSummary {
                 Text(AssistantMarkdown.inlineAttributed(summary))
                     .assistantTextStyle(.supporting)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text(receiptDetail(part, fallback: receipt.detail))
-                .assistantTextStyle(.supporting)
-                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
-                .fixedSize(horizontal: false, vertical: true)
+            if !receipt.isSnoozed {
+                Text(receiptDetail(part, fallback: receipt.detail))
+                    .assistantTextStyle(.supporting)
+                    .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let returnLabel = receipt.returnLabel(locale: locale, timeZone: ownerTimeZone) {
                 Text(returnLabel).assistantTextStyle(.supporting)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))

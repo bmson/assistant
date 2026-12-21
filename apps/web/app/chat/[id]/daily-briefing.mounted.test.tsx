@@ -929,3 +929,90 @@ it('puts the subject and date before the suggestion question', async () => {
   await act(async () => root.render(<ResponseCards cards={[card]} timeZone="UTC" />));
   expect(rows()).toBe('Trip formDue Dec 24, 2026 · From School · Set a reminder two days before?');
 });
+
+it('keeps observances below two timed plans, a deadline and the partial-calendar warning', async () => {
+  const card = {
+    ...daily,
+    lead: 'Briefing: 3 events worth a look.',
+    sections: [
+      {
+        type: 'agenda',
+        title: 'Schedule',
+        complete: false,
+        items: [
+          { day: 'Today', time: 'All day', title: 'Winter festival' },
+          { day: 'Today', time: 'All day', title: 'Museum day' },
+          { day: 'Today', time: '9 AM', title: 'Rehearsal', location: 'Studio 4' },
+          { day: 'Today', time: '3 PM', title: 'Pickup' },
+        ],
+      },
+      {
+        type: 'weather',
+        title: 'Weather',
+        temperature: '14°C',
+        condition: 'Cloudy',
+        rain: '40% chance of rain',
+      },
+      {
+        type: 'attention',
+        title: 'Commitments to follow through',
+        items: [{ title: 'Return form', detail: 'Due today at 4 PM', meta: 'Open commitment' }],
+      },
+      mail,
+    ],
+  };
+  await act(async () => root.render(<ResponseCards cards={[card]} timeZone="UTC" />));
+  expect(rows()).toMatch(/Return form.*Rehearsal.*Studio 4.*Pickup/);
+  expect(preview()).toContain('Some calendars could not be read.');
+  expect(preview()).toContain('All day · Winter festival +1');
+  expect(preview()).toContain('40% chance of rain');
+  expect(preview()).toContain('2 emails');
+  expect(preview()).not.toContain(card.lead);
+  await click('Show full briefing');
+  expect(container.textContent).toContain('Museum day');
+});
+
+it('shows the saved takeaway and upcoming date on an all-day schedule', async () => {
+  const card = {
+    ...daily,
+    lead: 'The venue changed overnight.',
+    sections: [
+      {
+        type: 'agenda',
+        title: 'Schedule',
+        complete: false,
+        items: [{ day: 'Today', time: 'All day', title: 'Winter festival' }],
+      },
+      {
+        type: 'upcoming',
+        title: 'Coming up',
+        items: [{ title: 'Workshop', meta: 'Dec 22, 2026', detail: 'From Studio' }],
+      },
+    ],
+  };
+  await act(async () => root.render(<ResponseCards cards={[card]} timeZone="UTC" />));
+  expect(rows()).toMatch(/Workshop.*Dec 22, 2026/);
+  expect(preview()).toContain(card.lead);
+  expect(preview()).toContain('All day · Winter festival');
+});
+
+it('does not imply free time when incomplete calendars only list an observance', async () => {
+  const card = {
+    ...daily,
+    lead: 'Your briefing is ready.',
+    sections: [
+      {
+        type: 'agenda',
+        title: 'Schedule',
+        complete: false,
+        items: [{ day: 'Today', time: 'All day', title: 'Winter festival' }],
+      },
+    ],
+  };
+  await act(async () => root.render(<ResponseCards cards={[card]} timeZone="UTC" />));
+  expect(count()).toBe(0);
+  expect(preview()).toContain('No timed events listed in this briefing.');
+  expect(preview()).toContain('Some calendars could not be read.');
+  expect(preview()).toContain('All day · Winter festival');
+  expect(preview()).not.toContain(card.lead);
+});
