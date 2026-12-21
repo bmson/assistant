@@ -2905,6 +2905,31 @@ final class APIModelsTests: XCTestCase {
         XCTAssertEqual(householdOnly.householdCalendarLink?.absoluteString, agendaLink)
     }
 
+    func testRoutineMailReviewIsOptionalWithoutHidingImportantActionsOrReceipts() {
+        func row(status: String = "pending", action: String = "Review email", copies: Int = 1,
+                 changes: [String: JSONValue] = [:]) -> ChatMessage {
+            var card: [String: JSONValue] = [
+                "kind": .string("proactive-alert"), "id": .string("mail-action:m1"), "title": .string("Studio update"),
+                "pulseMailSource": .string("m1"), "category": .string("email"), "urgencyLabel": .string("Review email"),
+                "summary": .string("The current source has not been reviewed as an outstanding obligation. Check the latest message before acting.")
+            ]
+            card.merge(changes) { _, new in new }
+            return ChatMessage(id: "saved", role: .assistant, parts: [
+                MessagePart(type: "suggestion", suggestionId: "s1", summary: "Check the source?", status: status, actionLabel: action)
+            ] + Array(repeating: MessagePart(type: "data-card", data: .object(card)), count: copies))
+        }
+        XCTAssertTrue(row().hasOptionalMailReview)
+        XCTAssertTrue(row(action: "Draft reply").hasOptionalMailReview)
+        XCTAssertFalse(row(status: "accepted").hasOptionalMailReview)
+        XCTAssertFalse(row(status: "snoozed").hasOptionalMailReview)
+        XCTAssertFalse(row(action: "Set reminder").hasOptionalMailReview)
+        XCTAssertFalse(row(copies: 2).hasOptionalMailReview)
+        XCTAssertFalse(row(changes: ["summary": .string("You previously confirmed this needed attention.")]).hasOptionalMailReview)
+        XCTAssertFalse(row(changes: ["pulseMailSource": .string("m2")]).hasOptionalMailReview)
+        XCTAssertFalse(row(changes: ["securityReview": .object([:])]).hasOptionalMailReview)
+        XCTAssertFalse(row(changes: ["dueAt": .string("2026-11-18T18:30:00Z")]).hasOptionalMailReview)
+    }
+
     func testDailyBriefingKeepsActionsVisibleAndFoldsOnlyBackgroundRows() throws {
         typealias Item = MessageResponseCard.BriefingCard.ListItem
         let suggestion = Item(title: "Check a thread", detail: "", meta: "Suggestion")
