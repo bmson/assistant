@@ -1856,26 +1856,7 @@ extension AssistantMarkdownTests {
         XCTAssertTrue(inputFrameBeforeFocus.maxX.isFinite && inputFrameBeforeFocus.maxY.isFinite)
         XCTAssertGreaterThan(inputFrameBeforeFocus.width, 0)
         XCTAssertGreaterThan(inputFrameBeforeFocus.height, 0)
-        XCTAssertTrue(input.becomeFirstResponder(), "The native transcript field should focus before the parent update.")
-        var previousFocusedGeometry: [CGFloat]?
-        var stableFocusedGeometrySamples = 0
-        try await waitForTranscriptHostCondition("focused keyboard geometry to settle") {
-            let inputFrame = input.convert(input.bounds, to: window)
-            let geometry: [CGFloat] = [
-                initialScroll.bounds.width, initialScroll.bounds.height,
-                initialScroll.contentSize.width, initialScroll.contentSize.height,
-                initialScroll.adjustedContentInset.top, initialScroll.adjustedContentInset.bottom,
-                initialScroll.contentOffset.x, initialScroll.contentOffset.y,
-                inputFrame.minY, inputFrame.width, inputFrame.height,
-            ]
-            if geometry == previousFocusedGeometry {
-                stableFocusedGeometrySamples += 1
-            } else {
-                previousFocusedGeometry = geometry
-                stableFocusedGeometrySamples = 0
-            }
-            return stableFocusedGeometrySamples >= 3
-        }
+        try await focusTranscriptInput(input, in: initialScroll, window: window)
         let typedDraft = "Typed but unsent transcript draft"
         input.text = typedDraft
         input.sendActions(for: .editingChanged)
@@ -2247,17 +2228,7 @@ extension AssistantMarkdownTests {
         let hierarchy = ownedTranscriptControllerIdentities(root: root, containing: scroll)
         let input = try XCTUnwrap(ownedTextField(in: window))
         let composer = try XCTUnwrap(ownedView(in: window, accessibilityIdentifier: "transcript-host.outer-composer"))
-        XCTAssertTrue(input.becomeFirstResponder())
-        var previousGeometry: [CGFloat]?
-        var stableSamples = 0
-        try await waitForTranscriptHostCondition("insertion fixture focused geometry settles") {
-            let frame = input.convert(input.bounds, to: window)
-            let geometry = [scroll.bounds.height, scroll.contentSize.height,
-                            scroll.adjustedContentInset.bottom, scroll.contentOffset.y, frame.minY]
-            stableSamples = geometry == previousGeometry ? stableSamples + 1 : 0
-            previousGeometry = geometry
-            return stableSamples >= 3
-        }
+        try await focusTranscriptInput(input, in: scroll, window: window)
         let draft = "Unsent insertion selection"
         input.text = draft
         input.sendActions(for: .editingChanged)
@@ -2271,8 +2242,8 @@ extension AssistantMarkdownTests {
         state.appendedMessages.append(ChatMessage(id: insertedID, role: .user, parts: [
             .init(type: "text", text: "A real parent-inserted transcript message.")
         ]))
-        previousGeometry = nil
-        stableSamples = 0
+        var previousGeometry: [CGFloat]?
+        var stableSamples = 0
         try await waitForTranscriptHostCondition("actual inserted terminal row and end geometry settle", onTimeout: {
             attachOwnedTranscriptBoundarySnapshot(
                 stage: "parent-message-insertion-timeout", state: state, root: root,
@@ -2728,6 +2699,51 @@ private func ownedPresentedController(in root: UIViewController) -> UIViewContro
         if let presented = ownedPresentedController(in: child) { return presented }
     }
     return nil
+}
+
+// UIKit can start the software keyboard service after focus succeeds. Observe
+// the transition before requesting focus. With a hardware keyboard there may
+// be no show notification, so also require stable, focused layout samples.
+@MainActor
+private final class TranscriptKeyboardTransition: NSObject {
+    private(set) var showing = false
+
+    override init() {
+        super.init()
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(willShow), name: UIResponder.keyboardWillShowNotification, object: nil)
+        center.addObserver(self, selector: #selector(didShow), name: UIResponder.keyboardDidShowNotification, object: nil)
+    }
+
+    @objc private func willShow(_ notification: Notification) { showing = true }
+    @objc private func didShow(_ notification: Notification) { showing = false }
+}
+
+@MainActor
+private func focusTranscriptInput(_ input: UITextField, in scroll: UIScrollView, window: UIWindow) async throws {
+    let keyboard = TranscriptKeyboardTransition()
+    defer { NotificationCenter.default.removeObserver(keyboard) }
+    XCTAssertTrue(input.becomeFirstResponder(), "The native transcript field should focus before the parent update.")
+    var previous: [CGFloat]?
+    var stableSamples = 0
+    try await waitForTranscriptHostCondition("focused keyboard geometry to settle", timeout: .seconds(15)) {
+        guard input.isFirstResponder, input.window === window, !keyboard.showing else {
+            previous = nil
+            stableSamples = 0
+            return false
+        }
+        window.layoutIfNeeded()
+        let frame = input.convert(input.bounds, to: window)
+        let geometry = [
+            scroll.bounds.width, scroll.bounds.height, scroll.contentSize.width, scroll.contentSize.height,
+            scroll.adjustedContentInset.top, scroll.adjustedContentInset.bottom,
+            scroll.contentOffset.x, scroll.contentOffset.y, frame.minY, frame.width, frame.height,
+            window.keyboardLayoutGuide.layoutFrame.minY
+        ]
+        stableSamples = geometry == previous ? stableSamples + 1 : 0
+        previous = geometry
+        return stableSamples >= 3
+    }
 }
 
 @MainActor
