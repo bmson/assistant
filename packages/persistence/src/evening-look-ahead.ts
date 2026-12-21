@@ -142,6 +142,13 @@ export interface EveningWeatherFence extends EveningScheduleFence, WeatherEviden
   weatherCron: string;
   /** Transient occurrence hashes below the dedicated briefing's limit, for checking prior claims. */
   standaloneOverflow?: readonly string[];
+  /** In-memory receipt from the preceding source check, never saved with the notice. */
+  standaloneRetry?: StandaloneWeatherRetry | null;
+}
+
+export interface StandaloneWeatherRetry {
+  readonly taskId: string;
+  readonly occurrences: readonly string[];
 }
 
 export interface OutdoorCalendarAuthority {

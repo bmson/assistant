@@ -40,6 +40,8 @@ export const eveningActivityEvidence = z
     targetDay: civilDay,
     outcome: z.enum(['saved', 'held-only']),
     privacyGeneration: z.string().min(1).max(100).nullable(),
+    /** Aggregate only. Legacy standalone selections witnessed no earlier source changes. */
+    priorWeatherHolds: count.positive().optional(),
     counts,
   })
   .refine(

@@ -177,17 +177,32 @@ import {
   type WeeklyVehicleRatingPublication,
 } from './weekly-vehicle-ratings.js';
 
+// This only crosses attempts of the current in-process publication. A copied
+// count, an unrelated task, or a stale privacy generation cannot create holds.
+class WeatherRetry {
+  constructor(
+    readonly taskId: string,
+    readonly agentId: string,
+    readonly day: string,
+    readonly generation: string | null,
+    readonly occurrences: readonly string[],
+  ) {
+    Object.freeze(occurrences);
+    Object.freeze(this);
+  }
+}
+
 // For large overflow cohorts, avoid reading
 // every missing document. Query deterministic keys in up to 16 groups of 30.
 // Cap the total results at the same 96 reads. A saturated group cannot prove
 // how many candidates were new, so suppress its entire observation.
 const WEATHER_KEY_BATCH = 30;
 const WEATHER_QUERY_LIMIT = 16;
-async function unclaimedWeatherOverflow(
+async function claimedWeatherExtras(
   tx: Transaction,
   store: InstallationStore,
   refs: DocumentReference[],
-): Promise<number | undefined> {
+): Promise<Set<string> | undefined> {
   const groups = Math.ceil(refs.length / WEATHER_KEY_BATCH);
   if (groups > WEATHER_QUERY_LIMIT) return undefined;
   const limit = Math.floor(EVENING_WEATHER_RECEIPT_TASK_LIMIT / groups);
@@ -206,14 +221,14 @@ async function unclaimedWeatherOverflow(
       ),
     ),
   );
-  let unclaimed = refs.length;
+  const claimed = new Set<string>();
   for (const [index, result] of results.entries()) {
     const groupSize = Math.min(WEATHER_KEY_BATCH, refs.length - index * WEATHER_KEY_BATCH);
     if (result.status !== 'fulfilled' || (groupSize > limit && result.value.size === limit))
       return undefined;
-    unclaimed -= result.value.size;
+    for (const doc of result.value.docs) claimed.add(doc.id);
   }
-  return unclaimed;
+  return claimed;
 }
 
 type Conversation = Records['conversations'];
@@ -1187,6 +1202,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       let inactiveWeatherAt: ((at: Date) => string[]) | undefined;
       let standaloneWeatherTask: Records['tasks'] | undefined;
       let standaloneWeatherProduced: number | undefined;
+      let earlierChanges: string[] = [];
       if (weatherEvidence?.occurrences.length) {
         const { base: calendar } = await readFirestoreHouseholdCalendarInTransaction(
           tx,
@@ -1280,33 +1296,60 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         // An earlier publication can now rank below the cut. Check those hashes too
         // without creating claims for held rows or persisting their identities.
         const overflow = standaloneWeatherTask && weather.standaloneOverflow;
-        const checkedOverflow =
-          overflow &&
-          overflow.length <= WEATHER_KEY_BATCH * WEATHER_QUERY_LIMIT + priorOccurrences.size &&
-          new Set(overflow).size === overflow.length &&
-          overflow.every((id) => /^[a-f0-9]{64}$/.test(id) && !weather.occurrences.includes(id))
-            ? overflow.filter((id) => !priorOccurrences.has(id))
+        const retry = weather.standaloneRetry;
+        const changed =
+          retry === undefined
+            ? []
+            : retry instanceof WeatherRetry &&
+                retry.taskId === standaloneWeatherTask?.id &&
+                retry.agentId === this.agentId &&
+                retry.day === weather.tomorrow &&
+                retry.generation === privacyErasureGeneration(erasure, this.agentId)
+              ? retry.occurrences
+              : undefined;
+        // Earlier changes and the final overflow share one bounded receipt read.
+        // Neither a repeated projection nor an intervening publication adds a hold.
+        const extras = overflow && changed ? [...overflow, ...changed] : undefined;
+        const checked =
+          extras &&
+          extras.length <= WEATHER_KEY_BATCH * WEATHER_QUERY_LIMIT + priorOccurrences.size &&
+          new Set(extras).size === extras.length &&
+          extras.every((id) => /^[a-f0-9]{64}$/.test(id) && !weather.occurrences.includes(id))
+            ? extras.filter((id) => !priorOccurrences.has(id))
             : undefined;
-        const overflowRefs = (checkedOverflow ?? []).map((id) =>
+        const extraRefs = (checked ?? []).map((id) =>
           this.store.doc(
             'proactiveMoments',
             proactiveMomentDocumentId(this.agentId, eveningWeatherMomentKey(weather.tomorrow, id)),
           ),
         );
-        const queryOverflow = overflowRefs.length > EVENING_WEATHER_RECEIPT_TASK_LIMIT;
-        const [weatherSchedule, lookAhead, existing, unclaimed] = await Promise.all([
+        const queryExtras = extraRefs.length > EVENING_WEATHER_RECEIPT_TASK_LIMIT;
+        const [weatherSchedule, lookAhead, existing, queriedClaims] = await Promise.all([
           tx.get(this.store.doc('schedules', weather.weatherScheduleId)),
           weather.scheduleId === weather.weatherScheduleId
             ? null
             : tx.get(this.store.doc('schedules', weather.scheduleId)),
-          tx.getAll(...weatherClaims.map(({ ref }) => ref), ...(queryOverflow ? [] : overflowRefs)),
-          queryOverflow ? unclaimedWeatherOverflow(tx, this.store, overflowRefs) : undefined,
+          tx.getAll(...weatherClaims.map(({ ref }) => ref), ...(queryExtras ? [] : extraRefs)),
+          queryExtras ? claimedWeatherExtras(tx, this.store, extraRefs) : undefined,
         ]);
-        const overflowCount = queryOverflow
-          ? unclaimed
-          : existing.slice(weatherClaims.length).filter((doc) => !doc.exists).length;
-        if (checkedOverflow && overflowCount !== undefined)
-          standaloneWeatherProduced = weatherClaims.length + overflowCount;
+        const claims = queryExtras
+          ? queriedClaims
+          : new Set(
+              existing
+                .slice(weatherClaims.length)
+                .filter((doc) => doc.exists)
+                .map((doc) => doc.id),
+            );
+        if (checked && claims && changed) {
+          const unclaimed = extraRefs.flatMap((ref, i) => {
+            const id = checked[i];
+            return id && !claims.has(ref.id) ? [id] : [];
+          });
+          const held = new Set(changed);
+          earlierChanges = unclaimed.filter((id) => held.has(id));
+          standaloneWeatherProduced =
+            weatherClaims.length + unclaimed.length - earlierChanges.length;
+        }
         const inactiveWeatherOccurrences =
           priorTasks.size <= EVENING_WEATHER_RECEIPT_TASK_LIMIT &&
           eveningWeatherScheduleIsCurrent(
@@ -1955,38 +1998,56 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
         inactiveGiftThankYou ||
         inactiveWeatherOccurrences.length
       ) {
-        // Only this final selection has an exact count and a witnessed source
-        // change for every selected occurrence. Earlier duplicate/schedule
-        // rejections and missing weather data cannot establish a hold.
-        const standaloneWeatherHold =
+        // Only this branch has witnessed the individual source changes after
+        // checking the schedule and prior claims. Carry partial changes once.
+        const task = standaloneWeatherTask;
+        const produced = standaloneWeatherProduced;
+        const witnessedSelection =
           weather &&
-          standaloneWeatherTask &&
-          !standaloneWeatherTask.parentTaskId &&
-          !standaloneWeatherTask.conversationId &&
-          !standaloneWeatherTask.archivedAt &&
-          standaloneWeatherProduced !== undefined &&
+          task &&
+          !task.parentTaskId &&
+          !task.conversationId &&
+          !task.archivedAt &&
+          produced !== undefined &&
           weatherClaims.length > 0 &&
-          weatherClaims.length ===
-            Math.min(EVENING_OPTIONAL_FINDINGS_LIMIT, standaloneWeatherProduced) &&
-          inactiveWeatherOccurrences.length === weatherClaims.length &&
+          weatherClaims.length === Math.min(EVENING_OPTIONAL_FINDINGS_LIMIT, produced) &&
+          inactiveWeatherOccurrences.length > 0 &&
           new Set(weather.occurrences).size === weatherClaims.length &&
           weather.evidence.length === weatherClaims.length &&
-          weather.occurrences.every((key) => weather.evidence.some((e) => e.occurrence === key))
+          weather.occurrences.every((key) => weather.evidence.some((e) => e.occurrence === key));
+        const standaloneWeatherRetry =
+          witnessedSelection && inactiveWeatherOccurrences.length < weatherClaims.length
+            ? new WeatherRetry(
+                task.id,
+                this.agentId,
+                weather.tomorrow,
+                privacyErasureGeneration(erasure, this.agentId),
+                [...earlierChanges, ...inactiveWeatherOccurrences],
+              )
+            : undefined;
+        const standaloneWeatherHold =
+          witnessedSelection && inactiveWeatherOccurrences.length === weatherClaims.length
             ? {
                 outcome: 'held-only' as const,
+                ...(earlierChanges.length ? { priorWeatherHolds: earlierChanges.length } : {}),
                 targetDay: weather.tomorrow,
                 privacyGeneration: privacyErasureGeneration(erasure, this.agentId),
                 counts: [
                   {
                     kind: 'weather-impact' as const,
-                    produced: standaloneWeatherProduced,
-                    sectionLimitHeld: standaloneWeatherProduced - weatherClaims.length,
-                    sourceChangedHeld: weatherClaims.length,
+                    produced: produced + earlierChanges.length,
+                    sectionLimitHeld: produced - weatherClaims.length,
+                    sourceChangedHeld: weatherClaims.length + earlierChanges.length,
                   },
                 ],
               }
             : undefined;
         return {
+          ...(standaloneWeatherTask &&
+          inactiveWeatherOccurrences.length > 0 &&
+          inactiveWeatherOccurrences.length < weatherClaims.length
+            ? { standaloneWeatherRetry: standaloneWeatherRetry ?? null }
+            : {}),
           ...(standaloneWeatherHold ? { standaloneWeatherHold } : {}),
           ...(inactiveBirthdayReminderKeys.length
             ? { inactiveBirthdayReminderKeys: [...new Set(inactiveBirthdayReminderKeys)] }
@@ -2275,14 +2336,15 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           version: 1,
           recordedAt: publicationNow,
           targetDay: weather.tomorrow,
+          ...(earlierChanges.length ? { priorWeatherHolds: earlierChanges.length } : {}),
           outcome: 'saved',
           privacyGeneration: privacyErasureGeneration(erasure, this.agentId),
           counts: [
             {
               kind: 'weather-impact',
-              produced,
+              produced: produced + earlierChanges.length,
               sectionLimitHeld: produced - weatherClaims.length,
-              sourceChangedHeld: 0,
+              sourceChangedHeld: earlierChanges.length,
             },
           ],
         });

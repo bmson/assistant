@@ -319,6 +319,8 @@ export type OwnerNoticeDecisionFenceResult =
         schoolDeadlineIds?: string[];
         weatherOccurrences?: string[];
       };
+      /** Null suppresses totals if a partial source change could not be verified. */
+      standaloneWeatherRetry?: import('./evening-look-ahead.js').StandaloneWeatherRetry | null;
       /** Only returned for a fully observed, all-source-changed standalone weather selection. */
       standaloneWeatherHold?: import('./evening-activity.js').EveningActivityOutcome;
       inactiveWeatherOccurrences?: string[];
