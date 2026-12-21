@@ -71,7 +71,7 @@ import {
 } from 'lucide-react';
 import Image from 'next/image';
 import type { ReactNode } from 'react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { z } from 'zod';
 import { ConfirmCalendarEncounter } from '@/app/people/reconnect-encounter';
 import {
@@ -101,7 +101,7 @@ import { DeliveryNotice } from './delivery-notice';
 import { type CardRefreshAttempt, cardIsRefreshing } from './generated-card-state';
 import { InvitationRsvp } from './invitation-rsvp';
 import { NewsStoryFeedback } from './news-story-feedback';
-import { DismissiblePulseCard, PulseCardRating } from './pulse-card-rating';
+import { BriefingDismissal, DismissiblePulseCard, PulseCardRating } from './pulse-card-rating';
 import { PulseMailActions } from './pulse-mail-actions';
 import { ReminderOccurrenceCard } from './reminder-occurrence-card';
 import { RouteCard } from './route-card';
@@ -602,93 +602,6 @@ function agendaClock(item: Raw, timeZone: string, cardTimeZone: string): string 
 
 type AgendaClockZones = { timeZone: string; cardTimeZone: string };
 
-function DailyBriefingDetails({
-  label,
-  count,
-  children,
-}: {
-  label: ReactNode;
-  count?: number;
-  children: ReactNode;
-}) {
-  return (
-    <details>
-      <summary
-        className={`disclosure flex min-h-11 cursor-pointer items-center gap-2 rounded-sm text-sm font-medium text-strong hover:text-accent ${focusRing}`}
-      >
-        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{label}</span>
-        {count != null ? <span className="text-xs tabular-nums text-muted">{count}</span> : null}
-      </summary>
-      <div className="pb-3">{children}</div>
-    </details>
-  );
-}
-
-function DailyBriefingLead({ lead }: { lead: string }) {
-  const [expanded, setExpanded] = useState(false);
-  return (
-    <button
-      type="button"
-      aria-expanded={expanded}
-      onClick={() => setExpanded(!expanded)}
-      className={`flex w-full min-h-11 items-start gap-2 rounded-sm text-left text-sm font-medium text-strong ${focusRing}`}
-    >
-      <span
-        className={`min-w-0 flex-1 whitespace-pre-line [overflow-wrap:anywhere] ${expanded ? '' : 'line-clamp-3'}`}
-      >
-        {lead}
-      </span>
-      <ChevronDown
-        className={`mt-0.5 size-4 shrink-0 text-accent ${expanded ? 'rotate-180' : ''}`}
-        aria-hidden="true"
-      />
-    </button>
-  );
-}
-
-function DailyBriefingAgenda({
-  section,
-  timeZone,
-  cardTimeZone,
-}: { section: Raw } & AgendaClockZones) {
-  const [expanded, setExpanded] = useState(false);
-  const agendaId = useId();
-  const all = recs(section.items)
-    .filter((item) => validAgendaItem(item, true))
-    .map((item) =>
-      item.flag === 'conflict' && !str(item.note) ? { ...item, note: 'Schedule conflict' } : item,
-    );
-  const preview = all.filter((item, index) => index < 2 || str(item.flag) || str(item.note));
-  return (
-    <div className="flex flex-col gap-2">
-      {preview.length < all.length ? (
-        <button
-          type="button"
-          aria-expanded={expanded}
-          aria-controls={agendaId}
-          onClick={() => setExpanded(!expanded)}
-          className={`flex min-h-11 items-center gap-2 rounded-sm text-sm font-medium text-strong hover:text-accent ${focusRing}`}
-        >
-          <CalendarDays className="size-4 text-accent" aria-hidden="true" />
-          Schedule
-          <span className="ml-auto text-xs tabular-nums text-muted">{all.length} events</span>
-          <ChevronDown
-            className={`size-4 text-muted ${expanded ? 'rotate-180' : ''}`}
-            aria-hidden="true"
-          />
-        </button>
-      ) : null}
-      <div id={agendaId} className="flex flex-col gap-3.5">
-        <BriefingAgenda
-          section={{ ...section, items: expanded ? all : preview }}
-          timeZone={timeZone}
-          cardTimeZone={cardTimeZone}
-        />
-      </div>
-    </div>
-  );
-}
-
 function BriefingAgenda({ section, timeZone, cardTimeZone }: { section: Raw } & AgendaClockZones) {
   const items = recs(section.items).filter((item) => validAgendaItem(item, true));
   const days = [...new Set(items.map((item) => str(item.day)))];
@@ -708,6 +621,7 @@ function BriefingAgenda({ section, timeZone, cardTimeZone }: { section: Raw } & 
               .filter((item) => str(item.day) === day)
               .map((item) => {
                 const flag = str(item.flag);
+                const note = str(item.note) || (flag === 'conflict' ? 'Schedule conflict' : '');
                 const [start, ...end] = agendaClock(item, timeZone, cardTimeZone).split(' – ');
                 return (
                   <li
@@ -727,14 +641,14 @@ function BriefingAgenda({ section, timeZone, cardTimeZone }: { section: Raw } & 
                           {str(item.location)}
                         </span>
                       ) : null}
-                      {str(item.note) ? (
+                      {note ? (
                         <span
                           className={`mt-0.5 flex items-center gap-1 text-xs ${flag === 'conflict' ? 'text-amber-800 dark:text-amber-300' : 'text-accent'}`}
                         >
                           {flag === 'conflict' ? (
                             <AlertTriangle className="size-3 shrink-0" aria-hidden="true" />
                           ) : null}
-                          {str(item.note)}
+                          {note}
                         </span>
                       ) : null}
                     </span>
@@ -758,24 +672,9 @@ function BriefingAgenda({ section, timeZone, cardTimeZone }: { section: Raw } & 
   );
 }
 
-function BriefingWeather({ section, daily }: { section: Raw; daily?: boolean }) {
+function BriefingWeather({ section }: { section: Raw }) {
   const Icon = weatherIcon(section.symbol);
   const extra = [str(section.range), str(section.rain)].filter(Boolean).join(' · ');
-  const headline = [str(section.temperature), str(section.condition)].filter(Boolean).join(' · ');
-  const detail = [extra, str(section.location)].filter(Boolean).join(' · ');
-  if (daily && headline && detail)
-    return (
-      <DailyBriefingDetails
-        label={
-          <span className="flex items-center gap-2">
-            <Icon className="size-4 shrink-0 text-accent" aria-hidden="true" />
-            {headline}
-          </span>
-        }
-      >
-        <p className="text-sm text-muted">{detail}</p>
-      </DailyBriefingDetails>
-    );
   return (
     <div>
       <BriefingHeading>{str(section.title) || 'Weather'}</BriefingHeading>
@@ -837,81 +736,310 @@ function briefingSourceKey(section: Raw, item: Raw) {
     return /^delivery-today:gmail:[^\s/]{1,180}$/.test(key) ? key : undefined;
 }
 
-// A single legacy section can mix optional rows with approvals and due work.
-// Keep the original objects so rating and action bindings survive grouping.
-function dailyBriefingGroup(section: Raw, items: Raw[]) {
-  const title = str(section.title);
-  let label = title;
-  let optional: (row: Raw) => boolean;
-  if (section.type === 'attention' && title === 'Needs you') {
-    label = 'Suggestions';
-    optional = (row) => row.meta === 'Suggestion';
-  } else if (isBriefingCommitmentSection(section)) {
-    label = 'Open commitments';
-    optional = (row) =>
-      row.meta === 'Open commitment' &&
-      str(row.detail).startsWith('Still open in your records; no update for at least ');
-  } else if (
-    section.type === 'mail' ||
-    section.type === 'goals' ||
-    section.type === 'watches' ||
-    (section.type === 'upcoming' && title === 'Coming up')
-  ) {
-    optional = () => true;
-  } else return null;
-  const visible: Raw[] = [];
-  const hidden: Raw[] = [];
-  for (const item of items) {
-    const protectedRow =
-      item.commitmentAction ||
-      item.invitationEmailReply ||
-      item.invitationProviderRsvp ||
-      item.publishedMomentKey ||
-      item.source ||
-      str(item.flag) ||
-      str(item.note) ||
-      /^(today|tomorrow|due|overdue)\b/i.test(str(item.meta));
-    if (!protectedRow && optional(item)) hidden.push(item);
-    else visible.push(item);
-  }
-  if (!hidden.length) return null;
-  const count = section.type === 'mail' && title.includes(' of ') ? undefined : hidden.length;
-  return { label, count, visible, hidden };
+// Only group a saved digest and its own sibling alerts. Unknown layouts, Agenda,
+// standalone weather and standalone renewal reminders keep their own surface.
+export function briefingBundle(cards: Raw[]) {
+  const [card, ...other] = cards;
+  if (
+    card?.kind !== 'briefing' ||
+    card.presentation != null ||
+    !specializedCardHasVisibleContent(card) ||
+    other.some((c) => c.kind !== 'proactive-alert')
+  )
+    return;
+  const sections = recs(card.sections);
+  const id = str(card.id);
+  if (card.review === 'weekly') return id.startsWith('weekly-renewal:') ? undefined : card;
+  if (
+    id.startsWith('briefing-') &&
+    !(sections.length === 1 && sections[0]?.title === 'Weather impact tomorrow')
+  )
+    return card;
 }
 
-type BriefingListProps = {
-  section: Raw;
-  hideTitle?: boolean;
-  conversationId?: string;
-  messageId?: string;
-  timeZone: string;
-  commitmentRatingIds?: ReadonlySet<string>;
-  renewalRatingIds?: ReadonlySet<string>;
-  weeklyLogisticsRatings?: ReadonlyMap<Raw, string>;
-  weeklyBirthdayShippingRatingIds?: ReadonlySet<string>;
-  morningSourceRatingIds?: ReadonlySet<string>;
-  eveningWeatherRatingIds?: ReadonlyMap<string, string>;
-};
+// Only rephrase known saved proposal templates. A source-local clock is a wall
+// time, not an instant. Retain its zone, seconds, and calendar date as saved.
+export function briefingSuggestion(summary: string) {
+  const reminder = /^(.+) due (.+), from (.+) — want a reminder beforehand\?$/.exec(summary);
+  const match =
+    reminder ?? /^(.+) on (.+), from (.+) — add or update your calendar\?$/.exec(summary);
+  if (!match) return summary;
+  const [, what, when, from] = match;
+  if (!when) return summary;
+  const date = when.replace(
+    /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2}(?::\d{2})?))?(?= |$)/,
+    (saved, day, clock) => {
+      const value = new Date(`${day}T00:00:00Z`);
+      if (!Number.isFinite(+value) || value.toISOString().slice(0, 10) !== day) return saved;
+      const formatted = value.toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        timeZone: 'UTC',
+      });
+      return clock ? `${formatted} at ${clock.replace(/^(\d\d:\d\d):00$/, '$1')}` : formatted;
+    },
+  );
+  return reminder
+    ? `Set an advance reminder for ${what}? Due ${date} · From ${from}`
+    : `Add or update ${what} on your calendar? ${date} · From ${from}`;
+}
 
-function DailyBriefingList(props: BriefingListProps) {
-  const { section } = props;
-  const group = dailyBriefingGroup(section, recs(section.items).filter(validBriefingItem));
-  if (!group) return <BriefingList {...props} />;
+function briefingRowText(section: Raw, item: Raw) {
+  const title = str(item.title);
+  const detail = str(item.detail);
+  const meta = str(item.meta);
+  if (section.type === 'attention' && section.title === 'Needs you' && meta === 'Suggestion') {
+    return { title: briefingSuggestion(title), detail, meta: '' };
+  }
+  if (isBriefingCommitmentSection(section)) {
+    const stale =
+      /^Still open in your records; no update for at least (\d+ days)\.(?: Check whether this still needs follow-through\.)?$/.exec(
+        detail,
+      );
+    const due = /^Still open in your records; due (.+)\.$/.exec(detail);
+    const past = meta === 'Past recorded due date';
+    return {
+      title,
+      detail: stale
+        ? `No update for at least ${stale[1]}. Still needed?`
+        : due
+          ? `${past ? 'Was due' : 'Due'} ${due[1]}`
+          : detail,
+      meta:
+        meta === 'Open commitment' || (past && (due || detail.startsWith('Was due '))) ? '' : meta,
+    };
+  }
+  return { title, detail, meta };
+}
+
+type GlanceRow = { title: string; detail: string; priority: number; attention: boolean };
+
+function briefingHighlights(
+  card: Raw,
+  alerts: Raw[],
+  timeZone: string,
+  dismissed: ReadonlySet<string>,
+) {
+  const rows: GlanceRow[] = [];
+  const warnings = new Set<string>();
+  const weekly = card.review === 'weekly';
+  const lead = str(card.lead);
+  // Weekly leads are explicit source limitations. Daily leads can repeat
+  // the whole agenda, so the structured coverage records are authoritative.
+  if (weekly && lead) warnings.add(lead);
+  for (const alert of alerts) {
+    if (dismissed.has(str(alert.id))) continue;
+    const upcoming = alert.urgencyLabel === 'Upcoming';
+    const title = str(alert.title);
+    const detail = [str(alert.urgencyLabel), str(alert.summary)].filter(Boolean).join(' · ');
+    rows.push({ title, detail, priority: upcoming ? 4 : 1, attention: true });
+  }
+  for (const section of recs(card.sections).filter(validBriefingSection)) {
+    const heading = str(section.title);
+    if (section.type === 'agenda') {
+      if (section.complete === false) warnings.add('Some calendars could not be read.');
+      const omitted = section.omittedCount;
+      if (typeof omitted === 'number' && Number.isSafeInteger(omitted) && omitted > 0)
+        warnings.add(
+          `${omitted} additional ${omitted === 1 ? 'event is' : 'events are'} not shown.`,
+        );
+      for (const [i, item] of recs(section.items).entries()) {
+        const conflict = item.flag === 'conflict';
+        const note = str(item.note) || (conflict ? 'Schedule conflict' : '');
+        const detail = [note, str(item.day), agendaClock(item, timeZone, str(card.timeZone))]
+          .filter(Boolean)
+          .join(' · ');
+        rows.push({
+          title: str(item.title),
+          detail,
+          priority: conflict ? 0 : note ? 1 : i === 0 ? 2 : 6,
+          attention: Boolean(note),
+        });
+      }
+      continue;
+    }
+    if (section.type === 'weather') {
+      rows.push({
+        title:
+          [str(section.temperature), str(section.condition)].filter(Boolean).join(' · ') || heading,
+        detail: str(section.range),
+        priority: 7,
+        attention: false,
+      });
+      continue;
+    }
+    for (const item of recs(section.items)) {
+      const target =
+        section.type === 'news'
+          ? card.newsDigestRatingId
+          : (rec(item.commitmentAction)?.cardId ??
+            item.publishedMomentKey ??
+            item.weeklySchoolRatingId ??
+            item.weeklyOnCallRatingId ??
+            item.weeklyRenewalRatingId ??
+            item.weeklyBirthdayShippingRatingId ??
+            item.weeklyHolidayShippingRatingId);
+      if (dismissed.has(str(target))) continue;
+      const { title, detail, meta } = briefingRowText(section, item);
+      if (
+        heading === 'Calendar coverage' ||
+        title === 'Outdoor calendar coverage is incomplete' ||
+        /^\d+ more overlaps not shown$/.test(title)
+      ) {
+        warnings.add(title);
+        continue;
+      }
+      if (heading === 'Week-ahead logistics' && detail.includes('Care coverage is unverified.'))
+        warnings.add('Care coverage is unverified.');
+      const suggestion = item.meta === 'Suggestion';
+      const commitment = isBriefingCommitmentSection(section);
+      const urgent =
+        heading === 'Security notices requiring review' ||
+        heading === 'Accepted commitments overlap' ||
+        heading === 'Possible calendar overlaps' ||
+        (heading === 'Week-ahead logistics' &&
+          /\boverlaps\b|\bCare coverage needed\b/.test(title)) ||
+        (heading === 'Needs you' && !suggestion) ||
+        item.meta === 'Past recorded due date';
+      const action = Boolean(
+        item.invitationEmailReply || item.invitationProviderRsvp || item.commitmentAction,
+      );
+      const deadline =
+        isBriefingRenewalSection(section) ||
+        heading === 'School deadlines' ||
+        heading === 'RSVP reminders' ||
+        (commitment && /^(Was due|Due)\b/.test(detail)) ||
+        /^(Today|Due|Overdue)\b/i.test(meta);
+      const attention =
+        urgent ||
+        deadline ||
+        action ||
+        (section.type === 'attention' && !suggestion && !commitment);
+      let priority = 8;
+      if (urgent) priority = 0;
+      else if (action || deadline) priority = 1;
+      // Priority 2 is reserved for the first agenda entry.
+      else if (attention) priority = 3;
+      else if (section.type === 'upcoming') priority = 4;
+      else if (commitment || suggestion) priority = 5;
+      rows.push({
+        title: title || heading,
+        detail: [meta, detail].filter(Boolean).join(' · '),
+        priority,
+        attention,
+      });
+    }
+  }
+  if (!weekly && !rows.length && !warnings.size && !dismissed.size && lead)
+    rows.push({ title: lead, detail: '', priority: 8, attention: false });
+  rows.sort((a, b) => a.priority - b.priority);
+  // Do not let repeated headlines consume the preview. Preserve every original
+  // item in the full view, including distinct actions with the same wording.
+  const highlights: GlanceRow[] = [];
+  let more = 0;
+  for (const row of rows) {
+    if (
+      highlights.length < 3 &&
+      !highlights.some((shown) => shown.title === row.title && shown.detail === row.detail)
+    )
+      highlights.push(row);
+    else if (row.attention) more++;
+  }
+  return {
+    highlights,
+    more,
+    warnings: [...warnings].join(' '),
+  };
+}
+
+function BriefingGlance({
+  card,
+  alerts,
+  children,
+  timeZone,
+  pending,
+}: {
+  card: Raw;
+  alerts: Raw[];
+  children: ReactNode;
+  timeZone: string;
+  pending: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
+  const onDismiss = useCallback(
+    (id: string) => setDismissed((prior) => (prior.has(id) ? prior : new Set([...prior, id]))),
+    [],
+  );
+  const id = useId();
+  const { highlights, more, warnings } = briefingHighlights(card, alerts, timeZone, dismissed);
   return (
-    <>
-      {group.visible.length ? (
-        <BriefingList {...props} section={{ ...section, items: group.visible }} />
-      ) : null}
-      <DailyBriefingDetails label={group.label} count={group.count}>
-        <BriefingList {...props} section={{ ...section, items: group.hidden }} hideTitle />
-      </DailyBriefingDetails>
-    </>
+    <div className="min-w-0">
+      <div className="paper rounded-[var(--radius-card)] border border-edge/70 bg-raised px-4 sm:px-5">
+        {!open && (
+          <div data-briefing-preview="true" className="pt-3 text-sm">
+            <p className="flex items-center gap-2 font-medium text-strong">
+              <Sun aria-hidden="true" className="size-4 shrink-0 text-accent" />
+              {[card.review === 'weekly' ? 'Weekly review' : 'Daily briefing', str(card.date)]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+            {highlights.length > 0 && (
+              <div className="mt-2 divide-y divide-edge/60">
+                {highlights.map(({ title, detail, priority }) => (
+                  <p
+                    data-briefing-highlight="true"
+                    key={JSON.stringify([title, detail])}
+                    className="py-1.5 [overflow-wrap:anywhere]"
+                  >
+                    <span
+                      className={`line-clamp-2 font-medium ${priority === 0 ? 'text-amber-800 dark:text-amber-300' : 'text-strong'}`}
+                    >
+                      {title}
+                    </span>
+                    {detail && <span className="line-clamp-2 text-xs text-muted">{detail}</span>}
+                  </p>
+                ))}
+              </div>
+            )}
+            {warnings && (
+              <p className="mt-1 text-xs text-amber-800 dark:text-amber-300">{warnings}</p>
+            )}
+            {(more > 0 || pending > 0) && (
+              <p className="mt-1 text-xs font-medium text-strong">
+                {[
+                  more ? `${more} more ${more === 1 ? 'item needs' : 'items need'} attention` : '',
+                  pending ? 'Includes suggested next steps' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </p>
+            )}
+          </div>
+        )}
+        <button
+          type="button"
+          aria-controls={id}
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className={`flex min-h-11 w-full items-center justify-between gap-2 rounded-sm text-sm font-medium text-accent ${focusRing}`}
+        >
+          {open ? 'Show highlights' : 'Show full briefing'}
+          <ChevronDown aria-hidden="true" className={`size-4 ${open ? 'rotate-180' : ''}`} />
+        </button>
+      </div>
+      <div id={id} hidden={!open}>
+        <BriefingDismissal.Provider value={onDismiss}>
+          <div className="mt-2 flex min-w-0 flex-col gap-2">{children}</div>
+        </BriefingDismissal.Provider>
+      </div>
+    </div>
   );
 }
 
 function BriefingList({
   section,
-  hideTitle,
   conversationId,
   messageId,
   timeZone,
@@ -921,14 +1049,28 @@ function BriefingList({
   weeklyBirthdayShippingRatingIds,
   morningSourceRatingIds,
   eveningWeatherRatingIds,
-}: BriefingListProps) {
+}: {
+  section: Raw;
+  conversationId?: string;
+  messageId?: string;
+  timeZone: string;
+  commitmentRatingIds?: ReadonlySet<string>;
+  renewalRatingIds?: ReadonlySet<string>;
+  weeklyLogisticsRatings?: ReadonlyMap<Raw, string>;
+  weeklyBirthdayShippingRatingIds?: ReadonlySet<string>;
+  morningSourceRatingIds?: ReadonlySet<string>;
+  eveningWeatherRatingIds?: ReadonlyMap<string, string>;
+}) {
   return (
     <div>
-      {!hideTitle ? <BriefingHeading>{str(section.title)}</BriefingHeading> : null}
+      <BriefingHeading>
+        {isBriefingCommitmentSection(section) ? 'Open commitments' : str(section.title)}
+      </BriefingHeading>
       <ul className="flex flex-col gap-1.5">
         {recs(section.items)
           .filter(validBriefingItem)
           .map((item, index) => {
+            const { title, detail, meta } = briefingRowText(section, item);
             const cardId = isBriefingCommitmentSection(section)
               ? str(rec(item.commitmentAction)?.cardId)
               : undefined;
@@ -961,10 +1103,10 @@ function BriefingList({
               <li key={rowKey} className="flex items-baseline gap-2 text-sm">
                 <DismissiblePulseCard key={JSON.stringify([conversationId, messageId, ratingId])}>
                   <div className="min-w-0 flex-1">
-                    <span className="text-strong">{str(item.title)}</span>
-                    {str(item.detail) ? (
+                    <span className="text-strong">{title}</span>
+                    {detail ? (
                       <span className="block text-xs text-muted [overflow-wrap:anywhere]">
-                        {str(item.detail)}
+                        {detail}
                       </span>
                     ) : null}
                     {sourceMessageLink(item.source, sourceMailLabel(rec(item.source)?.label))}
@@ -988,9 +1130,9 @@ function BriefingList({
                       />
                     ) : null}
                   </div>
-                  {str(item.meta) ? (
+                  {meta ? (
                     <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted">
-                      {str(item.meta)}
+                      {meta}
                     </span>
                   ) : null}
                 </DismissiblePulseCard>
@@ -1014,19 +1156,18 @@ function newsArticleHref(value: unknown): string | undefined {
 
 function BriefingNews({
   section,
-  daily,
   conversationId,
   messageId,
   ratingId,
 }: {
   section: Raw;
-  daily?: boolean;
   conversationId?: string;
   messageId?: string;
   ratingId?: string;
 }) {
-  const body = (
-    <>
+  return (
+    <div>
+      <BriefingHeading>{str(section.title)}</BriefingHeading>
       <ul className="flex flex-col gap-2 text-sm">
         {recs(section.items)
           .slice(0, 5)
@@ -1066,16 +1207,6 @@ function BriefingNews({
           question="Was this Personal news section useful?"
         />
       ) : null}
-    </>
-  );
-  return daily ? (
-    <DailyBriefingDetails label={str(section.title)} count={recs(section.items).length}>
-      {body}
-    </DailyBriefingDetails>
-  ) : (
-    <div>
-      <BriefingHeading>{str(section.title)}</BriefingHeading>
-      {body}
     </div>
   );
 }
@@ -1545,48 +1676,29 @@ function BriefingCard({
       ? str(data.newsDigestRatingId)
       : undefined;
   const schoolLeadId = str(data.id);
-  // The dedicated D5 weather card shares the daily task ID prefix.
-  const daily =
-    data.review !== 'weekly' &&
-    schoolLeadId.startsWith('briefing-') &&
-    !(sections.length === 1 && sections[0]?.title === 'Weather impact tomorrow');
-  const lead = str(data.lead);
-  const Agenda = daily ? DailyBriefingAgenda : BriefingAgenda;
-  const ListSection = daily ? DailyBriefingList : BriefingList;
   return (
     <DismissiblePulseCard key={JSON.stringify([conversationId, messageId, schoolLeadId])}>
       <CardShell
         icon={Sun}
-        label={[
-          data.review === 'weekly' ? 'Weekly review' : daily ? 'Daily briefing' : 'Briefing',
-          str(data.date),
-        ]
+        label={[data.review === 'weekly' ? 'Weekly review' : 'Briefing', str(data.date)]
           .filter(Boolean)
           .join(' · ')}
       >
-        {daily && (lead.length > 130 || lead.includes('\n')) ? (
-          <DailyBriefingLead lead={lead} />
-        ) : lead ? (
-          <p className="text-sm font-medium text-strong text-pretty">{lead}</p>
+        {str(data.lead) ? (
+          <p className="text-sm font-medium text-strong text-pretty">{str(data.lead)}</p>
         ) : null}
         <HouseholdCalendarLink
           value={data.householdCalendarLink}
           use="briefing"
           timeZone={timeZone}
         />
-        <div
-          className={
-            daily
-              ? 'mt-3 divide-y divide-edge/60 border-t border-edge/60 [&>div]:py-2'
-              : 'mt-3 flex flex-col gap-3.5 border-t border-edge/60 pt-3'
-          }
-        >
+        <div className="mt-3 flex flex-col gap-3.5 border-t border-edge/60 pt-3">
           {sections.map((section, index) => {
             const key = `${str(section.type)}-${index}`;
             switch (str(section.type)) {
               case 'agenda':
                 return (
-                  <Agenda
+                  <BriefingAgenda
                     key={key}
                     section={section}
                     timeZone={timeZone}
@@ -1600,7 +1712,6 @@ function BriefingCard({
                   >
                     <BriefingNews
                       section={section}
-                      daily={daily}
                       conversationId={conversationId}
                       messageId={messageId}
                       ratingId={newsRatingId}
@@ -1608,10 +1719,10 @@ function BriefingCard({
                   </DismissiblePulseCard>
                 );
               case 'weather':
-                return <BriefingWeather key={key} section={section} daily={daily} />;
+                return <BriefingWeather key={key} section={section} />;
               default:
                 return (
-                  <ListSection
+                  <BriefingList
                     key={key}
                     section={section}
                     conversationId={conversationId}
@@ -4730,6 +4841,7 @@ export function rendersSomeCards(cards: Raw[], context: CardCapabilityContext = 
 
 export function ResponseCards({
   cards,
+  briefingSuggestions,
   timeZone,
   conversationId,
   messageId,
@@ -4744,6 +4856,7 @@ export function ResponseCards({
   onRefresh,
 }: {
   cards: Raw[];
+  briefingSuggestions?: { content: ReactNode; pending: number };
   timeZone: string;
   conversationId?: string;
   messageId?: string;
@@ -4793,55 +4906,50 @@ export function ResponseCards({
         }).shell
       : specializedCardHasVisibleContent(card),
   );
+  const draw = (card: Raw, index: number) => (
+    <ResponseCardView
+      key={str(card.id) || index}
+      data={card}
+      vehicleRatingId={vehicleRatingId(card)}
+      timeZone={timeZone}
+      conversationId={conversationId}
+      messageId={messageId}
+      formSessionScope={formSessionScope}
+      formDraft={formDraft}
+      formError={formError}
+      onChangeForm={onChangeForm}
+      onReviewForm={onReviewForm}
+      onCarryForm={onCarryForm}
+      onDiscardForm={onDiscardForm}
+      onSend={onSend}
+      onRefresh={onRefresh}
+    />
+  );
+  const briefing = briefingBundle(cards);
+  if (briefing)
+    return (
+      <BriefingGlance
+        key={JSON.stringify([conversationId, messageId, briefing.id])}
+        card={briefing}
+        timeZone={timeZone}
+        alerts={displayCards.slice(1)}
+        pending={briefingSuggestions?.pending ?? 0}
+      >
+        {displayCards.map(draw)}
+        {briefingSuggestions?.content}
+      </BriefingGlance>
+    );
   const preview = displayCards.slice(0, PREVIEW_LIMIT);
   const overflow = displayCards.slice(PREVIEW_LIMIT);
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      {preview.map((card, index) => (
-        <ResponseCardView
-          key={str(card.id) || index}
-          data={card}
-          vehicleRatingId={vehicleRatingId(card)}
-          timeZone={timeZone}
-          conversationId={conversationId}
-          messageId={messageId}
-          formSessionScope={formSessionScope}
-          formDraft={formDraft}
-          formError={formError}
-          onChangeForm={onChangeForm}
-          onReviewForm={onReviewForm}
-          onCarryForm={onCarryForm}
-          onDiscardForm={onDiscardForm}
-          onSend={onSend}
-          onRefresh={onRefresh}
-        />
-      ))}
+      {preview.map(draw)}
       {overflow.length > 0 ? (
         <details className="paper rounded-[var(--radius-card)] border border-edge/70 bg-raised px-4 py-3">
           <summary className="disclosure flex cursor-pointer select-none items-center gap-2 text-xs font-medium text-muted">
             {overflow.length} more {overflow.length === 1 ? 'result' : 'results'}
           </summary>
-          <div className="mt-3 flex min-w-0 flex-col gap-2">
-            {overflow.map((card, index) => (
-              <ResponseCardView
-                key={str(card.id) || index}
-                data={card}
-                vehicleRatingId={vehicleRatingId(card)}
-                timeZone={timeZone}
-                conversationId={conversationId}
-                messageId={messageId}
-                formSessionScope={formSessionScope}
-                formDraft={formDraft}
-                formError={formError}
-                onChangeForm={onChangeForm}
-                onReviewForm={onReviewForm}
-                onCarryForm={onCarryForm}
-                onDiscardForm={onDiscardForm}
-                onSend={onSend}
-                onRefresh={onRefresh}
-              />
-            ))}
-          </div>
+          <div className="mt-3 flex min-w-0 flex-col gap-2">{overflow.map(draw)}</div>
         </details>
       ) : null}
     </div>
