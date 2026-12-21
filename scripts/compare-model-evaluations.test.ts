@@ -11,7 +11,7 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true })));
 });
 
-async function scriptedRun(model: string, fails = false, repeats = 1) {
+async function scriptedRun(model: string, fails = false, repeats = 1, provider = 'scripted') {
   const ids = ['proactive-briefing-lead', 'household-pickup-conflict', 'email-school-deadline'];
   const cases = MODEL_EVALUATION_CASES.filter((test) => ids.includes(test.id));
   expect(cases).toHaveLength(ids.length);
@@ -65,7 +65,7 @@ async function scriptedRun(model: string, fails = false, repeats = 1) {
       if (!reservation.ok) throw new Error('Unexpected fixture budget rejection');
       const requestId = `generation-${model}-${index}-${attempt}`;
       await ledger.beginAttempt(reservation.reservationId, {
-        provider: 'scripted',
+        provider,
         model,
         role: test.role,
         requestDigest: hash(requestId),
@@ -77,10 +77,10 @@ async function scriptedRun(model: string, fails = false, repeats = 1) {
         usd: price,
         evidence: {
           basis: 'provider_reported',
-          provider: 'scripted',
+          provider,
           model,
           requestId,
-          endpoint: 'fixture',
+          endpoint: provider === 'scripted' ? 'fixture' : 'example-endpoint',
           modelUsage: { inputTokens: 100, outputTokens: 20, accounting: 'provider-reported' },
         },
       });
@@ -168,6 +168,13 @@ describe('offline model evaluation directory comparator', () => {
     ]);
     const comparison = await compareModelEvaluationDirectories(paths);
     const [a, b] = comparison.summaries.filter((row) => row.role === null);
+    expect(comparison.provider).toBe('scripted');
+    expect(comparison.scope).toBe('simulation');
+    expect(comparison.costBasis).toMatch(/simulated/i);
+    expect(comparison.summaries.every((row) => row.scope === 'simulation')).toBe(true);
+    await expect(
+      compareModelEvaluationDirectories(paths, { requireOpenRouter: true }),
+    ).rejects.toThrow('OpenRouter receipts required');
     expect(a?.passed).toBe(2);
     expect(a?.accountedCostPerSuccessUsd).toBeCloseTo(0.04);
     expect(b?.accountedCostPerSuccessUsd).toBeCloseTo(0.02);
@@ -179,6 +186,50 @@ describe('offline model evaluation directory comparator', () => {
         status: 'request_failure',
       },
     ]);
+  });
+
+  it('distinguishes OpenRouter receipt format from proof of a live trial', async () => {
+    const paths = await Promise.all([
+      scriptedRun('example/first', false, 1, 'openrouter').then(writeFixture),
+      scriptedRun('example/second', false, 1, 'openrouter').then(writeFixture),
+    ]);
+    const comparison = await compareModelEvaluationDirectories(paths, { requireOpenRouter: true });
+    expect(comparison.provider).toBe('openrouter');
+    expect(comparison.scope).toBe('openrouter-receipts');
+    expect(comparison.summaries.every((row) => row.scope === 'openrouter-receipts')).toBe(true);
+    expect(comparison.costBasis).toContain('independent verification');
+  });
+
+  it('rejects mixed provider evidence across candidates', async () => {
+    const paths = await Promise.all([
+      scriptedRun('example/first', false, 1, 'openrouter').then(writeFixture),
+      scriptedRun('example/second').then(writeFixture),
+    ]);
+    await expect(compareModelEvaluationDirectories(paths)).rejects.toThrow('same provider');
+  });
+
+  it('rejects a scripted first attempt even when its retry and all other attempts use OpenRouter', async () => {
+    const a = await scriptedRun('example/first', true, 1, 'openrouter');
+    const global = a.results.accountingSnapshot.reservations[0];
+    const local = a.results.results[0]?.accountingReceipts.receipts[0];
+    for (const receipt of [global, local]) {
+      if (!receipt?.attempt || !receipt.evidence) throw new Error('Expected a settled attempt');
+      receipt.attempt.provider = 'scripted';
+      receipt.evidence.provider = 'scripted';
+    }
+    const paths = await Promise.all([
+      writeFixture(a),
+      scriptedRun('example/second', false, 1, 'openrouter').then(writeFixture),
+    ]);
+    await expect(compareModelEvaluationDirectories(paths)).rejects.toThrow('same provider');
+  });
+
+  it('refuses to classify an unsupported provider as live or simulated', async () => {
+    const paths = await Promise.all([
+      scriptedRun('example/first', false, 1, 'unknown').then(writeFixture),
+      scriptedRun('example/second', false, 1, 'unknown').then(writeFixture),
+    ]);
+    await expect(compareModelEvaluationDirectories(paths)).rejects.toThrow('Unsupported provider');
   });
 
   it('rejects swapping repeat labels while the receipt attribution remains intact', async () => {
