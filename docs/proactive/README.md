@@ -390,7 +390,7 @@ Household driving excludes private appointments when showing choices and when re
 
 On iPhone, older unconfirmed mail alerts keep the source visible and put the optional review or draft task under Email options. This leaves confirmed requests, security checks, receipts and deadlines visible. Opening the options does not accept or dismiss a task.
 
-E1 on iPhone shows the daily summary and two schedule entries at a glance. Schedule warnings, deadlines, approvals and saved commitment actions stay visible. Tap a section to open the full agenda, weather details, older commitments, suggestions, mail or news. At accessibility text sizes the disclosure rows reserve more room for labels and counts. Dedicated Agenda and Weekly review keep their own layouts.
+E1 on iPhone shows up to three highlights for the entire daily briefing or Sunday review, including adjacent alerts. A quiet day shows at most one background item. Coverage warnings and a count of additional priorities stay visible. Show full briefing or Show full week opens every saved row, suggestion, source and action. Older suggestions separate the subject, date and sender. Dedicated calendar agendas retain their layout.
 
 On the web, the daily briefing and Sunday weekly review show up to three highlights across the message. Conflicts, actions, deadlines and the next appointment come before background updates. Coverage warnings and a count of additional items needing attention stay visible. Show full briefing opens all saved sections, alert cards and suggested tasks with their original actions and feedback. Older commitment and suggestion wording is shortened for display only.
 
