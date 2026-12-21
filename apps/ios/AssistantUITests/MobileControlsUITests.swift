@@ -530,6 +530,21 @@ final class MobileControlsUITests: XCTestCase {
         try capture(app, "invoice-expired-same-operation")
     }
 
+    // A fresh Chat starts at the highlights. Saved controls make their
+    // availability reads only when the owner opens the complete message.
+    private func openBriefing(_ surface: XCUIElement, app: XCUIApplication) throws {
+        try checkBudget()
+        let toggle = surface.buttons["assistant.briefing.expand"]
+        try require(toggle.waitForExistence(timeout: 6) && toggle.label == "Show full briefing",
+                    "Expected a collapsed daily briefing", app)
+        try revealTogether([toggle], surface: surface, app: app, fullyVisible: false)
+        toggle.tap()
+        let expanded = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "Back to highlights"), object: toggle)
+        try require(XCTWaiter.wait(for: [expanded], timeout: 6) == .completed,
+                    "The saved briefing did not expand", app)
+    }
+
     func testOrdinaryMorningCommitmentSnoozesAndClosesTheSameSavedRow() throws {
         continueAfterFailure = false
         executionTimeAllowance = 90
@@ -560,6 +575,8 @@ final class MobileControlsUITests: XCTestCase {
                         "Expected \(label) from the saved briefing fixture", app)
         }
 
+        try require(!snooze.exists && !markDone.exists, "Saved controls leaked into highlights", app)
+        try openBriefing(app, app: app)
         try require(target.exists && neighboringRow.exists && stale.waitForExistence(timeout: 6),
                     "The ordinary row, unrelated sibling and stale review should reopen together", app)
         try waitForLabel("active|1|0|none|none|read", on: receipt)
@@ -576,6 +593,7 @@ final class MobileControlsUITests: XCTestCase {
 
         reopen.tap()
         try waitForLabel("1", on: reopens)
+        try openBriefing(app, app: app)
         try waitForLabel("snoozed|2|1|\(savedSnooze)|read", on: receipt)
         try require(snoozed.waitForExistence(timeout: 6) && snoozed.label == visibleWake && markDone.exists,
                     "A fresh read should show the original wake and receipt", app)
@@ -589,6 +607,7 @@ final class MobileControlsUITests: XCTestCase {
 
         reopen.tap()
         try waitForLabel("2", on: reopens)
+        try openBriefing(app, app: app)
         try waitForLabel("done|3|2|\(savedDone)|read", on: receipt)
         try require(done.waitForExistence(timeout: 6) && target.exists && neighboringRow.exists &&
                     stale.waitForExistence(timeout: 6) && !snooze.exists && !markDone.exists,
@@ -647,6 +666,7 @@ final class MobileControlsUITests: XCTestCase {
         for (page, row) in sample.enumerated() {
             let surface = app.scrollViews["fixture.inventory.\(page)"]
             try require(available(surface), "Missing saved message \(page)", app)
+            if page == 10 { try openBriefing(surface, app: app) }
             try expectRead("inventory-\(page)")
             let title = surface.staticTexts[row.title]
             try require(available(title), "Missing saved title \(row.title)", app)
@@ -699,6 +719,7 @@ final class MobileControlsUITests: XCTestCase {
         // the envelope nor the prior page may supply a phantom action.
         let control = app.scrollViews["fixture.inventory.14"]
         try require(available(control), "Missing unavailable control", app)
+        try openBriefing(control, app: app)
         try expectRead("shipment unavailable")
         try require(control.staticTexts[sample[10].title].exists &&
                     !control.buttons["Done"].exists && !control.buttons["Snooze 30 min"].exists,
