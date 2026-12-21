@@ -102,6 +102,28 @@ export function weeklyRenewalMomentKey(
 
 export const weeklyRenewalRatingKind = 'weekly-renewal-reminder';
 export const weeklyReviewItemLimit = 7;
+export const calendarConflictDetailLimit = 4;
+
+// One compact witness on the existing weekly decision. Separate Pulse moments
+// for these rows would consume the daily interruption budget. Bind the section
+// even when all the conflicts lost their slots to higher-priority findings.
+export function weeklyConflictReceipt(
+  taskId: string,
+  produced: number,
+  indices: readonly number[],
+  items: readonly { title: string; detail: string }[],
+) {
+  const digest = (value: unknown) =>
+    createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const rows = items.map(({ title, detail }) => [title, detail]);
+  return {
+    produced,
+    section: digest([taskId, rows]),
+    keys: indices.map(
+      (index) => `weekly-calendar-conflict:${digest([taskId, index, rows[index]])}`,
+    ),
+  };
+}
 export const weeklyRenewalSectionLimit = 7;
 export const weeklyBirthdayShippingSectionLimit = 6;
 export const weeklyRenewalSectionTitle = 'Renewing in three days';
@@ -123,6 +145,7 @@ export function weeklyReviewPublicationWitness(
   candidates: {
     renewalCandidates?: { messageId: string; produced: number; catchUpSlots?: number };
     birthdayShippingCandidates?: { messageId: string; produced: number };
+    conflictCandidates?: { messageId: string; produced: number; indices: readonly number[] };
     onCallCandidates?: { messageId: string; produced: number; selected: number };
     schoolCandidates?: {
       messageId: string;
@@ -136,6 +159,7 @@ export function weeklyReviewPublicationWitness(
     renewalCandidates,
     birthdayShippingCandidates,
     onCallCandidates,
+    conflictCandidates,
     schoolCandidates,
     holidayShippingCandidates,
     vehicleCandidates,
@@ -149,6 +173,7 @@ export function weeklyReviewPublicationWitness(
       ...(renewalCandidates && { renewalCandidates }),
       ...(birthdayShippingCandidates && { birthdayShippingCandidates }),
       ...(onCallCandidates && { onCallCandidates }),
+      ...(conflictCandidates && { conflictCandidates }),
       ...(schoolCandidates && { schoolCandidates }),
       ...(holidayShippingCandidates && { holidayShippingCandidates }),
       ...(vehicleCandidates && { vehicleCandidates }),
@@ -374,11 +399,12 @@ export function savedWeeklyReviewEvidence(
       : undefined;
   // The on-call rows share logistics space with school and Calendar findings.
   // A due renewal can reserve one slot, even when seven findings were eligible.
+  const conflicts = lead ? undefined : witness?.conflictCandidates;
   const duty = lead ? undefined : witness?.onCallCandidates;
   const school = lead ? undefined : witness?.schoolCandidates;
   const vehicle = lead ? undefined : witness?.vehicleCandidates;
   const logistics =
-    duty || school || vehicle
+    duty || school || vehicle || conflicts
       ? card.sections.filter(
           (section: { title?: unknown } | null) => section?.title === 'Week-ahead logistics',
         )
@@ -444,6 +470,39 @@ export function savedWeeklyReviewEvidence(
           },
         )
       : [];
+  const indices: unknown = conflicts?.indices;
+  const conflictCandidates =
+    typeof conflicts?.messageId === 'string' &&
+    conflicts.messageId &&
+    Number.isSafeInteger(conflicts.produced) &&
+    conflicts.produced > 0 &&
+    conflicts.produced <= calendarConflictDetailLimit &&
+    card.presentation == null &&
+    sectionSize > 0 &&
+    sectionSize <= weeklyReviewItemLimit &&
+    logistics[0].items.every(
+      (row: LogisticsRow | null) =>
+        typeof row?.title === 'string' && row.title.trim() && typeof row.detail === 'string',
+    ) &&
+    Array.isArray(indices) &&
+    indices.length <= sectionSize &&
+    indices.length <= conflicts.produced &&
+    indices.every(
+      (index, i) =>
+        Number.isInteger(index) &&
+        index >= 0 &&
+        index < sectionSize &&
+        (i === 0 || index > indices[i - 1]),
+    ) &&
+    (indices.length === conflicts.produced ||
+      sectionSize === weeklyReviewItemLimit ||
+      (keys.length > 0 && sectionSize === weeklyReviewItemLimit - 1))
+      ? {
+          messageId: conflicts.messageId as string,
+          ...weeklyConflictReceipt(task.id, conflicts.produced, indices, logistics[0].items),
+          capacityHeld: conflicts.produced - indices.length,
+        }
+      : undefined;
   const onCallCandidates =
     typeof duty?.messageId === 'string' &&
     duty.messageId &&
@@ -471,6 +530,7 @@ export function savedWeeklyReviewEvidence(
     ...(renewalCandidates && { renewalCandidates }),
     ...(birthdayShippingCandidates && { birthdayShippingCandidates }),
     ...(onCallCandidates && { onCallCandidates }),
+    ...(conflictCandidates && { conflictCandidates }),
     ...(vehicleCandidates && { vehicleCandidates }),
     ...(holidayShippingCandidates && { holidayShippingCandidates }),
     ...(schoolCandidates.length > 0 && {
@@ -499,7 +559,10 @@ export function isWeeklyLogisticsKind(kind: string): kind is WeeklyLogisticsKind
   return Object.hasOwn(weeklyLogisticsSections, kind);
 }
 
-export function weeklyLogisticsKindForKey(key: string): WeeklyLogisticsKind | undefined {
+export function weeklyLogisticsKindForKey(
+  key: string,
+): WeeklyLogisticsKind | 'weekly-calendar-conflict' | undefined {
+  if (/^weekly-calendar-conflict:[a-f0-9]{64}$/u.test(key)) return 'weekly-calendar-conflict';
   const match = /^(weekly-(?:birthday-shipping|holiday-shipping|on-call)):[a-f0-9]{64}$/.exec(key);
   return match?.[1] && isWeeklyLogisticsKind(match[1]) ? match[1] : undefined;
 }

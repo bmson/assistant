@@ -1485,6 +1485,7 @@ it('shows verified grouped closure and weekly capacity holds in Activity', async
     weeklyBirthdayShippingCandidates: { produced: 7, capacityHeld: 1 },
     weeklyHolidayShippingCandidates: { produced: 1, capacityHeld: 0 },
     weeklyOnCallCandidates: { produced: 8, capacityHeld: 3 },
+    weeklyConflictCandidates: { produced: 4, capacityHeld: 2 },
     weeklyVehicleCandidates: { produced: 3, capacityHeld: 2 },
     weeklySchoolCandidates: {
       'school-day-change': { produced: 5, capacityHeld: 2 },
@@ -1526,6 +1527,10 @@ it('shows verified grouped closure and weekly capacity holds in Activity', async
   expect(html).toContain('Weekly holiday shipping');
   expect(html.replace(/<!-- -->/g, '')).toContain('1 eligible · 1 saved · 0 held');
   expect(html).toContain('Weekly on-call shifts');
+  expect(html).toContain('Weekly calendar conflicts');
+  expect(html.replaceAll('<!-- -->', '')).toContain(
+    '4 eligible · 2 saved · 2 held (shared weekly limit)',
+  );
   expect(html).toContain('Weekly vehicle maintenance');
   expect(html.replaceAll('<!-- -->', '')).toContain(
     '3 eligible · 1 saved · 2 held (shared weekly limit)',
@@ -1561,6 +1566,7 @@ const unavailablePublications = {
   weeklyBirthdayShippingCandidates: null,
   weeklyHolidayShippingCandidates: null,
   weeklyOnCallCandidates: null,
+  weeklyConflictCandidates: null,
   weeklyVehicleCandidates: null,
   weeklySchoolCandidates: null,
   calendarReconnectCandidates: null,
@@ -1597,6 +1603,29 @@ it.each([
   },
 );
 
+it.each([
+  { counts: null, expected: 'No verified weekly calendar conflict counts in the last 24 hours.' },
+  {
+    counts: { produced: 2, capacityHeld: 2 },
+    expected: '2 eligible · 0 saved · 2 held (shared weekly limit)',
+  },
+])(
+  'distinguishes weekly calendar conflict evidence in Activity ($expected)',
+  async ({ counts, expected }) => {
+    state.path = '/tasks';
+    state.firestore = true;
+    const { getActivityProactivePublications } = await import('@/lib/task-activity');
+    vi.mocked(getActivityProactivePublications).mockResolvedValueOnce({
+      ...unavailablePublications,
+      weeklyConflictCandidates: counts,
+    });
+    const html = (await renderActivityPage()).replaceAll('<!-- -->', '');
+    const section = html.split('id="weekly-conflict-candidates"')[1]?.split('</section>')[0];
+    expect(section).toContain(expected);
+    expect(section).not.toContain(counts ? 'No verified' : '0 saved');
+  },
+);
+
 it('keeps unavailable Pulse delivery data separate from zero in Activity', async () => {
   state.path = '/tasks';
   state.empty = true;
@@ -1610,6 +1639,7 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
   expect(html).not.toContain('Weekday T−3 renewal candidates');
   expect(html).not.toContain('Weekly holiday shipping');
   expect(html).not.toContain('Weekly on-call shifts');
+  expect(html).not.toContain('Weekly calendar conflicts');
   expect(html).not.toContain('Weekly vehicle maintenance');
   expect(html).not.toContain('Weekly Review school candidates');
   expect(html).not.toContain('calendar-reconnect-candidates');

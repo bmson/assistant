@@ -355,6 +355,7 @@ async function fixtureFor(time: { now: Date }, store?: Store, sql?: Sql) {
   const rotaWindows: Array<{ min: string | null; max: string | null }> = [];
   const source = {
     overflow: false,
+    conflictPairs: 0,
     cancelled: false,
     cancelOnRecheck: false,
     correctOnRecheck: false,
@@ -445,6 +446,23 @@ async function fixtureFor(time: { now: Date }, store?: Store, sql?: Sql) {
     }
     if (url.pathname.endsWith(`/calendars/${encodeURIComponent(familyId)}/events`)) {
       familyReads++;
+      if (source.conflictPairs) {
+        // Each pair overlaps for 15 minutes. Adjacent pairs never overlap.
+        const items = Array.from({ length: source.conflictPairs }, (_, index) =>
+          ['Lesson', 'Meeting'].map((title, offset) => {
+            const at = Date.parse('2026-11-23T17:00:00Z') + (index * 60 + offset * 15) * 60_000;
+            return {
+              id: `booking${index}${offset}`,
+              summary: `${title} ${index}`,
+              status: 'confirmed',
+              attendees: [{ email: ownerEmail, responseStatus: 'accepted' }],
+              start: { dateTime: new Date(at).toISOString() },
+              end: { dateTime: new Date(at + 30 * 60_000).toISOString() },
+            };
+          }),
+        ).flat();
+        return { items };
+      }
       const requested = url.searchParams.get('timeMin') ?? '';
       const date = requested < '2026-11-30' ? '2026-11-29' : '2026-12-03';
       return {
@@ -912,6 +930,105 @@ for (const driver of ['postgres', 'firestore'] as const) {
           expect(f.pushCalls()).toBe(0);
         });
       }, 60000);
+
+      it.each([
+        { produced: 3, selected: 3, shifts: 1, care: 2 },
+        { produced: 4, selected: 2, shifts: 0, care: 5 },
+        { produced: 3, selected: 0, shifts: 0, care: 7 },
+      ])(
+        'counts weekly calendar conflicts sharing Sunday logistics slots ($selected of $produced selected)',
+        async ({ produced, selected, shifts, care }) => {
+          vi.stubEnv('OWNER_EMAIL', ownerEmail);
+          await withFixture(driver, '2026-11-21T20:00:00Z', async (f) => {
+            const store = f.store;
+            if (!store) throw new Error('Missing test store');
+            f.source.conflictPairs = produced;
+            if (care > 2) {
+              // Each planned closure adds three gaps. One leaves two slots for
+              // conflicts, while two fill all seven slots with care needs.
+              const days = care === 7 ? ['2026-11-26', '2026-11-29'] : ['2026-11-26'];
+              await f.save(
+                firstWeek,
+                days.map((date) => ({
+                  ...confirmed(date, { camp: true }),
+                  ownerCare: { start: '10:00', end: '11:00' },
+                })),
+              );
+            }
+            await f.prepareSchedules();
+            const task = await f.admit(firstSunday);
+            expect(await f.execute(task.id)).toMatchObject({ outcome: 'done' });
+            const { messages, cursor } = await f.readback(task.id);
+            expect(messages).toHaveLength(1);
+            const [saved] = messages;
+            if (!saved) throw new Error('Missing weekly review');
+            const text = saved.text ?? '';
+            expect(text.match(/ overlaps /g) ?? []).toHaveLength(selected);
+            expect(text.match(/Secondary on-call duty/g) ?? []).toHaveLength(shifts);
+            expect(text.match(/School closed|Care coverage needed/g) ?? []).toHaveLength(care);
+            const asOf = new Date(+f.clock() + 1);
+            const report = (id = f.ownerId) =>
+              firestoreBriefingPublicationEvidence(store, true)(id, asOf);
+            const counts = { produced, capacityHeld: produced - selected };
+            const evidence = await report();
+            expect(evidence).toMatchObject({
+              weeklyConflictCandidates: counts,
+              weeklyOnCallCandidates: { produced: 1, capacityHeld: 1 - shifts },
+            });
+            expect(await report(randomUUID())).toMatchObject({ weeklyConflictCandidates: null });
+            // Weekly conflict evidence must not spend the standalone Pulse daily cap.
+            const moments = await store
+              .collection('proactiveMoments')
+              .where('agentId', '==', f.ownerId)
+              .get();
+            expect(moments.docs.some((d) => d.get('kind') === 'weekly-calendar-conflict')).toBe(
+              false,
+            );
+            const keys = evidence.publications.flatMap(({ cardKeys }) =>
+              cardKeys.filter((key) => key.startsWith('weekly-calendar-conflict:')),
+            );
+            expect(keys).toHaveLength(selected);
+            expect(new Set(keys).size).toBe(selected);
+            expect(cursor).toMatchObject({
+              messageId: saved.id,
+              conflictCounts: { produced, keys },
+            });
+            const activity = await savedPulseDeliveriesView(
+              firestoreSavedPulseDeliveryClaims(store),
+              f.ownerId,
+              asOf,
+              savedScheduledPublicationClaims(evidence.publications),
+            );
+            const label = 'Weekly calendar conflicts';
+            if (selected) {
+              expect(activity.byKind).toContainEqual({ label, delivered: selected, recordOnly: 0 });
+            } else {
+              expect(activity.byKind).not.toContainEqual(expect.objectContaining({ label }));
+            }
+            await f.execute(task.id);
+            expect(await f.readback(task.id)).toMatchObject({ messages, cursor });
+            expect(await report()).toMatchObject({ weeklyConflictCandidates: counts });
+
+            // A different row key or a missing decision cannot establish a capacity hold.
+            const decision = store.doc('maintenanceCursors', `weekly-review-v1:${f.ownerId}`);
+            const wrong = `weekly-calendar-conflict:${'0'.repeat(64)}`;
+            await decision.update({
+              cursor: JSON.stringify({
+                ...cursor,
+                conflictCounts: selected
+                  ? {
+                      ...JSON.parse((await decision.get()).get('cursor')).conflictCounts,
+                      keys: [wrong, ...keys.slice(1)],
+                    }
+                  : undefined,
+              }),
+            });
+            expect(await report()).toMatchObject({ weeklyConflictCandidates: null });
+            expect(f.pushCalls()).toBe(0);
+          });
+        },
+        60000,
+      );
 
       it('counts unique on-call shifts held by the weekly limit once and requires the saved receipts', async () => {
         await withFixture(driver, '2026-11-21T20:00:00Z', async (f) => {

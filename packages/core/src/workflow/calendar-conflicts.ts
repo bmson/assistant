@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
-import type { CalendarOccurrenceIdentity } from '@assistant/persistence';
+import {
+  type CalendarOccurrenceIdentity,
+  calendarConflictDetailLimit as MAX_CONFLICTS,
+} from '@assistant/persistence';
 import type { BriefingCalendarEvent } from './briefing.js';
 import {
   type CalendarRelationship,
@@ -11,8 +14,6 @@ import {
   verifiedOwnerParticipation,
 } from './calendar-relationship.js';
 import { hasVerifiedEventStart } from './outdoor-event-weather.js';
-
-const MAX_CONFLICTS = 4;
 
 export interface CalendarConflict {
   a: BriefingCalendarEvent[];

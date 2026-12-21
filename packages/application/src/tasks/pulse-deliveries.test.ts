@@ -333,6 +333,7 @@ it('separates record-only claims and deduplicates occurrences backed by Chat', a
     upcoming,
     upcoming,
     { momentKey: 'watchdog', kind: 'watchdog-outage', hasSavedNotice: false },
+    { momentKey: 'weekly-overlap', kind: 'weekly-calendar-conflict', hasSavedNotice: true },
     { momentKey: 'legacy', kind: 'unknown-kind', hasSavedNotice: false },
     { momentKey: 'still-saved', kind: 'unknown-kind', hasSavedNotice: true },
     { momentKey: 'trip', kind: 'trip-pack', hasSavedNotice: true },
@@ -341,7 +342,7 @@ it('separates record-only claims and deduplicates occurrences backed by Chat', a
     { momentKey: 'invitation', kind: 'rsvp-pending', hasSavedNotice: true },
   ];
   expect(await savedPulseDeliveriesView(async () => rows, 'owner', now)).toEqual({
-    delivered: 5,
+    delivered: 6,
     recordOnly: 3,
     byKind: [
       { label: 'School form deadlines', delivered: 0, recordOnly: 1 },
@@ -350,6 +351,7 @@ it('separates record-only claims and deduplicates occurrences backed by Chat', a
       { label: 'Thanksgiving plans', delivered: 1, recordOnly: 0 },
       { label: 'Trip plans', delivered: 1, recordOnly: 0 },
       { label: 'Watchdog outage', delivered: 0, recordOnly: 1 },
+      { label: 'Weekly calendar conflicts', delivered: 1, recordOnly: 0 },
       { label: 'Other proactive kinds', delivered: 1, recordOnly: 1 },
     ],
   });

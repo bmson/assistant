@@ -392,7 +392,7 @@ describe('E3 scheduled weekly review', () => {
           if (store) {
             const read = async () => {
               const asOf = new Date(+now + 1);
-              const { publications, weeklyBirthdayShippingCandidates } =
+              const { publications, weeklyBirthdayShippingCandidates, weeklyConflictCandidates } =
                 await firestoreBriefingPublicationEvidence(store, true)(agentId, asOf);
               const claims = await firestoreSavedPulseDeliveryClaims(store)(agentId, asOf);
               return {
@@ -405,6 +405,7 @@ describe('E3 scheduled weekly review', () => {
                 ).byKind,
                 costs: proactivePublishingCostsView(claims, publications),
                 weeklyBirthdayShippingCandidates,
+                weeklyConflictCandidates,
               };
             };
             const verified = await read();
@@ -444,6 +445,101 @@ describe('E3 scheduled weekly review', () => {
             const original = (await canonical.get()).data();
             const originalParts = original?.parts;
             if (!Array.isArray(originalParts)) throw new Error('Missing saved publication parts');
+            const label = 'Weekly calendar conflicts';
+            expect(verified.weeklyConflictCandidates).toEqual({ produced: 1, capacityHeld: 0 });
+            expect(verified.deliveries).toContainEqual({ label, delivered: 1, recordOnly: 0 });
+            expect(verified.costs.byKind).toContainEqual({
+              label,
+              saved: 1,
+              shared: 1,
+              unknown: 0,
+            });
+            expect(verified.costs.sharedWithoutDispatch).toContainEqual({
+              label,
+              covered: 1,
+              saved: 1,
+            });
+            const conflicts = (
+              await store.collection('proactiveMoments').where('agentId', '==', agentId).get()
+            ).docs.filter((row) => row.get('kind') === 'weekly-calendar-conflict');
+            // Reporting must not reduce the owner's available Pulse alerts.
+            expect(conflicts).toHaveLength(0);
+            const decisionRef = store.doc('maintenanceCursors', `weekly-review-v1:${agentId}`);
+            const decision = (await decisionRef.get()).get('cursor');
+            const parsed = JSON.parse(decision);
+            expect(parsed.conflictCounts).toEqual({
+              produced: 1,
+              section: expect.stringMatching(/^[a-f0-9]{64}$/),
+              keys: [expect.stringMatching(/^weekly-calendar-conflict:[a-f0-9]{64}$/)],
+            });
+            try {
+              await decisionRef.update({
+                cursor: JSON.stringify({
+                  ...parsed,
+                  conflictCounts: { ...parsed.conflictCounts, produced: 2 },
+                }),
+              });
+              expect((await read()).weeklyConflictCandidates).toBeNull();
+              await decisionRef.update({
+                cursor: JSON.stringify({ ...parsed, messageId: randomUUID() }),
+              });
+              const wrong = await read();
+              expect(wrong.weeklyConflictCandidates).toBeNull();
+              expect(wrong.deliveries.map((row) => row.label)).not.toContain(label);
+              expect(wrong.costs.sharedWithoutDispatch.map((row) => row.label)).not.toContain(
+                label,
+              );
+              await decisionRef.update({ cursor: decision });
+              for (const override of [
+                undefined,
+                { messageId: initialMessage.id, produced: 1, indices: [1] },
+                { messageId: initialMessage.id, produced: 1, indices: [0, 0] },
+                { messageId: initialMessage.id, produced: 2, indices: [0] },
+                { messageId: randomUUID(), produced: 1, indices: [0] },
+              ]) {
+                await canonical.update({
+                  parts: originalParts.map((part) => {
+                    if (part.type !== 'data-weekly-review-publication') return part;
+                    const data = { ...part.data };
+                    if (override) data.conflictCandidates = override;
+                    else delete data.conflictCandidates;
+                    return { ...part, data };
+                  }),
+                });
+                const invalid = await read();
+                expect(invalid.weeklyConflictCandidates).toBeNull();
+                expect(invalid.weeklyBirthdayShippingCandidates).toEqual(
+                  verified.weeklyBirthdayShippingCandidates,
+                );
+              }
+              await canonical.update({
+                parts: originalParts.map((part) =>
+                  part.type !== 'data-card'
+                    ? part
+                    : {
+                        ...part,
+                        data: {
+                          ...part.data,
+                          sections: part.data.sections.map((section: { title: string }) =>
+                            section.title === 'Week-ahead logistics'
+                              ? {
+                                  ...section,
+                                  items: [{ title: 'Different overlap', detail: 'Changed' }],
+                                }
+                              : section,
+                          ),
+                        },
+                      },
+                ),
+              });
+              const edited = await read();
+              expect(edited.weeklyConflictCandidates).toBeNull();
+              expect(edited.deliveries.map((row) => row.label)).not.toContain(label);
+            } finally {
+              await canonical.update({ parts: originalParts });
+              await decisionRef.update({ cursor: decision });
+            }
+            expect(await read()).toEqual(verified);
             const shippingKeys = weeklyLogisticsRows(originalParts, first.id).filter(
               ({ kind }) => kind === 'weekly-birthday-shipping',
             );
@@ -562,6 +658,7 @@ describe('E3 scheduled weekly review', () => {
             await copy.create({ ...original, id: copyId });
             const ambiguous = await read();
             expect(ambiguous.weeklyBirthdayShippingCandidates).toBeNull();
+            expect(ambiguous.weeklyConflictCandidates).toBeNull();
             expect(ambiguous.deliveries).toEqual(verified.deliveries);
             expect(ambiguous.costs.byKind).toContainEqual({
               label: 'Birthday shipping leads',
@@ -628,6 +725,7 @@ describe('E3 scheduled weekly review', () => {
                 recordOnly: 6,
               });
               await canonical.update({ parts: originalParts, hiddenAt: now });
+              expect((await read()).weeklyConflictCandidates).toBeNull();
               expect(
                 (await read()).costs.sharedWithoutDispatch.map((row) => row.label),
               ).not.toContain('Birthday shipping leads');
