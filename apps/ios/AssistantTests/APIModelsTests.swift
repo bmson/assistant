@@ -3053,6 +3053,33 @@ final class APIModelsTests: XCTestCase {
         XCTAssertNil(BriefingHighlights(cards: [.briefing(card), .briefing(card)]))
     }
 
+    func testWeeklyHighlightsCompactOnlyRepeatedDatesAndKeepEarlyDismissalsVisible() throws {
+        let conflict = "Tue, Dec 22, 4:00 PM – Tue, Dec 22, 4:30 PM. Review both commitments."
+        let gap = "Wed, Dec 23, 11:30 AM – Wed, Dec 23, 2:00 PM. Confirm who can cover this time."
+        let dismissal = "Early dismissal all week, pickups at 1:00 PM PST"
+        let rows: [JSONValue] = [
+            .object(["title": .string("Routine update")]),
+            .object(["title": .string("Piano overlaps swim class"), "detail": .string(conflict)]),
+            .object(["title": .string("Care coverage needed"), "detail": .string(gap)]),
+            .object(["title": .string(dismissal), "detail": .string("Student")])
+        ]
+        let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
+            "id": .string("weekly-review-v1:00000000-0000-4000-8000-000000000001:2026-12-21"),
+            "review": .string("weekly"), "date": .string("2026-12-21 to 2026-12-27"),
+            "sections": .array([.object(["type": .string("attention"), "title": .string("Week-ahead logistics"),
+                                         "items": .array(rows)])])
+        ]))
+        let result = try XCTUnwrap(BriefingHighlights(cards: [.briefing(card)]))
+        XCTAssertEqual(result.rows.map(\.title), ["Care coverage needed", dismissal, "Piano overlaps swim class"])
+        XCTAssertEqual(result.rows.map(\.context), ["Wed, Dec 23 · 11:30 AM–2:00 PM", "Student", "Tue, Dec 22 · 4:00 PM–4:30 PM"])
+        let overnight = "Tue, Dec 22, 11:30 PM – Wed, Dec 23, 1:00 AM."
+        XCTAssertEqual(BriefingHighlights.weeklyContext(overnight + " Review both commitments."), overnight)
+        XCTAssertEqual(BriefingHighlights.weeklyContext(conflict + " Check the venue."), conflict + " Check the venue.")
+        guard case let .list(_, _, items, _, _, _, _, _) = card.sections.first else { return XCTFail("Missing full week") }
+        XCTAssertEqual(items[1].detail, conflict)
+        XCTAssertEqual(items[2].detail, gap)
+    }
+
     func testBriefingHighlightsKeepCoverageAndCountAdditionalImportantItems() throws {
         let names = ["Trip", "Studio", "Practice", "Early pickup", "Field day"]
         let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: [

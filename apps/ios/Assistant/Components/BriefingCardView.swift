@@ -201,6 +201,16 @@ struct BriefingHighlights {
         return formatter.string(from: first, to: last)
     }
 
+    // The scheduler uses the owner's civil date at both ends. Keep both
+    // for overnight intervals and leave unrelated text alone.
+    static func weeklyContext(_ detail: String) -> String {
+        let interval = detail.replacingOccurrences(
+            of: #"^([A-Z][a-z]{2}, [A-Z][a-z]{2} [0-9]{1,2}), ([0-9]{1,2}:[0-9]{2} [AP]M) – \1, ([0-9]{1,2}:[0-9]{2} [AP]M)\. (?:Review both commitments|Confirm who can cover this time)\.$"#,
+            with: "$1 · $2–$3", options: .regularExpression)
+        return interval.replacingOccurrences(of: #" (Review both commitments|Confirm who can cover this time)\.$"#,
+                                             with: "", options: .regularExpression)
+    }
+
     init?(cards: [MessageResponseCard], ownerTimeZoneID: String? = nil, dismissed: Set<String> = []) {
         guard case let .briefing(card)? = cards.first, card.presentation == nil,
               card.isWeeklyReview || card.id.hasPrefix("briefing-") else { return nil }
@@ -296,9 +306,9 @@ struct BriefingHighlights {
                         if title == "Week-ahead logistics" {
                             let overlap = text.contains(" overlaps ")
                             let care = careCheck || text.hasSuffix("Care coverage needed") || text.hasSuffix("Early pickup")
+                                || text.hasPrefix("Early dismissal all week, pickups at ")
                                 || detail.contains("Care coverage needed ")
-                            let context = detail.replacingOccurrences(of: #" (Review both commitments|Confirm who can cover this time)\.$"#,
-                                                                      with: "", options: .regularExpression)
+                            let context = Self.weeklyContext(detail)
                             add(care ? 1 : overlap ? 2 : 3, overlap ? "calendar.badge.exclamationmark" : "calendar",
                                 care ? "School" : overlap ? "Schedule conflict" : "", text, context)
                         } else {

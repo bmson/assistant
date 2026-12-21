@@ -261,11 +261,61 @@ it('keeps Sunday coverage limits and flags additional actions without listing ev
   expect(preview()).toContain('Weekly review');
   expect(preview()).toContain(card.lead);
   expect(preview()).toContain('2 more items need attention');
-  expect(rows()).toMatch(/Class overlaps practice.*Care coverage needed.*Annual pass/);
+  expect(rows()).toMatch(/Early pickup.*Class overlaps practice.*Care coverage needed/);
+  expect(rows()).not.toContain('Annual pass');
   await click('Show full briefing');
   expect(rows()).toMatch(
     /Early pickup.*School closed.*Class overlaps practice.*Care coverage needed.*Annual pass/,
   );
+});
+
+it('shortens repeated dates only in Sunday highlights and prioritizes early dismissal', async () => {
+  const conflict = 'Tue, Dec 22, 4:00 PM – Tue, Dec 22, 4:30 PM. Review both commitments.';
+  const gap = 'Wed, Dec 23, 11:30 AM – Wed, Dec 23, 2:00 PM. Confirm who can cover this time.';
+  const pickup = 'Early dismissal all week, pickups at 1:00 PM PST';
+  const card = {
+    ...daily,
+    review: 'weekly',
+    sections: [
+      {
+        type: 'attention',
+        title: 'Week-ahead logistics',
+        items: [
+          { title: 'Routine update' },
+          { title: 'Piano overlaps swim class', detail: conflict },
+          { title: 'Care coverage needed', detail: gap },
+          { title: pickup, detail: 'Student' },
+        ],
+      },
+    ],
+  };
+  await act(async () => root.render(<ResponseCards cards={[card]} timeZone="Pacific/Honolulu" />));
+  expect(rows()).toContain('Tue, Dec 22 · 4:00 PM–4:30 PM');
+  expect(rows()).toContain('Wed, Dec 23 · 11:30 AM–2:00 PM');
+  expect(rows()).toContain(pickup);
+  expect(rows()).not.toContain('Routine update');
+  await click('Show full briefing');
+  expect(rows()).toContain(conflict);
+  expect(rows()).toContain(gap);
+  const overnight = 'Tue, Dec 22, 11:30 PM – Wed, Dec 23, 1:00 AM. Review both commitments.';
+  const changed = {
+    ...card,
+    sections: [
+      {
+        type: 'attention',
+        title: 'Week-ahead logistics',
+        items: [
+          { title: 'Shift overlaps practice', detail: overnight },
+          { title: 'Piano overlaps swim class', detail: conflict + ' Check the venue.' },
+        ],
+      },
+    ],
+  };
+  await act(async () =>
+    root.render(<ResponseCards key="other" cards={[changed]} timeZone="UTC" />),
+  );
+  expect(rows()).toContain(overnight);
+  expect(rows()).toContain(conflict + ' Check the venue.');
 });
 
 it('refreshes saved wording without shifting a wall time, dropping uncertainty, or repeating metadata', async () => {
