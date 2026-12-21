@@ -348,13 +348,9 @@ struct MessageBubble: View {
                 }
             }
 
-            if message.role == .assistant, !message.suggestionParts.isEmpty {
-                SuggestionCard(
-                    parts: message.suggestionParts,
-                    ownerTimeZone: (model?.bootstrap?.conversation.agentTimezone).flatMap(TimeZone.init(identifier:)),
-                    decide: decideSuggestion,
-                    openActivity: openActivity
-                )
+            let quietMail = message.hasOptionalMailReview
+            if message.role == .assistant, !message.suggestionParts.isEmpty, !quietMail {
+                suggestionCard
             }
 
             if message.role == .assistant, !responseCards.isEmpty, !message.hasSupportingResultCards {
@@ -376,12 +372,28 @@ struct MessageBubble: View {
                 )
             }
 
+            if quietMail {
+                CardDisclosure(collapsedLabel: "Email options", expandedLabel: "Hide email options", standalone: true) {
+                    suggestionCard
+                }
+                .id(message.suggestionParts.first?.suggestionId)
+            }
+
             if message.role == .assistant, message.isOffCourse, !isStreaming {
                 offCourseCard
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
+    }
+
+    private var suggestionCard: some View {
+        SuggestionCard(
+            parts: message.suggestionParts,
+            ownerTimeZone: (model?.bootstrap?.conversation.agentTimezone).flatMap(TimeZone.init(identifier:)),
+            decide: decideSuggestion,
+            openActivity: openActivity
+        )
     }
 
     private var securityReviewCardIds: Set<String> {
@@ -1248,6 +1260,27 @@ extension MessagePart {
 }
 
 extension ChatMessage {
+    // Older mail rows pair one optional task proposal with a separate saved
+    // alert. Collapse only the proposal. The alert and its own decision state
+    // stay visible, including when the thread was handled elsewhere.
+    var hasOptionalMailReview: Bool {
+        guard role == .assistant, isDurableLogRow, suggestionParts.count == 1,
+              let suggestion = suggestionParts.first, suggestion.suggestionStatus == .pending,
+              suggestion.contextCard == nil, ["Review email", "Draft reply"].contains(suggestion.suggestionActionLabel)
+        else { return false }
+        let cards = parts.filter { $0.type == "data-card" }
+        guard cards.count == 1, let data = cards.first?.data?.objectValue,
+              let source = data["pulseMailSource"]?.string, !source.isEmpty,
+              data["id"]?.string == "mail-action:" + source,
+              data["kind"]?.string == "proactive-alert", data["category"]?.string == "email",
+              data["securityReview"] == nil, data["dueAt"] == nil, data["startsAt"] == nil,
+              data["urgencyLabel"]?.string == "Review email",
+              data["summary"]?.string == Self.unconfirmedMailSummary else { return false }
+        return true
+    }
+
+    static let unconfirmedMailSummary = "The current source has not been reviewed as an outstanding obligation. Check the latest message before acting."
+
     /// A supported sibling must not hide an unsupported part of the reply.
     var standaloneResponseCards: [MessageResponseCard] {
         responseCards(formRendererAvailable: false)
@@ -4656,8 +4689,12 @@ struct RichResponseCards: View {
         details: [MessageResponseCard.Detail]
     ) -> some View {
         let ownerZone = (model?.bootstrap?.conversation.agentTimezone).flatMap(TimeZone.init(identifier:))
-        let alert = ProactiveAlertContent(category: category, urgency: urgency, title: title, summary: summary,
-            startsAt: startsAt, dueAt: dueAt, timeZone: timeZone ?? ownerZone, details: details)
+        let routineMail = category == "email" && id.hasPrefix("mail-action:") && urgency == "Review email"
+            && summary == ChatMessage.unconfirmedMailSummary && dueAt.isEmpty && startsAt.isEmpty
+            && !securityReviewCardIds.contains(id)
+        let alert = ProactiveAlertContent(category: category, urgency: routineMail ? "Email" : urgency, title: title,
+            summary: routineMail ? "Follow-up unconfirmed." : summary, startsAt: startsAt, dueAt: dueAt,
+            timeZone: timeZone ?? ownerZone, details: details)
         return VStack(alignment: .leading, spacing: 10) {
             if let deliveryNotice, id.hasPrefix("delivery-today:gmail:") {
                 DeliveryNoticeCard(title: title, load: { try await deliveryNotice.load(id, $0) }) {
