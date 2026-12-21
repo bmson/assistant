@@ -24,7 +24,7 @@ enum DailyBriefingLayout {
         let count: Int?
     }
 
-    /// Only recognize sentences written by the legacy briefing producer.
+    /// Only recognize sentences written by the current or legacy briefing producer.
     /// Preserve the complete subject and sender, and never infer an offset.
     struct Proposal: Equatable {
         let question: String
@@ -33,6 +33,28 @@ enum DailyBriefingLayout {
         let source: String
 
         init?(_ text: String) {
+            let add = "Add or update “"
+            let onCalendar = " on your calendar?"
+            let before = ". Set a reminder two days before?"
+            let eventRequest = text.hasPrefix(add) && text.hasSuffix(onCalendar)
+            if eventRequest || (text.hasPrefix("“") && text.hasSuffix(before)) {
+                let body = text.dropFirst(eventRequest ? add.count : 1).dropLast(eventRequest ? onCalendar.count : before.count)
+                let quoted = body.components(separatedBy: "”")
+                guard quoted.count == 2, !body.contains("“"), !body.contains(where: \.isNewline),
+                      !quoted[0].trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+                // en-US Intl varies by runtime. Keep either separator and the literal zone.
+                let parts = quoted[1].components(separatedBy: eventRequest ? " for " : " is due ")
+                guard parts.count == 2,
+                      parts[0].isEmpty || (!eventRequest && parts[0].hasPrefix(" from ")
+                          && !parts[0].dropFirst(6).trimmingCharacters(in: .whitespaces).isEmpty),
+                      parts[1].range(of: #"^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{1,2}, [0-9]{4}(( at |, )[0-9]{1,2}:[0-9]{2}\s[AP]M [A-Za-z0-9:+-]+)?$"#,
+                                     options: .regularExpression) != nil else { return nil }
+                question = eventRequest ? "Add or update this event?" : "Set a reminder two days before?"
+                subject = quoted[0]
+                when = eventRequest ? parts[1] : "Due " + parts[1]
+                source = parts[0].isEmpty ? "" : "From " + parts[0].dropFirst(6)
+                return
+            }
             let calendar = " — add or update your calendar?"
             let reminder = " — want a reminder beforehand?"
             let event = text.hasSuffix(calendar)
@@ -120,6 +142,7 @@ struct BriefingHighlights {
     typealias Card = MessageResponseCard.BriefingCard
     struct Highlight {
         let priority: Int
+        let deadlineOrder: Int
         let icon: String
         let label: String
         let title: String
@@ -149,27 +172,49 @@ struct BriefingHighlights {
         return formatter.string(from: first, to: last)
     }
 
-    init?(cards: [MessageResponseCard], ownerTimeZoneID: String? = nil) {
+    init?(cards: [MessageResponseCard], ownerTimeZoneID: String? = nil, dismissed: Set<String> = []) {
         guard case let .briefing(card)? = cards.first, card.presentation == nil,
               card.isWeeklyReview || card.id.hasPrefix("briefing-") else { return nil }
         var options: [Highlight] = []
         var warnings: [String] = []
         var conditions = ""
-        func add(_ priority: Int, _ icon: String, _ label: String, _ title: String, _ context: String = "") {
+        var hidDismissed = false
+        var uncertainCare = false
+        func isDismissed(_ id: String?) -> Bool {
+            guard let id, dismissed.contains(id) else { return false }
+            hidDismissed = true
+            return true
+        }
+        func ratingID(_ item: Card.ListItem, kind: String) -> String? {
+            if kind == "news" { return card.newsDigestRatingID }
+            if let id = item.weeklyReviewRatingID { return id }
+            if let id = item.weeklyRenewalRatingID, card.weeklyRenewalRatingIDs.contains(id) { return id }
+            if let id = item.morningSourceRatingID, card.morningSourceRatingIDs.contains(id) { return id }
+            if let id = item.commitmentActionID, card.ordinaryCommitmentRatingIDs.contains(id) { return id }
+            return nil
+        }
+        func needsCareConfirmation(_ title: String, _ detail: String) -> Bool {
+            title.hasSuffix("Care coverage needs confirmation") || detail.contains("Care coverage needs confirmation ")
+                || detail.contains("Care coverage is unverified.") || detail.contains("Care after pickup is unverified.")
+        }
+        func add(_ priority: Int, _ icon: String, _ label: String, _ title: String, _ context: String = "",
+                 deadlineOrder: Int = 0) {
             guard !title.isEmpty else { return }
-            options.append(.init(priority: priority, icon: icon, label: label, title: title,
+            options.append(.init(priority: priority, deadlineOrder: deadlineOrder, icon: icon, label: label, title: title,
                                  context: context == title || context == label ? "" : context))
         }
         for sibling in cards.dropFirst() {
             if card.isWeeklyReview, case let .status(id, title, detail, _, _, _, _) = sibling,
                id.hasPrefix("vehicle-service:") {
-                add(5, "car", "Maintenance", title, detail)
+                if !isDismissed(id) { add(5, "car", "Maintenance", title, detail) }
                 continue
             }
-            guard case let .proactiveAlert(_, category, urgency, title, summary, _, _, _, _) = sibling else {
+            guard case let .proactiveAlert(id, category, urgency, title, summary, _, _, _, _) = sibling else {
                 // Keep unfamiliar combinations on the normal, fully visible path.
                 return nil
             }
+            if category == "school", needsCareConfirmation(title, summary) { uncertainCare = true }
+            if isDismissed(id) { continue }
             let critical = category == "security" || urgency == "Check coverage"
             let rank = critical ? 0 : urgency == "Upcoming" ? 5 : 2
             let icon = critical ? "exclamationmark.triangle" : category == "commitment" ? "checkmark.circle" : "bell"
@@ -198,22 +243,31 @@ struct BriefingHighlights {
                     let detail = DailyBriefingLayout.detail(item.detail)
                     if title == "Calendar coverage" {
                         warnings.append(item.title)
-                    } else if title.hasPrefix("Security") || title.contains("overlap") || title.contains("conflict") {
+                        continue
+                    }
+                    let careCheck = ["Week-ahead logistics", "School care", "School pickup"].contains(title)
+                        && needsCareConfirmation(text, detail)
+                    if careCheck { uncertainCare = true }
+                    if !dismissed.isEmpty, isDismissed(ratingID(item, kind: kind)) { continue }
+                    if title.hasPrefix("Security") || title.contains("overlap") || title.contains("conflict") {
                         add(0, "exclamationmark.triangle", title, text, detail)
                     } else if item.meta == "Suggestion" {
                         add(10, "lightbulb", proposal?.question ?? "Suggestion", text, proposal?.when ?? detail)
                     } else if title == "Commitments to follow through" {
                         let old = DailyBriefingLayout.isStale(item)
-                        let overdue = item.meta == "Past recorded due date"
-                        let today = detail.localizedCaseInsensitiveContains("today")
-                        add(old ? 9 : overdue || today ? 2 : 5, "checkmark.circle",
-                            overdue ? "Past due date" : "Commitment", text, detail)
+                        let overdue = item.meta == "Past recorded due date" || detail.hasPrefix("Was due ")
+                        let today = detail.hasPrefix("Due today") || detail.hasPrefix("Was due today")
+                        let tomorrow = detail.hasPrefix("Due tomorrow")
+                        add(old ? 9 : overdue || today || tomorrow ? 2 : 5, "checkmark.circle",
+                            overdue ? "Past due date" : "Commitment", text, detail,
+                            deadlineOrder: today ? 0 : tomorrow ? 1 : overdue ? 2 : 0)
                     } else if title == "Needs you" || item.invitationRsvpSignalId != nil {
                         add(1, "hand.raised", item.invitationRsvpSignalId != nil ? "RSVP" : "Needs you", text, detail)
                     } else if card.isWeeklyReview {
                         if title == "Week-ahead logistics" {
                             let overlap = text.contains(" overlaps ")
-                            let care = text.hasSuffix("Care coverage needed") || text.hasSuffix("Early pickup")
+                            let care = careCheck || text.hasSuffix("Care coverage needed") || text.hasSuffix("Early pickup")
+                                || detail.contains("Care coverage needed ")
                             let context = detail.replacingOccurrences(of: #" (Review both commitments|Confirm who can cover this time)\.$"#,
                                                                       with: "", options: .regularExpression)
                             add(care ? 1 : overlap ? 2 : 3, overlap ? "calendar.badge.exclamationmark" : "calendar",
@@ -230,19 +284,25 @@ struct BriefingHighlights {
                 }
             }
         }
+        // The uncertainty applies to the whole briefing even if the source row
+        // is dismissed or falls outside the three selected highlights.
+        let warning = "Some care coverage could not be verified."
+        if uncertainCare, !warnings.contains(where: { $0.contains(warning) }) { warnings.append(warning) }
         // The lead is often a census or repeats a ranked card. Keep concrete
         // time-sensitive guidance, and always retain the original in Details.
         if !card.isWeeklyReview, !card.lead.isEmpty,
-           options.isEmpty || card.lead.range(of: #"^(Leave by|Leave at|Depart by|Head out by)\b"#,
+           (options.isEmpty && !hidDismissed) || card.lead.range(of: #"^(Leave by|Leave at|Depart by|Head out by)\b"#,
                                                options: [.regularExpression, .caseInsensitive]) != nil {
             let instruction = card.lead.range(of: #"\. (?=[A-Z])"#, options: .regularExpression)
                 .map { String(card.lead[..<$0.lowerBound]) } ?? card.lead
             add(1, "clock", "Today", instruction)
         }
-        guard !options.isEmpty || !conditions.isEmpty || !warnings.isEmpty else { return nil }
+        guard hidDismissed || !options.isEmpty || !conditions.isEmpty || !warnings.isEmpty else { return nil }
         // A stable sort retains the server's order within each priority.
         var seen = Set<[String]>()
-        let ranked = options.sorted { $0.priority < $1.priority }.filter {
+        let ranked = options.sorted {
+            ($0.priority, $0.deadlineOrder) < ($1.priority, $1.deadlineOrder)
+        }.filter {
             seen.insert([$0.label, $0.title, $0.context]).inserted
         }
         // A quiet morning should stay quiet. Never pad a short day with
@@ -1042,7 +1102,9 @@ struct BriefingCardView: View {
                 .fixedSize(horizontal: false, vertical: true)
             if let proposal {
                 Text(proposal.when).font(.subheadline)
-                Text(proposal.source).font(.caption).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                if !proposal.source.isEmpty {
+                    Text(proposal.source).font(.caption).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                }
                 Text(proposal.question).font(.subheadline.weight(.medium))
             }
             if !item.detail.isEmpty {

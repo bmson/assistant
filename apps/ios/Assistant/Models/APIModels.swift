@@ -355,6 +355,16 @@ struct PulseCardRatingReadback: Decodable {
     let receipt: Rating
     let conflict: Bool
     let feedback: PulseMailFeedbackReceipt?
+    let dismissal: JSONValue?
+
+    // An optional, malformed dismissal must not invalidate the rating itself.
+    var verifiedDismissal: Bool {
+        guard !conflict, receipt.revision >= 0, let saved = dismissal?.objectValue,
+              let id = saved["operationId"]?.string, UUID(uuidString: id) != nil,
+              let date = saved["dismissedAt"]?.string, ISO8601DateFormatter.flexible(date) != nil
+        else { return false }
+        return true
+    }
 }
 
 struct PulseMailCardReadback: Decodable {

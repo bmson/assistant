@@ -350,7 +350,8 @@ struct MessageBubble: View {
             }
 
             let highlights = usesPrimaryCards(responseCards: responseCards, hasUnavailableCard: hasUnavailableCard)
-                ? BriefingHighlights(cards: responseCards, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone) : nil
+                ? BriefingHighlights(cards: responseCards, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone,
+                                     dismissed: model?.dismissedBriefingCardIDs(for: message) ?? []) : nil
             if let highlights {
                 BriefingOverview(highlights: highlights, expanded: $showsFullBriefing)
             }
