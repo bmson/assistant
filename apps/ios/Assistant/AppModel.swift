@@ -615,6 +615,8 @@ final class AppModel {
     private let pushPromptedKey = "assistant.push-prompted"
     @ObservationIgnored private var lastLocationPostAt: Date?
     @ObservationIgnored private var lastForegroundReportAt: Date?
+    @ObservationIgnored private var foregroundActivation = UUID()
+    @ObservationIgnored private var reportedActivation: UUID?
     @ObservationIgnored private var locationConsentGeneration = 0
     private let captureCurrentPlace: @MainActor () async -> (location: CLLocation, label: String)?
 
@@ -1696,6 +1698,7 @@ final class AppModel {
     }
 
     func connect() async {
+        let activation = foregroundActivation
         guard let client else {
             showingConnection = true
             return
@@ -1735,6 +1738,7 @@ final class AppModel {
             try await prepareCardFormSession(for: client, ownerId: response.identity.id, pairingAttempt: pairingAttempt)
             guard connectionIsCurrent(client, version: version), pairingAttempt == pairingAttemptVersion else { return }
             apply(response)
+            let foreground = startForegroundReport(activation)
             schedulePhoneCalendarSync(using: client, ownerID: response.identity.id)
             version = connectionVersion
             clearRecoveredError(from: .bootstrap)
@@ -1748,6 +1752,7 @@ final class AppModel {
                 ? await overviewResult : await fetchOverview(client)
             guard connectionIsCurrent(client, version: version) else { return }
             await finishConnectionSetup(using: client, version: version, prefetchedOverview: result)
+            await foreground?.value
         } catch {
             guard connectionIsCurrent(client, version: version), pairingAttempt == pairingAttemptVersion else { return }
             if hadNativeFormProjection,
@@ -1803,7 +1808,26 @@ final class AppModel {
         guard connectionIsCurrent(client, version: version) else { return }
         await notifications.registerForRemoteNotificationsIfAuthorized()
         guard connectionIsCurrent(client, version: version) else { return }
-        await reportForegroundActivity()
+        await startForegroundReport(foregroundActivation, afterSetup: true)?.value
+    }
+
+    // A returning owner's authenticated open can reach the wake scheduler
+    // while the dashboard loads. First-time setup still finishes its permission
+    // decision first. A failed POST is eligible only on a later activation.
+    private func startForegroundReport(_ activation: UUID, afterSetup: Bool = false) -> Task<Void, Never>? {
+        guard !Task.isCancelled, isSceneActive, foregroundActivation == activation,
+              reportedActivation != activation, hasSavedConnection,
+              let client, let owner = bootstrap?.identity.id,
+              !NotificationManager.shared.isRequestingAuthorization,
+              afterSetup || defaults.bool(forKey: pushPromptedKey)
+                || NotificationManager.shared.authorizationStatus != .notDetermined else { return nil }
+        let version = connectionVersion
+        reportedActivation = activation
+        return Task { [weak self] in
+            guard let self, self.isSceneActive, self.foregroundActivation == activation,
+                  self.connectionIsCurrent(client, version: version), self.bootstrap?.identity.id == owner else { return }
+            await self.reportForegroundActivity()
+        }
     }
 
     /// The "woke up" signal the server's wake-up brief listens for. Throttled
@@ -2600,6 +2624,7 @@ final class AppModel {
         lastNotifiedTaskState = nil
         lastLocationPostAt = nil
         lastForegroundReportAt = nil
+        reportedActivation = nil
         restorableDraft = nil
         packDiscussionDraft = nil
         cardFormComposerBinding = nil
@@ -2648,8 +2673,10 @@ final class AppModel {
         if errorSource == source { dismissError() }
     }
 
-    func refreshAll(reportFailure: Bool = true) async {
+    func refreshAll(reportFailure: Bool = true, foreground: Bool = false) async {
         guard let client else { return }
+        let activation = foreground ? foregroundActivation : nil
+        var report: Task<Void, Never>?
         var version = connectionVersion
         let pairingAttempt = pairingAttemptVersion
         let overviewVersion = version
@@ -2673,6 +2700,7 @@ final class AppModel {
             try await prepareCardFormSession(for: client, ownerId: response.identity.id, pairingAttempt: pairingAttempt)
             guard connectionIsCurrent(client, version: version), pairingAttempt == pairingAttemptVersion else { return }
             apply(response, preservingLocalMessages: isSending)
+            if let activation { report = startForegroundReport(activation) }
             version = connectionVersion
             // A revalidating shell can still return its previous count. Keep the list count
             // visible while checking for a newer one if the two reads disagree.
@@ -2716,6 +2744,7 @@ final class AppModel {
         await reconcileBaselineActivity()
         guard connectionIsCurrent(client, version: version) else { return }
         await syncNotificationBadge()
+        await report?.value
     }
 
     /// One overview read as a value, so it can run beside another request and be
@@ -2761,6 +2790,7 @@ final class AppModel {
         let isNowActive = phase == .active
         guard isSceneActive != isNowActive else { return }
         isSceneActive = isNowActive
+        foregroundActivation = UUID()
         if isNowActive {
             costTrackingRevision += 1
             edits.refreshConfirmed()
