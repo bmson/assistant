@@ -744,7 +744,15 @@ export function briefingBundle(cards: Raw[]) {
     card?.kind !== 'briefing' ||
     card.presentation != null ||
     !specializedCardHasVisibleContent(card) ||
-    other.some((c) => c.kind !== 'proactive-alert')
+    other.some(
+      (c) =>
+        c.kind !== 'proactive-alert' &&
+        !(
+          card.review === 'weekly' &&
+          c.kind === 'status' &&
+          /^vehicle-service:[a-f0-9]{64}$/.test(str(c.id))
+        ),
+    )
   )
     return;
   const sections = recs(card.sections);
@@ -813,6 +821,7 @@ function briefingRowText(section: Raw, item: Raw) {
   return { title, detail, meta };
 }
 
+const backgroundPriority = 8;
 type GlanceRow = { title: string; detail: string; priority: number; attention: boolean };
 
 function briefingHighlights(
@@ -828,12 +837,32 @@ function briefingHighlights(
   // Weekly leads are explicit source limitations. Daily leads can repeat
   // the whole agenda, so the structured coverage records are authoritative.
   if (weekly && lead) warnings.add(lead);
+  let weather = '';
+  if (!weekly && /^(?:Leave by|Leave at|Depart by|Head out by)\b/i.test(lead)) {
+    const instruction = lead.split(/\. (?=[A-Z])|\r?\n/, 1)[0] || lead;
+    rows.push({ title: instruction, detail: '', priority: 1, attention: true });
+  }
   for (const alert of alerts) {
     if (dismissed.has(str(alert.id))) continue;
+    if (alert.kind === 'status') {
+      rows.push({
+        title: str(alert.title),
+        detail: str(alert.detail),
+        priority: 5,
+        attention: false,
+      });
+      continue;
+    }
+    const critical = alert.category === 'security' || alert.urgencyLabel === 'Check coverage';
     const upcoming = alert.urgencyLabel === 'Upcoming';
     const title = str(alert.title);
     const detail = [str(alert.urgencyLabel), str(alert.summary)].filter(Boolean).join(' · ');
-    rows.push({ title, detail, priority: upcoming ? 4 : 1, attention: true });
+    rows.push({
+      title,
+      detail,
+      priority: critical ? 0 : upcoming ? 4 : 1,
+      attention: critical || !upcoming,
+    });
   }
   for (const section of recs(card.sections).filter(validBriefingSection)) {
     const heading = str(section.title);
@@ -853,20 +882,16 @@ function briefingHighlights(
         rows.push({
           title: str(item.title),
           detail,
-          priority: conflict ? 0 : note ? 1 : i === 0 ? 2 : 6,
-          attention: Boolean(note),
+          priority: conflict ? 0 : note || str(item.flag) ? 1 : i === 0 ? 2 : 6,
+          attention: Boolean(note || str(item.flag)),
         });
       }
       continue;
     }
     if (section.type === 'weather') {
-      rows.push({
-        title:
-          [str(section.temperature), str(section.condition)].filter(Boolean).join(' · ') || heading,
-        detail: str(section.range),
-        priority: 7,
-        attention: false,
-      });
+      weather =
+        [str(section.temperature), str(section.condition)].filter(Boolean).join(' · ') ||
+        str(section.range);
       continue;
     }
     for (const item of recs(section.items)) {
@@ -916,13 +941,14 @@ function briefingHighlights(
         deadline ||
         action ||
         (section.type === 'attention' && !suggestion && !commitment);
-      let priority = 8;
+      let priority = backgroundPriority;
       if (urgent) priority = 0;
       else if (action || deadline) priority = 1;
       // Priority 2 is reserved for the first agenda entry.
       else if (attention) priority = 3;
-      else if (section.type === 'upcoming') priority = 4;
-      else if (commitment || suggestion) priority = 5;
+      else if (weekly && section.type === 'upcoming') priority = 4;
+      else if (commitment) priority = backgroundPriority + 1;
+      else if (suggestion) priority = backgroundPriority + 2;
       rows.push({
         title: title || heading,
         // A story's match explanation belongs beside its saved source and feedback.
@@ -934,22 +960,25 @@ function briefingHighlights(
   }
   if (!weekly && !rows.length && !warnings.size && !dismissed.size && lead)
     rows.push({ title: lead, detail: '', priority: 8, attention: false });
-  rows.sort((a, b) => a.priority - b.priority);
-  // Do not let repeated headlines consume the preview. Preserve every original
-  // item in the full view, including distinct actions with the same wording.
-  const highlights: GlanceRow[] = [];
-  let more = 0;
-  for (const row of rows) {
-    if (
-      highlights.length < 3 &&
-      !highlights.some((shown) => shown.title === row.title && shown.detail === row.detail)
-    )
-      highlights.push(row);
-    else if (row.attention) more++;
-  }
+  // A repeated line is neither another highlight nor another urgent task.
+  // Keep every original row and action in the full briefing.
+  const seen = new Set<string>();
+  const ranked = rows
+    .sort((a, b) => a.priority - b.priority)
+    .filter(({ title, detail }) => {
+      const key = JSON.stringify([title, detail]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  // If there is no time-sensitive or scheduled work, show just one fallback.
+  // Never fill spare places beside an appointment with mail, news or backlog.
+  const primary = ranked.filter((row) => row.priority < backgroundPriority);
+  const highlights = primary.length ? primary.slice(0, 3) : ranked.slice(0, 1);
   return {
     highlights,
-    more,
+    weather,
+    more: primary.slice(3).filter((row) => row.attention).length,
     warnings: [...warnings].join(' '),
   };
 }
@@ -974,7 +1003,12 @@ function BriefingGlance({
     [],
   );
   const id = useId();
-  const { highlights, more, warnings } = briefingHighlights(card, alerts, timeZone, dismissed);
+  const { highlights, more, warnings, weather } = briefingHighlights(
+    card,
+    alerts,
+    timeZone,
+    dismissed,
+  );
   return (
     <div className="min-w-0">
       <div className="paper rounded-[var(--radius-card)] border border-edge/70 bg-raised px-4 sm:px-5">
@@ -982,7 +1016,11 @@ function BriefingGlance({
           <div data-briefing-preview="true" className="pt-3 text-sm">
             <p className="flex items-center gap-2 font-medium text-strong">
               <Sun aria-hidden="true" className="size-4 shrink-0 text-accent" />
-              {[card.review === 'weekly' ? 'Weekly review' : 'Daily briefing', str(card.date)]
+              {[
+                card.review === 'weekly' ? 'Weekly review' : 'Daily briefing',
+                str(card.date),
+                weather,
+              ]
                 .filter(Boolean)
                 .join(' · ')}
             </p>
