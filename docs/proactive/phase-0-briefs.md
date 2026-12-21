@@ -139,6 +139,10 @@ The recovery digest reads up to 500 messages received during the outage, newest 
 
 **Census.** Run `pnpm mail:census --help` for the read-only diagnostic. Its counts cover pipeline stage, ingest mode, source kind, score status, age, and the extraction marker. Firestore distinguishes absent fields from explicit nulls. A scan that reaches its configured limit reports whether more rows remain.
 
+The read-only census also groups forwarded arrivals at the assistant mailbox by the owner’s current local calendar day and the six preceding days. Each row shows the current saved state for mail received that day. A later extraction counts against its original arrival. Only prepared model or deterministic scores count. A missing or invalid extraction timestamp is separate from an explicitly pending one. The report excludes direct mail and separate personal Gmail intake.
+
+A truncated scan or missing mailbox or time zone makes this breakdown unavailable. Unclassified arrivals have missing timing or routing evidence. A zero count describes the stored rows only. Establish expected intake independently before treating a day as having no eligible mail. These counts cannot verify provider sync, extraction quality, or the time a score became available.
+
 **Production acceptance.** Record daily counts of eligible mail, extracted rows, and outstanding backlog after release. A day without eligible mail is recorded separately.
 
 **Tests.** Emulator and PostgreSQL tests: a row stuck in `scoring` past its lease is counted as stuck; a readable direct row is extracted once; the census counts every stage.

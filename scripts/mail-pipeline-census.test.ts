@@ -251,3 +251,136 @@ it.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
   },
   30_000,
 );
+
+for (const driver of ['postgres', 'firestore'] as const) {
+  it.skipIf(driver === 'firestore' && !process.env.FIRESTORE_EMULATOR_HOST)(
+    `separates assistant forwarding from direct and personal Gmail on owner-local days (${driver})`,
+    async () => {
+      const owner = randomUUID();
+      const email = `${owner}@example.test`;
+      const timezone = 'America/Los_Angeles';
+      // The 25-hour Sunday includes both occurrences of 1:30 AM.
+      const asOf = new Date('2026-11-02T08:15:00Z');
+      const first = new Date('2026-11-01T08:30:00Z');
+      const second = new Date('2026-11-01T09:30:00Z');
+      const base = {
+        agentId: owner,
+        fromEmail: 'fixture@example.test',
+        subject: MAIL_BODY,
+        mailbox: email.toUpperCase(),
+        ingestMode: 'forwarded',
+        pipelineStage: 'complete',
+        scoreStatus: 'prepared',
+        scoreOutcome: 'model_prepared',
+        category: 'personal',
+        importance: 1,
+        createdAt: first,
+        extractedAt: asOf,
+      };
+      const rows = [
+        {},
+        { createdAt: second, extractedAt: null, scoreOutcome: 'deterministic_no_model' },
+        { createdAt: second, extractedAt: first, scoreOutcome: 'fallback_committed_unknown' },
+        { createdAt: second, extractedAt: new Date(+asOf + 1), scoreStatus: 'unknown' },
+        { category: 'bulk' },
+        { pipelineStage: 'pending_score' },
+        { mailbox: 'personal@example.test' },
+        { ingestMode: 'direct' },
+        { mailbox: '' },
+        { createdAt: new Date(+asOf + 1) },
+        { createdAt: new Date('2026-11-01T06:59:59Z') },
+      ].map((overrides) => ({ ...base, ...overrides, channelMessageId: randomUUID() }));
+      const options = { owner, asOf, limit: rows.length };
+      const check = (result: Awaited<ReturnType<typeof readFirestoreMailCensus>>) => {
+        expect(result.forwardedArrivals?.unclassified).toBe(1);
+        expect(result.forwardedArrivals?.days).toHaveLength(7);
+        expect(result.forwardedArrivals?.days[0]).toMatchObject({
+          day: '2026-11-02',
+          received: 0,
+          extracted: 0,
+        });
+        expect(result.forwardedArrivals?.days[1]).toEqual({
+          day: '2026-11-01',
+          received: 6,
+          readable: 5,
+          confirmedScores: 3,
+          unknownEligibility: 0,
+          eligible: 4,
+          extracted: 1,
+          pending: 2,
+          invalidExtraction: 1,
+        });
+        expect(result.forwardedArrivals?.days[2]).toMatchObject({
+          day: '2026-10-31',
+          received: 1,
+          extracted: 1,
+        });
+        expect(JSON.stringify(result)).not.toContain(owner);
+        expect(JSON.stringify(result)).not.toContain(MAIL_BODY);
+        expect(JSON.stringify(result)).not.toContain('@example.test');
+      };
+      if (driver === 'firestore') {
+        const store = emulatorStore();
+        try {
+          const batch = store.db.batch();
+          batch.set(store.doc('agents', owner), { id: owner, email, timezone });
+          for (const row of rows) batch.set(store.doc('emailIngest', randomUUID()), row);
+          await batch.commit();
+          check(await readFirestoreMailCensus(store, options));
+          expect(
+            (await readFirestoreMailCensus(store, { ...options, limit: 1 })).forwardedArrivals,
+          ).toBeNull();
+          await store.doc('emailIngest', randomUUID()).set({ ...base, importance: null });
+          await store.doc('emailIngest', randomUUID()).set({ ...base, createdAt: null });
+          await store.doc('emailIngest', randomUUID()).set({ ...base, extractedAt: 'unknown' });
+          const incomplete = await readFirestoreMailCensus(store, {
+            ...options,
+            limit: rows.length + 3,
+          });
+          expect(incomplete.forwardedArrivals?.unclassified).toBe(2);
+          expect(incomplete.forwardedArrivals?.days[1]).toMatchObject({
+            received: 8,
+            unknownEligibility: 1,
+            eligible: 5,
+            invalidExtraction: 2,
+            extracted: 1,
+          });
+          await store.doc('agents', owner).update({ timezone: 'Bad/Zone' });
+          expect(
+            (await readFirestoreMailCensus(store, { ...options, limit: rows.length + 3 }))
+              .forwardedArrivals,
+          ).toBeNull();
+        } finally {
+          await disposeStore(store);
+        }
+        return;
+      }
+      const databaseUrl = process.env.DATABASE_URL;
+      if (!databaseUrl) throw new Error('Allocated test database required.');
+      assertAllocatedTestTarget({
+        databaseUrl,
+        testDatabaseUrl: process.env.TEST_DATABASE_URL,
+        token: process.env.ASSISTANT_TEST_TARGET_TOKEN,
+      });
+      const db = createDb(databaseUrl);
+      try {
+        await db
+          .insert(agents)
+          .values({ id: owner, email, timezone, name: 'Synthetic owner', workspacePrefix: owner });
+        await db.insert(emailIngest).values(rows);
+        check(await readPostgresMailCensus(db, options));
+        expect(
+          (await readPostgresMailCensus(db, { ...options, limit: 1 })).forwardedArrivals,
+        ).toBeNull();
+      } finally {
+        try {
+          await db.delete(emailIngest).where(eq(emailIngest.agentId, owner));
+          await db.delete(agents).where(eq(agents.id, owner));
+        } finally {
+          await db.$client.end();
+        }
+      }
+    },
+    30_000,
+  );
+}

@@ -162,7 +162,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | B6  | Weather at each outdoor event's place and time                         | 1     | S    | B5         | Per-event hourly weather on agendas and briefings, in review                 |
 | B7  | News profile and feeds; public reads without approval                  | 4     | M    | —          | open                                                                         |
 | B8  | HealthKit sleep and activity (opt-in)                                  | 4     | L    | G2         | open · [wake refresh consent](b8-phone-health.md)                            |
-| B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | Mail health flags unconfirmed scores. Daily owner checks remain open         |
+| B9  | Mail coverage and ingest health                                        | 1     | M    | A11        | Census separates forwarded arrivals by local day. Live checks open           |
 | C1  | Typed `signals` store                                                  | 2     | L    | —          | anniversary reader bridge and operator admission in review                   |
 | C2  | Email taxonomy v2 and extractors                                       | 2     | L    | A11, C1    | Checks sign-in claims for affirmative evidence before Security intake.       |
 | C3  | Close obligations by evidence                                          | 2     | M    | C1, C2     | One or more verified replies retire a matching mail prompt.                  |
