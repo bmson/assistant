@@ -64,7 +64,7 @@ describe('briefing life context', () => {
       'UTC',
     ).commitments;
     expect(selected.map((row) => row.title)).toEqual(['Save the dentist draft']);
-    expect(selected[0]?.detail).toContain('at least 2 days');
+    expect(selected[0]?.detail).toBe('Last updated Dec 28, 2026');
   });
   it('surfaces a birthday on the owner’s civil day across the year boundary', () => {
     const now = new Date('2026-12-31T11:00:00Z'); // Jan 1 in Kiritimati
@@ -108,6 +108,23 @@ describe('briefing life context', () => {
       'Return the school form',
     ]);
     expect(selected[0]?.meta).toBe('Past recorded due date');
-    expect(selected[1]?.detail).toContain('Still open in your records');
+    expect(selected[0]?.detail).toBe('Was due Dec 30, 2026 at 12:00 AM');
+    expect(selected[1]?.detail).toBe('Last updated Dec 1, 2026');
+  });
+
+  it('shows the recorded clock time either side of midnight without asserting work is overdue', () => {
+    const now = new Date('2026-12-31T07:00:00Z');
+    const rows = ['06:45', '07:30', '08:05'].map((time) =>
+      commitment({
+        id: time,
+        dueAt: new Date(`2026-12-31T${time}:00Z`),
+      }),
+    );
+    const selected = briefingLifeContext({ commitments: rows }, now, 'America/Los_Angeles');
+    expect(selected.commitments.map((row) => row.detail)).toEqual([
+      'Was due today at 10:45 PM',
+      'Due today at 11:30 PM',
+      'Due tomorrow at 12:05 AM',
+    ]);
   });
 });

@@ -38,6 +38,7 @@ import {
 } from '@assistant/persistence';
 import { collapseWhitespace, ownerDateTime, truncateAtBoundary } from '../owner-text.js';
 import type { EventSalience } from '../proactive/calendar-salience.js';
+import { briefingCommitmentDue } from '../proactive/life-context.js';
 import type { BriefingCalendarEvent } from './briefing.js';
 import { canonicalOccurrenceGroups, verifiedPersonalCommitment } from './calendar-relationship.js';
 import { hasVerifiedEventStart } from './outdoor-event-weather.js';
@@ -385,7 +386,7 @@ export function selectMorningStack(input: {
       'commitment',
       input.promiseNomination === morningPromiseRevision(row) ? -1 : row.dueAt.getTime(),
       text(row.title),
-      `An open commitment due ${ownerDateTime(due, timeZone, now)}.`,
+      briefingCommitmentDue(row.dueAt, timeZone, now),
       text(row.nextAction),
       timeZone,
       scoreEligibleMoment('commitment-due', {
@@ -403,6 +404,11 @@ export function selectMorningStack(input: {
           data: {
             ...candidate.part.data,
             urgencyLabel: dueToday ? candidate.part.data.urgencyLabel : 'Upcoming',
+            // A repeated title is not a second step. Keep distinct instructions intact.
+            details:
+              collapseWhitespace(row.title) === collapseWhitespace(row.nextAction)
+                ? []
+                : candidate.part.data.details,
             ...(action.success ? { dueAt: due, commitmentAction: action.data } : {}),
           },
         },

@@ -1,4 +1,8 @@
-import type { MorningStackCandidateCounts, NewsBriefingStory } from '@assistant/persistence';
+import {
+  MORNING_COMMITMENT_SECTION,
+  type MorningStackCandidateCounts,
+  type NewsBriefingStory,
+} from '@assistant/persistence';
 import {
   collapseWhitespace,
   ownerDate,
@@ -423,11 +427,23 @@ export function briefingMarkdown(lead: string, sections: BriefingSection[]): str
         );
       continue;
     }
-    const rows = section.items.map(
-      (item) =>
-        `- ${item.meta ? `**${item.meta}** — ` : ''}${item.title}${item.detail ? ` — ${item.detail}` : ''}${item.source?.href ? ` · [Open source message](${item.source.href})` : ''}`,
-    );
-    blocks.push(`**${section.title}**\n${rows.join('\n')}`);
+    // Keep the wire labels clients use to find actions. Readers of the plain
+    // text only need the label once, above the group of related rows.
+    const commitments =
+      section.type === 'attention' && section.title === MORNING_COMMITMENT_SECTION;
+    const rows: string[] = [];
+    const suggestions: string[] = [];
+    for (const item of section.items) {
+      const suggestion =
+        section.type === 'attention' && section.title === 'Needs you' && item.meta === 'Suggestion';
+      const prefix = item.meta && !commitments && !suggestion ? `**${item.meta}** — ` : '';
+      const detail = item.detail ? ` — ${item.detail}` : '';
+      const source = item.source?.href ? ` · [Open source message](${item.source.href})` : '';
+      (suggestion ? suggestions : rows).push(`- ${prefix}${item.title}${detail}${source}`);
+    }
+    if (rows.length)
+      blocks.push(`**${commitments ? 'Open commitments' : section.title}**\n${rows.join('\n')}`);
+    if (suggestions.length) blocks.push(`**Suggestions**\n${suggestions.join('\n')}`);
   }
   return blocks.filter(Boolean).join('\n\n');
 }

@@ -334,7 +334,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
     const [notice] = await notices();
     expect(notice?.text).toMatch(/^Briefing: /);
     expect(notice?.text).not.toContain('A dentist visit is coming up');
-    expect(notice?.text).toContain('Booking — from your booking');
+    expect(notice?.text).toContain('Booking · [Open source message]');
+    expect(notice?.text).not.toContain('Booking — from your booking');
     const parts = (notice?.parts ?? []) as Array<{ type: string; suggestionId?: string }>;
     const suggestionPart = parts.find((part) => part.type === 'suggestion');
     const bookingSourceRef = `booking:${emailBookingKey(agentId, 'dentist-cleaning-appointment')}:1:event_start:${new Date(now + 48 * HOUR).toISOString().slice(0, 10)}`;
@@ -344,6 +345,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
     );
     const suggestion = (await store.doc('suggestions', suggestionId).get()).data();
+    expect(suggestion?.summary).toMatch(/^Add or update your booking for .+ on your calendar\?$/u);
+    expect(suggestion?.summary).not.toMatch(/dentist|\d{4}-\d{2}-\d{2}/iu);
     expect(suggestion).toMatchObject({
       agentId,
       status: 'pending',
@@ -379,10 +382,21 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('Firestore daily briefing 
         type?: string;
         suggestionId?: string;
         actionLabel?: string;
+        summary?: string;
       }>;
       const suggestion = parts.find(({ type }) => type === 'suggestion');
       if (!suggestion?.suggestionId) throw new Error('Missing saved Calendar proposal');
       expect(suggestion.actionLabel).toBe('Add to calendar');
+      if (!allDay) {
+        const when = new Intl.DateTimeFormat('en-US', {
+          timeZone: 'UTC',
+          hour: 'numeric',
+          minute: '2-digit',
+          timeZoneName: 'short',
+        }).format(new Date(start));
+        expect(suggestion.summary).toContain(when);
+        expect(suggestion.summary).not.toContain(start);
+      }
 
       const suggestions = new FirestoreSuggestionDecisionRepository(store, agentId);
       const accepted = await suggestions.decide(suggestion.suggestionId, 'accepted');

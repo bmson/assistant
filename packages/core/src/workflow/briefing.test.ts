@@ -1319,6 +1319,10 @@ describe('runBriefing', () => {
       .where(eq(suggestions.bookingKey, bookingKey));
     expect(suggestion).toBeDefined();
     if (suggestion) createdSuggestionIds.push(suggestion.id);
+    const day = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'medium' }).format(
+      new Date(civilDate),
+    );
+    expect(suggestion?.summary).toBe(`Add or update your booking for ${day} on your calendar?`);
     expect(suggestion?.proposedAction).toContain('allDay true');
     expect(suggestion?.proposedAction).toContain(`start ${civilDate}`);
     const expectedEnd = resolveBookingLocalDateTime(`${civilDate}T23:59:59`, 'Europe/Berlin');
@@ -1362,6 +1366,9 @@ describe('runBriefing', () => {
       .from(suggestions)
       .where(like(suggestions.summary, `%${MARKER}%payment%`));
     expect(proposed).toHaveLength(1);
+    expect(proposed[0]?.summary).toContain('Set a reminder two days before?');
+    expect(proposed[0]?.summary).not.toContain(due.toISOString().slice(0, 10));
+    expect(proposed[0]?.proposedAction).toContain(due.toISOString());
     expect(proposed[0]?.expiresAt.getTime()).toBe(due.getTime() - 2 * 86_400_000);
     if (proposed.length) {
       await db.delete(suggestions).where(
@@ -1969,10 +1976,16 @@ describe('runBriefing — richer inputs', () => {
       highlights: 3,
       pendingApprovals: 1,
     });
-    expect(busy).toContain('1 calendar conflict');
-    expect(busy).toContain('2 events worth a look');
-    expect(busy).toContain('3 mail highlights');
-    expect(busy).toContain('1 awaiting approval');
+    expect(busy).toBe('Briefing: 1 calendar conflict, 1 pending approval.');
+    expect(
+      briefingHeadline({
+        ...empty,
+        securityIncidents: 2,
+        pendingApprovals: 1,
+        highlights: 10,
+        goalDeltas: 3,
+      }),
+    ).toBe('Briefing: 2 security notices to review, 1 pending approval.');
   });
 
   it('treats a salient event as news even with no conflict', async (ctx) => {

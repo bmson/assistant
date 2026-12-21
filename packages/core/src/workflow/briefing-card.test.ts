@@ -207,6 +207,30 @@ describe('briefingMarkdown', () => {
     );
   });
 
+  it('groups suggestions separately from approvals and prints commitment dates just once', () => {
+    const rows = listSection('attention', 'Needs you', [
+      { title: 'Approve the draft', meta: 'A17' },
+      { title: 'Set a reminder?', meta: 'Suggestion' },
+      { title: 'Add this to your calendar?', meta: 'Suggestion' },
+    ]);
+    const commitments = listSection('attention', 'Commitments to follow through', [
+      {
+        title: 'Return the kit',
+        detail: 'Was due today at 8:00 AM',
+        meta: 'Past recorded due date',
+      },
+      { title: 'Choose a venue', detail: 'Last updated Dec 28, 2026', meta: 'Open commitment' },
+    ]);
+    if (!rows || !commitments) throw new Error('Expected populated briefing sections');
+    expect(briefingMarkdown('', [rows, commitments])).toBe(
+      [
+        '**Needs you**\n- **A17** — Approve the draft',
+        '**Suggestions**\n- Set a reminder?\n- Add this to your calendar?',
+        '**Open commitments**\n- Return the kit — Was due today at 8:00 AM\n- Choose a venue — Last updated Dec 28, 2026',
+      ].join('\n\n'),
+    );
+  });
+
   it('drops empty lists entirely', () => {
     expect(listSection('mail', 'Mail worth reading', [{ title: '' }])).toBeUndefined();
   });
