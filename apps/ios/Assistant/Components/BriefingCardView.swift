@@ -240,11 +240,13 @@ struct BriefingCardView: View {
             if expanded { expandedSections.remove(index) } else { expandedSections.insert(index) }
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.subheadline)
-                    .frame(width: 20)
-                    .foregroundStyle(AssistantTheme.accent(for: colorScheme))
-                    .accessibilityHidden(true)
+                if !stacksRows {
+                    Image(systemName: icon)
+                        .font(.subheadline)
+                        .frame(minWidth: 20)
+                        .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                        .accessibilityHidden(true)
+                }
                 Text(title).font(.subheadline.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
@@ -254,6 +256,7 @@ struct BriefingCardView: View {
                 }
                 dailyChevron(expanded)
             }
+            .padding(.vertical, stacksRows ? 10 : 0)
             .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
             .contentShape(Rectangle())
         }
