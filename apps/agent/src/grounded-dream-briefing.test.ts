@@ -1080,9 +1080,26 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             const savedInvoice = invoiceRow.data();
             const invoiceTime = decodeRecord<Records['proactiveMoments']>(savedInvoice).deliveredAt;
             if (!invoiceTime) throw new Error('Missing invoice delivery time');
-            const expectUnverifiedInvoice = async () => {
+            const expectOnlyRankedDelivery = async (key: string) => {
               const current = await report();
-              expect(current.publications[0]?.verifiedMorningKeys).toEqual([firstKey]);
+              expect(current.publications[0]?.verifiedMorningKeys).toEqual([key]);
+              const ranked = await firestoreSavedRankedMorningClaims(store)(agentId, asOf);
+              for (const evidence of [current.claims, ranked]) {
+                expect
+                  .soft(
+                    evidence
+                      .filter(
+                        ({ momentKey, hasSavedNotice }) =>
+                          hasSavedNotice && (momentKey === firstKey || momentKey === invoiceKey),
+                      )
+                      .map(({ momentKey }) => momentKey),
+                  )
+                  .toEqual([key]);
+              }
+              return current;
+            };
+            const expectUnverifiedInvoice = async () => {
+              const current = await expectOnlyRankedDelivery(firstKey);
               // Even an independent read that still sees the original delivery cannot
               // attribute its cost from the raw bill ID on an unverified publication.
               expect(
@@ -1116,10 +1133,10 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
             if (!ref || !deliveredAt) throw new Error('Missing exact delivery time');
             try {
               await ref.update({ deliveredAt: new Date(+deliveredAt + 1) });
-              expect((await report()).publications[0]?.verifiedMorningKeys).toEqual([invoiceKey]);
+              await expectOnlyRankedDelivery(invoiceKey);
               await ref.update({ deliveredAt });
               await message.update(encodeRecord({ parts: [...parts, part] }));
-              expect((await report()).publications[0]?.verifiedMorningKeys).toEqual([invoiceKey]);
+              await expectOnlyRankedDelivery(invoiceKey);
               await message.update(
                 encodeRecord({
                   parts: parts.map((p) =>
@@ -1127,14 +1144,16 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
                   ),
                 }),
               );
-              expect((await report()).publications[0]?.verifiedMorningKeys).toEqual([invoiceKey]);
+              await expectOnlyRankedDelivery(invoiceKey);
               await message.update(encodeRecord({ parts, hiddenAt: clock }));
               expect((await report()).publications).toEqual([]);
             } finally {
               await ref.update({ deliveredAt });
               await message.update(encodeRecord({ parts, hiddenAt: null }));
             }
-            expect((await report()).costs.byKind).toEqual(costs.byKind);
+            const restored = await report();
+            expect(restored.costs.byKind).toEqual(costs.byKind);
+            expect(restored.claims).toEqual(claims);
             expect(costs.byKind).toContainEqual({
               label: 'Commitments due',
               saved: 1,

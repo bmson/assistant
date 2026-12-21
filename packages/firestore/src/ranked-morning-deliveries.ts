@@ -335,8 +335,15 @@ export async function readRankedMorningDeliveryClaims(
   const matchesSavedReceipt = (key: string) =>
     matchesMorningMention(tx, store, agentId, message, key);
 
+  // Both Activity and Costs need the same unique, saved occurrence.
+  // A receipt for the original deadline cannot verify an edited card.
+  const cards = stack.cards.filter(
+    ({ id, category }) =>
+      stack.unique(id) &&
+      (category !== 'commitment' || savedCommitmentCardBinding(message.parts, id) !== null),
+  );
   const claims = await Promise.all(
-    stack.cards.map(async (card) => {
+    cards.map(async (card) => {
       const key = card.id;
       if (key.startsWith('weather-impact:morning:'))
         return weatherClaim(card, key, at, stack.timeZone);
@@ -405,7 +412,7 @@ export async function readRankedMorningDeliveryClaims(
     }),
   );
   const invitations = await Promise.all(
-    stack.invitationKeys.map(async (momentKey) => ({
+    stack.invitationKeys.filter(stack.unique).map(async (momentKey) => ({
       kind: 'rsvp-pending',
       momentKey,
       hasSavedNotice: await matchesSavedReceipt(momentKey),
@@ -431,8 +438,8 @@ export async function readRankedMorningDeliveryClaims(
           store,
           agentId,
           message,
-          stack.birthdays,
-          new Set(stack.cards.map(({ id }) => id)),
+          stack.birthdays.filter(({ cardId }) => stack.unique(cardId)),
+          new Set(cards.map(({ id }) => id)),
         )
       : [];
   const ordinary = stack.commitments.length
@@ -555,18 +562,7 @@ export async function verifiedMorningCostKeys(
 ) {
   const stack = rankedMorningStack(message);
   if (!stack || !Array.isArray(message.parts) || !(message.createdAt instanceof Date)) return [];
-  const unique = stack.unique;
-  const cards = stack.cards.filter(
-    ({ id, category }) =>
-      unique(id) &&
-      (category !== 'commitment' || savedCommitmentCardBinding(message.parts, id) !== null),
-  );
-  const claims = await readRankedMorningDeliveryClaims(tx, store, agentId, message, {
-    ...stack,
-    cards,
-    invitationKeys: stack.invitationKeys.filter(unique),
-    birthdays: stack.birthdays.filter(({ cardId }) => unique(cardId)),
-  });
+  const claims = await readRankedMorningDeliveryClaims(tx, store, agentId, message, stack);
   const verified = claims.flatMap(({ hasSavedNotice, momentKey }) =>
     hasSavedNotice ? [momentKey] : [],
   );
