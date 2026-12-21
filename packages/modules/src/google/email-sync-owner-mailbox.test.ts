@@ -57,6 +57,126 @@ function fixture(options: {
 }
 
 describe('owner mailbox sync', () => {
+  it.each([
+    'read-only',
+    'archived',
+    'other-sender',
+    'wrong-owner',
+    'wrong-parent',
+    'wrong-recipient',
+    'other-thread',
+    'earlier',
+    'automatic',
+    'draft',
+    'quoted',
+    'reply-to',
+    'account-switched',
+    'revoked',
+    'no-access',
+    'owner-grant-missing',
+    'unrelated-account',
+  ])('keeps owner prompts unchanged on weak evidence (%s)', async (scenario) => {
+    const sender = 'sender@example.test';
+    const binding = {
+      agentId: 'agent-1',
+      mailbox: scenario === 'unrelated-account' ? ASSISTANT : OWNER,
+      threadId: 'thread',
+      correspondent: sender,
+      originalProviderId: 'm1',
+      originalMessageId: '<one@example.test>',
+      originalReceivedAt: new Date(1000),
+      channelMessageId: 'gmail:m1',
+      obligationVersion: 0,
+    };
+    let profileCalls = 0;
+    const { deps, ownerDeps, emailSync, ownerApi } = fixture({
+      state: { [OWNER]: { lastHistoryId: 100n, cursor: null } },
+      ownerApi: async (url) => {
+        if (url.endsWith('/profile')) {
+          profileCalls++;
+          return {
+            historyId: '101',
+            emailAddress: scenario === 'account-switched' && profileCalls > 1 ? ASSISTANT : OWNER,
+          };
+        }
+        if (url.includes('/history?')) return { history: [] };
+        if (scenario === 'no-access')
+          throw Object.assign(new Error('unavailable'), { status: 404 });
+        const source = {
+          id: 'm1',
+          threadId: 'thread',
+          internalDate: '1000',
+          labelIds: scenario === 'archived' ? [] : ['INBOX'],
+          payload: {
+            headers: [
+              {
+                name: 'From',
+                value: scenario === 'other-sender' ? 'another@example.test' : sender,
+              },
+              { name: 'To', value: OWNER },
+              { name: 'Message-ID', value: binding.originalMessageId },
+              {
+                name: 'Authentication-Results',
+                value: 'mx.google.com; dmarc=pass header.from=example.test',
+              },
+              ...(scenario === 'reply-to'
+                ? [{ name: 'Reply-To', value: 'elsewhere@example.test' }]
+                : []),
+            ],
+          },
+        };
+        const reply = {
+          id: 'm2',
+          threadId: scenario === 'other-thread' ? 'unrelated' : 'thread',
+          internalDate: scenario === 'earlier' ? '900' : '2000',
+          labelIds: scenario === 'draft' ? ['SENT', 'DRAFT'] : ['SENT'],
+          payload: {
+            mimeType: 'text/plain',
+            headers: [
+              { name: 'From', value: scenario === 'wrong-owner' ? ASSISTANT : OWNER },
+              { name: 'To', value: scenario === 'wrong-recipient' ? 'other@example.test' : sender },
+              {
+                name: 'In-Reply-To',
+                value:
+                  scenario === 'wrong-parent' ? '<other@example.test>' : binding.originalMessageId,
+              },
+              { name: 'Message-ID', value: '<two@example.test>' },
+              ...(scenario === 'automatic'
+                ? [{ name: 'Auto-Submitted', value: 'auto-replied' }]
+                : []),
+            ],
+            body: {
+              data: Buffer.from(
+                scenario === 'quoted' ? '> Forwarded text only' : 'I prefer the first option.',
+              ).toString('base64url'),
+            },
+          },
+        };
+        if (scenario === 'revoked') ownerDeps.googleClient.configured = () => false;
+        return {
+          id: 'thread',
+          messages:
+            scenario === 'read-only' || scenario === 'archived' ? [source] : [source, reply],
+        };
+      },
+    });
+    const supersedeOwnerReplyPrompt = vi.fn();
+    const claimOwnerReplyPrompts = vi.fn(async () => [binding]);
+    Object.assign(emailSync, { claimOwnerReplyPrompts, supersedeOwnerReplyPrompt });
+    await syncMailboxWithDistributedLock(
+      deps,
+      scenario === 'owner-grant-missing' ? undefined : ownerDeps,
+    );
+    expect(supersedeOwnerReplyPrompt).not.toHaveBeenCalled();
+    if (scenario === 'owner-grant-missing') expect(claimOwnerReplyPrompts).not.toHaveBeenCalled();
+    else {
+      expect(emailSync.completeDrain).toHaveBeenCalledWith(OWNER, 101n, expect.anything());
+      expect(ownerApi.mock.calls.filter(([url]) => url.includes('/threads/'))).toHaveLength(
+        scenario === 'unrelated-account' ? 0 : 1,
+      );
+    }
+  });
+
   it('keeps a separate baseline for the owner mailbox under the owner address', async () => {
     const { deps, ownerDeps, emailSync } = fixture({
       ownerApi: async () => ({ historyId: '900', emailAddress: 'Owner@Example.com' }),

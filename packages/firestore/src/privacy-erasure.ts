@@ -12,6 +12,7 @@ import {
   householdMailConsent,
   notificationDashboardMessageId,
   ownerEditorPrivacyDigest,
+  ownerReplyPromptScanKey,
   parseOwnerEditorEpochCursor,
   schoolDeadlineReconciliationKey,
 } from '@assistant/persistence';
@@ -1568,6 +1569,7 @@ export class FirestorePrivacyErasureRepository implements PrivacyErasureReposito
     await this.store.db.runTransaction(async (tx) => {
       await this.activeJob(tx, agentId, job.generation);
       tx.delete(this.store.doc('maintenanceCursors', schoolDeadlineReconciliationKey(agentId)));
+      tx.delete(this.store.doc('maintenanceCursors', ownerReplyPromptScanKey(agentId)));
     });
     await this.store.db.runTransaction(async (tx) => {
       await this.activeJob(tx, agentId, job.generation);
