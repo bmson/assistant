@@ -38,6 +38,7 @@ import { and, eq, gte, inArray, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { getAgent } from '../chat.js';
 import { BudgetReservationError, nextDailyReset, nextMonthlyReset } from '../cost.js';
+import { normalizeJobTitles } from '../job-application.js';
 import { isUnparseableObjectError, type ModelRouter } from '../model-router/router.js';
 import { withSpan } from '../otel.js';
 import { saveOccasionInTransaction, validMonthDay } from './occasions.js';
@@ -272,7 +273,9 @@ async function currentEmbeddingSpaceKey(router: ModelRouter): Promise<string> {
 function keepExtractedFact({ content }: { content: string }): boolean {
   const text = content.replace(/’/gu, "'").replace(/\s+/gu, ' ').trim();
   // An unrelated restriction in a second sentence cannot qualify a grant.
-  return text.split(/(?<=[.!?]) +/u).every(keepApplicationSentence);
+  return normalizeJobTitles(text)
+    .split(/(?<=[.!?]) +/u)
+    .every(keepApplicationSentence);
 }
 
 function keepApplicationSentence(text: string): boolean {

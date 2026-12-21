@@ -13,6 +13,7 @@ import {
   isGoalWorkEvidence,
   isJobPending,
   isReadOnlyPlan,
+  normalizeJobTitles,
   type OwnerIntentScope,
   withSpan,
 } from '@assistant/core';
@@ -658,7 +659,7 @@ function namesJobApplication(value: unknown): boolean {
   return (
     typeof value === 'string' &&
     /\b(?:(?:job|employment)\s+applications?|(?:apply(?:ing)?|applications?)\s+(?:for|to)\s+[^.!?\n]{0,80}\b(?:roles?|positions?|jobs?|openings?|postings?|vacanc(?:y|ies)))\b/iu.test(
-      value,
+      normalizeJobTitles(value),
     )
   );
 }
@@ -673,8 +674,8 @@ function bundledApplicationEmail(args: Record<string, unknown>): boolean {
   const body = typeof args.body === 'string' ? args.body : '';
   const titles = new Set<string>();
   const applications =
-    /(?:^|[.!?,]\s+)(?:(?:job\s+)?applications?|applying|i(?:['’]m| am) applying|i(?:['’]d like| would like| wish| am writing) to apply|i apply)\s+(?:to|for)\s+([^.!?\n]{1,120})/gimu;
-  for (const [, target] of `${subject}\n${body}`.matchAll(applications)) {
+    /(?:^|[.!?,]\s+)(?:(?:please\s+)?(?:consider|accept|review)\s+my\s+(?:job\s+)?application|(?:job\s+)?applications?|applying|i(?:['’]m| am) applying|i(?:['’]d like| would like| wish| am writing) to apply|i apply)\s+(?:to|for)\s+([^.!?\n]{1,120})/gimu;
+  for (const [, target] of normalizeJobTitles(`${subject}\n${body}`).matchAll(applications)) {
     // Stop at the first occupation noun. "One of two roles" and "the analyst
     // role and my previous jobs" each refer to one current application.
     const posting = target?.match(
@@ -684,7 +685,18 @@ function bundledApplicationEmail(args: Record<string, unknown>): boolean {
     const prefix = posting[1] ?? '';
     if (!/s$/iu.test(posting[0])) {
       // The subject and body often name the same job using different nouns.
-      const title = prefix
+      const suffix = target.slice(posting[0].length);
+      // "the position of Analyst" and "the Analyst role" name one job.
+      // Do not include a following clause about experience or availability.
+      const namedAfter = suffix.match(/^\s+of\s+(.+)$/iu)?.[1];
+      if (
+        namedAfter &&
+        /\s+(?:and|&)\s+(?:(?:the|your)\s+)?(?:role|job|position|opening|posting|vacancy)\s+of\s+\S/iu.test(
+          namedAfter,
+        )
+      )
+        return true;
+      const title = (namedAfter?.split(/[,;]|\s+(?:and|at|with|in|for|on)\s+/iu, 1)[0] ?? prefix)
         .trim()
         .toLowerCase()
         .replace(/\s+/gu, ' ')
@@ -693,11 +705,9 @@ function bundledApplicationEmail(args: Record<string, unknown>): boolean {
       if (titles.size > 1) return true;
       // A second named position can omit its article. Don't count statements
       // about previous work or a follow-up discussion as another application.
-      const second = target
-        .slice(posting[0].length)
-        .match(
-          /^\s+(?:and|&)\s+([^.!?,\n]{1,56}?)\s+(?:role|job|position|opening|posting|vacancy)\b/iu,
-        )?.[1];
+      const second = suffix.match(
+        /^\s+(?:and|&)\s+([^.!?,\n]{1,56}?)\s+(?:role|job|position|opening|posting|vacancy)\b/iu,
+      )?.[1];
       if (
         second &&
         (/^(?:the|your)\s/iu.test(second) ||
