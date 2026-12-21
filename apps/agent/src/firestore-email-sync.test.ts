@@ -9,7 +9,9 @@ import type {
 } from '@assistant/persistence';
 import type { GoogleClient } from '@assistant/tools/modules/google';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { firestoreEmailIngestId } from '../../../packages/firestore/src/email-ingest-id.js';
 import type { InstallationStore } from '../../../packages/firestore/src/store.js';
+import { suggestionIdFor } from '../../../packages/firestore/src/suggestions.js';
 import { disposeStore, emulatorStore } from '../../../packages/firestore/src/test-store.js';
 import { drainEmailObservers } from '../../../packages/modules/src/email-observers.js';
 import { googleDurableEmailObservers } from '../../../packages/modules/src/google/durable-email-observers.js';
@@ -473,6 +475,235 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(
         .mocked(ownerClient.api)
         .mock.calls.find(([url]) => String(url).includes('/history?'));
       expect(new URL(String(historyCall?.[0])).searchParams.get('labelId')).toBe('INBOX');
+    });
+
+    it.each(['pending', 'snoozed', 'accepted', 'confirmed', 'follow-up'])(
+      'rechecks an owner reply and retires only its untouched prompt (%s)',
+      async (state) => {
+        const assistant = deps();
+        const base = deps({ EMAIL_INGEST_MODE: 'forwarded' });
+        const now = Date.now();
+        let historyId = 500;
+        const owner: FakeMailbox = {
+          address: OWNER,
+          historyId: () => historyId,
+          history: [],
+          messages: new Map(),
+        };
+        const client = gmail(owner);
+        const read = client.api;
+        let replied = false;
+        let threadReads = 0;
+        const original = {
+          id: 'source',
+          threadId: 'thread',
+          internalDate: String(now - 60_000),
+          labelIds: ['INBOX'],
+          payload: {
+            mimeType: 'text/plain',
+            headers: [
+              { name: 'From', value: FRIEND },
+              { name: 'To', value: OWNER },
+              { name: 'Subject', value: 'Question' },
+              { name: 'Message-ID', value: '<source@mail.test>' },
+              {
+                name: 'Authentication-Results',
+                value: 'mx.google.com; dmarc=pass header.from=friend.test',
+              },
+            ],
+            body: { data: Buffer.from('Please reply with your preference.').toString('base64url') },
+          },
+        };
+        const reply = {
+          id: 'sent',
+          threadId: original.threadId,
+          internalDate: String(now - 30_000),
+          labelIds: ['SENT'],
+          payload: {
+            mimeType: 'text/plain',
+            headers: [
+              { name: 'From', value: OWNER },
+              { name: 'To', value: FRIEND },
+              { name: 'Message-ID', value: '<sent@mail.test>' },
+              { name: 'In-Reply-To', value: '<source@mail.test>' },
+            ],
+            body: { data: Buffer.from('I prefer the first option.').toString('base64url') },
+          },
+        };
+        const api = vi.fn(async (url: string) => {
+          if (url.includes('/messages/source?')) return original;
+          if (url.includes('/threads/thread?')) {
+            threadReads++;
+            if (replied && state === 'confirmed') {
+              expect(
+                await persistence.emailSync?.decideEmailObligation({
+                  agentId,
+                  channelMessageId: 'gmail:source',
+                  decision: 'confirm_open',
+                  expectedVersion: 0,
+                  now: new Date(),
+                }),
+              ).toBe(true);
+            }
+            return {
+              id: 'thread',
+              messages: !replied
+                ? [original]
+                : state === 'follow-up'
+                  ? [original, reply, { ...original, id: 'another', internalDate: String(now) }]
+                  : [original, reply],
+            };
+          }
+          return read(url);
+        });
+        const ownerDeps: EmailSyncDeps = {
+          ...base,
+          ownerMailbox: OWNER,
+          googleClient: { configured: () => true, api } as unknown as GoogleClient,
+          durableEmailObservers: [],
+        };
+        const sync = () => syncMailboxWithDistributedLock(assistant, ownerDeps);
+        await sync();
+        historyId++;
+        owner.history.push('source');
+        await sync();
+        const row = (await store.collection('emailIngest').get()).docs[0];
+        expect(row?.data()).toMatchObject({
+          mailbox: OWNER,
+          actionable: true,
+          obligationStatus: 'unknown',
+          obligationVersion: 0,
+          pipelineStage: 'complete',
+        });
+        expect(threadReads).toBe(1);
+        const sourceRef = 'pulse:gmail:source';
+        const id = suggestionIdFor(agentId, sourceRef);
+        const proposal = store.doc('suggestions', id);
+        const acceptedTaskId = state === 'accepted' ? randomUUID() : null;
+        const status = state === 'accepted' || state === 'snoozed' ? state : 'pending';
+        await proposal.set({ id, agentId, sourceRef, origin: 'pulse', status, acceptedTaskId });
+        const tasks = (await store.collection('tasks').get()).size;
+        const calls = scored.length;
+        replied = true;
+        await sync();
+        expect(threadReads).toBe(1);
+        historyId++;
+        await sync();
+        const protectedState = state === 'confirmed' || state === 'follow-up';
+        expect((await proposal.get()).data()).toMatchObject({
+          status: protectedState || acceptedTaskId ? status : 'superseded',
+          acceptedTaskId,
+        });
+        expect((await row?.ref.get())?.data()).toMatchObject({
+          obligationStatus:
+            state === 'confirmed' ? 'open' : state === 'follow-up' ? 'unknown' : 'superseded',
+          obligationVersion: state === 'follow-up' ? 0 : 1,
+          obligationDecision: state === 'confirmed' ? 'confirm_open' : null,
+        });
+        expect(await persistence.emailSync?.listEmailObligations(new Date())).toHaveLength(
+          protectedState ? 1 : 0,
+        );
+        const nextBriefing = await persistence.briefing?.inputs(agentId, {
+          since: new Date(now - 60_000),
+          now: new Date(),
+          attentionLimit: 5,
+          pendingLimit: 5,
+          goalLimit: 5,
+          watchLimit: 5,
+        });
+        expect(nextBriefing?.mail.map((item) => item.channelMessageId)).toEqual(
+          protectedState ? ['gmail:source'] : [],
+        );
+        await sync();
+        expect(threadReads).toBe(2);
+        expect(scored).toHaveLength(calls);
+        expect((await store.collection('tasks').get()).size).toBe(tasks);
+      },
+    );
+
+    it('rotates owner checks across tied timestamps without touching bills, other accounts or newer requests', async () => {
+      const sync = persistence.emailSync;
+      if (!sync?.claimOwnerReplyPrompts || !sync.supersedeOwnerReplyPrompt)
+        throw new Error('Expected owner reply reconciliation');
+      const now = new Date(Date.now() - 1000);
+      const add = async (name: string, overrides: Record<string, unknown> = {}) => {
+        const channelMessageId = `gmail:${name}`;
+        const id = firestoreEmailIngestId(channelMessageId);
+        await store.doc('emailIngest', id).set({
+          id,
+          agentId,
+          mailbox: OWNER,
+          providerThreadId: name,
+          providerMessageId: name,
+          sourceMessageId: `<${name}@example.test>`,
+          channelMessageId,
+          providerReceivedAt: now,
+          createdAt: now,
+          fromEmail: FRIEND,
+          category: 'other',
+          pipelineStage: 'complete',
+          ingestMode: 'forwarded',
+          authenticated: true,
+          obligationStatus: 'unknown',
+          obligationVersion: 0,
+          admittedSourceKind: 'message',
+          admittedSourceId: randomUUID(),
+          messagePersisted: true,
+          actionable: true,
+          dates: [],
+          ...overrides,
+        });
+      };
+      await Promise.all([
+        ...['a', 'b', 'c', 'd', 'e'].map((name) => add(name)),
+        add('security', { category: 'security' }),
+        add('bill', { billEvidence: { kind: 'invoice' } }),
+        add('bot', { mailbox: BOT }),
+        add('calendar', { dates: [{ what: 'trip' }] }),
+        add('old', { providerReceivedAt: new Date(now.getTime() - 8 * 86400_000) }),
+      ]);
+      const job = store.doc('privacyErasureJobs', agentId);
+      await job.set({ agentId, status: 'complete', generation: 'one' });
+      const scope = {
+        agentId,
+        mailbox: OWNER,
+        expectedPrivacyGeneration: (await sync.privacyObservationFence?.(agentId)) ?? null,
+      };
+      const held = await sync.withLock(async (lease) => {
+        const first = await sync.claimOwnerReplyPrompts?.(scope, true, lease);
+        const second = await sync.claimOwnerReplyPrompts?.(scope, false, lease);
+        expect(first).toHaveLength(4);
+        expect(second).toHaveLength(1);
+        expect(
+          [...(first ?? []), ...(second ?? [])].map((row) => row.originalProviderId).sort(),
+        ).toEqual(['a', 'b', 'c', 'd', 'e']);
+        const binding = second?.[0];
+        if (!binding) throw new Error('Expected a second scan page');
+        await expect(
+          sync.supersedeOwnerReplyPrompt?.({
+            scope,
+            binding,
+            sentAt: new Date(),
+            lease: { ...lease, generation: lease.generation + 1 },
+          }),
+        ).rejects.toThrow('lease');
+        await job.update({ generation: 'two' });
+        await expect(
+          sync.supersedeOwnerReplyPrompt?.({ scope, binding, sentAt: new Date(), lease }),
+        ).rejects.toThrow('Privacy erasure changed');
+        scope.expectedPrivacyGeneration = (await sync.privacyObservationFence?.(agentId)) ?? null;
+        await add('newer', { providerThreadId: binding.threadId, providerReceivedAt: new Date() });
+        expect(
+          await sync.supersedeOwnerReplyPrompt?.({ scope, binding, sentAt: new Date(), lease }),
+        ).toBe(false);
+        expect(
+          (await sync.listEmailObligations(new Date())).some(
+            (row) => row.channelMessageId === 'gmail:newer',
+          ),
+        ).toBe(true);
+        return true;
+      });
+      expect(held?.value).toBe(true);
     });
 
     it('forwarded mode records every verdict and marks what it triaged', async () => {

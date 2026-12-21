@@ -30,6 +30,7 @@ import type {
   InvitationResponseReply,
   InvitationSignal,
   LinkedEmailReply,
+  OwnerReplyPrompt,
   PreparedEmailScore,
   Records,
   RecoverableDirectIngest,
@@ -495,6 +496,8 @@ function syncStore(deps: EmailSyncDeps): EmailSyncRepository {
     'raiseBaseline',
     'saveCursor',
     'completeDrain',
+    'claimOwnerReplyPrompts',
+    'supersedeOwnerReplyPrompt',
     'setWatchExpiration',
     'conversationForThread',
     'recordIngest',
@@ -1038,7 +1041,7 @@ function replyLineage(payload: GmailPayload | undefined) {
 }
 
 function earlierAppointmentReply(
-  binding: LinkedEmailReply,
+  binding: Omit<LinkedEmailReply, 'commitmentId'>,
   original: GmailMessage,
   sent: GmailMessage,
   thread: readonly GmailMessage[],
@@ -1089,7 +1092,7 @@ function earlierAppointmentReply(
 }
 
 function providerSentReply(
-  binding: LinkedEmailReply,
+  binding: Omit<LinkedEmailReply, 'commitmentId'>,
   message: GmailMessage,
   original: GmailMessage,
   thread: readonly GmailMessage[],
@@ -3181,6 +3184,125 @@ export async function recoverDirectIngests(
   return { processed, morePending: rows.length >= MAX_DIRECT_RECOVERY_PER_SYNC };
 }
 
+function ownerReplyTime(binding: OwnerReplyPrompt, messages: GmailMessage[]): Date | null {
+  if (
+    !Array.isArray(messages) ||
+    messages.length < 2 ||
+    messages.length > 30 ||
+    new Set(messages.map((m) => m.id)).size !== messages.length ||
+    messages.some(
+      (m) =>
+        !m.id ||
+        m.threadId !== binding.threadId ||
+        !gmailReceivedAt(m) ||
+        !Array.isArray(m.labelIds) ||
+        !m.payload,
+    )
+  )
+    return null;
+  const originals = messages.filter(
+    (m) => exactEmailMessageId(singleHeader(m.payload, 'message-id')) === binding.originalMessageId,
+  );
+  const [original] = originals;
+  if (
+    !original ||
+    originals.length !== 1 ||
+    original.id !== binding.originalProviderId ||
+    gmailReceivedAt(original)?.getTime() !== binding.originalReceivedAt.getTime() ||
+    original.labelIds?.some((label) => ['DRAFT', 'SENT', 'TRASH', 'SPAM'].includes(label)) ||
+    singleAddress(singleHeader(original.payload, 'from')) !== binding.correspondent ||
+    singleAddress(singleHeader(original.payload, 'to')) !== binding.mailbox ||
+    !gmailSenderAuthenticated(original.payload, binding.correspondent) ||
+    bulkByHeaders(original.payload)
+  )
+    return null;
+  const replyTo = headerValues(original.payload, 'reply-to');
+  if (
+    replyTo.length &&
+    (replyTo.length !== 1 || singleAddress(replyTo[0]) !== binding.correspondent)
+  )
+    return null;
+
+  // A read, archive, draft, auto-response, quoted history or a reply to some
+  // other message in the thread cannot retire this prompt.
+  const later = messages.filter(
+    (message) =>
+      message.id !== original.id &&
+      (gmailReceivedAt(message)?.getTime() ?? 0) >= binding.originalReceivedAt.getTime(),
+  );
+  const [reply] = later;
+  if (
+    !reply ||
+    later.length !== 1 ||
+    singleHeader(reply.payload, 'in-reply-to') !== binding.originalMessageId ||
+    headerValues(reply.payload, 'auto-submitted').some((value) => value.toLowerCase() !== 'no') ||
+    (headerValues(reply.payload, 'sender').length > 0 &&
+      singleAddress(singleHeader(reply.payload, 'sender')) !== binding.mailbox) ||
+    headerValues(reply.payload, 'x-autoreply').length ||
+    headerValues(reply.payload, 'x-autorespond').length ||
+    /^(?:automatic reply|auto[- ]?reply|out of office)\s*:/iu.test(
+      gmailHeader(reply.payload, 'Subject'),
+    ) ||
+    bulkByHeaders(reply.payload)
+  )
+    return null;
+  return providerSentReply(binding, reply, original, messages)?.sentAt ?? null;
+}
+
+async function checkOwnerReplyPrompts(
+  deps: EmailSyncDeps,
+  agentId: string,
+  mailboxChanged: boolean,
+  expectedPrivacyGeneration: string | null,
+  lease: EmailSyncLease,
+) {
+  const sync = syncStore(deps);
+  const mailbox = deps.ownerMailbox;
+  if (
+    !mailbox ||
+    !sync.claimOwnerReplyPrompts ||
+    !sync.supersedeOwnerReplyPrompt ||
+    !deps.googleClient.configured()
+  )
+    return;
+  const scope = { agentId, mailbox, expectedPrivacyGeneration };
+  const prompts = await sync.claimOwnerReplyPrompts(scope, mailboxChanged, lease);
+  const signal = AbortSignal.timeout(8_000);
+  for (const binding of prompts.slice(0, 4)) {
+    if (
+      binding.agentId !== agentId ||
+      binding.mailbox !== mailbox ||
+      !/^[a-zA-Z0-9_-]{1,160}$/u.test(binding.threadId)
+    )
+      continue;
+    if (!deps.googleClient.configured() || signal.aborted) return;
+    await lease.assertCurrent();
+    await assertOperationalReady(deps);
+    let thread: { id?: string; messages?: GmailMessage[] };
+    try {
+      thread = await gmailSyncApi(
+        deps,
+        `${GMAIL}/threads/${encodeURIComponent(binding.threadId)}?format=full&fields=id,messages(id,threadId,internalDate,labelIds,payload)`,
+        { signal },
+      );
+    } catch (error) {
+      if ((error as { status?: number }).status === 404) continue;
+      throw error;
+    }
+    if (thread.id !== binding.threadId || !thread.messages) continue;
+    const sentAt = ownerReplyTime(binding, thread.messages);
+    if (!sentAt || !deps.googleClient.configured()) continue;
+    const profile = await gmailSyncApi<{ emailAddress?: string }>(deps, `${GMAIL}/profile`, {
+      signal,
+    });
+    if (profile.emailAddress?.trim().toLowerCase() !== mailbox || !deps.googleClient.configured())
+      return;
+    await lease.assertCurrent();
+    await assertOperationalReady(deps);
+    await sync.supersedeOwnerReplyPrompt({ scope, binding, sentAt, lease });
+  }
+}
+
 async function settleObservedSentReplies(
   deps: EmailSyncDeps,
   account: { agentId: string; email: string },
@@ -3322,8 +3444,7 @@ async function syncMailboxOnce(
         lease,
       });
 
-  // Linked replies are the assistant's own sent mail; the owner's Sent folder
-  // is not reconciled here.
+  // Assistant reply commitments have their own separate settlement path.
   if (deps.ownerMailbox === undefined) {
     try {
       await settleObservedSentReplies(deps, agent, profile.emailAddress, observationFence, lease);
@@ -3470,6 +3591,20 @@ async function syncMailboxOnce(
     }
 
     await sync.completeDrain(mailboxKey, BigInt(cursor.targetHistoryId), lease);
+    if (deps.ownerMailbox && deps.ownerMailbox !== botEmail.toLowerCase()) {
+      try {
+        await checkOwnerReplyPrompts(
+          deps,
+          agent.agentId,
+          BigInt(cursor.targetHistoryId) !== state.lastHistoryId,
+          observationFence,
+          lease,
+        );
+      } catch {
+        // The inbox has drained. Unavailable reply evidence leaves prompts intact.
+        console.warn('email-sync: owner reply check unavailable');
+      }
+    }
     return { processed, morePending: directRecovery.morePending };
   }
 }

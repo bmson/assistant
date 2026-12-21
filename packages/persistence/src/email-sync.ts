@@ -4,6 +4,7 @@ import type { AppendMessageInput } from './contracts.js';
 import type {
   EmailReplyScanPage,
   EmailReplyScanScope,
+  LinkedEmailReply,
   SentReplySettlement,
 } from './email-reply-commitment.js';
 import type { InvitationAdmission } from './invitation-email.js';
@@ -514,6 +515,15 @@ export interface EmailSyncLease {
   assertCurrent(): Promise<void>;
 }
 
+export function ownerReplyPromptScanKey(agentId: string) {
+  return `owner-reply-prompts:${agentId}`;
+}
+
+export interface OwnerReplyPrompt extends Omit<LinkedEmailReply, 'commitmentId'> {
+  channelMessageId: string;
+  obligationVersion: number;
+}
+
 /**
  * Gmail sync's own state: the owner mailbox, its history cursor, the
  * single-flight lock, email thread conversations, and the `emailIngest`
@@ -521,6 +531,18 @@ export interface EmailSyncLease {
  */
 export interface EmailSyncRepository {
   readonly kind: 'email-sync-repository';
+  /** A rotating page of unconfirmed prompts. Separate from assistant reply commitments. */
+  claimOwnerReplyPrompts?(
+    scope: EmailReplyScanScope,
+    mailboxChanged: boolean,
+    lease: EmailSyncLease,
+  ): Promise<OwnerReplyPrompt[]>;
+  supersedeOwnerReplyPrompt?(input: {
+    scope: EmailReplyScanScope;
+    binding: OwnerReplyPrompt;
+    sentAt: Date;
+    lease: EmailSyncLease;
+  }): Promise<boolean>;
   listLinkedEmailReplies?(scope: EmailReplyScanScope, limit: number): Promise<EmailReplyScanPage>;
   saveLinkedEmailReplyScan?(
     scope: EmailReplyScanScope,

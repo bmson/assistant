@@ -17,6 +17,7 @@ import type {
   EmailSyncState,
   InvitationResponseCheckpoint,
   NewEmailIngest,
+  OwnerReplyPrompt,
   PreparedEmailScore,
   PulseMailNotificationDecision,
   PulseMailResolutionTarget,
@@ -46,6 +47,7 @@ import {
   emailReplyScanAfter,
   emailReplyScanCheckpoint,
   encodeEmailReplyScanAfter,
+  exactEmailMessageId,
   invitationExplicitlyRequestsEmailReply,
   invitationProviderRsvpURL,
   invitationProviderSource,
@@ -58,6 +60,7 @@ import {
   momentReceiptId,
   notificationDashboardMessageId,
   openEmailReplyCommitment,
+  ownerReplyPromptScanKey,
   parseSignal,
   planAppointmentCommitment,
   planC2MailNotice,
@@ -99,9 +102,66 @@ import {
   assertPrivacyErasureInactiveInTransaction,
   privacyErasureGeneration,
   privacyErasureIsActive,
+  pulseObservationGeneration,
   readPrivacyErasureFence,
 } from './privacy-erasure.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
+import { suggestionIdFor } from './suggestions.js';
+
+const OWNER_PROMPT_WINDOW = 7 * 24 * 3600_000;
+function ownerReplyPrompt(
+  row: Records['emailIngest'],
+  scope: EmailReplyScanScope,
+  now: Date,
+): OwnerReplyPrompt | null {
+  const originalMessageId = exactEmailMessageId(row.sourceMessageId);
+  if (
+    row.agentId !== scope.agentId ||
+    row.mailbox !== scope.mailbox ||
+    row.ingestMode !== 'forwarded' ||
+    row.authenticated !== true ||
+    !row.actionable ||
+    row.pipelineStage !== 'complete' ||
+    row.admittedSourceKind !== 'message' ||
+    !row.messagePersisted ||
+    !row.admittedSourceId ||
+    row.obligationStatus !== 'unknown' ||
+    row.obligationDecision ||
+    row.obligationDecisionAt ||
+    row.obligationVersion !== 0 ||
+    row.securityEvidence ||
+    row.securityIncidentId ||
+    row.billEvidence ||
+    !['personal', 'commitment', 'other'].includes(row.category) ||
+    !Array.isArray(row.dates) ||
+    row.dates.length !== 0 ||
+    !row.fromEmail ||
+    row.fromEmail.toLowerCase() === scope.mailbox ||
+    !originalMessageId ||
+    !row.providerReceivedAt ||
+    !Number.isFinite(row.providerReceivedAt.getTime()) ||
+    row.providerReceivedAt > now ||
+    row.providerReceivedAt.getTime() < now.getTime() - OWNER_PROMPT_WINDOW ||
+    !row.providerMessageId ||
+    !/^[a-zA-Z0-9_-]{1,160}$/u.test(row.providerMessageId) ||
+    !row.providerThreadId ||
+    !/^[a-zA-Z0-9_-]{1,160}$/u.test(row.providerThreadId) ||
+    row.channelMessageId !== `gmail:${row.providerMessageId}` ||
+    row.id !== firestoreEmailIngestId(row.channelMessageId)
+  )
+    return null;
+  return {
+    agentId: scope.agentId,
+    mailbox: scope.mailbox,
+    channelMessageId: row.channelMessageId,
+    threadId: row.providerThreadId,
+    originalProviderId: row.providerMessageId,
+    originalMessageId,
+    originalReceivedAt: row.providerReceivedAt,
+    correspondent: row.fromEmail.toLowerCase(),
+    obligationVersion: row.obligationVersion,
+  };
+}
 
 /** Contacts are read whole to map addresses to trust; past this the read fails loudly. */
 const CONTACT_LIMIT = 5_000;
@@ -178,16 +238,122 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
   async privacyObservationFence(agentId: string): Promise<string | null> {
     if (agentId !== this.agentId) throw new Error('Email source is outside the configured owner');
     const snapshot = await this.store.doc('privacyErasureJobs', agentId).get();
-    if (!snapshot.exists) return null;
-    const generation = snapshot.get('generation');
+    return pulseObservationGeneration(snapshot, agentId);
+  }
+
+  private async assertOwnerReplyScan(
+    tx: Transaction,
+    scope: EmailReplyScanScope,
+    lease: EmailSyncLease,
+  ) {
+    await this.assertOperationalInTransaction(tx);
+    const job = await tx.get(this.store.doc('privacyErasureJobs', this.agentId));
+    if (pulseObservationGeneration(job, this.agentId) !== scope.expectedPrivacyGeneration)
+      throw new Error('Privacy erasure changed during owner reply observation');
+    await this.assertLeaseInTransaction(tx, lease);
+  }
+
+  async claimOwnerReplyPrompts(
+    scope: EmailReplyScanScope,
+    mailboxChanged: boolean,
+    lease: EmailSyncLease,
+  ) {
+    if (scope.agentId !== this.agentId) return [];
+    const name = ownerReplyPromptScanKey(this.agentId);
+    const checkpoint = this.store.doc('maintenanceCursors', name);
+    return this.store.db.runTransaction(async (tx) => {
+      await this.assertOwnerReplyScan(tx, scope, lease);
+      const now = this.store.now();
+      const prior = await tx.get(checkpoint);
+      const cursor = prior.get('cursor');
+      const checkedAt = dateFromFirestore(prior.get('updatedAt'));
+      // A Sent change advances Gmail history even when the Inbox drain is empty.
+      // Back off unchanged minute ticks, but keep completing an unfinished scan.
+      if (
+        !mailboxChanged &&
+        !cursor &&
+        checkedAt &&
+        checkedAt <= now &&
+        now.getTime() - checkedAt.getTime() < 15 * 60_000
+      )
+        return [];
+      let query = this.store
+        .collection('emailIngest')
+        .where('agentId', '==', this.agentId)
+        .where('actionable', '==', true)
+        .where('createdAt', '>=', new Date(now.getTime() - OWNER_PROMPT_WINDOW))
+        .orderBy('createdAt', 'desc')
+        .orderBy(FieldPath.documentId(), 'desc');
+      if (typeof cursor === 'string' && /^[a-f0-9-]{36}$/u.test(cursor)) {
+        const after = await tx.get(this.store.doc('emailIngest', cursor));
+        if (after.exists && after.get('agentId') === this.agentId && after.get('createdAt'))
+          query = query.startAfter(after);
+      }
+      // Advancing only this scan position cannot consume Inbox history. Failed reads
+      // are retried after wrap, without starving later rows on a busy account.
+      const page = await tx.get(query.limit(32));
+      const prompts: OwnerReplyPrompt[] = [];
+      let next: string | null = null;
+      for (const [index, doc] of page.docs.entries()) {
+        const row = decodeRecord<Records['emailIngest']>(doc.data());
+        const prompt = ownerReplyPrompt(row, scope, now);
+        if (prompt && doc.id === documentKey(row.id)) prompts.push(prompt);
+        if (prompts.length === 4 || index === 31) {
+          next = row.id;
+          break;
+        }
+      }
+      tx.set(checkpoint, encodeRecord({ name, cursor: next, updatedAt: now }));
+      return prompts;
+    });
+  }
+
+  async supersedeOwnerReplyPrompt(input: {
+    scope: EmailReplyScanScope;
+    binding: OwnerReplyPrompt;
+    sentAt: Date;
+    lease: EmailSyncLease;
+  }) {
+    const { scope, binding, lease, sentAt } = input;
     if (
-      snapshot.get('agentId') !== agentId ||
-      privacyErasureIsActive(snapshot.get('status')) ||
-      typeof generation !== 'string' ||
-      !generation
+      scope.agentId !== this.agentId ||
+      !Number.isFinite(sentAt.getTime()) ||
+      sentAt <= binding.originalReceivedAt ||
+      sentAt > this.store.now()
     )
-      throw new Error('Privacy erasure is in progress or malformed');
-    return generation;
+      return false;
+    return this.store.db.runTransaction(async (tx) => {
+      await this.assertOwnerReplyScan(tx, scope, lease);
+      const current = await this.currentEmailObligation(tx, binding.channelMessageId);
+      const now = this.store.now();
+      if (!current || !isDeepStrictEqual(ownerReplyPrompt(current.row, scope, now), binding))
+        return false;
+      const sourceRef = `pulse:${binding.channelMessageId}`;
+      const id = suggestionIdFor(this.agentId, sourceRef);
+      const proposal = await tx.get(this.store.doc('suggestions', id));
+      if (
+        proposal.exists &&
+        proposal.get('agentId') === this.agentId &&
+        proposal.get('id') === id &&
+        proposal.get('origin') === 'pulse' &&
+        proposal.get('sourceRef') === sourceRef &&
+        !proposal.get('acceptedTaskId') &&
+        ['pending', 'snoozed'].includes(proposal.get('status'))
+      ) {
+        tx.update(proposal.ref, encodeRecord({ status: 'superseded', updatedAt: now }));
+      }
+      // A later reply supersedes a classifier prompt. It is not an owner decision
+      // or proof that a bill, calendar event, or other commitment was completed.
+      tx.update(
+        current.ref,
+        encodeRecord({
+          obligationStatus: 'superseded',
+          obligationVersion: binding.obligationVersion + 1,
+          updatedAt: now,
+        }),
+      );
+      return true;
+    });
   }
 
   async listLinkedEmailReplies(scope: EmailReplyScanScope, limit: number) {
@@ -3571,7 +3737,12 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       if (!prior || this.obligationSourceIsNewer(row, prior)) latest.set(row.providerThreadId, row);
     }
     return [...latest.values()]
-      .filter((row) => row.actionable === true && emailIngestReadable(row))
+      .filter(
+        (row) =>
+          row.actionable === true &&
+          row.obligationStatus !== 'superseded' &&
+          emailIngestReadable(row),
+      )
       .map((row) => this.obligationView(row))
       .sort(
         (a, b) => (b.providerReceivedAt?.getTime() ?? 0) - (a.providerReceivedAt?.getTime() ?? 0),

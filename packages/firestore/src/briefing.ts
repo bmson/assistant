@@ -244,6 +244,7 @@ export class FirestoreBriefingRepository implements BriefingRepository {
       for (const doc of page.docs) {
         const row = owned<Records['emailIngest']>(doc, agentId);
         if (!row || !(row.createdAt instanceof Date) || !emailIngestReadable(row)) continue;
+        if (row.obligationStatus === 'superseded') continue;
         const bill = admittedBillEmailEvidence(row);
         if (bill?.kind === 'paid-in-full') continue;
         if (
