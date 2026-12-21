@@ -94,7 +94,7 @@ it('reopens only Morning counts whose remaining candidates match the saved ranke
   expect(saved(counts)).toStrictEqual(counts);
   expect(saved([{ ...counts[0], produced: 8 }, counts[1]])).toBeUndefined();
   expect(saved([{ ...counts[0], produced: 5 }, counts[1]])).toBeUndefined();
-  const legacy = { kind: 'morning-calendar', produced: 1, capacityHeld: 0, scoreHeld: 0 };
+  const legacy = { kind: 'morning-calendar', produced: 1, capacityHeld: 0, scoreHeld: 0 } as const;
   expect(saved([legacy])).toStrictEqual([legacy]);
   const held = {
     ...legacy,
@@ -106,8 +106,27 @@ it('reopens only Morning counts whose remaining candidates match the saved ranke
   expect(saved([held])).toStrictEqual([held]);
   expect(saved([{ ...held, priorReceiptHeld: 1 }])).toBeUndefined();
   expect(saved([{ ...held, priorReceiptHeld: 3 }])).toBeUndefined();
+  const priorCalendar = { ...legacy, produced: 2, priorReceiptHeld: 1 };
+  expect(saved([priorCalendar])).toStrictEqual([priorCalendar]);
+  expect(saved([{ ...priorCalendar, produced: 1 }])).toBeUndefined();
+  expect(morningStackCandidateActivityView([[priorCalendar]])).toStrictEqual([
+    {
+      label: 'Morning calendar cards',
+      produced: 2,
+      capacityHeld: 0,
+      scoreHeld: 0,
+      priorReceiptHeld: 1,
+      authorityHeld: 0,
+    },
+  ]);
+  expect(
+    morningStackCandidateCounts.safeParse([
+      { ...legacy, kind: 'morning-calendar-birthday', priorReceiptHeld: 1 },
+    ]).success,
+  ).toBe(false);
   for (const key of ['birthdayLimitHeld', 'publicationHeld', 'priorReceiptHeld']) {
-    expect(morningStackCandidateCounts.safeParse([{ ...legacy, [key]: 1 }]).success).toBe(false);
+    if (key !== 'priorReceiptHeld')
+      expect(morningStackCandidateCounts.safeParse([{ ...legacy, [key]: 1 }]).success).toBe(false);
     for (const value of [-1, 0, 0.5, 2, '1']) {
       const invalid = { ...legacy, kind: 'gift-ship-by', [key]: value };
       expect(morningStackCandidateCounts.safeParse([invalid]).success).toBe(false);

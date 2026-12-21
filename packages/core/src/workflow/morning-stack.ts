@@ -428,12 +428,25 @@ export function selectMorningStack(input: {
   const weatherSources = new Set(
     input.morningWeather.map(({ source }) => weatherCalendarFacts(source)),
   );
-  const unsaidEvents = calendar.flatMap(({ event, verifiedHouseholdOverlap }) =>
-    input.alreadyLedCalendar.has(input.calendarLeadKeys.get(event) ?? '') ||
-    (!verifiedHouseholdOverlap && weatherSources.has(weatherCalendarFacts(event)))
-      ? []
-      : [event],
+  const eligibleEvents = calendar.flatMap(({ event, verifiedHouseholdOverlap }) =>
+    !verifiedHouseholdOverlap && weatherSources.has(weatherCalendarFacts(event)) ? [] : [event],
   );
+  const priorReceiptHolds = new Map(input.priorReceiptHolds);
+  const alreadyLed = (event: BriefingCalendarEvent) => {
+    const key = input.calendarLeadKeys.get(event);
+    return key !== undefined && input.alreadyLedCalendar.has(key);
+  };
+  const unsaidEvents = eligibleEvents.filter((event) => !alreadyLed(event));
+  if (eligibleEvents.length !== unsaidEvents.length) {
+    // A changed copy can still produce a card. Attribute one prior receipt
+    // only if it accounts for every eligible copy of this occurrence.
+    for (const group of canonicalOccurrenceGroups(eligibleEvents)) {
+      const first = group[0];
+      if (!first || !group.every(alreadyLed)) continue;
+      const key = input.calendarLeadKeys.get(first);
+      if (key) priorReceiptHolds.set(key, 'morning-calendar');
+    }
+  }
   const calendarMoments = canonicalOccurrenceGroups(unsaidEvents).flatMap((group) => {
     const event = group.sort((a, b) =>
       `${a.calendarId}|${a.eventId}`.localeCompare(`${b.calendarId}|${b.eventId}`),
@@ -852,7 +865,7 @@ export function selectMorningStack(input: {
   }
   // Rebuild these totals on every selection. They do not occupy a slot
   // or become new publication candidates during a refresh.
-  for (const [id, kind] of input.priorReceiptHolds ?? []) {
+  for (const [id, kind] of priorReceiptHolds) {
     if (candidates.has(id) || publicationHolds.has(id)) continue;
     const row: RankedMorningCandidateCount = counts.get(kind) ?? {
       kind,

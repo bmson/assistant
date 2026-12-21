@@ -1019,6 +1019,26 @@ async function exerciseCalendarLeadNovelty(fixture: Fixture) {
       const briefing = parts.find(({ data }) => data?.kind === 'briefing')?.data;
       const expected = firstOpen ? [event.summary, events[1]?.summary] : [events[1]?.summary];
       expect(briefing).toMatchObject({ morningStackCount: expected.length });
+      const activity = [
+        {
+          kind: 'morning-calendar',
+          produced: 2,
+          capacityHeld: 0,
+          scoreHeld: 0,
+          ...(firstOpen ? {} : { priorReceiptHeld: 1 }),
+        },
+      ];
+      expect(savedMorningStackActivity(message?.parts, occurrence.id)).toStrictEqual(activity);
+      if (fixture.store) {
+        const records = await readFirestoreMorningStackActivity(
+          fixture.store,
+          agentId,
+          new Date(+morning + 1),
+        );
+        expect(records.filter((row) => +row.recordedAt === +morning)).toEqual([
+          { version: 1, recordedAt: morning, counts: activity },
+        ]);
+      }
       expect(briefing).toMatchObject({
         sections: expect.arrayContaining([
           expect.objectContaining({
@@ -1048,6 +1068,7 @@ async function exerciseCalendarLeadNovelty(fixture: Fixture) {
           trigger: occurrence.trigger,
         }),
       ).toMatchObject({
+        morningStackActivity: activity,
         outcome: { kind: 'delivered', messageId: saved.messageId },
         pinged: false,
       });

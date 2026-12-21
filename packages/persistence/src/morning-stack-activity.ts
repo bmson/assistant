@@ -24,6 +24,7 @@ export type MorningStackActivityKind = z.infer<typeof kind>;
 const count = z.number().int().nonnegative().max(100_000);
 const priorReceiptKinds = new Set<MorningStackActivityKind>([
   'delivery-today',
+  'morning-calendar',
   'bill-due',
   'commitment-due',
   'school-form-deadline',
