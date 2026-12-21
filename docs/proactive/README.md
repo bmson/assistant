@@ -230,7 +230,7 @@ B8 adds separate opt-in background sleep checks and a protected on-device mornin
 
 B3 shows the last confirmed background sync under iPhone calendars. The phone records a receipt only after an exact server readback for the same account, publisher, generation and capture. Manual sync cannot create this receipt.
 
-B3 background refresh compares the new phone capture to the timestamp already confirmed by the server before recording an upload. A repeated or earlier instant cannot confirm a new publication. A previously interrupted upload can still reconcile through its saved intent. The client check requires a new iOS build.
+B3 background refresh compares the new phone capture to the timestamp already confirmed by the server before recording an upload. A repeated or earlier instant cannot confirm a new publication. After an interrupted upload, a later check can recover a matching snapshot that was complete and current at receipt. If it has expired, the phone still attempts a new upload. The recovered receipt alone cannot report a fresh sync. The client check requires a new iOS build.
 
 G3 filters explicit English job application grants from nightly conversation facts before embedding. This includes direct grants such as “The assistant may submit job applications.” An unrelated restriction in another sentence cannot hide a grant. Previously prepared output is checked again on retry. Job preferences and requests for review remain eligible. Existing saved notes still require owner review and a removal receipt.
 

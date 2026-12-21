@@ -13082,15 +13082,16 @@ extension APIClientRetryTests {
         let installation = "synthetic-installation"
         let binding = PhoneCalendarBackgroundBinding(ownerID: owner, scope: scope, publisherID: "phone-a", generation: 1)
         let roster = [SharedPhoneCalendar(id: "work", name: "Work", purpose: .unspecified, timeZone: "UTC")]
-        func read(publisher: String = "phone-a", capture: String? = nil) -> PhoneCalendarSharingRead {
+        func read(publisher: String = "phone-a", capture: String? = nil, received: String? = nil,
+                  available: Bool? = nil, complete: Bool = true) -> PhoneCalendarSharingRead {
             let state = PhoneCalendarSharingState(
                 version: 1, ownerId: owner, publisherId: publisher, generation: 1, enabled: true,
                 consentVersion: 1, calendars: roster, updatedAt: freshCapture, capturedAt: capture,
-                receivedAt: capture, timeMin: "2026-10-15T00:00:00.000Z", timeMax: "2026-12-07T00:00:00.000Z",
-                complete: true, truncated: false, mutationId: nil
+                receivedAt: received ?? capture, timeMin: "2026-10-15T00:00:00.000Z", timeMax: "2026-12-07T00:00:00.000Z",
+                complete: complete, truncated: false, mutationId: nil
             )
             return .init(ownerId: owner, ownerEmail: "owner@example.test", timeZone: "UTC",
-                         state: state, snapshotAvailable: capture != nil)
+                         state: state, snapshotAvailable: available ?? (capture != nil))
         }
 
         let suite = "assistant.b3-background.\(UUID().uuidString)"
@@ -13114,11 +13115,11 @@ extension APIClientRetryTests {
             hasPendingRequest: { false }, submit: { successors.append($0) }, cancelPendingRequest: {}, now: { now }
         )
         scheduler.register { _ in true }
-        func newModel(token: String = "t", scheduler: PhoneCalendarBackgroundRefresh? = nil) -> AppModel {
+        func newModel(token: String = "t", scheduler: PhoneCalendarBackgroundRefresh? = nil, elapsed: TimeInterval = 0) -> AppModel {
             AppModel(apiClient: makeClient(token: token), defaults: defaults, storeConnectionToken: { _ in },
                      scheduleLocalNotification: { _, _, _, _, _, _ in true }, registerNotificationHandlers: { _ in },
                      phoneCalendarSharing: PhoneCalendarSharingCoordinator(
-                        source: source, recordStore: store, now: { now }, installationID: installation
+                        source: source, recordStore: store, now: { now.addingTimeInterval(elapsed) }, installationID: installation
                      ), calendarBackgroundRefresh: scheduler, readCalendarBackgroundToken: { secureToken })
         }
         let model = newModel()
@@ -13201,6 +13202,34 @@ extension APIClientRetryTests {
         XCTAssertEqual(store.load(scope: scope)?.pendingBackgroundCapture, freshCapture)
         XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET", "PUT"])
 
+        // The normal six-hour successor crosses midnight. Recover only a
+        // snapshot that was valid when received. The replacement PUT fails,
+        // so no run below can claim that the calendar is fresh now.
+        let interrupted = try XCTUnwrap(store.load(scope: scope))
+        for (response, expected) in [
+            (read(capture: freshCapture), true),
+            (read(capture: freshCapture, available: false), false),
+            (read(capture: freshCapture, complete: false), false),
+            (read(capture: freshCapture, received: "2026-10-22T18:31:00Z"), false),
+            (read(capture: freshCapture, received: "2026-10-23T00:01:00Z"), false),
+            (read(capture: "2026-10-22T18:00:01.000Z"), false),
+        ] {
+            XCTAssertTrue(store.save(interrupted, scope: scope))
+            let body = try encoder.encode(response)
+            StubURLProtocol.prime([], paths: [
+                path: [.success(status: 200, body: body), .failure(URLError(.networkConnectionLost)),
+                       .success(status: 200, body: body)]
+            ])
+            let delayed = newModel(elapsed: 6 * 60 * 60)
+            let refreshed = await delayed.runPhoneCalendarBackgroundRefresh()
+            XCTAssertFalse(refreshed)
+            XCTAssertEqual(StubURLProtocol.requests.map { $0.0 }, ["GET", "PUT", "GET"])
+            let saved = try XCTUnwrap(store.load(scope: scope))
+            XCTAssertEqual(saved.backgroundReceipt?.capturedAt, expected ? freshCapture : nil)
+            XCTAssertEqual(saved.backgroundReceipt?.receivedAt, expected ? freshCapture : nil)
+            XCTAssertEqual(saved.pendingBackgroundCapture, "2026-10-23T00:00:00.000Z")
+        }
+        XCTAssertTrue(store.save(interrupted, scope: scope))
         StubURLProtocol.prime([], paths: [path: [.success(status: 200, body: committed)]])
         let relaunched = newModel()
         let afterExpiration = await relaunched.runPhoneCalendarBackgroundRefresh()
