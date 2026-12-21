@@ -1062,3 +1062,30 @@ it('joins bounded saved and scheduled cost claims without double-counting a Week
     ),
   ).toThrow('exceeded its bound');
 });
+
+it('requires independent notice and no-call evidence for Calendar reconnect costs', () => {
+  const key = 'b'.repeat(64);
+  const kind = 'calendar-reconnect' as const;
+  const notice = { kind, momentKey: key, hasSavedNotice: true };
+  const proof = { ...publication, kind, publicationKey: key, cardKeys: [], noModelDispatch: true };
+  const view = proactivePublishingCostsView;
+  expect(view([], [proof]).calendarReconnect.saved).toBe(0);
+  expect(view([{ ...notice, hasSavedNotice: false }], [proof]).calendarReconnect.saved).toBe(0);
+  expect(view([notice], []).byKind).toMatchObject([{ saved: 1, unknown: 1 }]);
+  expect(view([notice], [proof, proof]).calendarReconnect).toMatchObject({
+    saved: 1,
+    provenZero: 1,
+  });
+  for (const change of [
+    { noModelDispatch: false },
+    { taskDone: false },
+    { attempts: [{ id: 'reserved', status: 'released', attemptStartedAt: null }] },
+    { costEvidenceUnavailable: true as const },
+  ]) {
+    expect(view([notice], [{ ...proof, ...change }]).calendarReconnect).toMatchObject({
+      saved: 1,
+      unknown: 1,
+      provenZero: 0,
+    });
+  }
+});

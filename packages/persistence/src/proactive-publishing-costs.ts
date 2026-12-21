@@ -82,6 +82,7 @@ export interface ProactiveCostPublication {
     | 'evening-weather'
     | 'scheduled-reminder'
     | 'pulse-execution'
+    | 'calendar-reconnect'
     | 'weekly-review'
     | 'weekly-renewal-lead'
     | 'school-care-lead'

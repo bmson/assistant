@@ -46,6 +46,7 @@ export async function readFirestoreProactivePublicationEvidence(
       ? null
       : [
           ...(briefings.status === 'fulfilled' ? briefings.value.publications : []),
+          ...(briefings.status === 'fulfilled' ? (briefings.value.reconnectCosts ?? []) : []),
           ...(reminders.status === 'fulfilled' ? reminders.value : []),
           ...(pulse.status === 'fulfilled' ? pulse.value.publications : []),
           ...(curiosity.status === 'fulfilled' ? curiosity.value : []),

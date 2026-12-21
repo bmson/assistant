@@ -357,7 +357,7 @@ export class FirestoreMessageRepository implements MessageRepository {
       }
       if (
         input.calendarReconnectFence &&
-        !(await recordCalendarReconnectDecision(tx, this.store, input, parent, false, now))
+        !(await recordCalendarReconnectDecision(tx, this.store, input, parent, false, now, id))
       )
         return undefined;
       tx.create(this.store.doc('messages', id), encodeRecord(row));
