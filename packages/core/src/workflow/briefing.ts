@@ -117,7 +117,6 @@ import {
   collapseWhitespace,
   isOwnerFacingTask,
   ownerDate,
-  ownerDateTime,
   readableSender,
   truncateAtBoundary,
 } from '../owner-text.js';
@@ -353,10 +352,7 @@ export type CalendarEventReader = (input: {
  * scannable on a phone and leaves the model nothing to reorder or embellish.
  */
 const BriefingSchema = z.object({
-  lead: z
-    .string()
-    .max(240)
-    .describe('One or two plain sentences: the takeaway of the day. No preamble, no list.'),
+  lead: z.string().max(240).describe('One short opening line for the day. No preamble or list.'),
 });
 
 interface UpcomingDate {
@@ -432,6 +428,30 @@ export function briefingHasNews(counts: {
   );
 }
 
+/** Proposals can be reopened days later. Keep a civil day fixed and show
+ * the actual instant for timed entries, even if the source also supplied a date. */
+function upcomingWhen(entry: UpcomingDate, timeZone: string) {
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(entry.iso);
+  const date = new Date(dateOnly ? `${entry.iso}T12:00:00Z` : entry.iso);
+  const zone = dateOnly ? 'UTC' : (entry.sourceTimeZone ?? timeZone);
+  const format = (zone: string) =>
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: zone,
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      ...(!dateOnly
+        ? { hour: 'numeric' as const, minute: '2-digit' as const, timeZoneName: 'short' as const }
+        : {}),
+    }).format(date);
+  // An offset-bearing instant can be valid even if its provider zone is unknown.
+  try {
+    return format(zone);
+  } catch {
+    return format(timeZone);
+  }
+}
+
 /**
  * Turn an upcoming date into a proposal, or nothing.
  *
@@ -444,29 +464,24 @@ function proposalFor(
   entry: UpcomingDate,
   timeZone: string,
 ): { summary: string; action: string } | null {
+  const what = collapseWhitespace(entry.what);
+  const eventName = entry.bookingKey ? `your ${what.toLowerCase()}` : `“${what}”`;
+  const when = upcomingWhen(entry, timeZone);
   if (entry.bookingCancellation) {
     return {
-      summary: `This booking was cancelled. Remove its matching calendar event “${collapseWhitespace(entry.what)}”?`,
+      summary: `Remove the cancelled ${what.toLowerCase()} on ${when} from your calendar?`,
       action:
         `Call calendar.cancel_booking_event with eventId ${entry.bookingCancellation.calendarEventId}. ` +
         `This action is bound to booking reference ${entry.bookingCancellation.bookingIdentity}; the tool rechecks the live event and source revision. ` +
         'Use ownerOnly only if the exact event has no attendees; if attendees exist, proceed without ownerOnly so normal approval is required. Do not cancel any other event.',
     };
   }
-  // `summary` is read by the owner, so it gets their local time; `action` is
-  // read by the agent that carries the proposal out, so it keeps the exact
-  // instant. Formatting the instruction would only make it ambiguous.
-  const when = entry.civilDate
-    ? entry.civilDate
-    : entry.sourceLocalTime
-      ? `${entry.sourceLocalTime}${entry.sourceTimeZone ? ` ${entry.sourceTimeZone}` : ''}`
-      : ownerDateTime(entry.iso, entry.sourceTimeZone ?? timeZone);
   if (entry.dateRole === 'event_start' && CALENDARABLE.has(entry.category)) {
     const nextDate = entry.civilDate
       ? new Date(Date.parse(`${entry.civilDate}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
       : undefined;
     return {
-      summary: `${collapseWhitespace(entry.what)} on ${when}, from ${collapseWhitespace(entry.from)} — add or update your calendar?`,
+      summary: `Add or update ${eventName} for ${when} on your calendar?`,
       action:
         entry.allDay && entry.civilDate && nextDate
           ? `Create an all-day calendar event on the owner's own calendar with no attendees for: ${entry.what}. ` +
@@ -479,7 +494,7 @@ function proposalFor(
   }
   if (entry.dateRole === 'payment_due' && PAYABLE.has(entry.category)) {
     return {
-      summary: `${collapseWhitespace(entry.what)} due ${when}, from ${collapseWhitespace(entry.from)} — want a reminder beforehand?`,
+      summary: `“${what}”${entry.from === 'your booking' ? '' : ` from ${collapseWhitespace(entry.from)}`} is due ${when}. Set a reminder two days before?`,
       action:
         `Set a reminder two days before ${entry.iso} about: ${entry.what}. ` +
         `This came from an email from ${entry.from}.`,
@@ -2791,6 +2806,10 @@ async function composeBriefing(
         ),
       );
     };
+    const cardLead = (data: { title: string; summary: string }) => {
+      const line = briefingSentences(data.title, data.summary);
+      return line.length <= 120 ? line : truncateAtBoundary(data.title, 120);
+    };
     const hasRankedLead = stack.cards.some(
       ({ data }) =>
         data.category === 'calendar' ||
@@ -2805,7 +2824,7 @@ async function composeBriefing(
               data.category === 'commitment' ||
               data.category === 'email',
           )
-          .map(({ data }) => truncateAtBoundary(`${data.title}. ${data.summary}`, 240))
+          .map(({ data }) => cardLead(data))
       : [];
     if (
       morningStack &&
@@ -2846,8 +2865,8 @@ async function composeBriefing(
                     ]
                   : [
                       'The notes below are shown to the owner as a list right under your line, so do not',
-                      'repeat them. Write one or two plain sentences with the takeaway: the most',
-                      'time-critical item, or what the day looks like. At most 240 characters.',
+                      'repeat them. Write one plain sentence with the takeaway: the most',
+                      'time-critical item, or what the day looks like. At most 120 characters.',
                     ]),
                 'State ONLY what the notes say. Do not add urgency, speculation, advice, or any item',
                 'the notes do not contain — an invented line makes the whole briefing untrustworthy.',
@@ -2882,7 +2901,10 @@ async function composeBriefing(
     const parsedLead = composed?.ok ? BriefingSchema.safeParse(composed.object) : undefined;
     const proposedLead = parsedLead?.success ? parsedLead.data.lead.trim() : undefined;
     const draft =
-      morningStack && !leadOptions.includes(proposedLead ?? '') ? undefined : proposedLead;
+      (morningStack && !leadOptions.includes(proposedLead ?? '')) ||
+      (proposedLead?.length ?? 0) > 120
+        ? undefined
+        : proposedLead;
     // Use a deterministic lead when the briefing contains protected source details.
     result.composedFallback = isFallbackDraft(draft);
     if (result.composedFallback && shouldDraft) {
@@ -2905,7 +2927,7 @@ async function composeBriefing(
           data.category !== 'event' &&
           !data.id.startsWith('school-form-deadline:'),
       );
-      if (first && !hasPrivateBooking) return first.data.title;
+      if (first && !hasPrivateBooking) return truncateAtBoundary(first.data.title, 120);
       if (
         !hasOtherNews(claimedSecurity.length, false) &&
         !groundedBill &&
@@ -2976,7 +2998,7 @@ async function composeBriefing(
       briefingLifeContext(
         {
           commitments: legacyCommitments(stackCommitments).filter(
-            (row) => !(morningStack && rankingV2 && rankedCard(morningCommitmentKey(row))),
+            (row) => !rankedCard(morningCommitmentKey(row)),
           ),
         },
         now,
@@ -3088,8 +3110,8 @@ async function composeBriefing(
           'Coming up',
           upcoming.map((entry) => ({
             title: entry.what,
-            detail: `from ${entry.from}`,
-            meta: ownerDate(entry.iso, agent.timezone, now),
+            ...(entry.from === 'your booking' ? {} : { detail: `From ${entry.from}` }),
+            meta: upcomingWhen(entry, agent.timezone),
             ...(entry.source ? { source: entry.source } : {}),
           })),
         ),
@@ -3133,35 +3155,39 @@ async function composeBriefing(
           details: [{ label: 'Delivery date', value: deliveryDate }],
         },
       }));
-    const buildBody = () =>
-      [
-        briefingMarkdown(lead, sections),
-        ...stack.cards
-          .filter(({ data }) => !isMorningCalendarChangeKey(data.id))
-          .map(({ data }) => {
-            const next = data.details[0];
-            const action = next
-              ? next.label === 'Reply by'
-                ? ` ${next.label} ${next.value}.`
-                : ` ${next.value}`
+    const buildBody = () => {
+      const cards = stack.cards.filter(({ data }) => !isMorningCalendarChangeKey(data.id));
+      // The structured lead and its top card often identify the same item. In
+      // plain text put the full card first, once, with its action and source.
+      const selected = cards.findIndex(
+        ({ data }) => lead === cardLead(data) || lead === truncateAtBoundary(data.title, 120),
+      );
+      if (selected > 0) cards.unshift(...cards.splice(selected, 1));
+      const bullets = [
+        ...cards.map(({ data }) => {
+          const next = data.details[0];
+          const action = next?.label === 'Reply by' ? `Reply by ${next.value}` : next?.value;
+          const source = 'source' in data ? data.source : undefined;
+          const link =
+            source &&
+            typeof source === 'object' &&
+            'href' in source &&
+            typeof source.href === 'string'
+              ? ` · [${'label' in source && typeof source.label === 'string' ? source.label : 'Open source message'}](${source.href})`
               : '';
-            const source = 'source' in data ? data.source : undefined;
-            const link =
-              source &&
-              typeof source === 'object' &&
-              'href' in source &&
-              typeof source.href === 'string'
-                ? ` · [${'label' in source && typeof source.label === 'string' ? source.label : 'Open source message'}](${source.href})`
-                : '';
-            return `- ${data.title}. ${data.summary}${action}${link}`;
-          }),
+          return `- ${briefingSentences(data.title, data.summary, action)}${link}`;
+        }),
         ...deliveries
-          .filter(({ momentKey }) => !stack.cards.some(({ data }) => data.id === momentKey))
+          .filter(({ momentKey }) => !rankedCard(momentKey))
           .map(
             ({ shipmentReference, deliveryDate }) =>
               `- Delivery ${shipmentReference} expected today (${deliveryDate}). Is someone home?`,
           ),
-      ].join('\n\n');
+      ];
+      return [selected < 0 ? lead : '', bullets.join('\n'), briefingMarkdown('', sections)]
+        .filter(Boolean)
+        .join('\n\n');
+    };
     let body = buildBody();
     if (!body && !giftIdea && !giftThanks && !hasRankedCalendarChanges()) return result;
     const householdCalendarLink = opts.taskId
@@ -3858,6 +3884,16 @@ async function composeBriefing(
   });
 }
 
+/** Join short facts without doubling punctuation or repeating an identical step. */
+function briefingSentences(...facts: (string | undefined)[]) {
+  const unique = new Set<string>();
+  for (const fact of facts) {
+    const line = collapseWhitespace(fact ?? '');
+    if (line) unique.add(/[.?!…][”'"]?$/u.test(line) ? line : `${line}.`);
+  }
+  return [...unique].join(' ');
+}
+
 /**
  * The push line: what is in the briefing, counted, in one sentence.
  *
@@ -3866,46 +3902,24 @@ async function composeBriefing(
  * rule applied to the notification as well as the body.
  */
 export function briefingHeadline(result: BriefingResult): string {
+  // Keep the most consequential two counts in the preview. The full briefing
+  // still carries every selected item, action and source.
   const parts: string[] = [];
-  if (result.calendarConflicts > 0) {
-    parts.push(
-      `${result.calendarConflicts} calendar conflict${result.calendarConflicts === 1 ? '' : 's'}`,
-    );
-  }
-  if (result.calendarSalient > 0) {
-    parts.push(
-      `${result.calendarSalient} event${result.calendarSalient === 1 ? '' : 's'} worth a look`,
-    );
-  }
-  if (result.highlights > 0) {
-    parts.push(`${result.highlights} mail highlight${result.highlights === 1 ? '' : 's'}`);
-  }
-  if ((result.securityIncidents ?? 0) > 0) {
-    const count = result.securityIncidents ?? 0;
-    parts.push(`${count} security notice${count === 1 ? '' : 's'} to review`);
-  }
-  if (result.upcoming > 0)
-    parts.push(`${result.upcoming} date${result.upcoming === 1 ? '' : 's'} coming up`);
-  if ((result.personalOccasions ?? 0) > 0)
-    parts.push(
-      `${result.personalOccasions} personal date${result.personalOccasions === 1 ? '' : 's'} coming up`,
-    );
-  if ((result.openCommitments ?? 0) > 0)
-    parts.push(
-      `${result.openCommitments} open commitment${result.openCommitments === 1 ? '' : 's'}`,
-    );
-  if ((result.bookingCancellations ?? 0) > 0) {
-    const count = result.bookingCancellations ?? 0;
-    parts.push(`${count} cancelled booking${count === 1 ? '' : 's'} to review`);
-  }
-  if (result.needsAttention > 0) parts.push(`${result.needsAttention} needing you`);
-  if (result.pendingApprovals > 0) {
-    parts.push(`${result.pendingApprovals} awaiting approval`);
-  }
-  if (result.watchHits > 0)
-    parts.push(`${result.watchHits} watch hit${result.watchHits === 1 ? '' : 's'}`);
-  if (result.goalDeltas > 0)
-    parts.push(`${result.goalDeltas} goal update${result.goalDeltas === 1 ? '' : 's'}`);
+  const count = (n: number | undefined, one: string, many = `${one}s`) => {
+    if (n && n > 0 && parts.length < 2) parts.push(`${n} ${n === 1 ? one : many}`);
+  };
+  count(result.securityIncidents, 'security notice to review', 'security notices to review');
+  count(result.calendarConflicts, 'calendar conflict');
+  count(result.pendingApprovals, 'pending approval');
+  count(result.bookingCancellations, 'cancelled booking to review', 'cancelled bookings to review');
+  count(result.needsAttention, 'task to review', 'tasks to review');
+  count(result.openCommitments, 'open commitment');
+  count(result.calendarSalient, 'event worth a look', 'events worth a look');
+  count(result.upcoming, 'upcoming date');
+  count(result.personalOccasions, 'personal date');
+  count(result.highlights, 'mail highlight');
+  count(result.watchHits, 'watch update');
+  count(result.goalDeltas, 'goal update');
   // briefingHasNews gated delivery, so this is unreachable on a delivered
   // briefing — but a headline is a string, and an empty one is worse than dull.
   if (parts.length === 0) return 'Your briefing is ready.';

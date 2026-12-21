@@ -985,6 +985,13 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           if (!first.receipt) throw new Error('Missing joint morning publication receipt');
           expect(first.receipt.morningStackCount).toBe(2);
           expect(await reopenRanked(first.receipt)).toEqual(['Invoice ALDER-22', promiseTitle]);
+          const firstText = store
+            ? (await store.doc('messages', first.receipt.messageId).get()).get('text')
+            : (await db.select().from(messages).where(eq(messages.id, first.receipt.messageId)))[0]
+                ?.text;
+          expect(firstText.split('Invoice ALDER-22')).toHaveLength(2);
+          expect(firstText.split(promiseTitle)).toHaveLength(2);
+          expect(firstText).toContain('Due today at 12:00 PM. Bring the kit to the library.');
           const promiseRow = store
             ? decodeRecord<Records['commitments']>(
                 (await store.doc('commitments', promiseId).get()).data(),
@@ -998,6 +1005,7 @@ describe('D14 grounded Dream nominations in the scheduled morning briefing', () 
           expect(morningPart).toMatchObject({
             id: `morning-commitment:${promiseId}:${+firstDeadline}`,
             category: 'commitment',
+            summary: 'Due today at 12:00 PM',
             dueAt: firstDeadline.toISOString(),
             commitmentAction: {
               id: promiseId,

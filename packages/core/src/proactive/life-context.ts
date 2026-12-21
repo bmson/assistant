@@ -1,10 +1,26 @@
 import { type BriefingInputs, commitmentIsActive } from '@assistant/persistence';
 import { selectUpcomingOccasions } from '../memory/occasions.js';
-import { collapseWhitespace, ownerDate, truncateAtBoundary } from '../owner-text.js';
+import { collapseWhitespace, ownerDate, ownerTime, truncateAtBoundary } from '../owner-text.js';
 import type { BriefingListItem } from '../workflow/briefing-card.js';
 
 const DAY = 86_400_000;
 const tidy = (value: string) => truncateAtBoundary(collapseWhitespace(value), 180);
+
+/** The recorded time is known. Whether the owner has acted since then is not. */
+export function briefingCommitmentDue(dueAt: Date, timeZone: string, now: Date) {
+  const iso = dueAt.toISOString();
+  const relative = ownerDate(iso, timeZone, now);
+  const day =
+    relative === 'Today' || relative === 'Tomorrow'
+      ? relative.toLowerCase()
+      : new Intl.DateTimeFormat('en-US', {
+          timeZone,
+          month: 'short',
+          day: 'numeric',
+          ...(dueAt < now ? { year: 'numeric' as const } : {}),
+        }).format(dueAt);
+  return `${dueAt < now ? 'Was due' : 'Due'} ${day} at ${ownerTime(iso, timeZone)}`;
+}
 
 /** Shared deterministic selection for both storage drivers. Civil dates never shift zones. */
 export function briefingLifeContext(
@@ -48,6 +64,7 @@ export function briefingLifeContext(
       meta: ownerDate(`${row.nextDate}T12:00:00Z`, 'UTC', civilNow),
     }));
 
+  const lastUpdate = new Intl.DateTimeFormat('en-US', { timeZone, dateStyle: 'medium' });
   const seenCommitments = new Set<string>();
   const staleDays = (kind: string) => (kind === 'promise' || kind === 'waiting_on' ? 2 : 7);
   const commitments = (input.commitments ?? [])
@@ -75,8 +92,8 @@ export function briefingLifeContext(
       return {
         title: tidy(row.title),
         detail: row.dueAt
-          ? `Still open in your records; due ${ownerDate(row.dueAt.toISOString(), timeZone, now)}.`
-          : `Still open in your records; no update for at least ${staleDays(row.kind)} days. Check whether this still needs follow-through.`,
+          ? briefingCommitmentDue(row.dueAt, timeZone, now)
+          : `Last updated ${lastUpdate.format(row.updatedAt)}`,
         meta: row.dueAt && row.dueAt < now ? 'Past recorded due date' : 'Open commitment',
         ...(action ? { commitmentAction: action } : {}),
       };
