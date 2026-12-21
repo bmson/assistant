@@ -26,7 +26,7 @@ struct PhoneCalendarSharingLocalRecord: Codable {
     var lastState: PhoneCalendarSharingState?
     var pendingBackgroundCapture: String? = nil
     // Store only the latest confirmed background receipt in the existing
-    // account-scoped Keychain record. Foreground sync never populates it.
+    // account-scoped Keychain record. Only a background intent can establish it.
     var backgroundReceipt: BackgroundReceipt? = nil
 
     struct BackgroundReceipt: Codable {
@@ -215,7 +215,11 @@ final class PhoneCalendarSharingCoordinator {
         requestRevision += 1
         let revision = requestRevision
         let refreshID = UUID()
-        let refreshTask = Task { try await client.phoneCalendarSharing() }
+        // Recover a lost background acknowledgement on this same GET, before
+        // a foreground PUT replaces the only server snapshot that could prove it.
+        let pending = pendingBackgroundIntent(recordStore.load(scope: requestedScope),
+                                              scope: requestedScope, ownerID: expectedOwnerID)
+        let refreshTask = Task { try await client.phoneCalendarSharing(verifySnapshot: pending != nil) }
         activeRefreshID = refreshID
         activeRefreshTask = refreshTask
         beginWork()
@@ -231,7 +235,7 @@ final class PhoneCalendarSharingCoordinator {
             : nil
         do {
             let read = try await refreshTask.value
-            guard revision == requestRevision else { return }
+            guard revision == requestRevision, !Task.isCancelled else { return }
             guard read.ownerId == expectedOwnerID,
                   read.state == nil || read.state?.ownerId == read.ownerId,
                   !read.ownerEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -242,6 +246,8 @@ final class PhoneCalendarSharingCoordinator {
             }
             let baseURL = Self.normalizedBaseURL(client.configuration.baseURL)
             let scope = Self.scopeKey(baseURL: baseURL, ownerID: read.ownerId)
+            let current = recordStore.load(scope: scope)
+            guard pending == pendingBackgroundIntent(current, scope: scope, ownerID: expectedOwnerID) else { return }
             activeScope = scope
             activeBaseURL = baseURL
             activeOwnerID = read.ownerId
@@ -252,8 +258,22 @@ final class PhoneCalendarSharingCoordinator {
             calendars = access == .fullAccess ? source.calendars().sorted {
                 ($0.account, $0.title, $0.id) < ($1.account, $1.title, $1.id)
             } : []
-            localRecord = recordStore.load(scope: scope)
+            localRecord = current
             if var record = localRecord {
+                let hadIntent = record.pendingBackgroundCapture != nil
+                if let pending, access == .fullAccess {
+                    guard read.snapshotAvailable != nil else {
+                        errorMessage = "Couldn’t verify the previous background sync. Try syncing again."
+                        return
+                    }
+                    if let state = verifiedBackgroundState(read, binding: pending.binding, approved: pending.approved),
+                       state.capturedAt == pending.capture, receiptStatus(state, read: read).received {
+                        record.confirmBackground(state)
+                    }
+                }
+                // Retire mismatches too. A later manual upload at the same
+                // clock instant must never satisfy an old background intent.
+                record.pendingBackgroundCapture = nil
                 if Self.permissionPauseIsStored(scope: scope) { record.uploadsPausedForPermissionReview = true }
                 // A confirmed disabled server state makes an old local pause
                 // irrelevant once no configure or removal is still pending.
@@ -271,7 +291,11 @@ final class PhoneCalendarSharingCoordinator {
                 record.lastRead = read
                 record.lastState = read.state
                 record.generation = max(record.generation, read.state?.generation ?? 0)
-                _ = recordStore.save(record, scope: scope)
+                let saved = recordStore.save(record, scope: scope)
+                if hadIntent && !saved {
+                    errorMessage = "Couldn’t save the background sync check securely. Try syncing again."
+                    return
+                }
                 localRecord = record
             }
             hasPendingRevocation = localRecord?.pendingRevocation != nil
@@ -370,6 +394,7 @@ final class PhoneCalendarSharingCoordinator {
         // the protected record write fails, foreground refresh and relaunch
         // must not silently resume uploads of the roster the user just changed.
         if changingExistingRoster { Self.storePermissionPause(true, scope: scope) }
+        record.pendingBackgroundCapture = nil
         record.pendingMutation = PendingPhoneCalendarMutation(body: body, baselineGeneration: record.generation)
         record.pendingRevocation = nil
         guard recordStore.save(record, scope: scope) else {
@@ -441,6 +466,7 @@ final class PhoneCalendarSharingCoordinator {
             tombstoneGeneration: tombstoneGeneration, cancelPendingMutationId: canceledMutationID
         )
         record.pendingRevocation = revoke
+        record.pendingBackgroundCapture = nil
         record.pendingMutation = nil
         record.uploadsPausedForPermissionReview = true
         // Local stop takes effect even if the Keychain update fails. The
@@ -756,14 +782,7 @@ final class PhoneCalendarSharingCoordinator {
             baseURL: Self.normalizedBaseURL(client.configuration.baseURL), ownerID: binding.ownerID
         )
         guard binding.scope == scope, var record = recordStore.load(scope: scope),
-              record.installationID == installationID, record.publisherId == binding.publisherID,
-              record.generation == binding.generation,
-              record.pendingMutation == nil, record.pendingRevocation == nil,
-              record.lastState?.ownerId == binding.ownerID, record.lastState?.enabled == true,
-              record.lastState?.publisherId == binding.publisherID,
-              record.lastState?.generation == binding.generation,
-              record.uploadsPausedForPermissionReview != true,
-              !Self.permissionPauseIsStored(scope: scope) else { return nil }
+              backgroundApproval(record, binding: binding) != nil else { return nil }
         guard source.access == .fullAccess else {
             if recordPermissionLoss {
                 Self.storePermissionPause(true, scope: scope)
@@ -773,6 +792,61 @@ final class PhoneCalendarSharingCoordinator {
             return nil
         }
         return record
+    }
+
+    private func backgroundApproval(
+        _ record: PhoneCalendarSharingLocalRecord, binding: PhoneCalendarBackgroundBinding
+    ) -> PhoneCalendarSharingState? {
+        guard record.installationID == installationID, record.publisherId == binding.publisherID,
+              record.generation == binding.generation,
+              record.pendingMutation == nil, record.pendingRevocation == nil,
+              let approved = record.lastState, approved.ownerId == binding.ownerID, approved.enabled,
+              approved.publisherId == binding.publisherID, approved.generation == binding.generation,
+              record.uploadsPausedForPermissionReview != true,
+              !Self.permissionPauseIsStored(scope: binding.scope) else { return nil }
+        return approved
+    }
+
+    private struct BackgroundIntent: Equatable {
+        let capture: String
+        let binding: PhoneCalendarBackgroundBinding
+        let approved: PhoneCalendarSharingState
+    }
+
+    private func pendingBackgroundIntent(
+        _ record: PhoneCalendarSharingLocalRecord?, scope: String, ownerID: String
+    ) -> BackgroundIntent? {
+        guard let record, let capture = record.pendingBackgroundCapture else { return nil }
+        let binding = PhoneCalendarBackgroundBinding(ownerID: ownerID, scope: scope, publisherID: record.publisherId,
+                                                     generation: record.generation)
+        guard let approved = backgroundApproval(record, binding: binding) else { return nil }
+        return BackgroundIntent(capture: capture, binding: binding, approved: approved)
+    }
+
+    private func verifiedBackgroundState(
+        _ read: PhoneCalendarSharingRead, binding: PhoneCalendarBackgroundBinding, approved: PhoneCalendarSharingState
+    ) -> PhoneCalendarSharingState? {
+        guard read.snapshotAvailable != nil, read.ownerId == binding.ownerID,
+              !read.ownerEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let state = read.state, state.enabled, state.ownerId == binding.ownerID,
+              state.publisherId == binding.publisherID, state.generation == binding.generation,
+              state.consentVersion == approved.consentVersion, state.calendars == approved.calendars else { return nil }
+        return state
+    }
+
+    // The next check can be hours after an interrupted upload. A valid
+    // receipt at publication is historical evidence, not a fresh snapshot.
+    private func receiptStatus(_ state: PhoneCalendarSharingState, read: PhoneCalendarSharingRead) -> (received: Bool, fresh: Bool) {
+        let now = nowProvider()
+        guard read.snapshotAvailable == true else { return (false, false) }
+        let fresh = PhoneCalendarSnapshotFreshness.evaluate(state, ownerTimeZone: read.timeZone, now: now) == .current
+        if fresh { return (true, true) }
+        guard let timestamp = state.receivedAt, let received = ISO8601DateFormatter.flexible(timestamp),
+              received <= now else { return (false, false) }
+        let validAtReceipt = PhoneCalendarSnapshotFreshness.evaluate(
+            state, ownerTimeZone: read.timeZone, now: received
+        ) == .current
+        return (validAtReceipt, false)
     }
 
     /// Upload only. The foreground path owns consent changes and their replay.
@@ -793,33 +867,10 @@ final class PhoneCalendarSharingCoordinator {
             guard !Task.isCancelled, revision == requestRevision, isAllowed() else { return nil }
             return backgroundRecord(binding, client: client, recordPermissionLoss: true)
         }
-        func verifiedState(_ read: PhoneCalendarSharingRead) -> PhoneCalendarSharingState? {
-            guard read.snapshotAvailable != nil, read.ownerId == binding.ownerID,
-                  !read.ownerEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  let state = read.state, state.enabled, state.ownerId == binding.ownerID,
-                  state.publisherId == binding.publisherID, state.generation == binding.generation,
-                  state.consentVersion == approved.consentVersion, state.calendars == approved.calendars else { return nil }
-            return state
-        }
-        // The next task can be hours after an interrupted upload. A valid
-        // receipt at publication is historical evidence, not a fresh snapshot.
-        func receiptStatus(_ state: PhoneCalendarSharingState, read: PhoneCalendarSharingRead) -> (received: Bool, fresh: Bool) {
-            let now = nowProvider()
-            guard read.snapshotAvailable == true else { return (false, false) }
-            let fresh = PhoneCalendarSnapshotFreshness.evaluate(state, ownerTimeZone: read.timeZone, now: now) == .current
-            if fresh { return (true, true) }
-            guard let timestamp = state.receivedAt, let received = ISO8601DateFormatter.flexible(timestamp),
-                  received <= now else { return (false, false) }
-            let validAtReceipt = PhoneCalendarSnapshotFreshness.evaluate(
-                state, ownerTimeZone: read.timeZone, now: received
-            ) == .current
-            return (validAtReceipt, false)
-        }
-
         do {
             let read = try await client.phoneCalendarSharing(verifySnapshot: true)
-            guard let state = verifiedState(read), let zone = TimeZone(identifier: read.timeZone),
-                  var record = currentRecord() else { return false }
+            guard let state = verifiedBackgroundState(read, binding: binding, approved: approved),
+                  let zone = TimeZone(identifier: read.timeZone), var record = currentRecord() else { return false }
             if let pendingCapture = record.pendingBackgroundCapture {
                 // A cancelled or disconnected PUT may already have committed.
                 // Read the same publisher/generation before preparing another capture.
@@ -858,8 +909,8 @@ final class PhoneCalendarSharingCoordinator {
             }
             guard currentRecord() != nil else { return false }
             let confirmation = try await client.phoneCalendarSharing(verifySnapshot: true)
-            guard let confirmed = verifiedState(confirmation), var settled = currentRecord(),
-                  confirmed.capturedAt == snapshot.capturedAt,
+            guard let confirmed = verifiedBackgroundState(confirmation, binding: binding, approved: approved),
+                  var settled = currentRecord(), confirmed.capturedAt == snapshot.capturedAt,
                   confirmation.snapshotAvailable == true else { return false }
             settled.pendingBackgroundCapture = nil
             settled.lastRead = confirmation
@@ -911,7 +962,8 @@ final class PhoneCalendarSharingCoordinator {
                 if var record = localRecord {
                     record.lastState = result.state
                     record.installationID = installationID
-                    if var cachedRead = record.lastRead { cachedRead.state = result.state; record.lastRead = cachedRead }
+                    record.lastRead?.state = result.state
+                    record.lastRead?.snapshotAvailable = nil
                     localRecord = record
                     _ = recordStore.save(record, scope: scope)
                 }

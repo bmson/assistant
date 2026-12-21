@@ -13197,6 +13197,180 @@ private actor NativeCorrectionStorageFixture: NativeMemoryCorrectionStorage {
 
 extension APIClientRetryTests {
     @MainActor
+    func testB3ForegroundReconcilesOnlyAnExactInterruptedBackgroundCaptureBeforePublishing() async throws {
+        let owner = "b3-foreground-\(UUID().uuidString)"
+        let scope = phoneCalendarScope(owner: owner)
+        defer { UserDefaults.standard.removeObject(forKey: "assistant.phoneCalendarSharing.permissionPause.\(scope)") }
+        let path = "/api/mobile/v1/calendars"
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-22T18:00:00Z"))
+        let capture = "2026-10-22T18:00:00.000Z"
+        let newer = "2026-10-23T00:00:00.000Z"
+        let client = makeClient()
+        let source = PhoneCalendarSharingFixtureSource()
+        let store = PhoneCalendarSharingMemoryRecordStore()
+        let encoder = JSONEncoder()
+        let binding = PhoneCalendarBackgroundBinding(ownerID: owner, scope: scope, publisherID: "phone-a", generation: 1)
+
+        func read(_ at: String?, publisher: String = "phone-a", generation: Int = 1,
+                  calendar: String = "work", consent: Int = 1, complete: Bool = true) -> PhoneCalendarSharingRead {
+            let roster = [SharedPhoneCalendar(id: calendar, name: "Work", purpose: .unspecified, timeZone: "UTC")]
+            let state = PhoneCalendarSharingState(
+                version: 1, ownerId: owner, publisherId: publisher, generation: generation, enabled: true,
+                consentVersion: consent, calendars: roster, updatedAt: capture, capturedAt: at, receivedAt: at,
+                timeMin: "2026-10-15T00:00:00.000Z", timeMax: "2026-12-07T00:00:00.000Z",
+                complete: complete, truncated: false, mutationId: nil
+            )
+            return .init(ownerId: owner, ownerEmail: "owner@example.test", timeZone: "UTC",
+                         state: state, snapshotAvailable: at != nil)
+        }
+        func coordinator(at date: Date) -> PhoneCalendarSharingCoordinator {
+            .init(source: source, recordStore: store, now: { date })
+        }
+        let original = read(nil)
+        let configured = PhoneCalendarSharingLocalRecord(publisherId: binding.publisherID, generation: 1,
+            pendingMutation: nil, pendingRevocation: nil, lastRead: original, lastState: original.state)
+        XCTAssertTrue(store.save(configured, scope: scope))
+
+        // The PUT reaches the server, but its readback is interrupted.
+        let committed = read(capture)
+        StubURLProtocol.prime([], paths: [path: [
+            .success(status: 200, body: try encoder.encode(original)),
+            .success(status: 200, body: try phoneCalendarMutation(XCTUnwrap(committed.state))),
+            .failure(URLError(.notConnectedToInternet))
+        ]])
+        let background = await coordinator(at: now).refreshInBackground(client: client, binding: binding) { true }
+        XCTAssertFalse(background)
+        let interrupted = try XCTUnwrap(store.load(scope: scope))
+        XCTAssertEqual(interrupted.pendingBackgroundCapture, capture)
+        XCTAssertNil(interrupted.backgroundReceipt)
+
+        // By the next app open the original capture is stale, but was valid at receipt.
+        let foreground = coordinator(at: now.addingTimeInterval(6 * 3600))
+        StubURLProtocol.prime([], paths: [path: [
+            .success(status: 200, body: try encoder.encode(committed)),
+            .success(status: 200, body: try phoneCalendarMutation(XCTUnwrap(read(newer).state)))
+        ]])
+        await foreground.refresh(client: client, expectedOwnerID: owner, publishIfEnabled: true)
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET", "PUT"])
+        XCTAssertEqual(StubURLProtocol.requests.first?.1.query, "verifySnapshot=1")
+        XCTAssertEqual(foreground.lastBackgroundReceipt, capture)
+        let recovered = try XCTUnwrap(store.load(scope: scope))
+        XCTAssertEqual(recovered.lastState?.capturedAt, newer)
+        XCTAssertNil(recovered.pendingBackgroundCapture)
+        XCTAssertEqual(recovered.backgroundReceipt?.capturedAt, capture)
+        XCTAssertNil(recovered.lastRead?.snapshotAvailable)
+
+        // A manual PUT at the same timestamp as a failed background attempt
+        // must not satisfy the old intent on a later read.
+        XCTAssertTrue(store.save(interrupted, scope: scope))
+        let manual = coordinator(at: now)
+        StubURLProtocol.prime([], paths: [path: [
+            .success(status: 200, body: try encoder.encode(original)),
+            .success(status: 200, body: try phoneCalendarMutation(XCTUnwrap(committed.state))),
+            .success(status: 200, body: try encoder.encode(committed))
+        ]])
+        await manual.refresh(client: client, expectedOwnerID: owner, publishIfEnabled: true)
+        await manual.refresh(client: client, expectedOwnerID: owner, publishIfEnabled: false)
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET", "PUT", "GET"])
+        XCTAssertEqual(StubURLProtocol.requests.first?.1.query, "verifySnapshot=1")
+        XCTAssertNil(StubURLProtocol.requests.last?.1.query)
+        XCTAssertNil(store.load(scope: scope)?.pendingBackgroundCapture)
+        XCTAssertNil(manual.lastBackgroundReceipt)
+
+        var missingSnapshot = committed
+        missingSnapshot.snapshotAvailable = false
+        for mismatch in [missingSnapshot, read(capture, publisher: "other"), read(capture, generation: 2),
+                         read(capture, calendar: "home"), read(capture, consent: 2), read(capture, complete: false),
+                         read(newer)] {
+            XCTAssertTrue(store.save(interrupted, scope: scope))
+            StubURLProtocol.prime([.success(status: 200, body: try encoder.encode(mismatch))])
+            await foreground.refresh(client: client, expectedOwnerID: owner, publishIfEnabled: false)
+            XCTAssertEqual(StubURLProtocol.attempts, ["GET"])
+            XCTAssertNil(store.load(scope: scope)?.pendingBackgroundCapture)
+            XCTAssertNil(store.load(scope: scope)?.backgroundReceipt)
+        }
+
+        // Permission can be withdrawn while the verified GET is in flight.
+        XCTAssertTrue(store.save(interrupted, scope: scope))
+        StubURLProtocol.prime([.held(status: 200, body: try encoder.encode(committed))])
+        let checking = Task { await foreground.refresh(client: client, expectedOwnerID: owner, publishIfEnabled: true) }
+        try await waitForHeldCalendarRequest()
+        source.access = .denied
+        StubURLProtocol.releaseHeldResponse(path: path)
+        await checking.value
+        XCTAssertTrue(foreground.requiresPermissionReview)
+        XCTAssertNil(store.load(scope: scope)?.backgroundReceipt)
+        XCTAssertNil(store.load(scope: scope)?.pendingBackgroundCapture)
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET"])
+    }
+
+    @MainActor
+    func testB3UncertainForegroundCheckPreservesIntentAndHonorsResetAndStop() async throws {
+        let owner = "b3-pending-\(UUID().uuidString)"
+        let scope = phoneCalendarScope(owner: owner)
+        defer { UserDefaults.standard.removeObject(forKey: "assistant.phoneCalendarSharing.permissionPause.\(scope)") }
+        let path = "/api/mobile/v1/calendars"
+        let client = makeClient()
+        let store = PhoneCalendarSharingMemoryRecordStore()
+        let source = PhoneCalendarSharingFixtureSource()
+        let coordinator = PhoneCalendarSharingCoordinator(source: source, recordStore: store)
+        let initial = phoneCalendarState(owner: owner, generation: 1, enabled: true, calendars: [
+            .init(id: "work", name: "Work", purpose: .commitments, timeZone: nil)
+        ])
+        let pending = "2026-10-22T18:00:00.000Z"
+        let read = PhoneCalendarSharingRead(ownerId: owner, ownerEmail: "owner@example.test", timeZone: "UTC", state: initial)
+        var record = PhoneCalendarSharingLocalRecord(publisherId: "publisher-1", generation: 1, pendingMutation: nil,
+            pendingRevocation: nil, lastRead: read, lastState: initial, pendingBackgroundCapture: pending)
+        XCTAssertTrue(store.save(record, scope: scope))
+        var verified = read
+        verified.snapshotAvailable = false
+        let body = try JSONEncoder().encode(verified)
+
+        // Network loss, an old server, and failed secure storage cannot establish or consume evidence.
+        StubURLProtocol.prime([.failure(URLError(.notConnectedToInternet))])
+        await coordinator.refresh(client: client, expectedOwnerID: owner, publishIfEnabled: true)
+        XCTAssertEqual(store.load(scope: scope)?.pendingBackgroundCapture, pending)
+        StubURLProtocol.prime([.success(status: 200, body: try JSONEncoder().encode(read))])
+        await coordinator.refresh(client: client, expectedOwnerID: owner, publishIfEnabled: true)
+        XCTAssertEqual(store.load(scope: scope)?.pendingBackgroundCapture, pending)
+        store.failNextSave = true
+        StubURLProtocol.prime([.success(status: 200, body: body)])
+        await coordinator.refresh(client: client, expectedOwnerID: owner, publishIfEnabled: true)
+        XCTAssertEqual(StubURLProtocol.attempts, ["GET"])
+        XCTAssertEqual(store.load(scope: scope)?.pendingBackgroundCapture, pending)
+        XCTAssertNil(store.load(scope: scope)?.backgroundReceipt)
+        XCTAssertEqual(source.shareQueryCount, 0)
+
+        // Neither a superseded intent nor a cancelled owner binding can be
+        // retired by an earlier GET.
+        for reset in [false, true] {
+            StubURLProtocol.prime([.held(status: 200, body: body)])
+            let task = Task { await coordinator.refresh(client: client, expectedOwnerID: owner, publishIfEnabled: true) }
+            try await waitForHeldCalendarRequest()
+            if reset {
+                coordinator.cancelInFlightBinding()
+            } else {
+                record.pendingBackgroundCapture = "2026-10-22T18:10:00.000Z"
+                XCTAssertTrue(store.save(record, scope: scope))
+            }
+            StubURLProtocol.releaseHeldResponse(path: path)
+            await task.value
+            XCTAssertEqual(store.load(scope: scope)?.pendingBackgroundCapture, record.pendingBackgroundCapture)
+            XCTAssertNil(store.load(scope: scope)?.backgroundReceipt)
+            XCTAssertEqual(source.shareQueryCount, 0)
+        }
+        XCTAssertFalse(coordinator.isOwnerVerified)
+        StubURLProtocol.prime([.success(status: 200, body: try JSONEncoder().encode(read))])
+        await coordinator.refresh(client: client, expectedOwnerID: owner, publishIfEnabled: false)
+        StubURLProtocol.prime([.failure(URLError(.notConnectedToInternet))])
+        await coordinator.disable(client: client, expectedOwnerID: owner)
+        XCTAssertEqual(StubURLProtocol.attempts, ["DELETE"])
+        XCTAssertNil(store.load(scope: scope)?.pendingBackgroundCapture)
+        XCTAssertNotNil(store.load(scope: scope)?.pendingRevocation)
+        XCTAssertNil(store.load(scope: scope)?.backgroundReceipt)
+    }
+
+    @MainActor
     func testB3BackgroundCalendarColdStartVerifiesBindingAndReadsBackLostReceipt() async throws {
         let owner = "b3-background-\(UUID().uuidString)"
         let path = "/api/mobile/v1/calendars"
