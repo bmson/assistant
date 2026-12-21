@@ -801,9 +801,19 @@ final class PhoneCalendarSharingCoordinator {
                   state.consentVersion == approved.consentVersion, state.calendars == approved.calendars else { return nil }
             return state
         }
-        func isCurrent(_ state: PhoneCalendarSharingState, read: PhoneCalendarSharingRead) -> Bool {
-            read.snapshotAvailable == true &&
-                PhoneCalendarSnapshotFreshness.evaluate(state, ownerTimeZone: read.timeZone, now: nowProvider()) == .current
+        // The next task can be hours after an interrupted upload. A valid
+        // receipt at publication is historical evidence, not a fresh snapshot.
+        func receiptStatus(_ state: PhoneCalendarSharingState, read: PhoneCalendarSharingRead) -> (received: Bool, fresh: Bool) {
+            let now = nowProvider()
+            guard read.snapshotAvailable == true else { return (false, false) }
+            let fresh = PhoneCalendarSnapshotFreshness.evaluate(state, ownerTimeZone: read.timeZone, now: now) == .current
+            if fresh { return (true, true) }
+            guard let timestamp = state.receivedAt, let received = ISO8601DateFormatter.flexible(timestamp),
+                  received <= now else { return (false, false) }
+            let validAtReceipt = PhoneCalendarSnapshotFreshness.evaluate(
+                state, ownerTimeZone: read.timeZone, now: received
+            ) == .current
+            return (validAtReceipt, false)
         }
 
         do {
@@ -816,10 +826,11 @@ final class PhoneCalendarSharingCoordinator {
                 record.pendingBackgroundCapture = nil
                 record.lastRead = read
                 record.lastState = state
-                let confirmed = state.capturedAt == pendingCapture && isCurrent(state, read: read)
-                if confirmed { record.confirmBackground(state) }
+                let status = receiptStatus(state, read: read)
+                let matches = state.capturedAt == pendingCapture
+                if matches && status.received { record.confirmBackground(state) }
                 guard recordStore.save(record, scope: binding.scope) else { return false }
-                if confirmed { return true }
+                if matches && status.fresh { return true }
             }
 
             guard let snapshot = prepareSnapshot(
@@ -853,10 +864,10 @@ final class PhoneCalendarSharingCoordinator {
             settled.pendingBackgroundCapture = nil
             settled.lastRead = confirmation
             settled.lastState = confirmed
-            let fresh = isCurrent(confirmed, read: confirmation)
-            if fresh { settled.confirmBackground(confirmed) }
+            let status = receiptStatus(confirmed, read: confirmation)
+            if status.received { settled.confirmBackground(confirmed) }
             guard recordStore.save(settled, scope: binding.scope) else { return false }
-            return fresh
+            return status.fresh
         } catch {
             return false
         }
