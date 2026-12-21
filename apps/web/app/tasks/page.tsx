@@ -526,16 +526,16 @@ export default async function TasksPage({
               className="mt-4 border-t border-edge pt-4"
             >
               <h3 id="weekly-renewal-candidates" className="font-semibold text-strong">
-                Sunday renewal candidates
+                Weekly Review renewal candidates
               </h3>
               {weeklyRenewalCandidates ? (
                 <p className="mt-1 text-sm text-strong">
                   {weeklyRenewalCandidates.produced} produced ·{' '}
-                  {weeklyRenewalCandidates.capacityHeld} held (section limit)
+                  {weeklyRenewalCandidates.capacityHeld} held (review capacity)
                 </p>
               ) : (
                 <p className="mt-1 text-sm text-muted">
-                  No verified Sunday renewal candidate counts in the last 24 hours.
+                  No verified Weekly Review renewal candidate counts in the last 24 hours.
                 </p>
               )}
             </section>

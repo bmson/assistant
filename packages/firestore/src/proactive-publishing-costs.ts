@@ -277,7 +277,7 @@ export function firestoreBriefingPublicationEvidence(
               }
               return null;
             }
-            const weekly = savedWeeklyReviewEvidence(message.parts, task);
+            const weekly = savedWeeklyReviewEvidence(message.parts, task, message.createdAt);
             if (weekly && message.createdAt instanceof Date) {
               const names = weekly.renewalKeys.map((key) => weeklyRenewalReceiptName(agentId, key));
               const receipts = names.length
@@ -302,12 +302,23 @@ export function firestoreBriefingPublicationEvidence(
                   task.status === 'done' &&
                   candidates?.messageId === message.id &&
                   renewalKeys.length === weekly.renewalKeys.length &&
+                  // A full Monday review can hold every candidate. Bind those
+                  // counts to the saved review decision even without a row receipt.
+                  (!candidates.catchUp ||
+                    (!task.archivedAt &&
+                      (await matchesSavedWeeklyDecision(
+                        tx,
+                        store,
+                        agentId,
+                        message,
+                        weekly.publicationKey,
+                      ).catch(() => false)))) &&
                   (!weekdayRenewal || savedWeeklyRenewalRatingCards(message.parts, task) !== null)
                     ? { produced: candidates.produced, capacityHeld: candidates.capacityHeld }
                     : null;
                 // Every saved weekday renewal lead belongs to this cohort, even
                 // while its task is still running or its capacity witness is absent.
-                if (weekdayRenewal || verified) {
+                if (weekdayRenewal || verified || candidates?.catchUp) {
                   const counts = weekdayRenewal ? weekdayRenewalCounts : weeklyCounts;
                   counts.set(
                     weekly.publicationKey,

@@ -1789,6 +1789,111 @@ describe('monthly and weekly renewals through the scheduler', () => {
               );
           }
 
+          // A Monday catch-up shares seven slots with logistics. The separate
+          // weekday reminder may still use an unclaimed renewal that evening.
+          if (store) {
+            expect(await scheduleRepo.setOwnerEnabled(agentId, supplemental.id, true)).toBe(true);
+            await runScheduleBatch(scheduleRepo, timeZone, { now });
+            for (const [day, due, slots, eveningAt] of [
+              ['2026-02-09', '2026-02-12', 1, '2026-02-10T02:00:00Z'],
+              ['2026-02-16', '2026-02-19', 0, '2026-02-17T02:00:00Z'],
+            ] as const) {
+              for (const suffix of ['A', 'B']) await admit(`SYN-CATCHUP-${slots}-${suffix}`, due);
+              const task = await weeklyTask(`${day}T08:30:00Z`);
+              const eligible = (await firestoreWeeklyRenewals(store, owner, grantKey, now)).items;
+              expect(eligible).toHaveLength(2);
+              const fixture = crowdedReview(day);
+              if (slots) fixture.events = fixture.events.slice(0, 6);
+              expect(await executeCrowdedReview(task, fixture)).toMatchObject({
+                outcome: 'done',
+                detail: 'Weekly review saved',
+              });
+              const [notice] = await readWeekly(task.id);
+              if (!notice) throw new Error('Missing Monday catch-up');
+              expect(logisticsTitles(notice.parts)).toHaveLength(7 - slots);
+              expect(renewalLinks(notice.parts)).toEqual(
+                eligible.slice(0, slots).map((item) => item.source.href),
+              );
+              for (const item of eligible.slice(slots))
+                expect(await readReceipt(item.key)).toBeUndefined();
+              const counts = async () => (await readWeeklyCandidates()).weeklyRenewalCandidates;
+              const expected = { produced: 2, capacityHeld: 2 - slots };
+              expect(await counts()).toEqual(expected);
+              await runWeekly(task, undefined, fixture);
+              expect(await readWeekly(task.id)).toEqual([notice]);
+              expect(await counts()).toEqual(expected);
+              const publishedAt = now;
+              const message = store.doc('messages', notice.id);
+              const original = (await message.get()).get('parts') as Array<{
+                type: string;
+                data?: Record<string, unknown>;
+              }>;
+              const patch = (candidate: Record<string, unknown>) =>
+                original.map((part) =>
+                  part.type === 'data-weekly-review-publication'
+                    ? { ...part, data: { ...part.data, renewalCandidates: candidate } }
+                    : part,
+                );
+              const witness = { messageId: notice.id, produced: 2, catchUpSlots: slots };
+              expect(
+                original.find((part) => part.type === 'data-weekly-review-publication')?.data
+                  ?.renewalCandidates,
+              ).toEqual(witness);
+              // No inference from a missing row, a different owner day or a
+              // marker that claims more or fewer slots than the saved review.
+              for (const invalid of [
+                { ...witness, catchUpSlots: 1 - slots },
+                { ...witness, produced: 0 },
+                { messageId: notice.id, produced: 2 },
+              ]) {
+                expect(
+                  savedWeeklyReviewEvidence(patch(invalid), task, publishedAt)?.renewalCandidates,
+                ).toBeUndefined();
+              }
+              expect(
+                savedWeeklyReviewEvidence(original, task, new Date(`${day}T17:00:00Z`))
+                  ?.renewalCandidates,
+              ).toBeUndefined();
+              const cursor = store.doc('maintenanceCursors', `weekly-review-v1:${agentId}`);
+              const savedCursor = await readDecision();
+              try {
+                await message.update({ parts: patch({ ...witness, messageId: randomUUID() }) });
+                expect(await counts()).toBeNull();
+                await message.update({ parts: original, hiddenAt: now });
+                expect(await counts()).toBeNull();
+                await message.update({ hiddenAt: null });
+                await cursor.update({
+                  cursor: JSON.stringify({ week: day, messageId: randomUUID() }),
+                });
+                expect(await counts()).toBeNull();
+              } finally {
+                await cursor.update({ cursor: savedCursor });
+                await message.update({ parts: original, hiddenAt: null });
+              }
+              if (slots && eligible[0]) {
+                const receipt = store.doc(
+                  'maintenanceCursors',
+                  weeklyRenewalReceiptName(agentId, eligible[0].key),
+                );
+                try {
+                  await receipt.update({ cursor: randomUUID() });
+                  expect(await counts()).toBeNull();
+                } finally {
+                  await receipt.update({ cursor: notice.id });
+                }
+              }
+              expect(await counts()).toEqual(expected);
+              const evening = await weeklyTask(eveningAt, supplementalName);
+              expect(await executeWeekly(evening)).toMatchObject({ outcome: 'done' });
+              const [later] = await readWeekly(evening.id);
+              expect(renewalLinks(later?.parts)).toEqual(
+                eligible.slice(slots).map((item) => item.source.href),
+              );
+              expect(await counts()).toEqual(expected);
+            }
+            expect(await scheduleRepo.setOwnerEnabled(agentId, supplemental.id, false)).toBe(true);
+          }
+
           expect(await scheduleRepo.setOwnerEnabled(agentId, weekly.id, false)).toBe(true);
 
           const revokedMail = await admit('SYN-MAR-01', '2026-03-21');

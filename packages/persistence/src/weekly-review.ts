@@ -121,7 +121,7 @@ export function weeklyReviewPublicationWitness(
   occurrenceId: string,
   renewalKeys: readonly string[],
   candidates: {
-    renewalCandidates?: { messageId: string; produced: number };
+    renewalCandidates?: { messageId: string; produced: number; catchUpSlots?: number };
     birthdayShippingCandidates?: { messageId: string; produced: number };
     onCallCandidates?: { messageId: string; produced: number; selected: number };
     schoolCandidates?: {
@@ -194,8 +194,45 @@ function savedVehicleCandidates(
   return { messageId, produced, capacityHeld: produced - selected };
 }
 
+// The Sunday review can recover on Monday before 09:00 owner-local. Only
+// logistics take slots away from renewals then. Never infer a hold from an
+// absent renewal section or a legacy review without this explicit witness.
+function validCatchUpCapacity(
+  sections: Array<{ title?: unknown; type?: unknown; items?: unknown } | null>,
+  timeZone: string,
+  publishedAt: Date | undefined,
+  monday: Date,
+  slots: number,
+) {
+  if (
+    !(publishedAt instanceof Date) ||
+    !Number.isFinite(+publishedAt) ||
+    ownerLocalDay(timeZone, publishedAt) !== monday.toISOString().slice(0, 10)
+  )
+    return false;
+  const hour = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hour: '2-digit',
+    hourCycle: 'h23',
+  }).format(publishedAt);
+  const logistics = sections.filter((section) => section?.title === 'Week-ahead logistics');
+  const [section] = logistics;
+  return (
+    Number(hour) < 9 &&
+    logistics.length === 1 &&
+    section?.type === 'attention' &&
+    Array.isArray(section.items) &&
+    section.items.length + slots === weeklyReviewItemLimit &&
+    section.items.every((item) => typeof item?.title === 'string' && item.title.trim())
+  );
+}
+
 /** The code-only publisher writes this evidence in the same transaction as the notice. */
-export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']) {
+export function savedWeeklyReviewEvidence(
+  parts: unknown,
+  task: Records['tasks'],
+  publishedAt?: Date,
+) {
   const trigger = task.trigger as {
     source?: unknown;
     externalEventId?: unknown;
@@ -275,14 +312,27 @@ export function savedWeeklyReviewEvidence(parts: unknown, task: Records['tasks']
 
   const candidate = witness?.renewalCandidates;
   const produced = candidate?.produced;
+  const catchUp = candidate != null && Object.hasOwn(candidate, 'catchUpSlots');
+  const slots = catchUp ? candidate.catchUpSlots : weeklyRenewalSectionLimit;
   const renewalCandidates =
     typeof candidate?.messageId === 'string' &&
     candidate.messageId &&
     typeof produced === 'number' &&
     Number.isSafeInteger(produced) &&
-    keys.length > 0 &&
-    keys.length === Math.min(produced, weeklyRenewalSectionLimit)
-      ? { messageId: candidate.messageId as string, produced, capacityHeld: produced - keys.length }
+    produced > 0 &&
+    Number.isSafeInteger(slots) &&
+    slots >= 0 &&
+    keys.length === Math.min(produced, slots) &&
+    (!catchUp ||
+      (!lead &&
+        card.presentation == null &&
+        validCatchUpCapacity(card.sections, card.timeZone, publishedAt, slot, slots)))
+      ? {
+          messageId: candidate.messageId as string,
+          produced,
+          capacityHeld: produced - keys.length,
+          ...(catchUp ? { catchUp: true } : {}),
+        }
       : undefined;
   const shipping = lead ? undefined : witness?.birthdayShippingCandidates;
   const shippingSections = shipping
