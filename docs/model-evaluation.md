@@ -83,6 +83,15 @@ Zero passes, missing rows, missing cost, or outstanding holds make the ratio una
 Explicit budget skips are visible as incomplete coverage. Use matched, complete runs
 with repeated critical-case passes for a role decision.
 
+Compare locally saved runs with
+`pnpm exec tsx scripts/compare-model-evaluations.ts --require-openrouter RUN_A RUN_B`.
+The flag requires OpenRouter receipts on every settled attempt, including failed calls
+and retries. The report labels this scope `openrouter-receipts`. Verify the origin of the run
+and actual billing separately. Without the flag, the comparator also accepts scripted
+replays for arithmetic checks and labels every summary `simulation`, even if the run
+metadata says `live`. Exclude those results from model selection. Mixed and unknown
+providers are rejected in both modes.
+
 The run ledger reserves before each call, includes concurrent holds, and caps upstream token prices using `max_price`, with per-request fees disallowed. Calls are sequential, model order rotates across cases, schema/tool input overhead receives a separate allowance, and implicit SDK transport retries are disabled. Router-level retries retain their separate accounting. Provider-reported costs are retained where available; complete token usage uses frozen rates otherwise. A successful call with missing usage retains a conservative estimate. Failed or aborted attempts retain unresolved holds or an accounted release ceiling, depending on their recorded outcome. Each result records cost evidence, calls, duration, first visible text for streaming, errors, and synthetic output. A budget/preflight block before any provider work is not-run coverage; a blocked retry after an accounted attempt remains attempted and is reported as budget interrupted. Compatibility/request failures are separate from behavior failures, including stream integrity failures and request errors on a truncation retry. A completion marker identifies partial runs. The local accounted total can exceed the final invoice when failed requests were not billed; reservation estimates are not a guarantee of final provider invoice cost. [Provider price ceilings and routing](https://openrouter.ai/docs/guides/routing/provider-selection).
 
 Compatibility matters: direct OpenAI and OpenRouter are different transports. Sol's direct OpenAI tool path is Responses, while the existing app uses OpenRouter's chat adapter. The comparison exercises that app adapter and the router's dotted-tool-name encoding, rather than assuming a direct-API example proves compatibility. A live transport check still remains pending. [Direct Sol endpoint contract](https://developers.openai.com/api/docs/models/gpt-6.1-sol), [OpenRouter Sol API](https://openrouter.ai/openai/gpt-6.1-sol/api).

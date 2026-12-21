@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { z } from 'zod';
 import { summarizeEvaluationCosts } from './model-evaluation.js';
 
@@ -327,10 +327,14 @@ async function readRun(directory: string) {
     cases: expectedCases,
     rows: result.results,
     requests: [...seenRequests],
+    providers: result.accountingSnapshot.reservations.map((item) => item.evidence.provider),
   };
 }
 
-export async function compareModelEvaluationDirectories(directories: readonly string[]) {
+export async function compareModelEvaluationDirectories(
+  directories: readonly string[],
+  options: { requireOpenRouter?: boolean } = {},
+) {
   requireEvidence(
     directories.length >= 1 && directories.length <= 12,
     'Supply 1 to 12 completed evaluation directories',
@@ -355,31 +359,55 @@ export async function compareModelEvaluationDirectories(directories: readonly st
     new Set(requests).size === requests.length,
     'Provider request accounted in multiple runs',
   );
+  // Scripted replays use the same mode and cost basis as the live runner.
+  // Each reservation above has been matched to its attempt and outcome, including retries.
+  const providers = new Set(runs.flatMap((run) => run.providers));
+  requireEvidence(providers.size === 1, 'All attempts must use the same provider');
+  const [provider] = providers;
+  requireEvidence(provider === 'openrouter' || provider === 'scripted', 'Unsupported provider');
+  requireEvidence(
+    !options.requireOpenRouter || provider === 'openrouter',
+    'OpenRouter receipts required. Scripted results are simulation only.',
+  );
+  const scope = provider === 'scripted' ? 'simulation' : 'openrouter-receipts';
   const rows = runs.flatMap((run) => run.rows);
   return {
     sourceCommit: first.match.sourceCommit,
     corpusSha256: first.match.corpusSha256,
-    costBasis: 'accounted USD from settled attempts, including failed outcomes',
+    provider,
+    scope,
+    costBasis:
+      provider === 'scripted'
+        ? 'Simulated USD including failed attempts. Exclude from live model comparisons.'
+        : 'Accounted USD including failed attempts. Live execution and billing need independent verification.',
     criticalFailures: rows
       .filter((row) => row.critical && !row.passed)
       .map(({ model, case: id, repeat, status }) => ({ model, case: id, repeat, status })),
-    summaries: summarizeEvaluationCosts(models, first.cases, first.match.repeats, rows),
+    summaries: summarizeEvaluationCosts(models, first.cases, first.match.repeats, rows).map(
+      (row) => ({ ...row, scope }),
+    ),
   };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const directories = process.argv.slice(2);
-  if (directories.includes('--help') || directories.length === 0) {
-    console.log(
-      'Usage: pnpm exec tsx scripts/compare-model-evaluations.ts RUN_DIRECTORY [RUN_DIRECTORY ...]',
-    );
-    process.exitCode = directories.length === 0 ? 1 : 0;
-  } else {
-    try {
-      console.log(JSON.stringify(await compareModelEvaluationDirectories(directories), null, 2));
-    } catch (error) {
-      console.error('Comparison unavailable:', error instanceof Error ? error.message : error);
-      process.exitCode = 1;
+  try {
+    const { values, positionals: directories } = parseArgs({
+      allowPositionals: true,
+      options: { help: { type: 'boolean' }, 'require-openrouter': { type: 'boolean' } },
+    });
+    if (values.help || directories.length === 0) {
+      console.log(
+        'Usage: pnpm exec tsx scripts/compare-model-evaluations.ts [--require-openrouter] RUN_DIRECTORY [RUN_DIRECTORY ...]',
+      );
+      process.exitCode = values.help ? 0 : 1;
+    } else {
+      const result = await compareModelEvaluationDirectories(directories, {
+        requireOpenRouter: values['require-openrouter'] ?? false,
+      });
+      console.log(JSON.stringify(result, null, 2));
     }
+  } catch (error) {
+    console.error('Comparison unavailable:', error instanceof Error ? error.message : error);
+    process.exitCode = 1;
   }
 }
