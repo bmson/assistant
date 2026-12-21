@@ -3230,23 +3230,31 @@ function ownerReplyTime(binding: OwnerReplyPrompt, messages: GmailMessage[]): Da
       message.id !== original.id &&
       (gmailReceivedAt(message)?.getTime() ?? 0) >= binding.originalReceivedAt.getTime(),
   );
-  const [reply] = later;
-  if (
-    !reply ||
-    later.length !== 1 ||
-    singleHeader(reply.payload, 'in-reply-to') !== binding.originalMessageId ||
-    headerValues(reply.payload, 'auto-submitted').some((value) => value.toLowerCase() !== 'no') ||
-    (headerValues(reply.payload, 'sender').length > 0 &&
-      singleAddress(singleHeader(reply.payload, 'sender')) !== binding.mailbox) ||
-    headerValues(reply.payload, 'x-autoreply').length ||
-    headerValues(reply.payload, 'x-autorespond').length ||
-    /^(?:automatic reply|auto[- ]?reply|out of office)\s*:/iu.test(
-      gmailHeader(reply.payload, 'Subject'),
-    ) ||
-    bulkByHeaders(reply.payload)
-  )
-    return null;
-  return providerSentReply(binding, reply, original, messages)?.sentAt ?? null;
+  // Several direct answers to one request still resolve just one prompt.
+  // Require every later message to be an independent, verified answer. A
+  // follow-up question or ambiguous extra message leaves the prompt open.
+  const sentIds = new Set<string>();
+  let latest: Date | null = null;
+  for (const reply of later) {
+    if (
+      singleHeader(reply.payload, 'in-reply-to') !== binding.originalMessageId ||
+      headerValues(reply.payload, 'auto-submitted').some((value) => value.toLowerCase() !== 'no') ||
+      (headerValues(reply.payload, 'sender').length > 0 &&
+        singleAddress(singleHeader(reply.payload, 'sender')) !== binding.mailbox) ||
+      headerValues(reply.payload, 'x-autoreply').length ||
+      headerValues(reply.payload, 'x-autorespond').length ||
+      /^(?:automatic reply|auto[- ]?reply|out of office)\s*:/iu.test(
+        gmailHeader(reply.payload, 'Subject'),
+      ) ||
+      bulkByHeaders(reply.payload)
+    )
+      return null;
+    const receipt = providerSentReply(binding, reply, original, messages);
+    if (!receipt || sentIds.has(receipt.sentMessageId)) return null;
+    sentIds.add(receipt.sentMessageId);
+    if (!latest || receipt.sentAt > latest) latest = receipt.sentAt;
+  }
+  return latest;
 }
 
 async function checkOwnerReplyPrompts(
