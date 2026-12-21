@@ -246,6 +246,8 @@ H3 counts the same saved Calendar conflict in Firestore Activity and Costs even 
 
 H3 includes saved catch-up cards with a Review target in Firestore Activity push results. The exact owner, conversation and saved message must match the push record for that recovery. Missing or contradictory evidence stays unknown. Provider acceptance does not confirm display. For watchdog alerts, Activity matches the generic Chat push to the saved outage by owner and incident key. The alert has no Review action. Repeated attempts count once per incident.
 
+New watchdog notices keep the full warning visible above a feedback card. Each saved incident can receive one current usefulness vote on either store. Firestore web Chat also records one independent dismissal. These actions leave the incident and its phone delivery unchanged. Older text-only warnings have no feedback controls.
+
 H3 counts a saved Firestore watchdog alert, catch-up or monthly renewal digest only when any explicit message ID on the receipt matches the publication. A conflicting ID leaves the occurrence in Activity as record-only. Receipts without that field still use the original publication lookup.
 
 H3 records Calendar reconnect decisions at the Firestore Notifications write. Activity counts each expired connection once over 24 hours. A saved notice takes precedence over a repeat check. Separate holds explain duplicate notices and connections that changed before the write. The counts require a verified scheduled task and agreement with visible Chat receipts. Older health checks without decision records cannot establish a hold.

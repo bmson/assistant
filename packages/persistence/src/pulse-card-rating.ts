@@ -13,8 +13,10 @@ import {
 } from './commitment-snooze.js';
 import { morningGiftThanksKey, storedGiftThankYouReference } from './gift-thank-you.js';
 import { newsDigestKind, savedMorningNewsSection } from './news-briefing.js';
+import { isWatchdogOutageDeliveryKey, WATCHDOG_OUTAGE_TEXT } from './notification-delivery.js';
 import { isMorningCalendarFindingKey, savedMorningStackParts } from './notifications.js';
 import { commitmentDueMomentKey } from './pulse.js';
+import { pulseNoticeMessageId } from './pulse-deliveries.js';
 import type { PulseMailFeedbackReason, PulseMailFeedbackReceipt } from './pulse-mail-feedback.js';
 import { savedPulseMailSnoozedAt } from './pulse-mail-resolution.js';
 import type { Records } from './records.js';
@@ -23,6 +25,7 @@ import { vehicleServiceKind, weeklyRenewalRatingKind } from './weekly-review.js'
 
 const ratingCardCategories = {
   'sweep-recovery': 'activity',
+  'watchdog-outage': 'activity',
   'event-lead': 'event',
   'leave-by': 'event',
   'conflict-proposal': 'event',
@@ -445,7 +448,7 @@ function savedPulseAlert(
   parts: unknown,
   cardId: string,
   kind: PulseRatingKind,
-): { pulseRatingAvailable?: unknown } | null {
+): { pulseRatingAvailable?: unknown; accompaniesProse?: unknown; title: string } | null {
   if (!Array.isArray(parts)) return null;
   const matches = parts.filter((part) => part?.type === 'data-card' && part.data?.id === cardId);
   if (matches.length !== 1) return null;
@@ -466,12 +469,37 @@ export function hasCalendarConflictNotice(parts: unknown, cardId: string): boole
   );
 }
 
+const outageTitles = { sweep: 'Scheduled checks', briefing: 'Daily briefing' };
+
+export function watchdogFeedbackCard(key: string, reason: keyof typeof WATCHDOG_OUTAGE_TEXT) {
+  return {
+    type: 'data-card',
+    data: {
+      kind: 'proactive-alert',
+      category: 'activity',
+      id: key,
+      urgencyLabel: 'Service alert',
+      title: outageTitles[reason],
+      // Dismissing feedback must never hide the outage warning.
+      accompaniesProse: true,
+      pulseRatingAvailable: true,
+    },
+  };
+}
+
 /** Exactly one rendered card in the committed notice must carry this occurrence key. */
 export function isPulseRatingCard(parts: unknown, cardId: string, kind: unknown): boolean {
   if (!isPulseRatingKind(kind)) return false;
   const card = savedPulseAlert(parts, cardId, kind);
   if (!card) return false;
-  // Older recovery digests and adjacent watchdog alerts did not offer a vote.
+  // Legacy notices without an explicit feedback offer remain ineligible.
+  if (kind === 'watchdog-outage')
+    return (
+      card.pulseRatingAvailable === true &&
+      card.accompaniesProse === true &&
+      isWatchdogOutageDeliveryKey(cardId) &&
+      Object.values(outageTitles).includes(card.title)
+    );
   if (
     kind === 'sweep-recovery' &&
     (card.pulseRatingAvailable !== true || !/^sweep-recovery:[0-9]{1,16}$/.test(cardId))
@@ -492,9 +520,40 @@ export function isPulseRatingCard(parts: unknown, cardId: string, kind: unknown)
 
 export function matchesPulseRatingDelivery(
   rating: PulseCardRating,
-  moment: { agentId: string; momentKey: string; deliveredAt: Date; kind: string },
-  message: { role: unknown; origin?: unknown; hiddenAt?: unknown; parts: unknown },
+  moment: Pick<
+    Records['proactiveMoments'],
+    'agentId' | 'momentKey' | 'deliveredAt' | 'kind' | 'messageId' | 'summary'
+  >,
+  message: Pick<
+    Records['messages'],
+    'id' | 'role' | 'origin' | 'hiddenAt' | 'parts' | 'createdAt' | 'text' | 'taskId'
+  >,
 ): boolean {
+  if (moment.kind === 'watchdog-outage') {
+    // A sweep with no prior heartbeat can also have a UUID key. Bind the reason
+    // to the published warning, not the shape of the incident key.
+    const reason =
+      message.text === WATCHDOG_OUTAGE_TEXT.sweep
+        ? 'sweep'
+        : message.text === WATCHDOG_OUTAGE_TEXT.briefing
+          ? 'briefing'
+          : null;
+    if (
+      !reason ||
+      moment.summary !== message.text ||
+      message.taskId != null ||
+      !(message.createdAt instanceof Date) ||
+      +message.createdAt !== +rating.deliveredAt ||
+      message.id !== rating.messageId ||
+      message.id !== pulseNoticeMessageId(rating.agentId, rating.cardId) ||
+      (moment.messageId !== undefined && moment.messageId !== message.id) ||
+      !Array.isArray(message.parts) ||
+      message.parts.filter((part) => part?.type === 'text').length !== 1 ||
+      !message.parts.some((part) => part?.type === 'text' && part.text === message.text) ||
+      savedPulseAlert(message.parts, rating.cardId, moment.kind)?.title !== outageTitles[reason]
+    )
+      return false;
+  }
   return (
     rating.agentId === moment.agentId &&
     rating.cardId === moment.momentKey &&
