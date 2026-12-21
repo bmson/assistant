@@ -931,6 +931,7 @@ async function runWeeklyReview(
       ),
       renewals: currentRenewals,
       renewalCandidatesProduced: dueRenewals.length,
+      renewalCapacity,
       holidayItem,
       schoolExpiresAt: currentSchool.map(({ expiresAt }) => expiresAt),
       receiptKeys: items.filter(({ careGap, closure }) => careGap || closure).map(({ key }) => key),
@@ -1204,6 +1205,17 @@ async function runWeeklyReview(
           if (!destination) throw new Error('Weekly review conversation unavailable');
           const writeDay = assertWriteCurrent(draft, bindings, at);
           if (audit || traceProductRejection) rejectedRenewals = draft.renewals;
+          // The Monday catch-up shares space with logistics. At zero slots there
+          // is no selected renewal to trigger the normal write-time access check.
+          // In that case omit optional counts if access was withdrawn.
+          const catchUp = fullReview && writeDay !== scheduledReviewDay;
+          const reportRenewals =
+            draft.renewals.length > 0 ||
+            (catchUp &&
+              draft.renewalCandidatesProduced > 0 &&
+              draft.renewalCapacity === 0 &&
+              currentRenewals?.grant &&
+              mayReadRenewalMail?.());
           // A holiday finding exists only for one approved pair. Unlike birthday
           // shipping, multiple matches are ambiguous, never a capacity hold.
           const holidayKey =
@@ -1224,13 +1236,13 @@ async function runWeeklyReview(
                       occurrenceId,
                       draft.renewals.map(({ key }) => key),
                       {
-                        renewalCandidates:
-                          draft.renewals.length > 0
-                            ? {
-                                messageId: next.messageId,
-                                produced: draft.renewalCandidatesProduced,
-                              }
-                            : undefined,
+                        renewalCandidates: reportRenewals
+                          ? {
+                              messageId: next.messageId,
+                              produced: draft.renewalCandidatesProduced,
+                              ...(catchUp ? { catchUpSlots: draft.renewalCapacity } : {}),
+                            }
+                          : undefined,
                         birthdayShippingCandidates:
                           fullReview &&
                           draft.birthdays.length > 0 &&

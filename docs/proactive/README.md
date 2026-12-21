@@ -368,7 +368,7 @@ Ranked Calendar birthdays count from the exact scheduled briefing when their sav
 
 With disposable test stores, `pnpm test:f2` runs the owner Chat regression suite for reminders, Calendar history, household lookups, watches, digests and saved changes. Use the PostgreSQL test environment for one run and add the Firestore emulator for the other. When privacy filtering removes an entire reminder reply, Chat can confirm the action without repeating the title only for a matching successful operation in the current task.
 
-For Sunday Weekly Reviews on Firestore, Activity shows how many eligible renewals remained after withdrawal and prior delivery checks, and how many exceeded the section limit. Counts require a visible review with matching receipts for every saved renewal. A missing count does not establish zero activity.
+For Weekly Reviews on Firestore, Activity shows eligible renewals after withdrawal and prior delivery checks. Sunday has a separate seven-item renewal section. A Monday catch-up before 09:00 local shares seven slots with logistics. The saved review records the remaining capacity, including when all slots went to logistics. Counts require matching receipts for every saved renewal and the original review decision for a catch-up with shared capacity. A missing count does not establish zero activity.
 
 Activity counts new Firestore Weekly Reviews, three-day renewal briefings, and individual renewal reminders. Each reminder needs a receipt that names the exact saved notice. Costs keeps the publication and its reminders separate and verifies no model dispatch against the task ledger. Older weekly notices without the publication evidence are outside these totals.
 

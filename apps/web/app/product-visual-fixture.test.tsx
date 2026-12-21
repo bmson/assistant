@@ -1519,10 +1519,10 @@ it('shows verified grouped closure and weekly capacity holds in Activity', async
   expect(html.replace(/<!-- -->/g, '')).toContain(
     'School break care gaps · No verified counts in the last 24 hours.',
   );
-  expect(html).toContain('Sunday renewal candidates');
+  expect(html).toContain('Weekly Review renewal candidates');
   expect(html).toContain('Weekday T−3 renewal candidates');
   expect(html.replace(/<!-- -->/g, '')).toContain('8 produced · 7 saved · 1 held (section limit)');
-  expect(html.replace(/<!-- -->/g, '')).toContain('8 produced · 1 held (section limit)');
+  expect(html.replace(/<!-- -->/g, '')).toContain('8 produced · 1 held (review capacity)');
   expect(html).toContain('Weekly holiday shipping');
   expect(html.replace(/<!-- -->/g, '')).toContain('1 eligible · 1 saved · 0 held');
   expect(html).toContain('Weekly on-call shifts');
@@ -1606,7 +1606,7 @@ it('keeps unavailable Pulse delivery data separate from zero in Activity', async
   const html = await renderActivityPage();
   expect(html).not.toContain('Monthly renewal digest candidates');
   expect(html).not.toContain('Previously reported ·');
-  expect(html).not.toContain('Sunday renewal candidates');
+  expect(html).not.toContain('Weekly Review renewal candidates');
   expect(html).not.toContain('Weekday T−3 renewal candidates');
   expect(html).not.toContain('Weekly holiday shipping');
   expect(html).not.toContain('Weekly on-call shifts');
@@ -1899,7 +1899,9 @@ it('shows Pulse candidate holds separately from saved cards in Activity', async 
   state.firestore = true;
   const html = await renderActivityPage();
   expect(html).toContain('No verified on-call shift counts in the last 24 hours.');
-  expect(html).toContain('No verified Sunday renewal candidate counts in the last 24 hours.');
+  expect(html).toContain(
+    'No verified Weekly Review renewal candidate counts in the last 24 hours.',
+  );
   expect(html).toContain('No verified monthly renewal candidate counts in the last 24 hours.');
   expect(html).not.toContain('Previously reported ·');
   expect(html).toContain('Pulse candidates');
