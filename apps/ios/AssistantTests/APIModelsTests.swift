@@ -3002,6 +3002,83 @@ final class APIModelsTests: XCTestCase {
         XCTAssertEqual(busy.remainingImportant, 3)
     }
 
+    func testBriefingHighlightsKeepCareUncertaintyEvenWhenCrowdedOrDismissed() throws {
+        let school = "school-closure:" + String(repeating: "a", count: 64)
+        let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
+            "id": .string("weekly-review-v1:00000000-0000-4000-8000-000000000001:2026-12-21"),
+            "review": .string("weekly"), "date": .string("2026-12-21 to 2026-12-27"),
+            "sections": .array([.object(["type": .string("attention"), "title": .string("Week-ahead logistics"),
+                "items": .array([.object(["title": .string("School closed"), "weeklySchoolRatingId": .string(school),
+                    "detail": .string("Monday. Care coverage is unverified.")])])])])
+        ]))
+        let alerts = (1...3).map { i in
+            MessageResponseCard.proactiveAlert(id: "\(i)", category: "security", urgency: "Today",
+                title: "Alert \(i)", summary: "", startsAt: "", dueAt: "", timeZone: nil, details: [])
+        }
+        let cards: [MessageResponseCard] = [.briefing(card)] + alerts
+        let full = try XCTUnwrap(BriefingHighlights(cards: cards))
+        XCTAssertEqual(full.rows.map(\.title), ["Alert 1", "Alert 2", "Alert 3"])
+        XCTAssertEqual(full.remainingImportant, 1)
+        XCTAssertEqual(full.coverage, ["Some care coverage could not be verified."])
+        let hidden = try XCTUnwrap(BriefingHighlights(cards: cards, dismissed: [school, "2"]))
+        XCTAssertEqual(hidden.rows.map(\.title), ["Alert 1", "Alert 3"])
+        XCTAssertEqual(hidden.remainingImportant, 0)
+        XCTAssertEqual(hidden.coverage, full.coverage)
+        XCTAssertEqual(BriefingHighlights(cards: [.briefing(card)])?.rows.first?.title, "School closed")
+        let daily = try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
+            "id": .string("briefing-demo"), "lead": .string("Alert 1"), "sections": .array([])
+        ]))
+        let quiet = try XCTUnwrap(BriefingHighlights(cards: [.briefing(daily), alerts[0]], dismissed: ["1"]))
+        XCTAssertTrue(quiet.rows.isEmpty)
+    }
+
+    func testBriefingHighlightsProtectImminentCommitmentsFromOlderBacklog() throws {
+        let deadlines = ["Was due Dec 2, 2026.", "Was due Dec 3, 2026.", "Was due Dec 4, 2026.",
+                         "Due tomorrow at 1 PM.", "Due today at 2 PM.", "Was due today at 8 AM."]
+        let items: [JSONValue] = deadlines.map { due in
+            .object(["title": .string(due), "detail": .string(due),
+                     "meta": .string(due.hasPrefix("Was") ? "Past recorded due date" : "Open commitment")])
+        }
+        let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
+            "id": .string("briefing-demo"), "sections": .array([.object([
+                "type": .string("attention"), "title": .string("Commitments to follow through"), "items": .array(items)
+            ])])
+        ]))
+        let result = try XCTUnwrap(BriefingHighlights(cards: [.briefing(card)]))
+        XCTAssertEqual(result.rows.map(\.title), [deadlines[4], deadlines[5], deadlines[3]])
+        XCTAssertEqual(result.remainingImportant, 3)
+        let urgent = MessageResponseCard.proactiveAlert(id: "1", category: "security", urgency: "Today",
+            title: "Alert", summary: "", startsAt: "", dueAt: "", timeZone: nil, details: [])
+        XCTAssertEqual(BriefingHighlights(cards: [.briefing(card), urgent])?.rows.first?.title, "Alert")
+    }
+
+    func testBriefingQuotedProposalsPreserveTimingSourceAndOffset() throws {
+        let date = "Dec 23, 2026"
+        let event = try XCTUnwrap(DailyBriefingLayout.Proposal("Add or update “Plan for class” for \(date) on your calendar?"))
+        XCTAssertEqual(event.subject, "Plan for class")
+        XCTAssertEqual(event.when, date)
+        XCTAssertEqual(event.source, "")
+        XCTAssertEqual(event.question, "Add or update this event?")
+        let timed = date + ", 1:38 AM PST"
+        let lesson = try XCTUnwrap(DailyBriefingLayout.Proposal("Add or update “Lesson” for \(timed) on your calendar?"))
+        XCTAssertEqual(lesson.when, timed)
+        let suffix = ". Set a reminder two days before?"
+        let instant = date + " at 4:00 PM GMT+2"
+        let bill = try XCTUnwrap(DailyBriefingLayout.Proposal("“Bill from school” from Services is due \(instant)\(suffix)"))
+        XCTAssertEqual(bill.subject, "Bill from school")
+        XCTAssertEqual(bill.when, "Due " + instant)
+        XCTAssertEqual(bill.source, "From Services")
+        XCTAssertEqual(bill.question, "Set a reminder two days before?")
+        let booking = try XCTUnwrap(DailyBriefingLayout.Proposal("“Booking” is due \(date)\(suffix)"))
+        XCTAssertEqual(booking.when, "Due " + date)
+        XCTAssertTrue(booking.source.isEmpty)
+        XCTAssertNil(DailyBriefingLayout.Proposal("“Bill” from A is due B is due \(date)\(suffix)"))
+        XCTAssertNil(DailyBriefingLayout.Proposal("“Bill” from  is due \(date)\(suffix)"))
+        XCTAssertNil(DailyBriefingLayout.Proposal("“Bill” is due \(date). Set a reminder?"))
+        XCTAssertNil(DailyBriefingLayout.Proposal("Add or update “Title “inside”” for \(date) on your calendar?"))
+        XCTAssertNil(DailyBriefingLayout.Proposal("Add or update “Title” for later on your calendar?"))
+    }
+
     func testBriefingDoesNotFillQuietDaysWithBacklog() throws {
         let card = try XCTUnwrap(MessageResponseCard.BriefingCard(data: [
             "id": .string("briefing-demo"),

@@ -9796,6 +9796,41 @@ extension APIClientRetryTests {
     }
 
     @MainActor
+    func testBriefingDismissalUsesOnlyExistingScopedReadback() async throws {
+        let model = try await notificationModel()
+        let conversationId = notificationSideID
+        let messageId = notificationOtherID
+        let invoice = "bill-due:" + String(repeating: "a", count: 64)
+        let message = ChatMessage(id: messageId, role: .assistant, parts: [
+            .init(type: "data-card", data: .object(["kind": .string("briefing"), "id": .string("briefing-demo")])),
+            .init(type: "data-card", data: .object(["kind": .string("proactive-alert"), "category": .string("email"),
+                "id": .string(invoice), "title": .string("Fictional notice"), "pulseRatingAvailable": .bool(true)]))
+        ])
+        let conversation = notificationConversation(conversationId, messages: [message])
+        StubURLProtocol.prime([.success(status: 200, body: try JSONEncoder().encode(conversation))])
+        let opened = await model.openConversation(id: conversationId)
+        XCTAssertTrue(opened)
+        let dismissal = #"{"operationId":"00000000-0000-4000-8000-000000000001","dismissedAt":"2026-12-20T08:30:00.000Z"}"#
+        for (value, conflict) in [("null", false), ("{}", false), (dismissal, true), (dismissal, false)] {
+            let body = Data("""
+                {"receipt":{"revision":1,"verdict":"not_useful"},"conflict":\(conflict),"dismissal":\(value)}
+                """.utf8)
+            StubURLProtocol.prime([.success(status: 200, body: body)])
+            _ = try await model.pulseCardRating(messageId: messageId, cardId: invoice, choice: nil)
+            let expected: Set<String> = value == dismissal && !conflict ? [invoice] : []
+            XCTAssertEqual(model.dismissedBriefingCardIDs(for: message), expected)
+            XCTAssertEqual(model.dismissedBriefingCardIDs(for: message), expected)
+            XCTAssertEqual(StubURLProtocol.attempts, ["GET"])
+        }
+        var changed = message
+        changed.parts.removeLast()
+        XCTAssertTrue(model.dismissedBriefingCardIDs(for: changed).isEmpty)
+        StubURLProtocol.primeBootstrap(try notificationBootstrap(owner: "replacement"))
+        await model.refreshAll(reportFailure: false)
+        XCTAssertTrue(model.dismissedBriefingCardIDs(for: message).isEmpty)
+    }
+
+    @MainActor
     func testSavedShipmentAndInvoiceReasonsAddressSeparateExactCards() async throws {
         let model = try await notificationModel()
         let shipment = "delivery-today:gmail:synthetic"

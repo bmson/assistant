@@ -2615,6 +2615,7 @@ final class AppModel {
         cardsBeingRefreshed.removeAll()
         cardRefreshMarkers.removeAll()
         cardRefreshOperations.removeAll()
+        briefingDismissals.removeAll()
         messages = []
         logOrder.reset()
         cursor = nil
@@ -3693,17 +3694,48 @@ final class AppModel {
         return state
     }
 
+    // Reuse explicit dismissals from the normal detail readback. Scrolling
+    // through past briefings must never trigger per-card network requests.
+    private struct BriefingDismissal: Equatable {
+        let ownerID: String
+        let conversationID: String
+        let messageID: String
+        let revision: Int
+        let cardID: String
+    }
+    private var briefingDismissals: [BriefingDismissal] = []
+
+    func dismissedBriefingCardIDs(for message: ChatMessage) -> Set<String> {
+        guard message.isDurableLogRow, let conversationId, let owner = bootstrap?.identity.id,
+              !briefingDismissals.isEmpty else { return [] }
+        let matches = briefingDismissals.filter {
+            $0.ownerID == owner && $0.conversationID == conversationId && $0.messageID == message.id
+        }
+        guard !matches.isEmpty else { return [] }
+        let revision = message.parts.hashValue
+        return Set(matches.compactMap { $0.revision == revision ? $0.cardID : nil })
+    }
+
     func pulseCardRating(messageId: String, cardId: String,
                          choice: PulseCardRatingChoice?) async throws -> PulseCardRatingReadback? {
         guard let client, let conversationId, let owner = bootstrap?.identity.id,
-              messages.contains(where: { $0.id == messageId && $0.isDurableLogRow }) else {
+              let saved = messages.first(where: { $0.id == messageId && $0.isDurableLogRow }) else {
             throw CancellationError()
         }
         let version = connectionVersion
         let result = try await client.pulseCardRating(conversationId: conversationId, messageId: messageId,
                                                      cardId: cardId, choice: choice)
         guard connectionIsCurrent(client, version: version), self.conversationId == conversationId,
-              bootstrap?.identity.id == owner else { throw CancellationError() }
+              bootstrap?.identity.id == owner, messages.contains(saved) else { throw CancellationError() }
+        if result?.verifiedDismissal == true,
+           saved.parts.contains(where: { $0.type == "data-card" && $0.data?.objectValue?["kind"]?.string == "briefing" }) {
+            let entry = BriefingDismissal(ownerID: owner, conversationID: conversationId,
+                                           messageID: messageId, revision: saved.parts.hashValue, cardID: cardId)
+            if !briefingDismissals.contains(entry) {
+                if briefingDismissals.count >= 64 { briefingDismissals.removeFirst() }
+                briefingDismissals.append(entry)
+            }
+        }
         return result
     }
 
