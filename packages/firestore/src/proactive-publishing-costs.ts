@@ -37,8 +37,8 @@ import {
 import { assertPrivacyErasureInactiveInTransaction } from './privacy-erasure.js';
 import {
   calendarReconnectCandidate,
-  calendarReconnectCostBindings,
   type ReconnectCandidate,
+  verifiedCalendarReconnectPublications,
 } from './pulse-deliveries.js';
 import {
   verifiedEveningSchoolDeadlineKeys,
@@ -627,7 +627,9 @@ export function firestoreBriefingPublicationEvidence(
         // or ambiguous proof leaves the independent saved claim unpriced.
         const bindings =
           reconnect.length <= briefingCostReadLimit
-            ? await calendarReconnectCostBindings(tx, store, agentId, reconnect).catch(() => [])
+            ? await verifiedCalendarReconnectPublications(tx, store, agentId, reconnect).catch(
+                () => [],
+              )
             : [];
         const reconnectCosts = await Promise.all(
           bindings.map((publication) =>

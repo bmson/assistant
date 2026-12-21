@@ -26,7 +26,13 @@ export const BriefingDismissal = createContext<((cardId: string) => void) | null
 const CardDismissal = createContext<((explicit: boolean) => void) | null>(null);
 
 /** Keep the saved source and its actions available on demand, including after a reload. */
-export function DismissiblePulseCard({ children }: { children: ReactNode }) {
+export function DismissiblePulseCard({
+  children,
+  dismissedLabel = 'Card dismissed in Chat',
+}: {
+  children: ReactNode;
+  dismissedLabel?: string;
+}) {
   const [view, setView] = useState<'normal' | 'dismissed' | 'revealed'>('normal');
   const collapse = useCallback((explicit: boolean) => {
     setView((current) => (explicit || current === 'normal' ? 'dismissed' : current));
@@ -34,7 +40,7 @@ export function DismissiblePulseCard({ children }: { children: ReactNode }) {
   if (view === 'dismissed')
     return (
       <div className="paper flex flex-wrap items-center justify-between gap-x-2 rounded-[var(--radius-card)] border border-edge/70 bg-raised px-3 py-1 text-sm text-strong">
-        <span role="status">Card dismissed in Chat</span>
+        <span role="status">{dismissedLabel}</span>
         <button
           type="button"
           className="min-h-11 min-w-11 px-2 font-medium text-accent underline"
@@ -58,7 +64,12 @@ export function PulseCardRating({
   cardId,
   reasoned,
   question = 'Was this card useful?',
-}: Omit<PulseCardRatingTarget, 'agentId'> & { reasoned: boolean; question?: string }) {
+  compact = false,
+}: Omit<PulseCardRatingTarget, 'agentId'> & {
+  reasoned: boolean;
+  question?: string;
+  compact?: boolean;
+}) {
   const dismissCard = useContext(CardDismissal);
   const report = useContext(BriefingDismissal);
   const collapse = useCallback(
@@ -187,7 +198,7 @@ export function PulseCardRating({
   }
 
   if (!receipt && !status) return null;
-  return (
+  const controls = (
     <div className="mt-3 border-t border-edge/55 pt-3">
       {receipt ? (
         <fieldset className="flex flex-wrap items-center gap-2">
@@ -259,5 +270,12 @@ export function PulseCardRating({
         {status}
       </p>
     </div>
+  );
+  if (!compact) return controls;
+  return (
+    <details className="text-sm">
+      <summary className="min-h-11 cursor-pointer py-3 text-muted">Feedback</summary>
+      {controls}
+    </details>
   );
 }

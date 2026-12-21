@@ -181,6 +181,16 @@ const ChatMessageRow = memo(function ChatMessageRow({
     return null;
   const channelMessageId = (message.metadata as { channelMessageId?: unknown } | undefined)
     ?.channelMessageId;
+  // This client-side check can only request a read. No control renders
+  // without the server's owner, channel, message and scheduled-task proof.
+  const reconnect =
+    notificationMode &&
+    message.role === 'assistant' &&
+    uuid.test(message.id) &&
+    typeof channelMessageId === 'string' &&
+    /^calendar-reconnect:[^:]+:[^:]+$/.test(channelMessageId) &&
+    parts.length === 1 &&
+    parts[0]?.type === 'text';
   const suggestionParts = parts.filter(
     (part): part is InlineSuggestionPart =>
       part.type === 'suggestion' &&
@@ -421,7 +431,22 @@ const ChatMessageRow = memo(function ChatMessageRow({
       data-role={message.role}
       data-run-start={startsRun}
     >
-      {conversationId && hasText && !streamingCaret && curiosityQuestion(message) ? (
+      {conversationId && hasText && !streamingCaret && reconnect ? (
+        <DismissiblePulseCard
+          key={JSON.stringify([conversationId, message.id])}
+          dismissedLabel="Calendar access expired. Reconnect in Google Calendar settings."
+        >
+          {prose}
+          <PulseCardRating
+            conversationId={conversationId}
+            messageId={message.id}
+            cardId={`calendar-reconnect:${message.id}`}
+            reasoned={false}
+            compact
+            question="Was this notice useful?"
+          />
+        </DismissiblePulseCard>
+      ) : conversationId && hasText && !streamingCaret && curiosityQuestion(message) ? (
         <div className="min-w-0 rounded-[1.375rem] bg-surface p-3 text-strong [&_fieldset_button]:min-h-11">
           <DismissiblePulseCard key={JSON.stringify([conversationId, message.id])}>
             {prose}

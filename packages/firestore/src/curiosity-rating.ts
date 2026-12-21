@@ -102,20 +102,7 @@ export async function matchesCuriosityRating(
   )
     return false;
 
-  const unrated =
-    binding.verdict === null &&
-    binding.revision === 0 &&
-    binding.operationId === null &&
-    binding.ratedAt === null;
-  const rated =
-    isPulseCardVerdict(binding.verdict) &&
-    Number.isSafeInteger(binding.revision) &&
-    binding.revision > 0 &&
-    binding.revision <= 2_147_483_647 &&
-    validDismissalOperation(binding.operationId) &&
-    binding.ratedAt instanceof Date &&
-    +binding.ratedAt >= +binding.deliveredAt;
-  if (!unrated && !rated) return false;
+  if (!validNoticeVote(binding)) return false;
 
   const [saved, fence, chat, task] = await tx.getAll(
     store.doc('suggestions', binding.suggestionId),
@@ -174,4 +161,21 @@ export async function matchesCuriosityRating(
   } catch {
     return false;
   }
+}
+
+export function validNoticeVote(binding: PulseCardRatingState & { deliveredAt: Date }) {
+  const unrated =
+    binding.verdict === null &&
+    binding.revision === 0 &&
+    binding.operationId === null &&
+    binding.ratedAt === null;
+  const rated =
+    isPulseCardVerdict(binding.verdict) &&
+    Number.isSafeInteger(binding.revision) &&
+    binding.revision > 0 &&
+    binding.revision <= 2_147_483_647 &&
+    validDismissalOperation(binding.operationId) &&
+    binding.ratedAt instanceof Date &&
+    +binding.ratedAt >= +binding.deliveredAt;
+  return unrated || rated;
 }

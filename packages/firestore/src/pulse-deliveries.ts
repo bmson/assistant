@@ -245,6 +245,8 @@ async function verifiedReconnectNotices(
     conversation.get('id') !== conversationId ||
     conversation.get('agentId') !== agentId ||
     conversation.get('channel') !== 'chat' ||
+    conversation.get('archived') === true ||
+    conversation.get('archivedAt') != null ||
     conversation.get('title') !== 'Notifications' ||
     conversation.get('isPrimary') !== false
   )
@@ -328,7 +330,7 @@ async function savedCalendarReconnectClaims(
   return (await verifiedReconnectNotices(tx, store, agentId, candidates)).map(({ claim }) => claim);
 }
 
-export async function calendarReconnectCostBindings(
+export async function verifiedCalendarReconnectPublications(
   tx: Transaction,
   store: InstallationStore,
   agentId: string,

@@ -4,6 +4,8 @@ import {
   ASSISTANT_HEALTH_MONITOR_SCHEDULE,
   GOOGLE_CALENDAR_RECONNECT_NOTICE,
   momentReceiptId,
+  type PulseCardDismissal,
+  type PulseCardRatingState,
   type PulseDeliveryClaim,
   parseGoogleCalendarConnection,
   pulseDeliveryReadLimit,
@@ -12,7 +14,7 @@ import {
 } from '@assistant/persistence';
 import type { DocumentSnapshot, Transaction } from '@google-cloud/firestore';
 import { privacyErasureGeneration } from './privacy-erasure.js';
-import { decodeRecord, documentKey, type InstallationStore } from './store.js';
+import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
 
 export function isHealthOccurrence(task: Records['tasks'], agentId: string, taskId: string) {
   const trigger = task.trigger as {
@@ -47,6 +49,18 @@ export function isHealthOccurrence(task: Records['tasks'], agentId: string, task
   const due = new Date(occurrence.slice(prefix.length));
   return Number.isFinite(+due) && occurrence === prefix + due.toISOString();
 }
+
+export type CalendarReconnectRating = PulseCardRatingState & {
+  source: 'calendar-reconnect';
+  agentId: string;
+  conversationId: string;
+  messageId: string;
+  taskId: string;
+  publicationKey: string;
+  cardId: string;
+  deliveredAt: Date;
+  dismissal?: PulseCardDismissal;
+};
 
 export type CalendarReconnectDecision = {
   publication?: { messageId: string; occurrenceId: string; modelDispatch: 'none-v1' };
@@ -139,12 +153,35 @@ export async function recordCalendarReconnectDecision(
   const decision: CalendarReconnectDecision = { taskId, key, generation, recordedAt: now, outcome };
   // Bind the producer's explicit no-call statement to this append, not
   // another health check or an older saved notice on the same connection.
-  if (outcome === 'saved' && messageId && task.externalEventId && fence.modelDispatch === 'none-v1')
+  if (
+    outcome === 'saved' &&
+    messageId &&
+    task.externalEventId &&
+    fence.modelDispatch === 'none-v1'
+  ) {
     decision.publication = {
       messageId,
       occurrenceId: task.externalEventId,
       modelDispatch: fence.modelDispatch,
     };
+    // No Pulse moment exists for a health job. Bind optional feedback to
+    // the new notice without copying the connection ID or the owner's text.
+    const rating: CalendarReconnectRating = {
+      source: 'calendar-reconnect',
+      agentId,
+      conversationId: input.conversationId,
+      messageId,
+      taskId,
+      publicationKey: key,
+      cardId: `calendar-reconnect:${messageId}`,
+      deliveredAt: now,
+      verdict: null,
+      revision: 0,
+      operationId: null,
+      ratedAt: null,
+    };
+    tx.create(store.doc('pulseCardRatings', messageId), encodeRecord(rating));
+  }
   tx.update(taskRef, { calendarReconnectActivity: decision });
   return outcome === 'saved';
 }

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { dismissPulseCard, pulseCardRating } from '@assistant/application/chat';
 import { createGoogleCalendarConnectionService } from '@assistant/application/google-calendar-connection';
-import { proactiveCanaryView } from '@assistant/application/proactive-health';
+import { proactiveCanaryView, pulseCardRatingsView } from '@assistant/application/proactive-health';
 import {
   proactivePublishingCostsView,
   savedPulseDeliveriesView,
@@ -29,8 +30,11 @@ import {
 } from '@assistant/db';
 import {
   createFirestoreExecutionPersistence,
+  FirestoreApplicationChatPersistence,
+  FirestorePulseCardRatingRepository,
   FirestoreScheduleRepository,
   firestoreBriefingPublicationEvidence,
+  firestorePulseCardRatings,
   firestoreSavedCostCardClaims,
   firestoreSavedPulseDeliveryClaims,
   readFirestoreCalendarReconnectCandidates,
@@ -298,6 +302,69 @@ async function firestore(): Promise<Fixture> {
       const data = message.data();
       if (!data || !taskId || !channelMessageId)
         throw new Error('Missing synthetic health publication');
+      const chat = new FirestoreApplicationChatPersistence(store, owner);
+      const ratings = new FirestorePulseCardRatingRepository(store);
+      const target = {
+        conversationId: data.conversationId,
+        messageId: id,
+        cardId: `calendar-reconnect:${id}`,
+      };
+      const choice = { operationId: randomUUID(), expectedRevision: 0, verdict: 'useful' as const };
+      const readRatings = firestorePulseCardRatings(store);
+      const after = new Date(Date.now() + 1);
+      const feedback = async (at = after) =>
+        (await pulseCardRatingsView(readRatings, owner, at))?.find((row) => row.label === label);
+      const vote = () => pulseCardRating(chat, ratings, target, choice);
+      const eligible = { label, eligible: 1, rated: 0, useful: 0 };
+      expect(await feedback()).toEqual(eligible);
+      expect(await ratings.rating({ ...target, agentId: randomUUID() }, choice)).toBeNull();
+      expect(
+        await pulseCardRating(chat, ratings, { ...target, cardId: randomUUID() }, choice),
+      ).toBeNull();
+      const result = await vote();
+      expect(result).toMatchObject({
+        receipt: { revision: 1, verdict: 'useful' },
+        conflict: false,
+      });
+      expect(await vote()).toEqual(result);
+      const op = randomUUID();
+      const dismissed = await dismissPulseCard(chat, ratings, target, op);
+      expect(dismissed?.operationId).toBe(op);
+      expect(await dismissPulseCard(chat, ratings, target, op)).toEqual(dismissed);
+      expect(
+        await pulseCardRating(chat, new FirestorePulseCardRatingRepository(store), target),
+      ).toMatchObject({
+        receipt: { revision: 1, verdict: 'useful' },
+        dismissal: dismissed,
+      });
+      expect(await feedback(asOf)).toEqual(eligible);
+      expect(await feedback()).toEqual({ ...eligible, rated: 1, useful: 1, dismissed: 1 });
+      expect(await feedback(new Date(+createdAt + day + 1))).toBeUndefined();
+      for (const source of ['pulse', 'morning-stack'] as const) {
+        expect(
+          await readRatings({ agentId: owner, since: createdAt, until: after, limit: 20, source }),
+        ).toEqual([]);
+      }
+      const ratingRef = store.doc('pulseCardRatings', id);
+      const recorded = (await ratingRef.get()).data();
+      if (!recorded) throw new Error('Missing Calendar rating');
+      expect(JSON.stringify(recorded)).not.toContain(channelMessageId);
+      for (const patch of [
+        { publicationKey: randomUUID() },
+        { revision: 0 },
+        { taskId: randomUUID() },
+        { deliveredAt: new Date(+createdAt + 1) },
+      ]) {
+        await ratingRef.update(patch);
+        expect(await vote()).toBeNull();
+        expect(await feedback()).toBeUndefined();
+        await ratingRef.set(recorded);
+      }
+      await ratingRef.delete();
+      expect(await vote()).toBeNull();
+      expect(await feedback()).toBeUndefined();
+      expect(await readKind(asOf)).toEqual(delivery);
+      await ratingRef.set(recorded);
       const publications = async (at = asOf, activity = false) =>
         (await firestoreBriefingPublicationEvidence(store, activity)(owner, at)).reconnectCosts ??
         [];
@@ -338,6 +405,8 @@ async function firestore(): Promise<Fixture> {
       expect((await costCards()).calendarReconnect).toEqual(claims);
       expect(await publications()).toEqual(evidence);
       await messageRef.update({ hiddenAt: createdAt });
+      expect(await vote()).toBeNull();
+      expect(await feedback()).toBeUndefined();
       expect(await publications()).toEqual([]);
       expect(await decisions()).toBeNull();
       expect((await costCards()).calendarReconnect).toEqual([]);
@@ -358,12 +427,29 @@ async function firestore(): Promise<Fixture> {
       await pointer.update({ conversationId: randomUUID() });
       expect(await readKind(asOf)).toBeUndefined();
       await pointer.update({ conversationId: data.conversationId, messageId: copyId });
+      expect(await vote()).toBeNull();
+      expect(await feedback()).toBeUndefined();
+      const copyRating = store.doc('pulseCardRatings', copyId);
+      await copyRating.set({
+        ...recorded,
+        messageId: copyId,
+        cardId: `calendar-reconnect:${copyId}`,
+      });
+      expect(await feedback()).toBeUndefined();
+      await copyRating.delete();
       expect(await publications()).toEqual([]);
       await pointer.delete();
       expect(await readKind(asOf)).toBeUndefined();
       await pointer.set(originalPointer);
 
       const conversation = store.doc('conversations', message.get('conversationId'));
+      await conversation.update({ archived: true, archivedAt: createdAt });
+      expect(await feedback()).toBeUndefined();
+      expect(await vote()).toBeNull();
+      expect(await publications()).toEqual([]);
+      expect(await readKind(asOf)).toBeUndefined();
+      await conversation.update({ archived: false, archivedAt: null });
+      expect(await feedback()).toEqual({ ...eligible, rated: 1, useful: 1, dismissed: 1 });
       await conversation.update({ agentId: randomUUID() });
       expect(await readKind(asOf)).toBeUndefined();
       await conversation.update({ agentId: owner });
@@ -384,6 +470,8 @@ async function firestore(): Promise<Fixture> {
         { 'calendarReconnectActivity.recordedAt': new Date(+createdAt - 1) },
       ]) {
         await taskRef.update(patch);
+        expect(await vote()).toBeNull();
+        expect(await feedback()).toBeUndefined();
         expect(await publications()).toEqual([]);
         expect(await readKind(asOf)).toEqual(delivery);
         await taskRef.set(originalTask);
