@@ -9,6 +9,7 @@ import {
   currentCalendarDigestInterrupt,
   currentPulseCalendarConflict,
   emailIngestReadable,
+  handledRecoveryMail,
   isLeaveTripOccurrence,
   isPulseKindDisabled,
   isPulseRatingCard,
@@ -178,18 +179,49 @@ export function createPostgresPulseAdmissionRepository(
             return { status: 'stale-source' as const };
         }
         if (previous) return { status: 'already-said' as const };
-        if (input.recoveryMailKeys?.length) {
+        if (input.recoveryMailSources?.length) {
+          const sources = input.recoveryMailSources;
+          const keys = sources.map(({ channelMessageId }) => `mail-action:${channelMessageId}`);
           const [alreadyReported] = await tx
             .select({ id: proactiveMoments.id })
             .from(proactiveMoments)
             .where(
               and(
                 eq(proactiveMoments.agentId, input.agentId),
-                inArray(proactiveMoments.momentKey, input.recoveryMailKeys),
+                inArray(proactiveMoments.momentKey, keys),
               ),
             )
             .limit(1);
           if (alreadyReported) return { status: 'stale-source' as const };
+          const current = await tx
+            .select({
+              id: emailIngest.id,
+              channelMessageId: emailIngest.channelMessageId,
+              status: emailIngest.obligationStatus,
+            })
+            .from(emailIngest)
+            .where(
+              and(
+                eq(emailIngest.agentId, input.agentId),
+                inArray(
+                  emailIngest.id,
+                  sources.map(({ id }) => id),
+                ),
+              ),
+            )
+            .for('share');
+          if (
+            sources.some(
+              (source) =>
+                !current.some(
+                  (row) =>
+                    row.id === source.id &&
+                    row.channelMessageId === source.channelMessageId &&
+                    !handledRecoveryMail(row.status),
+                ),
+            )
+          )
+            return { status: 'stale-source' as const };
         }
         const leaveTrip =
           input.leaveTripSource || input.fixedLeaveLead

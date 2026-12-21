@@ -106,7 +106,6 @@ import {
   readPrivacyErasureFence,
 } from './privacy-erasure.js';
 import { decodeRecord, documentKey, encodeRecord, type InstallationStore } from './store.js';
-import { suggestionIdFor } from './suggestions.js';
 
 const OWNER_PROMPT_WINDOW = 7 * 24 * 3600_000;
 function ownerReplyPrompt(
@@ -329,12 +328,21 @@ export class FirestoreEmailSyncRepository implements EmailSyncRepository {
       if (!current || !isDeepStrictEqual(ownerReplyPrompt(current.row, scope, now), binding))
         return false;
       const sourceRef = `pulse:${binding.channelMessageId}`;
-      const id = suggestionIdFor(this.agentId, sourceRef);
-      const proposal = await tx.get(this.store.doc('suggestions', id));
+      // Imported proposals retain their original UUID. Only a single exact
+      // owner/source match can be retired by this reply.
+      const proposals = await tx.get(
+        this.store
+          .collection('suggestions')
+          .where('agentId', '==', this.agentId)
+          .where('sourceRef', '==', sourceRef)
+          .limit(2),
+      );
+      const proposal = proposals.size === 1 ? proposals.docs[0] : undefined;
       if (
-        proposal.exists &&
+        proposal &&
         proposal.get('agentId') === this.agentId &&
-        proposal.get('id') === id &&
+        typeof proposal.get('id') === 'string' &&
+        documentKey(proposal.get('id')) === proposal.id &&
         proposal.get('origin') === 'pulse' &&
         proposal.get('sourceRef') === sourceRef &&
         !proposal.get('acceptedTaskId') &&
