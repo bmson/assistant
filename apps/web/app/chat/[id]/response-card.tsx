@@ -785,7 +785,7 @@ function briefingRowText(section: Raw, item: Raw) {
       /^Still open in your records; no update for at least (\d+ days)\.(?: Check whether this still needs follow-through\.)?$/.exec(
         detail,
       );
-    const due = /^Still open in your records; due (.+)\.$/.exec(detail);
+    const due = /^(?:Still open in your records; due |An open commitment due )(.+)\.$/.exec(detail);
     const past = meta === 'Past recorded due date';
     return {
       title,
@@ -888,9 +888,17 @@ function briefingHighlights(
       continue;
     }
     const critical = alert.category === 'security' || alert.urgencyLabel === 'Check coverage';
-    const upcoming = alert.urgencyLabel === 'Upcoming';
+    const summary = str(alert.summary);
+    const commitment = alert.category === 'commitment';
+    const upcoming =
+      alert.urgencyLabel === 'Upcoming' &&
+      !(commitment && /^(?:Was due|Due) (?:today|tomorrow)\b/.test(summary));
     const title = str(alert.title);
-    const detail = [str(alert.urgencyLabel), str(alert.summary)].filter(Boolean).join(' · ');
+    const urgency = str(alert.urgencyLabel);
+    const detail =
+      commitment && /^(Was due|Due) /.test(summary) && ['Today', 'Upcoming'].includes(urgency)
+        ? summary
+        : [urgency, summary].filter(Boolean).join(' · ');
     rows.push({
       title,
       detail,
@@ -974,23 +982,32 @@ function briefingHighlights(
       );
       const deadline =
         isBriefingRenewalSection(section) ||
+        (weekly && ['Birthday shipping', 'Holiday shipping'].includes(heading)) ||
         heading === 'School deadlines' ||
         heading === 'RSVP reminders' ||
         (commitment && /^(Was due|Due)\b/.test(detail)) ||
         /^(Today|Due|Overdue)\b/i.test(meta);
+      const routineLogistics =
+        weekly &&
+        heading === 'Week-ahead logistics' &&
+        !urgent &&
+        !careWarning(title, detail) &&
+        !title.endsWith('School closed') &&
+        !item.weeklySchoolRatingId &&
+        !item.weeklyOnCallRatingId;
       const attention =
         urgent ||
         (commitment && item.meta === 'Past recorded due date') ||
         deadline ||
         action ||
-        (section.type === 'attention' && !suggestion && !commitment);
+        (section.type === 'attention' && !suggestion && !commitment && !routineLogistics);
       let priority = backgroundPriority;
       if (urgent) priority = 0;
       else if (commitment && item.meta === 'Past recorded due date') priority = 3;
       else if (action || deadline) priority = 1;
       // Priority 2 is reserved for the first agenda entry.
       else if (attention) priority = 3;
-      else if (weekly && section.type === 'upcoming') priority = 4;
+      else if (routineLogistics || (weekly && section.type === 'upcoming')) priority = 4;
       else if (commitment) priority = backgroundPriority + 1;
       else if (suggestion) priority = backgroundPriority + 2;
       const context = weekly && heading === 'Week-ahead logistics' ? weeklyContext(detail) : detail;
@@ -998,7 +1015,7 @@ function briefingHighlights(
         title: title || heading,
         // A story's match explanation belongs beside its saved source and feedback.
         detail:
-          section.type === 'news' ? '' : [question, meta, context].filter(Boolean).join(' · '),
+          section.type === 'news' ? '' : [meta, context, question].filter(Boolean).join(' · '),
         priority,
         attention,
       });
@@ -1017,9 +1034,9 @@ function briefingHighlights(
       seen.add(key);
       return true;
     });
-  // If there is no time-sensitive or scheduled work, show just one fallback.
-  // Never fill spare places beside an appointment with mail, news or backlog.
-  const primary = ranked.filter((row) => row.priority < backgroundPriority);
+  // Keep the first appointment alongside actions. Leave the rest of the
+  // routine schedule in the full briefing, even if there is room.
+  const primary = ranked.filter((row) => row.attention || row.priority === 2);
   const highlights = primary.length ? primary.slice(0, 3) : ranked.slice(0, 1);
   if (
     careWarnings.size &&
@@ -1080,14 +1097,14 @@ function BriefingGlance({
             </p>
             {highlights.length > 0 && (
               <div className="mt-2 divide-y divide-edge/60">
-                {highlights.map(({ title, detail, priority }) => (
+                {highlights.map(({ title, detail, priority }, index) => (
                   <p
                     data-briefing-highlight="true"
                     key={JSON.stringify([title, detail])}
                     className="py-1.5 [overflow-wrap:anywhere]"
                   >
                     <span
-                      className={`line-clamp-2 font-medium ${priority === 0 ? 'text-amber-800 dark:text-amber-300' : 'text-strong'}`}
+                      className={`line-clamp-2 ${index === 0 ? 'text-base font-semibold' : 'font-medium'} ${priority === 0 ? 'text-amber-800 dark:text-amber-300' : 'text-strong'}`}
                     >
                       {title}
                     </span>

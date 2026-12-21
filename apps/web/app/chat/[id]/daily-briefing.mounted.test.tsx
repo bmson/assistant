@@ -852,3 +852,80 @@ it('splits exact booking proposals without guessing a source or shifting the sav
   }
   for (const summary of invalid) expect(lines).toContainEqual([summary]);
 });
+
+it('shows one routine appointment and one copy of a ranked deadline', async () => {
+  const card = {
+    ...daily,
+    sections: [
+      {
+        title: 'Schedule',
+        type: 'agenda',
+        complete: true,
+        items: ['Studio', 'Practice', 'Class'].map((title) => ({
+          day: 'Today',
+          time: '10 AM',
+          title,
+        })),
+      },
+      {
+        type: 'attention',
+        title: 'Commitments to follow through',
+        items: [{ title: 'Return form', detail: 'Due tomorrow at 2 PM', meta: 'Open commitment' }],
+      },
+    ],
+  };
+  const alert = {
+    kind: 'proactive-alert',
+    id: 'due',
+    category: 'commitment',
+    urgencyLabel: 'Upcoming',
+    title: 'Return form',
+    summary: 'Due tomorrow at 2 PM',
+  };
+  await act(async () => root.render(<ResponseCards cards={[card, alert]} timeZone="UTC" />));
+  expect(count()).toBe(2);
+  expect(rows()).toMatch(/Return formDue tomorrow at 2 PM.*Studio/);
+  expect(rows()).not.toMatch(/Upcoming|Practice|Class/);
+  await click('Show full briefing');
+  expect(rows()).toMatch(/Studio.*Practice.*Class/);
+});
+
+it('keeps routine Sunday logistics behind the early pickup', async () => {
+  const card = {
+    ...daily,
+    id: 'weekly-review-v1:00000000-0000-4000-8000-000000000001:2030-04-29',
+    review: 'weekly',
+    sections: [
+      {
+        type: 'attention',
+        title: 'Week-ahead logistics',
+        items: ['Trip', 'Studio', 'Practice', 'Early pickup'].map((title) => ({ title })),
+      },
+    ],
+  };
+  await act(async () => root.render(<ResponseCards cards={[card]} timeZone="UTC" />));
+  expect(rows()).toBe('Early pickup');
+  expect(preview()).not.toContain('need attention');
+  await click('Show full briefing');
+  expect(rows()).toMatch(/Trip.*Studio.*Practice.*Early pickup/);
+});
+
+it('puts the subject and date before the suggestion question', async () => {
+  const card = {
+    ...daily,
+    sections: [
+      {
+        type: 'attention',
+        title: 'Needs you',
+        items: [
+          {
+            meta: 'Suggestion',
+            title: '“Trip form” from School is due Dec 24, 2026. Set a reminder two days before?',
+          },
+        ],
+      },
+    ],
+  };
+  await act(async () => root.render(<ResponseCards cards={[card]} timeZone="UTC" />));
+  expect(rows()).toBe('Trip formDue Dec 24, 2026 · From School · Set a reminder two days before?');
+});

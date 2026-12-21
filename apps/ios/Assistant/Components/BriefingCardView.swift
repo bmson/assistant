@@ -110,7 +110,7 @@ enum DailyBriefingLayout {
             || item.detail.hasPrefix("Last updated "))
     }
 
-    static func detail(_ value: String) -> String {
+    static func detail(_ value: String, pastDue: Bool = false) -> String {
         let stale = "Still open in your records; no update for at least "
         if value.hasPrefix(stale) {
             let tail = value.dropFirst(stale.count)
@@ -119,7 +119,7 @@ enum DailyBriefingLayout {
             return "No update for at least " + age
         }
         for prefix in ["Still open in your records; due ", "An open commitment due "] where value.hasPrefix(prefix) {
-            return "Due " + value.dropFirst(prefix.count)
+            return (pastDue ? "Was due " : "Due ") + value.dropFirst(prefix.count)
         }
         return value
     }
@@ -176,6 +176,19 @@ struct BriefingHighlights {
         let label: String
         let title: String
         let context: String
+
+        // The title carries the action. Keep the time immediately below it,
+        // without a second heading that repeats the deadline or category.
+        var caption: String {
+            let deadline = context.hasPrefix("Due ") || context.hasPrefix("Was due ")
+            if (deadline && ["Commitment", "Past due date", "School deadlines"].contains(label))
+                || (label == "Today" && icon == "clock")
+                || (label == "Schedule conflict" && title.contains(" overlaps ")) { return context }
+            if icon == "lightbulb", label.hasSuffix("?") {
+                return [context, label].filter { !$0.isEmpty }.joined(separator: " · ")
+            }
+            return [label, context].filter { !$0.isEmpty }.joined(separator: " · ")
+        }
     }
     let weekly: Bool
     let date: String
@@ -255,9 +268,17 @@ struct BriefingHighlights {
             if category == "school", needsCareConfirmation(title, summary) { uncertainCare = true }
             if isDismissed(id) { continue }
             let critical = category == "security" || urgency == "Check coverage"
-            let rank = critical ? 0 : urgency == "Upcoming" ? 5 : 2
-            let icon = critical ? "exclamationmark.triangle" : category == "commitment" ? "checkmark.circle" : "bell"
-            add(rank, icon, urgency.isEmpty ? "For you" : urgency, title, DailyBriefingLayout.detail(summary))
+            let detail = DailyBriefingLayout.detail(summary)
+            let commitment = category == "commitment"
+            let deadline = commitment && (detail.hasPrefix("Due ") || detail.hasPrefix("Was due "))
+            let tomorrow = deadline && detail.hasPrefix("Due tomorrow")
+            let today = deadline && (detail.hasPrefix("Due today") || detail.hasPrefix("Was due today"))
+            let upcoming = urgency == "Upcoming" && !today && !tomorrow
+            let icon = critical ? "exclamationmark.triangle" : commitment ? "checkmark.circle" : "bell"
+            let label = deadline && ["Today", "Upcoming"].contains(urgency)
+                ? (detail.hasPrefix("Was due ") ? "Past due date" : "Commitment") : urgency
+            add(critical ? 0 : upcoming ? 5 : 2, icon, label.isEmpty ? "For you" : label, title, detail,
+                deadlineOrder: tomorrow ? 1 : 0)
         }
         if card.isWeeklyReview && !card.lead.isEmpty { warnings.append(card.lead) }
         for section in card.sections {
@@ -279,7 +300,7 @@ struct BriefingHighlights {
                 for item in items {
                     let proposal = item.meta == "Suggestion" ? DailyBriefingLayout.Proposal(item.title) : nil
                     let text = proposal?.subject ?? DailyBriefingLayout.title(item)
-                    let detail = DailyBriefingLayout.detail(item.detail)
+                    let detail = DailyBriefingLayout.detail(item.detail, pastDue: item.meta == "Past recorded due date")
                     if title == "Calendar coverage" {
                         warnings.append(item.title)
                         continue
@@ -309,10 +330,12 @@ struct BriefingHighlights {
                                 || text.hasPrefix("Early dismissal all week, pickups at ")
                                 || detail.contains("Care coverage needed ")
                             let context = Self.weeklyContext(detail)
-                            add(care ? 1 : overlap ? 2 : 3, overlap ? "calendar.badge.exclamationmark" : "calendar",
+                            let change = overlap || text.hasSuffix("School closed") || item.weeklyReviewRatingID != nil
+                            add(care ? 1 : change ? 2 : 3, overlap ? "calendar.badge.exclamationmark" : "calendar",
                                 care ? "School" : overlap ? "Schedule conflict" : "", text, context)
                         } else {
-                            add(4, "calendar", title, text, detail)
+                            let deadline = ["Renewing in three days", "Birthday shipping", "Holiday shipping"].contains(title)
+                            add(deadline ? 2 : 4, "calendar", title, text, detail)
                         }
                     } else if kind == "attention" {
                         add(2, "bell", title, text, detail)
@@ -344,9 +367,9 @@ struct BriefingHighlights {
         }.filter {
             seen.insert([$0.label, $0.title, $0.context]).inserted
         }
-        // A quiet morning should stay quiet. Never pad a short day with
-        // passive news, mail, stale records, or optional questions.
-        let primary = ranked.filter { $0.priority < 8 }
+        // Keep the first appointment alongside actions. A routine schedule
+        // or a quiet week needs just one preview, even when there is room.
+        let primary = ranked.filter { $0.priority <= 2 || (!card.isWeeklyReview && $0.priority == 3) }
         rows = primary.isEmpty ? Array(ranked.prefix(1)) : Array(primary.prefix(3))
         remainingImportant = ranked.dropFirst(3).filter { $0.priority <= 2 }.count
         coverage = warnings
@@ -382,14 +405,11 @@ struct BriefingOverview: View {
                         Image(systemName: row.icon).foregroundStyle(accent)
                             .frame(width: 20).padding(.top, 2).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {
-                            if !row.label.isEmpty {
-                                Text(row.label).font(.caption.weight(.medium)).foregroundStyle(muted)
-                            }
                             Text(row.title)
                                 .font(index == 0 ? .title3.weight(.semibold) : .body.weight(.medium))
                                 .lineLimit(typeSize.isAccessibilitySize || row.priority <= 1 ? nil : 2)
-                            if !row.context.isEmpty {
-                                Text(row.context).font(.subheadline).foregroundStyle(muted)
+                            if !row.caption.isEmpty {
+                                Text(row.caption).font(.subheadline).foregroundStyle(muted)
                                     .lineLimit(typeSize.isAccessibilitySize || row.priority <= 1 ? nil : 2)
                             }
                         }
@@ -1147,7 +1167,7 @@ struct BriefingCardView: View {
                 Text(proposal.question).font(.subheadline.weight(.medium))
             }
             if !item.detail.isEmpty {
-                Text(DailyBriefingLayout.detail(item.detail))
+                Text(DailyBriefingLayout.detail(item.detail, pastDue: item.meta == "Past recorded due date"))
                     .font(.caption)
                     .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
