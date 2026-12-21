@@ -10809,6 +10809,96 @@ extension APIClientRetryTests {
     }
 
     @MainActor
+    private func checkForegroundWhileOverviewIsHeld(cold: Bool) async throws {
+        let suite = "assistant.foreground-order.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "assistant.connection-configured")
+        defaults.set(true, forKey: "assistant.push-prompted")
+        let model = AppModel(apiClient: makeClient(), defaults: defaults, storeConnectionToken: { _ in },
+                             systemSurfaces: RecordingAppSystemSurfaces())
+        defer { model.scenePhaseDidChange(.background) }
+        let overview = "/api/mobile/v1/overview"
+        let foreground = "/api/mobile/v1/activity/foreground"
+        let heldOverview = expectation(description: "Dashboard has not returned")
+        let heldReport = expectation(description: "Authenticated foreground reached the server")
+        StubURLProtocol.prime([], paths: [
+            "/api/mobile/v1/bootstrap": [.success(status: 200, body: try notificationBootstrap())],
+            overview: [.held(status: 401, body: Data(), didHold: heldOverview)],
+            foreground: [.held(status: 503, body: Data(), didHold: heldReport)],
+        ])
+        defer {
+            for path in [overview, foreground] {
+                StubURLProtocol.retireHeldResponse(path: path, testCaseID: testCaseID)
+            }
+        }
+        let refresh = Task {
+            if cold { await model.connect() }
+            else { await model.refreshAll(reportFailure: false, foreground: true) }
+        }
+        await fulfillment(of: [heldOverview, heldReport], timeout: 5)
+        XCTAssertNotNil(model.bootstrap)
+        XCTAssertTrue(StubURLProtocol.isHoldingResponse(path: overview))
+        StubURLProtocol.releaseHeldResponse(path: foreground)
+        StubURLProtocol.releaseHeldResponse(path: overview)
+        await refresh.value
+        XCTAssertEqual(StubURLProtocol.urls.filter { $0.path == foreground }.count, 1,
+                       "Finishing setup cannot retry a failed POST from the same activation")
+    }
+
+    @MainActor
+    func testReturningForegroundReportsWhileDashboardIsHeld() async throws {
+        try await checkForegroundWhileOverviewIsHeld(cold: false)
+    }
+
+    @MainActor
+    func testColdForegroundReportsWhileDashboardIsHeld() async throws {
+        try await checkForegroundWhileOverviewIsHeld(cold: true)
+    }
+
+    @MainActor
+    func testForegroundRequiresCurrentActiveAuthenticatedSetup() async throws {
+        let suite = "assistant.foreground-gates.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let foreground = "/api/mobile/v1/activity/foreground"
+        let client = makeClient()
+        let unpaired = AppModel(apiClient: client, defaults: defaults, storeConnectionToken: { _ in },
+                                 systemSurfaces: RecordingAppSystemSurfaces())
+        StubURLProtocol.primeBootstrap(try notificationBootstrap())
+        await unpaired.refreshAll(reportFailure: false, foreground: true)
+        XCTAssertFalse(StubURLProtocol.urls.contains { $0.path == foreground }, "Do not bypass onboarding")
+        unpaired.scenePhaseDidChange(.background)
+
+        defaults.set(true, forKey: "assistant.connection-configured")
+        defaults.set(true, forKey: "assistant.push-prompted")
+        let model = AppModel(apiClient: client, defaults: defaults, storeConnectionToken: { _ in },
+                             systemSurfaces: RecordingAppSystemSurfaces())
+        StubURLProtocol.primeBootstrap(try notificationBootstrap())
+        await model.refreshAll(reportFailure: false)
+        XCTAssertFalse(StubURLProtocol.urls.contains { $0.path == foreground }, "Manual refresh is not an open")
+        let bootstrap = "/api/mobile/v1/bootstrap"
+        StubURLProtocol.prime([], paths: [
+            bootstrap: [.success(status: 401, body: Data())],
+            "/api/mobile/v1/overview": [.success(status: 401, body: Data())],
+        ])
+        await model.refreshAll(reportFailure: false, foreground: true)
+        XCTAssertFalse(StubURLProtocol.urls.contains { $0.path == foreground }, "Cached identity cannot authorize a failed bootstrap")
+        let held = expectation(description: "Suspended foreground authentication")
+        StubURLProtocol.prime([], paths: [
+            bootstrap: [.held(status: 200, body: try notificationBootstrap(), didHold: held)],
+            "/api/mobile/v1/overview": [.success(status: 401, body: Data())],
+        ])
+        defer { StubURLProtocol.retireHeldResponse(path: bootstrap, testCaseID: testCaseID) }
+        let request = Task { await model.refreshAll(reportFailure: false, foreground: true) }
+        await fulfillment(of: [held], timeout: 5)
+        model.scenePhaseDidChange(.background)
+        StubURLProtocol.releaseHeldResponse(path: bootstrap)
+        await request.value
+        XCTAssertFalse(StubURLProtocol.urls.contains { $0.path == foreground }, "A delayed bootstrap cannot report from the background")
+    }
+
+    @MainActor
     func testFirstEligibleForegroundCrossesOwnerWakeBoundaryOnce() async throws {
         let model = try await notificationModel(ownerTimeZone: "America/Los_Angeles")
         let path = "/api/mobile/v1/activity/foreground"

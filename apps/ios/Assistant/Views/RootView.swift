@@ -288,10 +288,10 @@ struct RootView: View {
                 Task { await model.connect() }
             } else if oldPhase != phase, model.bootstrap != nil {
                 Task {
+                    async let refresh: Void = model.refreshAll(reportFailure: false, foreground: true)
                     await NotificationManager.shared.refreshAuthorizationStatus()
                     await NotificationManager.shared.registerForRemoteNotificationsIfAuthorized()
-                    await model.refreshAll(reportFailure: false)
-                    await model.reportForegroundActivity()
+                    await refresh
                     await model.shareLocationIfEnabled()
                 }
             }
