@@ -310,7 +310,7 @@ it('refreshes saved wording without shifting a wall time, dropping uncertainty, 
   expect(rows()).not.toMatch(/Utility invoice|Phone call|A booking may have changed/);
   await click('Show full briefing');
   expect(rows()).toContain(
-    'Set an advance reminder for Utility invoice? Due Dec 31, 2026 at 14:30 America/Los_Angeles · From City Power',
+    'Utility invoiceDue Dec 31, 2026 at 14:30 America/Los_Angeles · From City PowerSet an advance reminder?',
   );
   expect(rows()).toContain('A booking may have changed');
   expect(rows()).toContain('Last updated Dec 28, 2026');
@@ -374,8 +374,9 @@ it('uses one disclosure for the whole Chat message and keeps the original sugges
   expect(container.querySelectorAll('button:not([hidden] *)')).toHaveLength(1);
   await click('Show full briefing');
   expect(container.textContent).toContain('Fourth');
-  expect(container.textContent).toContain(
-    'Add or update Workshop on your calendar? Dec 31, 2026 · From School',
+  const lines = [...container.querySelectorAll('li p')].map((p) => p.textContent);
+  expect(lines).toEqual(
+    expect.arrayContaining(['Workshop', 'Dec 31, 2026 · From School', 'Add or update this event?']),
   );
   await click('Start task');
   expect(saved).toHaveBeenCalledWith('suggestion-1', 'accepted');
@@ -520,4 +521,94 @@ it('counts repeated urgent alerts only once, including beyond the preview', asyn
   expect(container.textContent?.match(/Check A/g)).toHaveLength(2);
   expect(container.textContent?.match(/Check D/g)).toHaveLength(2);
   expect(container.textContent).toContain('Maintenance due');
+});
+
+it('keeps local deadlines ahead of older records without changing the saved list', async () => {
+  const card = {
+    ...daily,
+    sections: [
+      {
+        type: 'attention',
+        title: 'Commitments to follow through',
+        items: [
+          ...['One', 'Two', 'Three'].map((title) => ({
+            title,
+            meta: 'Past recorded due date',
+            detail: 'Was due Dec 1, 2026 at 11:30 AM',
+          })),
+          { title: 'School form', meta: 'Open commitment', detail: 'Due tomorrow at 8:00 AM' },
+          { title: 'Call back', meta: 'Open commitment', detail: 'Due today at 5:00 PM' },
+        ],
+      },
+    ],
+  };
+  await act(async () => root.render(<ResponseCards cards={[card]} timeZone="UTC" />));
+  expect(count()).toBe(3);
+  expect(rows()).toMatch(/Call back.*Due today.*School form.*Due tomorrow.*One/);
+  expect(preview()).toContain('2 more items need attention');
+  await click('Show full briefing');
+  expect(rows()).toMatch(/One.*Two.*Three.*School form.*Call back/);
+});
+
+it('separates the current subject, saved time, source and proposed action', async () => {
+  const card = {
+    ...daily,
+    sections: [
+      {
+        type: 'attention',
+        title: 'Needs you',
+        items: [
+          {
+            meta: 'Suggestion',
+            title:
+              '“Field trip” from School is due Dec 26, 2026 at 2:30 PM PST. Set a reminder two days before?',
+          },
+          {
+            meta: 'Suggestion',
+            title: 'Add or update “Music lesson” for Jan 3, 2027 on your calendar?',
+          },
+          {
+            meta: 'Suggestion',
+            title: 'Add or update “Lesson “New”” for Jan 3, 2027 on your calendar?',
+          },
+        ],
+      },
+    ],
+  };
+  await act(async () => root.render(<ResponseCards cards={[card]} timeZone="Pacific/Auckland" />));
+  expect(count()).toBe(1);
+  await click('Show full briefing');
+  const lines = [...container.querySelectorAll('li span')].map((span) => span.textContent);
+  expect(lines).toEqual(
+    expect.arrayContaining([
+      'Field trip',
+      'Due Dec 26, 2026 at 2:30 PM PST · From School',
+      'Set a reminder two days before?',
+      'Music lesson',
+      'Jan 3, 2027',
+      'Add or update this event?',
+      'Add or update “Lesson “New”” for Jan 3, 2027 on your calendar?',
+    ]),
+  );
+});
+
+it('keeps unverified care visible when it is below the weekly cutoff', async () => {
+  const card = {
+    ...daily,
+    id: 'weekly-review-v1:00000000-0000-4000-8000-000000000001:2030-04-29',
+    review: 'weekly',
+    sections: [
+      {
+        type: 'attention',
+        title: 'Week-ahead logistics',
+        items: [
+          ...['Piano', 'Art', 'Swimming'].map((title) => ({ title: title + ' overlaps practice' })),
+          { title: 'Early pickup', detail: 'Friday. Care after pickup is unverified.' },
+        ],
+      },
+    ],
+  };
+  await act(async () => root.render(<ResponseCards cards={[card]} timeZone="UTC" />));
+  expect(rows()).not.toContain('Early pickup');
+  expect(preview()).toContain('Care after pickup is unverified.');
 });

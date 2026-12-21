@@ -128,3 +128,38 @@ describe('briefing life context', () => {
     ]);
   });
 });
+
+it('keeps local deadlines visible even when older records fill all five slots', () => {
+  // Already January in UTC, still New Year's Eve for this owner.
+  const now = new Date('2027-01-01T05:00:00Z');
+  const dates: [string, string][] = [
+    ['Last week', '2026-12-23T12:00:00Z'],
+    ['Yesterday', '2026-12-31T07:00:00Z'],
+    ['Two days ago', '2026-12-30T06:00:00Z'],
+    ['Earlier', '2026-12-24T19:00:00Z'],
+    ['Older', '2026-12-26T14:00:00Z'],
+    ['Return the form', '2027-01-01T06:00:00Z'],
+    ['Return the form', '2027-01-01T06:00:00Z'],
+    ['Pick up the order', '2027-01-01T08:30:00Z'],
+    ['Call the school', '2026-12-31T22:00:00Z'],
+  ];
+  const promises = dates.map(([title, date], index) =>
+    commitment({ id: String(index), title, dueAt: new Date(date) }),
+  );
+  const display = (rows: typeof promises) =>
+    briefingLifeContext({ commitments: rows }, now, 'America/Los_Angeles').commitments;
+  const rows = display(promises);
+  expect(rows.map(({ title }) => title)).toEqual([
+    'Call the school',
+    'Return the form',
+    'Pick up the order',
+    'Yesterday',
+    'Two days ago',
+  ]);
+  expect(rows.slice(0, 3).map(({ detail }) => detail)).toEqual([
+    'Was due today at 2:00 PM',
+    'Due today at 10:00 PM',
+    'Due tomorrow at 12:30 AM',
+  ]);
+  expect(display(promises.reverse())).toEqual(rows);
+});
