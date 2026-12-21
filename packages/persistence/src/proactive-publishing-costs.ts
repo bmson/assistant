@@ -400,8 +400,18 @@ export function briefingCostPublication(
   };
   if (morning && scheduledBriefingIdentity(task) && savedBriefingMatches(message, task.id)) {
     const ranked = savedMorningStackParts(message.parts, task.id);
-    const birthdays = new Set(
-      ranked?.cards.flatMap(({ id, category, birthdaySource }) => {
+    // Only the adjacent ranked slice can establish a Calendar delivery.
+    // A repeated ID elsewhere in the message makes that child ambiguous.
+    const calendarKeys = new Set(
+      ranked?.cards.flatMap(({ id, category, title, birthdaySource }) => {
+        if (cards.filter((card) => card.id === id).length !== 1) return [];
+        if (
+          category === 'calendar' &&
+          typeof title === 'string' &&
+          title.trim() &&
+          /^morning-calendar:[a-f0-9]{64}$/u.test(id)
+        )
+          return [id];
         const { calendarId, eventId, start } = birthdaySource ?? {};
         return category === 'occasion' &&
           typeof calendarId === 'string' &&
@@ -422,7 +432,10 @@ export function briefingCostPublication(
         ? savedMorningNewsSection(message.parts, task.id)
         : null;
     const cardKeys = base.cardKeys.filter(
-      (key) => !key.startsWith(`${morningCalendarBirthdayKind}:`) || birthdays.has(key),
+      (key) =>
+        (!key.startsWith('morning-calendar:') &&
+          !key.startsWith(`${morningCalendarBirthdayKind}:`)) ||
+        calendarKeys.has(key),
     );
     if (news) cardKeys.push(news.cardId);
     // A second envelope makes a no-call witness ambiguous in either order.
