@@ -26,6 +26,7 @@ import {
   pulseCompletionFor,
   recordTaskActivityDiagnostic,
   redactTerminalArrivalTask,
+  WEATHER_IMPACT_EVENING_SCHEDULE,
 } from '@assistant/persistence';
 import { Filter } from '@google-cloud/firestore';
 import { prepareFirestoreBriefingWatchdog } from './briefing-watchdog.js';
@@ -335,7 +336,10 @@ export class FirestoreTaskRepository
       const eveningActivity =
         typeof task !== 'string' &&
         outcome.status === 'done' &&
-        hasEveningCommitmentCheck(row) &&
+        (hasEveningCommitmentCheck(row) ||
+          (outcome.eveningActivity?.outcome === 'held-only' &&
+            (row.trigger as { payload?: { job?: unknown } } | null)?.payload?.job ===
+              WEATHER_IMPACT_EVENING_SCHEDULE.taskTemplate.job)) &&
         outcome.eveningActivity
           ? eveningActivityEvidence.safeParse({
               ...outcome.eveningActivity,

@@ -1521,7 +1521,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
       'combined weather feedback',
       'standalone weather feedback',
       'standalone priority capacity',
-      ...(driver === 'firestore' ? ['already claimed eighth priority capacity' as const] : []),
+      ...(driver === 'firestore'
+        ? ([
+            'already claimed eighth priority capacity',
+            'large overflow priority capacity',
+            'oversized overflow priority capacity',
+            'standalone forecast expired at append',
+            'standalone venue withdrawn at append',
+          ] as const)
+        : []),
       'combined priority capacity',
       'pickup overflow priority capacity',
       'venue removed',
@@ -1539,7 +1547,9 @@ for (const driver of ['postgres', 'firestore'] as const) {
       const eveningChange = scenario.startsWith('evening ');
       const weatherFeedback = scenario.endsWith('weather feedback');
       const crowded = scenario.endsWith('priority capacity');
-      const priorClaim = scenario === 'already claimed eighth priority capacity';
+      const largeOverflow = scenario === 'large overflow priority capacity';
+      const standaloneQuiet = scenario.startsWith('standalone ') && scenario.endsWith('at append');
+      const priorClaim = scenario === 'already claimed eighth priority capacity' || largeOverflow;
       const pickupOverflow = scenario === 'pickup overflow priority capacity';
       const combinedCapacity = scenario === 'combined priority capacity' || pickupOverflow;
       const eveningAppend = eveningChange && scenario.endsWith('at append');
@@ -1599,12 +1609,12 @@ for (const driver of ['postgres', 'firestore'] as const) {
           +wake - HOUR,
         ),
       ];
-      const capacityEvents = Array.from({ length: 8 }, (_, index) =>
+      const capacityEvents = Array.from({ length: largeOverflow ? 105 : 8 }, (_, index) =>
         testEvent(
           `priority-${index}`,
           `Outdoor practice priority ${index}`,
           venue,
-          target + index * 120_000,
+          target + index * (largeOverflow ? 10_000 : 120_000),
         ),
       );
       if (crowded)
@@ -2085,7 +2095,7 @@ for (const driver of ['postgres', 'firestore'] as const) {
           : undefined;
         const publicationsBeforeEvening = vi.mocked(postOwnerNoticeWithDecisionFence).mock.results
           .length;
-        if (eveningAppend) {
+        if (eveningAppend || standaloneQuiet) {
           const writer = vi.mocked(postOwnerNoticeWithDecisionFence);
           const save = writer.getMockImplementation();
           if (!save) throw new Error('Missing normal notice writer');
@@ -2094,11 +2104,11 @@ for (const driver of ['postgres', 'firestore'] as const) {
             if (!weather) throw new Error('Missing projected evening weather');
             expect(weather.evidence).toHaveLength(2);
             mutated = true;
-            if (scenario === 'evening venue withdrawn at append') await removeVenue();
+            if (scenario.endsWith('venue withdrawn at append')) await removeVenue();
             if (scenario === 'evening Calendar revoked at append') await withdraw?.();
             const result = await save(
               store,
-              scenario === 'evening forecast expired at append'
+              scenario.endsWith('forecast expired at append')
                 ? {
                     ...input,
                     eveningWeather: {
@@ -2145,12 +2155,81 @@ for (const driver of ['postgres', 'firestore'] as const) {
           };
           await ref.create(encodeRecord(prior));
         }
+        // Larger receipts must still agree with the privacy commit token after erasure.
+        let privacyGeneration: string | null = null;
+        if (largeOverflow && state.store) {
+          const erasure = state.store.doc('privacyErasureJobs', agentId);
+          const { writeTime } = await erasure.set({
+            agentId,
+            status: 'complete',
+            generation: randomUUID(),
+          });
+          privacyGeneration = `${writeTime.seconds}:${writeTime.nanoseconds}`;
+        }
+        if (scenario === 'oversized overflow priority capacity') {
+          const writer = vi.mocked(postOwnerNoticeWithDecisionFence);
+          const save = writer.getMockImplementation();
+          if (!save) throw new Error('Missing weather writer');
+          writer.mockImplementationOnce((store, input) => {
+            if (!input.eveningWeather) throw new Error('Missing dedicated weather projection');
+            const standaloneOverflow = Array.from({ length: 481 }, (_, i) =>
+              createHash('sha256').update(String(i)).digest('hex'),
+            );
+            return save(store, {
+              ...input,
+              eveningWeather: { ...input.eveningWeather, standaloneOverflow },
+            });
+          });
+        }
         const [eveningRun, dedicatedRun] = await Promise.all([
           executeTask(synthetic, eveningTask),
           replacement ? executeTask(synthetic, dedicatedTask) : null,
         ]);
         expect(eveningRun, eveningRun.detail).toMatchObject({ outcome: 'done' });
         const eveningSaved = await state.readFresh(eveningTask, combinedKey);
+        if (standaloneQuiet && state.store) {
+          const store = state.store;
+          expect(eveningSaved).toBeUndefined();
+          expect(
+            (await store.collection('proactiveMoments').where('kind', '==', 'weather-impact').get())
+              .empty,
+          ).toBe(true);
+          const task = store.doc('tasks', eveningTask);
+          const saved = (await task.get()).data();
+          if (!saved) throw new Error('Missing quiet weather task');
+          const expected = {
+            version: 1,
+            recordedAt: evening,
+            targetDay: '2026-11-20',
+            outcome: 'held-only',
+            privacyGeneration: null,
+            counts: [
+              { kind: 'weather-impact', produced: 2, sectionLimitHeld: 0, sourceChangedHeld: 2 },
+            ],
+          };
+          const read = (asOf = new Date(+evening + 1)) =>
+            readFirestoreEveningActivity(store, agentId, asOf);
+          expect(decodeRecord(saved.eveningActivity)).toEqual(expected);
+          expect(await read()).toEqual([expected]);
+          expect(await read(evening)).toEqual([]);
+          expect(await read(new Date(+evening + 24 * HOUR + 1))).toEqual([]);
+          expect(await executeTask(synthetic, eveningTask)).toMatchObject({
+            outcome: 'not_claimable',
+          });
+          for (const change of [
+            { 'trigger.payload.occurrenceId': 'other' },
+            { 'eveningActivity.targetDay': '2026-11-21' },
+            { 'eveningActivity.counts': [{ ...expected.counts[0], sourceChangedHeld: 1 }] },
+            { 'eveningActivity.privacyGeneration': randomUUID() },
+            { status: 'failed' },
+          ]) {
+            await task.update(change);
+            expect(await read()).toEqual([]);
+            await task.set(saved);
+          }
+          expect(await read()).toEqual([expected]);
+          return;
+        }
         if (crowded) {
           if (!eveningSaved) throw new Error('Missing crowded Evening publication');
           const calls = vi
@@ -2213,6 +2292,15 @@ for (const driver of ['postgres', 'firestore'] as const) {
           });
           expect(await state.readFresh(eveningTask, combinedKey)).toEqual(eveningSaved);
           expect(await readWeatherKeys()).toEqual(receiptKeys);
+          if (scenario === 'oversized overflow priority capacity' && state.store) {
+            expect(freshKeys).toHaveLength(7);
+            expect(
+              (await state.store.doc('tasks', eveningTask).get()).get('eveningActivity'),
+            ).toBeUndefined();
+            expect(
+              await readFirestoreEveningActivity(state.store, agentId, new Date(+evening + 1)),
+            ).toEqual([]);
+          }
           if (prior && state.store) {
             expect(freshKeys).toHaveLength(7);
             expect(freshKeys).not.toContain(prior.momentKey);
@@ -2226,9 +2314,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
               recordedAt: evening,
               targetDay: '2026-11-20',
               outcome: 'saved',
-              privacyGeneration: null,
+              privacyGeneration,
               counts: [
-                { kind: 'weather-impact', produced: 7, sectionLimitHeld: 0, sourceChangedHeld: 0 },
+                {
+                  kind: 'weather-impact',
+                  produced: largeOverflow ? 104 : 7,
+                  sectionLimitHeld: largeOverflow ? 97 : 0,
+                  sourceChangedHeld: 0,
+                },
               ],
             };
             const task = await state.store.doc('tasks', eveningTask).get();
@@ -2236,6 +2329,14 @@ for (const driver of ['postgres', 'firestore'] as const) {
             expect(
               await readFirestoreEveningActivity(state.store, agentId, new Date(+evening + 1)),
             ).toEqual([expected]);
+            if (largeOverflow) {
+              await state.store
+                .doc('privacyErasureJobs', agentId)
+                .update({ generation: randomUUID() });
+              expect(
+                await readFirestoreEveningActivity(state.store, agentId, new Date(+evening + 1)),
+              ).toEqual([]);
+            }
           }
           if (scenario === 'standalone priority capacity' && state.store) {
             const store = state.store;

@@ -303,6 +303,7 @@ export interface CodeJobOutcome {
   pulsePublicationDigest?: string;
   briefingOutcome?: import('@assistant/persistence').BriefingRunOutcome;
   morningStackActivity?: import('@assistant/persistence').MorningStackCandidateCounts;
+  eveningActivity?: import('@assistant/persistence').EveningActivityOutcome;
 }
 
 export function codeJobName(task: TaskRow): CodeJobName | null {
@@ -351,8 +352,9 @@ export async function runScheduledEveningWeather(
   deps: ScheduledWeatherDependencies,
   task: { id: string; agentId: string; trigger: unknown },
   handOffDefault = false,
+  recordHold?: Parameters<typeof runWeatherImpactEvening>[3],
 ): Promise<string> {
-  return runWeatherImpactEvening(scheduledWeatherSources(deps), task, handOffDefault);
+  return runWeatherImpactEvening(scheduledWeatherSources(deps), task, handOffDefault, recordHold);
 }
 
 export async function prepareLookAheadWeather(
@@ -924,8 +926,16 @@ export async function runCodeJob(
     case 'weather-impact.evening': {
       if (!isCodeJobEnabled(job)) return { done: true, summary: 'Weather impact: disabled' };
       await deps.heartbeat?.();
-      const summary = await runScheduledEveningWeather(deps, task, deps.builtInEveningLookAhead);
-      return { done: true, summary };
+      let eveningActivity: CodeJobOutcome['eveningActivity'];
+      const summary = await runScheduledEveningWeather(
+        deps,
+        task,
+        deps.builtInEveningLookAhead,
+        (hold) => {
+          eveningActivity = hold;
+        },
+      );
+      return { done: true, summary, eveningActivity };
     }
     case 'renewal.digest': {
       await deps.heartbeat?.();
