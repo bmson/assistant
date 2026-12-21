@@ -156,7 +156,7 @@ Generated timelines, journeys, countdowns, freshness and spending review timesta
 | A17 | Texts only for urgent items                                            | 0     | S    | —          | Checks answer-ready expiry again before push submission.                     |
 | B1  | Calendar connection health and warning                                 | 1     | S    | —          | in progress (read-only reconnect merged, owner warning open)                 |
 | B2  | Household calendar setup and classification                            | 1     | M    | B1         | Verifies saved calendar choices and sharing in six simulator journeys.       |
-| B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | Reject same-time rewrites of committed snapshots                             |
+| B3  | Reliable iPhone calendar snapshots                                     | 1     | M    | —          | Recovers interrupted background receipts. Daily observation remains open.    |
 | B4  | iPhone Contacts import (opt-in)                                        | 4     | M    | C4         | Anniversary and normalized family links in review                            |
 | B5  | Places and home-place weather fallback                                 | 1     | M    | —          | in progress (Home and Saved places local)                                    |
 | B6  | Weather at each outdoor event's place and time                         | 1     | S    | B5         | Per-event hourly weather on agendas and briefings, in review                 |
@@ -236,7 +236,7 @@ B8 adds separate opt-in background sleep checks and a protected on-device mornin
 
 B3 shows the last confirmed background sync under iPhone calendars. The phone records a receipt only after an exact server readback for the same account, publisher, generation and capture. Manual sync cannot create this receipt.
 
-B3 background refresh compares the new phone capture to the timestamp already confirmed by the server before recording an upload. A repeated or earlier instant cannot confirm a new publication. After an interrupted upload, a later check can recover a matching snapshot that was complete and current at receipt. If it has expired, the phone still attempts a new upload. The recovered receipt alone cannot report a fresh sync. The client check requires a new iOS build.
+B3 accepts only a newer capture for a new background upload. If confirmation is interrupted, the next sync checks the pending capture in its usual server read before replacing the snapshot. It recovers the receipt only for an exact match that was complete and current when received. A later manual upload cannot count as background work, even at the same timestamp. The recovered receipt does not establish current freshness. This change requires a new iOS build.
 
 G3 filters explicit English job application grants from nightly conversation facts before embedding. This includes direct grants such as “The assistant may submit job applications.” An unrelated restriction in another sentence cannot hide a grant. Previously prepared output is checked again on retry. Job preferences and requests for review remain eligible. Existing saved notes still require owner review and a removal receipt.
 
