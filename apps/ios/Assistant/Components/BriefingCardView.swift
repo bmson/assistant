@@ -15,6 +15,58 @@ enum BriefingAgendaLayout {
     }
 }
 
+enum DailyBriefingLayout {
+    typealias Card = MessageResponseCard.BriefingCard
+
+    struct GroupLabel: Equatable {
+        let title: String
+        let icon: String
+        let count: Int?
+    }
+
+    static func preview(_ items: [Card.AgendaItem]) -> [Card.AgendaItem] {
+        // Keep the server's order. A schedule conflict or uncertain time
+        // should never disappear simply because it is later in the day.
+        items.enumerated().compactMap { index, item in
+            index < 2 || !item.flag.isEmpty || !item.note.isEmpty ? item : nil
+        }
+    }
+
+    static func split(kind: String, title: String, items: [Card.ListItem])
+        -> (visible: [Card.ListItem], hidden: [Card.ListItem], label: GroupLabel?) {
+        // Older briefings can mix approvals and suggestions or past-due
+        // promises and inactive ones. Fold only the optional rows.
+        let label: (String, String)
+        let optional: (Card.ListItem) -> Bool
+        switch (kind, title) {
+        case ("attention", "Needs you"):
+            label = ("Suggestions", "lightbulb")
+            optional = { $0.meta == "Suggestion" }
+        case ("attention", "Commitments to follow through"):
+            label = ("Open commitments", "checkmark.circle")
+            optional = { $0.meta == "Open commitment" && $0.detail.hasPrefix("Still open in your records; no update for at least ") }
+        case ("mail", _), ("news", _), ("goals", _), ("watches", _), ("upcoming", "Coming up"):
+            let icons = ["mail": "envelope", "news": "newspaper", "goals": "target", "watches": "eye", "upcoming": "clock"]
+            label = (title, icons[kind] ?? "list.bullet")
+            optional = { _ in true }
+        default: return (items, [], nil)
+        }
+        guard !title.isEmpty else { return (items, [], nil) }
+        var visible: [Card.ListItem] = []
+        var hidden: [Card.ListItem] = []
+        for row in items {
+            if optional(row), row.commitmentActionID == nil, row.invitationRsvpSignalId == nil {
+                hidden.append(row)
+            } else {
+                visible.append(row)
+            }
+        }
+        guard !hidden.isEmpty else { return (items, [], nil) }
+        let count = kind == "mail" && title.contains(" of ") ? nil : hidden.count
+        return (visible, hidden, .init(title: label.0, icon: label.1, count: count))
+    }
+}
+
 /// The daily briefing: its one-line lead, then short labelled sections — the
 /// schedule by day, the weather in one line, and lists for what needs the
 /// owner. Older agenda rows without a card zone use the configured owner zone.
@@ -25,6 +77,8 @@ struct BriefingCardView: View {
     private let savedCommitmentActionCardIDs: Set<String>
 
     @Environment(AppModel.self) private var model: AppModel?
+    @State private var expandedSections: Set<Int> = []
+    @State private var showsFullLead = false
     @State private var isSyncingPhoneCalendars = false
     @State private var phoneCalendarSyncResult: PhoneCalendarManualSyncResult?
 
@@ -71,6 +125,8 @@ struct BriefingCardView: View {
         Group {
             if card.presentation == .calendarAgenda {
                 calendarAgendaBody
+            } else if !card.isWeeklyReview && card.id.hasPrefix("briefing-") {
+                dailyBody
             } else {
                 legacyBody
             }
@@ -119,6 +175,155 @@ struct BriefingCardView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 24)
+        }
+    }
+
+    // Keep saved rows and their actions intact. Only the ordinary daily card
+    // uses the compact view, never the dedicated agenda or a weekly review.
+    private var dailyBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "sun.max.fill")
+                    .font(.title3)
+                    .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Daily briefing").font(.headline).accessibilityAddTraits(.isHeader)
+                    if !card.date.isEmpty {
+                        Text(card.date).font(.subheadline).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                    }
+                }
+            }
+            .padding(.bottom, 12)
+            if !card.lead.isEmpty {
+                if card.lead.count > 130 || card.lead.contains("\n") {
+                    Button { showsFullLead.toggle() } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(card.lead)
+                                .lineLimit(showsFullLead ? nil : 3)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            dailyChevron(showsFullLead)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(showsFullLead ? "Expanded" : "Collapsed")
+                    .accessibilityHint(showsFullLead ? "Collapse summary" : "Read full summary")
+                    .padding(.bottom, 12)
+                } else {
+                    Text(card.lead).fixedSize(horizontal: false, vertical: true).padding(.bottom, 12)
+                }
+            }
+            householdCalendarLink
+            ForEach(Array(card.sections.enumerated()), id: \.offset) { index, section in
+                AssistantDivider()
+                dailySection(section, index: index)
+            }
+        }
+        .foregroundStyle(AssistantTheme.ink(for: colorScheme))
+        .padding(.bottom, card.sections.isEmpty ? 0 : -10)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func dailyChevron(_ expanded: Bool) -> some View {
+        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+            .accessibilityHidden(true)
+    }
+
+    private func dailyToggle(_ title: String, icon: String, count: Int? = nil, index: Int) -> some View {
+        let expanded = expandedSections.contains(index)
+        return Button {
+            if expanded { expandedSections.remove(index) } else { expandedSections.insert(index) }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.subheadline)
+                    .frame(width: 20)
+                    .foregroundStyle(AssistantTheme.accent(for: colorScheme))
+                    .accessibilityHidden(true)
+                Text(title).font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if let count {
+                    Text(count, format: .number).font(.subheadline.monospacedDigit())
+                        .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                }
+                dailyChevron(expanded)
+            }
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("assistant.briefing.section.\(index)")
+    }
+
+    @ViewBuilder
+    private func dailySection(_ section: MessageResponseCard.BriefingCard.Section, index: Int) -> some View {
+        let expanded = expandedSections.contains(index)
+        switch section {
+        case let .agenda(_, complete, omitted, items):
+            dailyToggle("Schedule", icon: "calendar", count: items.count, index: index)
+            if expanded {
+                agenda(items, complete: complete, omittedCount: omitted).padding(.bottom, 16)
+            } else {
+                let preview = DailyBriefingLayout.preview(items)
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(preview) { item in
+                        let time = card.agendaTimeLabel(for: item, ownerTimeZoneID: ownerTimeZoneID)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text([item.day, time].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                            Text(item.title).font(.subheadline.weight(.medium))
+                            if item.flag == "conflict" {
+                                Label("Schedule conflict", systemImage: "exclamationmark.triangle")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            if !item.note.isEmpty { Text(item.note).font(.caption) }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityElement(children: .combine)
+                    }
+                    if let omitted {
+                        Text("\(omitted) additional \(omitted == 1 ? "event is" : "events are") not shown.").font(.caption)
+                    }
+                    if !complete { Text("Some calendars could not be read, so this may be incomplete.").font(.caption) }
+                }
+                .padding(.bottom, 14)
+            }
+        case let .weather(_, location, temperature, condition, symbol, detail):
+            let headline = [temperature, condition].filter { !$0.isEmpty }.joined(separator: " · ")
+            let extra = [detail, location].filter { !$0.isEmpty }.joined(separator: " · ")
+            if extra.isEmpty {
+                Label(headline, systemImage: symbolName(symbol)).font(.subheadline).padding(.vertical, 12)
+            } else {
+                dailyToggle(headline, icon: symbolName(symbol), index: index)
+                if expanded {
+                    Text(extra).font(.subheadline).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                        .padding(.bottom, 14)
+                }
+            }
+        case let .list(kind, title, items, _, _, _, _, _):
+            let rows = DailyBriefingLayout.split(kind: kind, title: title, items: items)
+            if !rows.visible.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    heading(title)
+                    listContents(kind: kind, items: rows.visible)
+                }
+                .padding(.vertical, 14)
+            }
+            if let group = rows.label {
+                if !rows.visible.isEmpty { AssistantDivider() }
+                dailyToggle(group.title, icon: group.icon, count: group.count, index: index)
+                if expanded {
+                    listContents(kind: kind, items: rows.hidden).padding(.bottom, 14)
+                }
+            }
         }
     }
 
@@ -530,16 +735,22 @@ struct BriefingCardView: View {
         case let .list(kind, title, items, _, _, _, _, _):
             VStack(alignment: .leading, spacing: 8) {
                 heading(title)
-                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                    listRow(item)
+                listContents(kind: kind, items: items)
+            }
+        }
+    }
+
+    private func listContents(kind: String, items: [MessageResponseCard.BriefingCard.ListItem]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                listRow(item)
+            }
+            if kind == "news", let cardID = card.newsDigestRatingID,
+               let messageID = invitationRsvpMessageId, let model {
+                SavedPulseRatingAction(question: "Was this Personal news section useful?") { choice in
+                    try await model.pulseCardRating(messageId: messageID, cardId: cardID, choice: choice)
                 }
-                if kind == "news", let cardID = card.newsDigestRatingID,
-                   let messageID = invitationRsvpMessageId, let model {
-                    SavedPulseRatingAction(question: "Was this Personal news section useful?") { choice in
-                        try await model.pulseCardRating(messageId: messageID, cardId: cardID, choice: choice)
-                    }
-                    .id([messageID, cardID])
-                }
+                .id([messageID, cardID])
             }
         }
     }
@@ -790,7 +1001,7 @@ struct BriefingCardView: View {
         case "rain": "cloud.rain.fill"
         case "fog": "cloud.fog.fill"
         case "partly-cloudy": "cloud.sun.fill"
-        case "cloudy": "cloud.fill"
+        case "cloudy", "cloud": "cloud.fill"
         default: "sun.max.fill"
         }
     }
