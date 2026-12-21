@@ -160,6 +160,10 @@ import {
   firestoreWeeklyCareCurrent,
 } from './weekly-care-plans.js';
 import {
+  prepareWeeklyConflictRatings,
+  type WeeklyConflictRatingPublication,
+} from './weekly-conflict-ratings.js';
+import {
   prepareWeeklyHolidayShippingRatings,
   type WeeklyHolidayShippingRatingPublication,
 } from './weekly-holiday-shipping-ratings.js';
@@ -482,6 +486,7 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
       weeklyRenewalRating?: WeeklyRenewalRatingPublication;
       weeklyVehicleRating?: WeeklyVehicleRatingPublication;
       weeklyOnCallRating?: WeeklyOnCallRatingPublication;
+      weeklyConflictRating?: WeeklyConflictRatingPublication;
       weeklyHolidayShippingRating?: WeeklyHolidayShippingRatingPublication;
       weeklyBirthdayShippingRating?: {
         task: Records['tasks'];
@@ -582,7 +587,22 @@ export class FirestoreOwnerNoticeRepository implements NotificationsConversation
           input.weeklyVehicleRating,
         )
       : null;
-    for (const group of [shipping, onCall, holiday, vehicles]) {
+    const conflicts = input.weeklyConflictRating
+      ? prepareWeeklyConflictRatings(
+          this.agentId,
+          destination.row.id,
+          input.id,
+          vehicles?.parts ??
+            holiday?.parts ??
+            onCall?.parts ??
+            shipping?.parts ??
+            weeklyRatings?.parts ??
+            input.extraParts,
+          input.now,
+          input.weeklyConflictRating,
+        )
+      : null;
+    for (const group of [shipping, onCall, holiday, vehicles, conflicts]) {
       if (!group) continue;
       if (!ratings) ratings = group;
       else if (ratings.binding.source === 'weekly-review')

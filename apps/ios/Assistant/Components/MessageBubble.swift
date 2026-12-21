@@ -1698,6 +1698,7 @@ enum MessageResponseCard: Identifiable {
             typealias Row = [String: JSONValue]
             var school: Set<String> = []
             var onCall: Set<String> = []
+            var conflict: Set<String> = []
             var birthday: Set<String> = []
             var holiday: Set<String> = []
 
@@ -1735,11 +1736,19 @@ enum MessageResponseCard: Identifiable {
                 let logistics = sectionRows("Week-ahead logistics", "attention", limit: 7)
                 school = markers("weeklySchoolRatingId", in: logistics,
                                  pattern: #"^(school-closure|break-coverage):[a-f0-9]{64}\z"#) {
-                    ($0["weeklyOnCallRatingId"] ?? .null) == .null
+                    ($0["weeklyOnCallRatingId"] ?? .null) == .null && ($0["weeklyConflictRatingId"] ?? .null) == .null
                 }
                 onCall = markers("weeklyOnCallRatingId", in: logistics, pattern: #"^weekly-on-call:[a-f0-9]{64}\z"#) {
-                    ($0["weeklySchoolRatingId"] ?? .null) == .null && ($0["source"] ?? .null) == .null &&
-                        $0["detail"]?.string != nil
+                    ($0["weeklySchoolRatingId"] ?? .null) == .null && ($0["weeklyConflictRatingId"] ?? .null) == .null &&
+                        ($0["source"] ?? .null) == .null && $0["detail"]?.string != nil
+                }
+                // The saved publisher marks only a plain title/detail row. Never
+                // infer feedback eligibility from the wording of a calendar event.
+                conflict = markers("weeklyConflictRatingId", in: logistics,
+                                   pattern: #"^weekly-calendar-conflict:[a-f0-9]{64}\z"#) { row in
+                    guard let detail = row["detail"]?.string, !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    else { return false }
+                    return Set(row.keys) == ["title", "detail", "weeklyConflictRatingId"]
                 }
                 birthday = markers("weeklyBirthdayShippingRatingId", in: sectionRows("Birthday shipping", "upcoming", limit: 6),
                                    pattern: #"^weekly-birthday-shipping:[a-f0-9]{64}\z"#, everyRow: true)
@@ -1755,6 +1764,7 @@ enum MessageResponseCard: Identifiable {
             func id(for row: Row) -> String? {
                 if let id = row["weeklySchoolRatingId"]?.string, school.contains(id) { return id }
                 if let id = row["weeklyOnCallRatingId"]?.string, onCall.contains(id) { return id }
+                if let id = row["weeklyConflictRatingId"]?.string, conflict.contains(id) { return id }
                 if let id = row["weeklyBirthdayShippingRatingId"]?.string, birthday.contains(id) { return id }
                 if let id = row["weeklyHolidayShippingRatingId"]?.string, holiday.contains(id) { return id }
                 return nil

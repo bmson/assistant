@@ -1310,6 +1310,20 @@ async function runWeeklyReview(
                   ]
                 : []),
             ],
+            ...(draft.conflictIndices.length &&
+            calendar?.selection?.connectionId &&
+            calendar.selection.revision &&
+            bindings.calendar &&
+            privacy
+              ? {
+                  weeklyConflictRating: {
+                    task,
+                    connectionId: calendar.selection.connectionId,
+                    revision: calendar.selection.revision,
+                    privacy,
+                  },
+                }
+              : {}),
             ...(vehicle.length ? { weeklyVehicleRating: { task, candidates: vehicle } } : {}),
             ...(draft.renewals.length && currentRenewals?.grant && weeklySchedule
               ? {
