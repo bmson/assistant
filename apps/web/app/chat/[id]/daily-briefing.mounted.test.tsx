@@ -190,8 +190,10 @@ it('preserves the exact story targets and section dismissal when news is folded'
   };
   await act(async () => root.render(<ResponseCards {...target} cards={[card]} timeZone="UTC" />));
   expect(rows()).toContain('Local news');
+  expect(rows()).not.toContain('Parks');
+  expect(container.textContent?.match(/Parks/g)).toHaveLength(1);
   await click('Show full briefing');
-  expect(rows()).toMatch(/Local news.*Arts news/);
+  expect(rows()).toMatch(/Local news.*Parks.*Arts news.*Gallery/);
   expect(container.querySelector('a[href="https://example.test/story"]')).toBeTruthy();
   expect(newsStoryFeedbackAction).toHaveBeenCalledWith({ ...target, index: 1 });
   await click('Show highlights');
