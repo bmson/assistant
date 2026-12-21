@@ -148,6 +148,7 @@ struct MessageBubble: View {
     @State private var recallSourceInFlight = Set<String>()
     @State private var recallControlNotice: String?
     @State private var showsRecallDetails = false
+    @State private var showsFullBriefing = false
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -348,35 +349,45 @@ struct MessageBubble: View {
                 }
             }
 
-            let quietMail = message.hasOptionalMailReview
-            if message.role == .assistant, !message.suggestionParts.isEmpty, !quietMail {
-                suggestionCard
+            let highlights = usesPrimaryCards(responseCards: responseCards, hasUnavailableCard: hasUnavailableCard)
+                ? BriefingHighlights(cards: responseCards, ownerTimeZoneID: model?.bootstrap?.conversation.agentTimezone) : nil
+            if let highlights {
+                BriefingOverview(highlights: highlights, expanded: $showsFullBriefing)
             }
-
-            if message.role == .assistant, !responseCards.isEmpty, !message.hasSupportingResultCards {
-                RichResponseCards(
-                    cards: responseCards,
-                    onSend: retry,
-                    onRefresh: refreshCard,
-                    cardFormActions: cardFormActions,
-                    cardFormTaskRevision: cardFormTaskRevision,
-                    pulseMailContext: pulseMailCardContext,
-                    deliveryNotice: deliveryNoticeContext(for: responseCards),
-                    savedMessageId: message.isDurableLogRow ? message.id : nil,
-                    invitationRsvpOpenApprovals: openApprovals,
-                    proactiveMailSources: proactiveMailSources,
-                    billPaymentPages: billPaymentPages,
-                    securityReviewCardIds: securityReviewCardIds,
-                    pulseRatingCardIDs: pulseRatingCardIDs,
-                    savedCommitmentActionCardIDs: message.savedCommitmentActionCardIDs
-                )
-            }
-
-            if quietMail {
-                CardDisclosure(collapsedLabel: "Email options", expandedLabel: "Hide email options", standalone: true) {
+            if highlights == nil || showsFullBriefing {
+                let quietMail = message.hasOptionalMailReview
+                if message.role == .assistant, !message.suggestionParts.isEmpty, !quietMail, highlights == nil {
                     suggestionCard
                 }
-                .id(message.suggestionParts.first?.suggestionId)
+
+                if message.role == .assistant, !responseCards.isEmpty, !message.hasSupportingResultCards {
+                    RichResponseCards(
+                        cards: responseCards,
+                        onSend: retry,
+                        onRefresh: refreshCard,
+                        cardFormActions: cardFormActions,
+                        cardFormTaskRevision: cardFormTaskRevision,
+                        pulseMailContext: pulseMailCardContext,
+                        deliveryNotice: deliveryNoticeContext(for: responseCards),
+                        savedMessageId: message.isDurableLogRow ? message.id : nil,
+                        invitationRsvpOpenApprovals: openApprovals,
+                        proactiveMailSources: proactiveMailSources,
+                        billPaymentPages: billPaymentPages,
+                        securityReviewCardIds: securityReviewCardIds,
+                        pulseRatingCardIDs: pulseRatingCardIDs,
+                        savedCommitmentActionCardIDs: message.savedCommitmentActionCardIDs
+                    )
+                }
+
+                if highlights != nil, !message.suggestionParts.isEmpty { suggestionCard }
+
+                if quietMail {
+                    CardDisclosure(collapsedLabel: "Email options", expandedLabel: "Hide email options", standalone: true) {
+                        suggestionCard
+                    }
+                    .id(message.suggestionParts.first?.suggestionId)
+                }
+
             }
 
             if message.role == .assistant, message.isOffCourse, !isStreaming {
@@ -3371,9 +3382,16 @@ struct RichResponseCards: View {
         eventDayGroups.map(DisplayItem.day) + nonEventCards.map(DisplayItem.card)
     }
 
+    private var showsAllBriefingDetails: Bool {
+        guard case let .briefing(card)? = cards.first, card.presentation == nil else { return false }
+        return card.isWeeklyReview || card.id.hasPrefix("briefing-")
+    }
+
     var body: some View {
-        let preview = Array(displayItems.prefix(3))
-        let overflow = Array(displayItems.dropFirst(3))
+        let items = displayItems
+        let limit = showsAllBriefingDetails ? items.count : 3
+        let preview = Array(items.prefix(limit))
+        let overflow = Array(items.dropFirst(limit))
         VStack(alignment: .leading, spacing: AssistantTheme.ConversationSpacing.surfaceGap) {
             ForEach(preview) { item in
                 displayItem(item)
@@ -5618,6 +5636,13 @@ struct SuggestionCard: View {
             if case let .proactiveAlert(_, category, urgency, title, summary, startsAt, dueAt, timeZone, details)? = part.suggestionContext {
                 ProactiveAlertContent(category: category, urgency: urgency, title: title, summary: summary,
                     startsAt: startsAt, dueAt: dueAt, timeZone: timeZone ?? ownerTimeZone, details: details, actionSummary: part.summary)
+            } else if let summary = part.summary, let proposal = DailyBriefingLayout.Proposal(summary) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(proposal.subject).font(.headline)
+                    Text(proposal.when).font(.subheadline)
+                    Text(proposal.source).font(.caption).foregroundStyle(AssistantTheme.inkMuted(for: colorScheme))
+                    Text(proposal.question).font(.body).padding(.top, 4)
+                }
             } else {
                 Text(AssistantMarkdown.inlineAttributed(part.summary ?? part.proposedAction ?? "The assistant has a suggestion."))
                     .assistantTextStyle(.body)
