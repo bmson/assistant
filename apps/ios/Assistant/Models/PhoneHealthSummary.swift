@@ -472,12 +472,15 @@ final class PhoneHealthSettings {
             return
         }
         if needsResume || deletionPending { resumeBackgroundSleep() }
+        // Resetting coverage updates currentTimeZone. Check the pending read's
+        // zone first so an old-zone query cannot suppress its replacement.
+        let sameZone = currentTimeZone == timeZone
         if history != nil {
             currentTimeZone = timeZone
             pruneHistory()
         }
         guard refreshesSleepOnOpen, isEnabled(.sleepWake) else { return }
-        if currentTimeZone == timeZone, requests[.sleepWake]?.isCancelled == false { return }
+        if sameZone, requests[.sleepWake]?.isCancelled == false { return }
         currentTimeZone = timeZone
         await run(.sleepWake, status: .loading, automatic: true) { revision in
             await self.read(.sleepWake, timeZone: timeZone, revision: revision)

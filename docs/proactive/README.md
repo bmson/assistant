@@ -226,7 +226,7 @@ G2 lets the owner check a daily summary on the phone without sending it. The Deb
 
 The six Calendar and Health simulator journeys share one 14-minute window with the fixture build and result checks. Cold and reused builds allow the same test duration within that limit.
 
-B8 adds separate opt-in background sleep checks and a protected on-device morning count. iOS controls delivery. Real-day coverage requires observation.
+B8 adds separate opt-in background sleep checks and a protected on-device morning count. With both refresh options enabled, a time zone change restarts the count and replaces an unfinished sleep check from the previous zone. iOS controls delivery. Real-day coverage requires observation.
 
 B3 shows the last confirmed background sync under iPhone calendars. The phone records a receipt only after an exact server readback for the same account, publisher, generation and capture. Manual sync cannot create this receipt.
 

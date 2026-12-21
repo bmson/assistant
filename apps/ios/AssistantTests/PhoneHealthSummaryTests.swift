@@ -479,6 +479,44 @@ final class PhoneHealthSummaryTests: XCTestCase {
         XCTAssertEqual(reader.authorizations, [.sleepWake])
     }
 
+    @MainActor func testWakeHistoryZoneChangeReplacesOnlyOldZoneReads() async throws {
+        let oldZone = try XCTUnwrap(TimeZone(identifier: "America/Denver"))
+        let clock = date("2026-11-19T14:55:00Z")
+        let day = PhoneHealthDay(at: clock, timeZone: zone)
+        for automatic in [true, false] {
+            let reader = SyntheticPhoneHealthReader()
+            let url = historyURL()
+            let settings = PhoneHealthSettings(reader: reader, defaults: freshDefaults(),
+                                               delivery: SyntheticSleepDelivery(), historyURL: url) { clock }
+            settings.bindOwner(server: "fixture", ownerID: "one")
+            await settings.enable(.sleepWake, timeZone: oldZone)
+            settings.setRefreshSleepOnOpen(true)
+            settings.enableBackgroundSleep(timeZone: oldZone)
+            let (began, signal) = AsyncStream<Void>.makeStream()
+            reader.deferredRead = { signal.yield(()) }
+            let old = Task {
+                if automatic { await settings.refreshWakeOnOpen(timeZone: oldZone) }
+                else { await settings.refresh(timeZone: oldZone) }
+            }
+            var events = began.makeAsyncIterator()
+            _ = await events.next()
+            reader.deferredRead = nil
+            reader.sleepResult = syntheticWake(date("2026-11-19T14:42:00Z"))
+            await settings.refreshWakeOnOpen(timeZone: oldZone)
+            XCTAssertEqual(reader.reads.count, 2, "An in-flight check in the same zone should be shared")
+            await settings.refreshWakeOnOpen(timeZone: zone)
+            reader.pendingRead?.resume(returning: nil)
+            await old.value
+
+            XCTAssertEqual(reader.reads.count, 3)
+            XCTAssertEqual(reader.authorizations, [.sleepWake])
+            XCTAssertTrue(try wakeObservation(in: settings).wakeKnownByCutoff(on: day))
+            let saved = try JSONDecoder().decode(PhoneWakeHistory.self, from: Data(contentsOf: url))
+            XCTAssertEqual(saved.timeZone, zone)
+            XCTAssertEqual(saved.coverage(at: day.cutoff), .init(byCutoff: 1))
+        }
+    }
+
     @MainActor func testBackgroundRequiresSeparateConsentAndSurvivesRelaunchWithoutSavingReadTimes() async throws {
         let url = historyURL()
         let defaults = freshDefaults()
