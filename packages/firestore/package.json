@@ -30,6 +30,6 @@
   "devDependencies": {
     "@assistant/application": "workspace:*",
     "@assistant/core": "workspace:*",
-    "tsx": "^4.23.15"
+    "tsx": "^4.23.16"
   }
 }
